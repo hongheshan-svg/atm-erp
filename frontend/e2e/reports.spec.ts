@@ -25,8 +25,16 @@ test('总经理单独授权后查看筛选报表，撤销后接口和入口均�
     const gm = await context.newPage()
     observePage(gm, errors)
     await login(gm, name, password)
-    if (await gm.getByRole('button', { name: '菜单', exact: true }).isVisible()) await gm.getByRole('button', { name: '菜单', exact: true }).click()
-    await gm.getByRole('navigation').getByRole('link', { name: '经营报表', exact: true }).click()
+    const menuToggle = gm.getByRole('button', { name: '菜单', exact: true })
+    const reportLink = gm.getByRole('navigation').getByRole('link', { name: '经营报表', exact: true })
+    if (await menuToggle.isVisible()) {
+      // 手机端侧栏在路由变化时自动收起；登录刚完成时首个点击可能被路由更新收回，未展开就再点一次。
+      await expect(async () => {
+        if (await menuToggle.getAttribute('aria-expanded') !== 'true') await menuToggle.click()
+        await expect(reportLink).toBeVisible({ timeout: 1000 })
+      }).toPass()
+    }
+    await reportLink.click()
     await expect(gm.getByRole('region', { name: '项目经营明细', exact: true })).toBeVisible()
     await gm.screenshot({ path: info.outputPath('management-report.png'), fullPage: true, animations: 'disabled' })
     await gm.getByLabel('搜索项目', { exact: true }).fill('不存在的项目' + name)

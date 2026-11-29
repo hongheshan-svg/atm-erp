@@ -44,13 +44,24 @@ async function entryReconciliationCommand(entry: Row, prepayment = false): Promi
   }
   return command
 }
+function receivableDuePrimary(row: Row) {
+  if (!row.due_date) return '—'
+  return row.trigger_label && row.awaiting_trigger ? `预计 ${row.due_date}` : String(row.due_date)
+}
+function receivableTriggerFlag(row: Row) {
+  if (!row.due_date || !row.trigger_label) return undefined
+  const rule = `${row.trigger_label}${Number(row.trigger_days) ? ` + ${row.trigger_days} 天` : ''}`
+  return { text: row.awaiting_trigger ? `待${rule}` : rule, wrap: true }
+}
 export const columns: Record<string, Column[]> = {
   // 类型、项目、当前到期金额、已结算由列表合并为副行；原金额与冲减都在「查看收付流水」里，
-  // 约定付款日单独展示；实际到期金额仍只来自已收货批次。
+  // 约定付款日单独展示；实际到期金额仍只来自已收货批次。起算事件放到副行折行展示，宽窄屏都不裁断。
   entries: [
     C('title', '款项'), C('kind', '类型'),
     C('partner_name', '往来单位'), C('project_name', '项目'),
-    C('agreed_payment_date', '约定付款日'), { key: 'due_date', label: '到期日', format: receivableDueText }, C('due_amount', '当前到期金额'),
+    C('agreed_payment_date', '约定付款日'),
+    { key: 'due_date', label: '到期日', format: receivableDuePrimary, flag: receivableTriggerFlag, tip: receivableDueText },
+    C('due_amount', '当前到期金额'),
     C('balance', '待结算'), C('paid_amount', '已结算'),
     { key: 'purchase_code', label: '来源采购单', format: row => row.purchase_code || '—', link: purchaseLink },
     {

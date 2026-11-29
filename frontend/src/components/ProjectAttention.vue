@@ -36,24 +36,18 @@ async function load() {
   const current = ++generation
   summary.value = {}; error.value = ''; loading.value = true
   const project = props.project.id
-  const count = async (resource: string, params: Row) => (await read(`/business/${resource}/`, { project, ...params, page_size: 1 })).count
-  const requests: Record<string, () => Promise<number>> = {
-    tasks: () => count('tasks', { status: 'open' }),
-    shortage: async () => (await read(`/business/projects/${project}/demand/`)).lines.filter((line: Row) => Number(line.shortage) > 0).length,
-    drafts: () => count('purchases', { status: 'draft' }),
-    approvals: () => count('purchases', { status: 'submitted' }),
-    receipts: () => count('purchases', { status: 'approved' }),
-    partial: () => count('purchases', { status: 'partial' }),
-    acceptance: () => count('tasks', { kind: 'acceptance', status: 'open' }),
+  try {
+    const data = await read(`/business/projects/${project}/attention/`)
+    if (current !== generation) return
+    for (const card of cards.value) {
+      if (typeof data?.[card.key] === 'number') summary.value[card.key] = data[card.key]
+    }
+  } catch (e) {
+    if (current !== generation) return
+    error.value = `部分项目摘要未能加载：${message(e)}`
+  } finally {
+    if (current === generation) loading.value = false
   }
-  const selected = cards.value
-  const results = await Promise.allSettled(selected.map(card => requests[card.key]!()))
-  if (current !== generation) return
-  results.forEach((result, index) => {
-    if (result.status === 'fulfilled') summary.value[selected[index]!.key] = result.value
-    else error.value = `部分项目摘要未能加载：${message(result.reason)}`
-  })
-  loading.value = false
 }
 watch(() => [props.project.id, props.revision, cards.value.map(card => card.key).join(',')], load, { immediate: true })
 onBeforeUnmount(() => { generation++ })

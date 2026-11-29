@@ -100,3 +100,16 @@ it('款项状态在已付超过合格收货净额时显示预付提示，金额�
   expect(status.format?.(prepaid)).toBe('未结 · 含预付 200.00')
   expect(status.tip?.(prepaid)).toBe('已付超过合格收货净额 200.00 元，视为预付；待后续到货或取消余量后再结算。')
 })
+
+it('应收款到期日主行保持紧凑，起算触发条件放副行折行且悬停保留完整文案', () => {
+  const due = columns.entries.find(col => col.key === 'due_date')!
+  const awaiting = { due_date: '2026-12-19', trigger_label: '首批发货', trigger_days: 7, awaiting_trigger: true }
+  expect(due.format?.(awaiting)).toBe('预计 2026-12-19')
+  expect(due.flag?.(awaiting)).toEqual({ text: '待首批发货 + 7 天', wrap: true })
+  expect(due.tip?.(awaiting)).toBe('预计 2026-12-19（待首批发货 + 7 天）')
+  const triggered = { due_date: '2026-12-19', trigger_label: '全部终验收', trigger_days: 0, awaiting_trigger: false }
+  expect(due.format?.(triggered)).toBe('2026-12-19')
+  expect(due.flag?.(triggered)).toEqual({ text: '全部终验收', wrap: true })
+  expect(due.flag?.({ due_date: '2026-12-19', trigger_label: '' })).toBeUndefined()
+  expect(due.format?.({ due_date: null })).toBe('—')
+})

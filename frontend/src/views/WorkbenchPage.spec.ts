@@ -313,5 +313,7 @@ it('换版待办：采购的换版改单待确认进采购单，旧版待处理�
   ])
   expect(wrapper.text()).toContain('在库 3 · 已装机 2 · JG-001→JG-001B')
   for (const label of ['换版改单待确认', '换版待重签合同', '旧版待处理']) expect(wrapper.find(`[aria-label="查看全部${label}"]`).exists()).toBe(true)
+  const statusCol = wrapper.findAllComponents({ name: 'ElTableColumn' }).find(col => col.props('label') === '状态')
+  expect(Number(statusCol?.props('width'))).toBeGreaterThanOrEqual(132)
   wrapper.unmount()
 })

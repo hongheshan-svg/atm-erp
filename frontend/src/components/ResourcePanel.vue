@@ -360,7 +360,7 @@ const onlyMine = (row: Row) => row.assignee === user.value?.id && (!Array.isArra
 function mobileSummary(row: Row): string[] {
   const lines = (...rows: string[]) => rows.filter(Boolean)
   if (props.resource === 'purchases' && row.change_request) return ['修改申请待处理']
-  if (props.resource === 'entries') return lines(`待结算 ${cell(row, 'balance')} · ${display(row.kind)}`, mobileTasks.value ? joined(row.partner_name, props.projectId ? '' : row.project_name, row.due_date ? `到期 ${row.due_date}` : '') : '')
+  if (props.resource === 'entries') return lines(`待结算 ${cell(row, 'balance')}`, mobileTasks.value ? joined(row.partner_name, props.projectId ? '' : row.project_name, row.due_date ? `到期 ${row.due_date}` : '') : '')
   if (props.resource === 'payments' && !mobileTasks.value) return [`${cell(row, 'amount')} 元 · ${row.date}`]
   // 库存流水：首行「数量 · 日期」；项目与来源采购单在下一行以链接显示（mobileLinks）。
   if (props.resource === 'moves' && mobileTasks.value) return [joined(columnText(row, 'quantity'), row.kind === 'receipt' ? `入库 ${columnText(row, 'received_date')}` : '', columnText(row, 'created_at'))]
@@ -387,7 +387,7 @@ function mobileSummary(row: Row): string[] {
       const ledger = columnText(row, 'reversed_by')
       return lines(joined(row.date, columns[props.resource]?.find(col => col.key === 'amount')?.format?.(row), ledger === '有效' ? '' : ledger), joined(row.partner_name, row.reconciliation_code, props.projectId ? '' : row.project_name))
     }
-    if (props.resource === 'users') return lines(joined(row.username, (row.roles || [row.role]).map((role: string) => labels[role] || role).join('、')))
+    if (props.resource === 'users') return lines((row.roles || [row.role]).map((role: string) => labels[role] || role).join('、'))
     // 领料单：首行「项目 · 领料时间」，次行「物料摘要 · 售后任务 · 经办人」。
     if (props.resource === 'issue-slips') return lines(joined(props.projectId ? '' : row.project_code, columnText(row, 'created_at')), joined(columnText(row, 'items_summary'), row.task_title, row.created_by_name))
     const rest = hiddenColumns.value.filter(col => !['roles', 'management_reports'].includes(col.key)).map(col => col.format ? col.format(row) : cell(row, col.key))
