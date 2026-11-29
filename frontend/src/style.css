@@ -362,8 +362,7 @@ h3 {
 .account-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-feedback { font-size: 13px; white-space: nowrap; }
 .content {
-  max-width: 1640px;
-  margin: auto;
+  width: 100%;
   padding: 26px 28px 32px;
 }
 .page-heading,

@@ -127,6 +127,19 @@ test('每页数量跨页面保存，长表格内部滚动且桌面侧栏背景�
     expect(footer.documentHeight - footer.bottom).toBeGreaterThanOrEqual(23)
     expect(footer.documentHeight - footer.bottom).toBeLessThanOrEqual(25)
     await page.evaluate(() => window.scrollTo(0, 0))
+    // 宽屏下主内容区应铺满右侧工作区（不因固定 max-width 在两侧留白）。
+    const originalViewport = page.viewportSize()!
+    await page.setViewportSize({ width: 2200, height: 1000 })
+    const wide = await page.evaluate(() => {
+      const main = document.querySelector('.shell > main')!.getBoundingClientRect()
+      const content = document.querySelector('.shell > main > .content')!.getBoundingClientRect()
+      return { mainWidth: main.width, contentWidth: content.width, contentLeft: content.left, mainLeft: main.left, overflow: document.documentElement.scrollWidth - window.innerWidth }
+    })
+    expect(wide.contentWidth).toBeGreaterThanOrEqual(wide.mainWidth - 1)
+    expect(Math.abs(wide.contentLeft - wide.mainLeft)).toBeLessThanOrEqual(1)
+    expect(wide.overflow).toBeLessThanOrEqual(1)
+    await page.screenshot({ path: info.outputPath('wide-reports-2200.png'), animations: 'disabled' })
+    await page.setViewportSize(originalViewport)
   }
   await page.screenshot({ path: info.outputPath('compact-reports.png'), fullPage: true, animations: 'disabled' })
 })
