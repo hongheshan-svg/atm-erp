@@ -1,7 +1,18 @@
 from decimal import ROUND_CEILING, Decimal
 
 from dateutil.relativedelta import relativedelta
-from django.db.models import Count, DecimalField, Exists, Min, OuterRef, Subquery, Sum, Value, prefetch_related_objects
+from django.db.models import (
+    Count,
+    DecimalField,
+    Exists,
+    Min,
+    OuterRef,
+    Q,
+    Subquery,
+    Sum,
+    Value,
+    prefetch_related_objects,
+)
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -14,13 +25,16 @@ from apps.core.permissions import (
     ALL_ROLES,
     MANAGERS,
     MONEY_READERS,
+    OPERATION_ROLES,
     PRODUCTION_MANAGERS,
+    PURCHASE_APPROVERS,
+    PURCHASE_READERS,
     project_allowed,
     require_project,
     task_management_roles,
 )
 
-from ..models import Delivery, Entry, StockMove, Task, TimeEntry
+from ..models import BOMLine, Delivery, Entry, PurchaseOrder, StockMove, Task, TimeEntry
 from ..task_milestones import AUTOMATIC, DEFINITIONS, PHASES
 from .bom import issued_by_item
 from .common import (
@@ -455,6 +469,43 @@ def readiness(user, project):
     for key in ('ship', 'accept', 'close'):
         for item in result[key]:
             item.pop('message', None)
+    return result
+
+
+def attention(user, project):
+    """项目待办计数（只读）：一次聚合任务、缺料与按岗位授权的采购计数，口径与各列表及 BOM 需求一致。"""
+    require_project(user, project, OPERATION_ROLES)
+    from . import bom
+    from .deletions import visible_rows
+
+    task_counts = visible_rows(Task.objects.filter(project=project, status='open')).aggregate(
+        tasks=Count('id'),
+        acceptance=Count('id', filter=Q(kind='acceptance')),
+    )
+    lines = bom.demand(project)
+    if project.status in {'closed', 'cancelled'}:
+        visible = set(visible_rows(BOMLine.objects.filter(project=project)).values_list('pk', flat=True))
+        lines = [line for line in lines if line['bom_line'] in visible]
+    result = {
+        'tasks': task_counts['tasks'] or 0,
+        'shortage': sum(1 for line in lines if Decimal(str(line['shortage'])) > ZERO),
+        'acceptance': task_counts['acceptance'] or 0,
+    }
+    can_read_purchases = project_allowed(user, project, PURCHASE_READERS)
+    can_approve_purchases = project_allowed(user, project, PURCHASE_APPROVERS)
+    if can_read_purchases or can_approve_purchases:
+        po_counts = visible_rows(PurchaseOrder.objects.filter(project=project)).aggregate(
+            drafts=Count('id', filter=Q(status='draft')),
+            approvals=Count('id', filter=Q(status='submitted')),
+            receipts=Count('id', filter=Q(status='approved')),
+            partial=Count('id', filter=Q(status='partial')),
+        )
+        if can_read_purchases:
+            result['drafts'] = po_counts['drafts'] or 0
+            result['receipts'] = po_counts['receipts'] or 0
+            result['partial'] = po_counts['partial'] or 0
+        if can_approve_purchases:
+            result['approvals'] = po_counts['approvals'] or 0
     return result
 
 

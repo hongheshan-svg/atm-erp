@@ -7,6 +7,7 @@ from decimal import Decimal
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
+from rest_framework.test import APIClient
 
 from apps.accounts.models import User
 from apps.business.models import (
@@ -1423,3 +1424,132 @@ class ReceivableTriggerTests(ExecutionFixtures, TestCase):
             self.post('manager', f'sales/{sale["id"]}/sign/', {'date': TODAY, 'milestones': [row]}, status=400)
         self.assertFalse(Entry.objects.exists())
         self.assertFalse(Project.objects.exists())
+
+
+class ProjectAttentionTests(ExecutionFixtures, TestCase):
+    """项目待办聚合接口与各列表及 BOM 缺口口径一致，按岗位严格裁剪采购计数。"""
+
+    def setUp(self):
+        self.setup_execution()
+
+    def client_for(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client
+
+    def attention(self, project, role='manager', status=200, client=None):
+        response = (client or self.clients[role]).get(f'/api/business/projects/{project.pk}/attention/')
+        self.assertEqual(response.status_code, status, response.data)
+        return response.data
+
+    def test_attention_aggregates_counts_and_scopes_by_role(self):
+        project = self.active_project(equipment=2)
+        self.post(
+            'manager',
+            f'projects/{project.pk}/revise-bom/',
+            {
+                'expected_revision': self.bom_version(project.pk),
+                'lines': [
+                    {'item': self.item.pk, 'assembly_unit': 'U1', 'quantity': '4'},
+                    {'item': self.item.pk, 'assembly_unit': 'U2', 'quantity': '4'},
+                ],
+            },
+        )
+        # 两个单元缺料按稳定 BOM 明细行计，不按物料合并成 1：U1 关联 3 件采购仍缺 1，U2 关联 2 件仍缺 2 -> 共 2 行缺料。
+        u1 = BOMLine.objects.get(project=project, assembly_unit='U1')
+        u2 = BOMLine.objects.get(project=project, assembly_unit='U2')
+        self.task(project, 'design', '结构出图')
+        self.task(project, 'assembly', '整机装配')
+        draft = self.post(
+            'purchaser',
+            'purchases/',
+            {
+                'project': project.pk,
+                'supplier': self.supplier.pk,
+                'due_date': TODAY,
+                'lines': [{'item': self.item.pk, 'bom_line': u1.pk, 'quantity': '1', 'unit_price': '10'}],
+            },
+            status=201,
+        )
+        submitted = self.post(
+            'purchaser',
+            'purchases/',
+            {
+                'project': project.pk,
+                'supplier': self.supplier.pk,
+                'due_date': TODAY,
+                'lines': [{'item': self.item.pk, 'bom_line': u1.pk, 'quantity': '1', 'unit_price': '10'}],
+            },
+            status=201,
+        )
+        self.post('purchaser', f'purchases/{submitted["id"]}/submit/', {})
+        approved = self.post(
+            'purchaser',
+            'purchases/',
+            {
+                'project': project.pk,
+                'supplier': self.supplier.pk,
+                'due_date': TODAY,
+                'lines': [{'item': self.item.pk, 'bom_line': u1.pk, 'quantity': '1', 'unit_price': '10'}],
+            },
+            status=201,
+        )
+        self.post('purchaser', f'purchases/{approved["id"]}/submit/', {})
+        self.post('manager', f'purchases/{approved["id"]}/approve/', {'reason': '核准'})
+        partial = self.post(
+            'purchaser',
+            'purchases/',
+            {
+                'project': project.pk,
+                'supplier': self.supplier.pk,
+                'due_date': TODAY,
+                'lines': [{'item': self.item.pk, 'bom_line': u2.pk, 'quantity': '2', 'unit_price': '10'}],
+            },
+            status=201,
+        )
+        self.post('purchaser', f'purchases/{partial["id"]}/submit/', {})
+        self.post('manager', f'purchases/{partial["id"]}/approve/', {'reason': '核准部分到货'})
+        partial_line = self.clients['admin'].get(f'/api/business/purchases/{partial["id"]}/').data['lines'][0]['id']
+        self.post(
+            'warehouse',
+            f'purchases/{partial["id"]}/receive/',
+            {'received_date': TODAY, 'lines': [{'line': partial_line, 'quantity': '1'}]},
+        )
+        self.assertTrue(draft['id'])
+
+        # 管理员和本项目经理看到全部 7 类待办（两个单元行均有缺口，shortage = 2）。
+        expected_full = {
+            'tasks': 2,
+            'shortage': 2,
+            'acceptance': 0,
+            'drafts': 1,
+            'approvals': 1,
+            'receipts': 1,
+            'partial': 1,
+        }
+        self.assertEqual(self.attention(project, 'admin'), expected_full)
+        self.assertEqual(self.attention(project, 'manager'), expected_full)
+
+        # 采购员和仓管看到采购读写进度，但不含待批准采购。
+        expected_reader = {k: v for k, v in expected_full.items() if k != 'approvals'}
+        self.assertEqual(self.attention(project, 'purchaser'), expected_reader)
+        self.assertEqual(self.attention(project, 'warehouse'), expected_reader)
+
+        # 普通成员仅看到技术与任务事项，不返回任何采购计数。
+        expected_member = {'tasks': 2, 'shortage': 2, 'acceptance': 0}
+        self.assertEqual(self.attention(project, 'member'), expected_member)
+
+        # 未参与该项目的项目经理兼采购员：因采购员全局可读看到收货/草稿，但不因外部项目经理身份获得 approvals。
+        outsider_dual = User.objects.create_user(
+            username='dual_outside',
+            password='x',
+            role='manager',
+            additional_roles=['purchaser'],
+        )
+        dual_client = self.client_for(outsider_dual)
+        self.assertEqual(self.attention(project, client=dual_client), expected_reader)
+
+        # 未参与该项目的普通项目经理与销售经理均被拒绝。
+        outsider_pm = User.objects.create_user(username='pm_outside', password='x', role='manager')
+        self.attention(project, client=self.client_for(outsider_pm), status=404)
+        self.attention(project, 'sales_manager', status=403)

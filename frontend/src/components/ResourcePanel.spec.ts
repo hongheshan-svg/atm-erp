@@ -151,7 +151,17 @@ describe('列表创建入口', () => {
       ] as const) {
         const panel = shallowMount(ResourcePanel, { props: { resource, title: resource }, global: { plugins: [ElementPlus], stubs: { BusinessTable: true } } })
         await flushPromises()
-        expect((panel.vm as any).mobileSummary(row).join(' | ')).not.toMatch(raw)
+        const text = (panel.vm as any).mobileSummary(row).join(' | ')
+        expect(text).not.toMatch(raw)
+        // 用户名与款项类型已由主列副行展示，窄屏摘要不再重复拼接。
+        if (resource === 'users') {
+          expect(text).toBe('管理员、项目经理')
+          expect(text).not.toContain('wang')
+        }
+        if (resource === 'entries') {
+          expect(text).toContain('待结算 10.00')
+          expect(text).not.toContain('应收')
+        }
         panel.unmount()
       }
       // 只由本人执行的任务不再写自己的名字；多人共同执行时列出全部执行人。

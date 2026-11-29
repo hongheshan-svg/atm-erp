@@ -344,7 +344,8 @@ h3 {
   align-items: center;
   gap: 14px;
 }
-.breadcrumb strong { color: var(--ink-2); font-weight: 500; }
+.breadcrumb { flex-shrink: 0; }
+.breadcrumb strong { color: var(--ink-2); font-weight: 500; white-space: nowrap; }
 .breadcrumb > span:nth-child(2) { color: var(--ink-8); }
 .account-menu { gap: 10px; min-width: 0; }
 .account-avatar {
@@ -750,14 +751,16 @@ button:focus-visible {
     margin: 12px auto;
   }
   .topbar {
-    padding: 0 18px;
+    padding: 0 12px;
+    gap: 8px;
     height: 48px;
   }
   .breadcrumb { gap: 8px; }
   .breadcrumb > span:first-child,
   .breadcrumb > span:nth-child(2),
   .account-avatar { display: none; }
-  .account-name { max-width: 145px; }
+  .account-menu { gap: 8px; }
+  .account-name { max-width: 84px; }
   .content {
     padding: 20px 14px;
   }

@@ -185,7 +185,7 @@ onBeforeUnmount(() => { generation++ })
           <el-table-column label="事项 / 关联项目" :min-width="narrow ? 150 : 220"><template #default="{ row: item }"><router-link :to="target(item.key, item.row)">{{ title(item.key, item.row) }}</router-link><small class="record-secondary">{{ narrow ? [labels[item.key], context(item.key, item.row)].filter(Boolean).join(' · ') : context(item.key, item.row) }}</small><small v-if="narrow && due(item.key, item.row)" class="record-secondary">{{ due(item.key, item.row) }}</small></template></el-table-column>
           <el-table-column v-if="!narrow" label="类型" min-width="110"><template #default="{ row: item }">{{ labels[item.key] }}</template></el-table-column>
           <el-table-column v-if="!narrow" label="截止 / 到期日期" width="135"><template #default="{ row: item }">{{ due(item.key, item.row) || '—' }}</template></el-table-column>
-          <el-table-column label="状态" :width="narrow ? 92 : 95"><template #default="{ row: item }"><span class="work-status" :class="`tone-${item.tone}`">{{ item.text }}</span></template></el-table-column>
+          <el-table-column label="状态" :width="narrow ? 108 : 132"><template #default="{ row: item }"><span class="work-status" :class="`tone-${item.tone}`">{{ item.text }}</span></template></el-table-column>
           <el-table-column label="操作" width="60" fixed="right"><template #default="{ row: item }"><router-link :to="target(item.key, item.row)" :aria-label="`处理${title(item.key, item.row)}`">处理</router-link></template></el-table-column>
         </BusinessTable>
         <p v-else class="priority-empty muted">今天没有需要优先处理的事项</p>
@@ -266,7 +266,8 @@ onBeforeUnmount(() => { generation++ })
   .warehouse-shortcuts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; padding: 8px 16px; }
   .warehouse-shortcuts a { min-height: 40px; justify-content: center; }
   .shortcut-label { grid-column: 1 / -1; }
-  .work-priority :deep(.el-table__cell) { padding: 8px 4px; }
+  .work-priority :deep(.el-table__cell) { padding: 8px 0; }
+  .work-priority :deep(.el-table__cell .cell) { padding: 0 6px; }
   .work-priority .work-status { padding: 3px 6px; font-size: 11px; white-space: nowrap; }
   .work-priority :deep(td a) { white-space: nowrap; }
   .work-priority :deep(.record-secondary) { white-space: normal; margin-top: 3px; }

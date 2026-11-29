@@ -136,6 +136,11 @@ class ProjectView(ImportableMixin, ReadView):
         """发货、验收、结项前还差什么；只读，规则与对应动作共用。"""
         return Response(execution.readiness(request.user, self.get_object()))
 
+    @action(detail=True, methods=['get'])
+    def attention(self, request, pk=None):
+        """项目待办摘要（只读）：一次聚合任务、缺料与按岗位授权的采购计数。"""
+        return Response(execution.attention(request.user, self.get_object()))
+
     @action(detail=True, methods=['get'], url_path='finance-summary')
     def finance_summary(self, request, pk=None):
         project = self.get_object()
