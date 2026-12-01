@@ -25,6 +25,7 @@ export const router = createRouter({
       component: () => import('./views/FinancePage.vue'),
       beforeEnter: (to) => to.query.section === 'monthly' ? { path: '/purchases', query: { ...to.query, section: 'monthly' } } : true,
     },
+    { path: '/hr', component: () => import('./views/HRPage.vue') },
     { path: '/masterdata', component: () => import('./views/MasterdataPage.vue') },
     { path: '/settings', component: () => import('./views/SettingsPage.vue') },
     { path: '/feedback', component: () => import('./views/FeedbackPage.vue') },
@@ -49,7 +50,7 @@ router.beforeEach(async (to) => {
 // 每页一个标签页标题（「库存 · 项目 ERP」），同时开多个页面时能分清；项目详情加载后由项目页换成项目名称。
 const pageTitles: Record<string, string> = {
   login: '登录', setup: '初次安装', workbench: '工作台', reports: '经营报表', sales: '销售', projects: '项目', bom: 'BOM', tracking: '物料跟踪',
-  purchases: '采购', inventory: '库存', finance: '收付款', masterdata: '基础资料', settings: '设置', feedback: '问题反馈',
+  purchases: '采购', inventory: '库存', finance: '收付款', hr: '人力行政', masterdata: '基础资料', settings: '设置', feedback: '问题反馈',
 }
 export function pageTitle(path: string) {
   const [section, id, child] = path.split('/').filter(Boolean)

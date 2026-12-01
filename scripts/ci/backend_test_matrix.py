@@ -53,6 +53,7 @@ TARGETS = {
         'apps.business.tests.test_audit_remediation',
         'apps.business.tests.test_audit_business',
         'apps.business.tests.test_supply_handover',
+        'apps.business.tests.test_hr',
     ),
     # 只是调度划分：整个模块都是多会话抢锁用例的放这里，CI（run_selected）不加 --parallel 串行执行。
     # 其他模块里零散的线程化 TransactionTestCase（对账、银行导入、删除、手工编号、里程碑、采购变更、审计回归）
@@ -249,6 +250,15 @@ MODULE_TESTS = {
         'transfers',
         'import_feedback',
         'supply_handover',
+    ),
+    'hr': (
+        'hr',
+        'deletions',
+        'module_purge',
+        'workbench',
+        'document_preview',
+        'auth',
+        'platform',
     ),
     'ota': ('ota',),
 }

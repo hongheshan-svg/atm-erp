@@ -45,7 +45,7 @@ backend 不再默认执行整个 backend 阶段：先静态检查（Ruff 覆盖 
 | suite=release | 发版验证：比较前一正式 tag，后端、前端单测与运维脚本测试全部运行；浏览器按改动模块及关联页面（不含完整业务链），OTA 与安装器按相关改动 |
 | suite=full | 显式全量，包含完整业务链与双视口 |
 
-模块值：sales、projects、bom、purchases、inventory、finance、masterdata、accounts、reports、ota。PR 基线为目标分支提交；手动 auto 等默认比较 HEAD 之前最近匹配的版本 tag；手动 suite=release 与 Release 共用 `release_gate.release_base`：取低于目标版本（手动时为 `backend/apps/core/version.py` 的版本）的最高正式 tag，预发布 tag 不算，计划指纹因此一致。未知基线或未知路径失败，不静默假定没有变更。
+模块值：sales、projects、bom、purchases、inventory、finance、hr、masterdata、accounts、reports、ota。PR 基线为目标分支提交；手动 auto 等默认比较 HEAD 之前最近匹配的版本 tag；手动 suite=release 与 Release 共用 `release_gate.release_base`：取低于目标版本（手动时为 `backend/apps/core/version.py` 的版本）的最高正式 tag，预发布 tag 不算，计划指纹因此一致。未知基线或未知路径失败，不静默假定没有变更。
 
 示例（只选择实际受影响模块）：
 

@@ -237,6 +237,7 @@ CODE_MODELS = {
     'partner': 'Partner',
     'reconciliation': 'Reconciliation',
     'issue_slip': 'IssueSlip',
+    'hr_request': 'HRRequest',
 }
 
 

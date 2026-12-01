@@ -30,9 +30,17 @@ PRESERVED = (
     '系统升级任务与操作审计日志',
 )
 
-# 8 个核心业务模块：覆盖 business 应用全部 27 张业务模型，互不重叠。
+# 9 个核心业务模块：覆盖 business 应用全部 28 张业务模型，互不重叠。
 # cascades 列出受强外键约束、必须随当前模块一并清空的直接下游模块。
 MODULES = (
+    {
+        'key': 'hr',
+        'label': '人力行政',
+        'description': '请假、出差、外出、加班申请及归属申请单的附件',
+        'cascades': (),
+        'document_field': 'hr_request_id',
+        'tables': (('hr_requests', '人力行政申请', models.HRRequest),),
+    },
     {
         'key': 'sales',
         'label': '销售',
@@ -215,6 +223,10 @@ def _preview_warnings(expanded, locked_through):
         linked_rec = models.Reconciliation.all_objects.filter(document__in=sale_docs).count()
         if linked_rec:
             warnings.append(f'当前有 {linked_rec} 条业务对账单引用了销售附件；清空销售时将解除这些对账单的附件关联。')
+    if 'projects' in expanded_set and 'hr' not in expanded_set:
+        linked_hr = models.HRRequest.all_objects.filter(project_id__isnull=False).count()
+        if linked_hr:
+            warnings.append(f'当前有 {linked_hr} 条人力行政申请关联了项目；清空项目执行时将解除这些申请的项目关联。')
     return warnings
 
 
@@ -331,6 +343,8 @@ def purge(actor, key, data):
         locked_through = Company.objects.filter(pk=1).values_list('locked_through', flat=True).first()
 
         doc_filter = Q()
+        if 'hr' in cleared:
+            doc_filter |= Q(hr_request_id__isnull=False)
         if 'purchases' in cleared:
             doc_filter |= Q(purchase_id__isnull=False)
         if 'sales' in cleared:
@@ -418,6 +432,17 @@ def purge(actor, key, data):
                 deleted_documents += docs
                 record_delete('sales', '销售附件', docs)
                 record_delete('sales', '销售单', _delete_table(cursor, models.SalesOrder))
+
+            if 'hr' in cleared:
+                docs = _delete_documents(cursor, 'hr_request_id')
+                deleted_documents += docs
+                record_delete('hr', '人力行政附件', docs)
+                record_delete('hr', '人力行政申请', _delete_table(cursor, models.HRRequest))
+            elif 'projects' in cleared:
+                hr_table = connection.ops.quote_name(models.HRRequest._meta.db_table)
+                cursor.execute(f'UPDATE {hr_table} SET project_id = NULL WHERE project_id IS NOT NULL')
+                if cursor.rowcount > 0:
+                    unlinked['hr_request_projects'] = cursor.rowcount
 
             if 'projects' in cleared:
                 record_delete('projects', '任务提醒', _delete_table(cursor, models.TaskNotice))

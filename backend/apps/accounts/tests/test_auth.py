@@ -163,6 +163,7 @@ class AuthenticationTests(TestCase):
                 'purchaser': '采购员',
                 'warehouse': '仓管',
                 'finance': '财务',
+                'hr_admin': '人事行政',
                 'mechanical_engineer': '机械工程师',
                 'electrical_engineer': '电气工程师',
                 'member': '普通成员',
@@ -221,12 +222,24 @@ class AuthenticationTests(TestCase):
 
     def test_specialist_roles_do_not_implicitly_gain_management_reports(self):
         self.login()
-        for role in ['purchase_manager', 'mechanical_engineer', 'electrical_engineer', 'production_manager']:
+        for role in [
+            'purchase_manager',
+            'mechanical_engineer',
+            'electrical_engineer',
+            'production_manager',
+            'hr_admin',
+        ]:
             response = self.client.patch(
                 f'/api/auth/users/{self.users[role].pk}/', {'management_reports': True}, format='json'
             )
             self.assertEqual(response.status_code, 400, response.data)
-        for role in ['purchase_manager', 'mechanical_engineer', 'electrical_engineer', 'production_manager']:
+        for role in [
+            'purchase_manager',
+            'mechanical_engineer',
+            'electrical_engineer',
+            'production_manager',
+            'hr_admin',
+        ]:
             self.login(role)
             self.assertEqual(self.client.get('/api/business/reports/').status_code, 403)
             self.assertFalse(self.client.get('/api/auth/me/').data['management_reports'])

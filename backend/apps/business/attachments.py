@@ -30,6 +30,8 @@ class DocumentSerializer(serializers.ModelSerializer):
             if obj.sale_id
             else f'采购单 {obj.purchase.code}'
             if obj.purchase_id
+            else f'人力行政 {obj.hr_request.code}'
+            if obj.hr_request_id
             else '项目附件'
         )
 
@@ -43,6 +45,7 @@ class DocumentSerializer(serializers.ModelSerializer):
             'project',
             'sale',
             'purchase',
+            'hr_request',
             'source',
             'category',
             'original_name',
@@ -56,8 +59,16 @@ class DocumentSerializer(serializers.ModelSerializer):
     def to_representation(self, obj):
         result = super().to_representation(obj)
         user = self.context['request'].user
-        owner = obj.sale if obj.sale_id else obj.purchase if obj.purchase_id else None
-        project = obj.project or (owner.project if owner else None)
+        owner = (
+            obj.sale
+            if obj.sale_id
+            else obj.purchase
+            if obj.purchase_id
+            else obj.hr_request
+            if obj.hr_request_id
+            else None
+        )
+        project = obj.project or (owner.project if owner and not obj.hr_request_id else None)
         # 已结项项目谁都不能删附件（先重新打开），按钮与后端口径一致。
         result['can_remove'] = not (project and project.status == 'closed') and documents.removal_allowed(
             user, obj, owner, project
@@ -68,12 +79,12 @@ class DocumentSerializer(serializers.ModelSerializer):
 class DocumentView(ReadView):
     read_roles = ALL_ROLES
     write_roles = ALL_ROLES
-    queryset = Document.objects.select_related('project', 'sale__project', 'purchase__project').prefetch_related(
-        'project__members', 'sale__project__members', 'purchase__project__members'
-    )
+    queryset = Document.objects.select_related(
+        'project', 'sale__project', 'purchase__project', 'hr_request'
+    ).prefetch_related('project__members', 'sale__project__members', 'purchase__project__members')
     serializer_class = DocumentSerializer
     parser_classes = [MultiPartParser]
-    filterset_fields = ['sale', 'purchase', 'category']
+    filterset_fields = ['sale', 'purchase', 'hr_request', 'category']
     search_fields = ['original_name']
 
     def finalize_response(self, request, response, *args, **kwargs):
@@ -92,13 +103,13 @@ class DocumentView(ReadView):
         return scoped
 
     def create(self, request):
-        owners = set(request.data) & {'project', 'sale', 'purchase'}
+        owners = set(request.data) & {'project', 'sale', 'purchase', 'hr_request'}
         if (
             len(owners) != 1
             or set(request.data) != owners | {'category', 'file'}
             or any(len(request.data.getlist(field)) != 1 for field in request.data)
         ):
-            raise ValidationError('请提交一个项目、销售单或采购单，附件分类和一个文件。')
+            raise ValidationError('请提交一个项目、销售单、采购单或人力行政申请，附件分类和一个文件。')
         return Response(
             documents.upload(
                 request.user,
@@ -108,6 +119,7 @@ class DocumentView(ReadView):
                 request.FILES.get('file'),
                 sale_id=request.data.get('sale'),
                 purchase_id=request.data.get('purchase'),
+                hr_request_id=request.data.get('hr_request'),
             ),
             status=201,
         )

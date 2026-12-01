@@ -62,7 +62,7 @@ class RoutingTests(unittest.TestCase):
             'frontend/e2e/fixtures/document-preview/comparison.xlsx',
         ):
             scope = plan([path])
-            self.assertEqual(set(scope['modules']), {'sales', 'projects', 'purchases', 'finance'}, path)
+            self.assertEqual(set(scope['modules']), {'sales', 'projects', 'purchases', 'finance', 'hr'}, path)
             self.assertIn('apps.business.tests.test_document_preview', scope['backend_targets'], path)
             self.assertIn('e2e/document-preview.spec.ts', scope['browser_specs'], path)
             self.assertNotIn('e2e/full-chain.spec.ts', scope['browser_specs'], path)

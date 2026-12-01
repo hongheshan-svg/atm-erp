@@ -10,7 +10,7 @@ export const roleLabels: Record<string, string> = {
   purchase_manager: '采购经理', purchaser: '采购员',
   mechanical_engineer: '机械工程师', electrical_engineer: '电气工程师',
   production_manager: '生产经理',
-  warehouse: '仓管', finance: '财务', member: '普通成员',
+  warehouse: '仓管', finance: '财务', hr_admin: '人事行政', member: '普通成员',
 }
 export const hasRoles = (profile: Row | null | undefined, roles: string[]) => roles.some(role => (profile?.roles ?? [profile?.role]).includes(role))
 export const can = (roles: string[]) => hasRoles(user.value, roles)
@@ -37,6 +37,10 @@ export const reports = () => can(['admin']) || (can(['manager']) && user.value?.
 export const salesOnly = () => can(['sales_manager']) && !manager()
 export const customerOnly = () => can(['sales_manager']) && !purchasing()
 export const operations = () => purchaseReader() || can(['member']) || engineer() || production()
+export const hrAdmin = () => can(['admin', 'hr_admin'])
+export const hrApprover = () => can(['admin', 'hr_admin', 'manager', 'production_manager', 'sales_manager', 'purchase_manager'])
+export const hrSummaryReader = () => can(['admin', 'hr_admin', 'finance']) || reports()
+export const masterdataReader = () => operations() || can(['sales_manager'])
 export function canImportResource(resource: string) {
   if (resource === 'items') return materialEditor()
   if (resource === 'partners') return partnerEditor()

@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.permissions import (
     ADMIN,
     FINANCE,
+    HR_APPROVERS,
     MANAGERS,
     MONEY_READERS,
     OPERATION_ROLES,
@@ -152,6 +153,7 @@ def summary(request):
         'revision_reviews',
         'contract_updates',
         'obsolete_parts',
+        'hr_approvals',
     }
     if selected_bucket and selected_bucket not in allowed:
         raise ValidationError('未知待办分类。')
@@ -227,6 +229,17 @@ def summary(request):
             codes = dict(receivables.filter(pk__in=page).values_list('pk', 'project__sale__code'))
             for row in result['sale_receivables']['results']:
                 row['sale_code'] = codes.get(row['id'])
+    if has_role(user, HR_APPROVERS) and (not selected_bucket or selected_bucket == 'hr_approvals'):
+        from ..api.hr import HRRequestSerializer
+        from ..models import HRRequest
+        from . import hr
+
+        hr_pending = hr.pending_approvals_for(
+            user,
+            HRRequest.objects.select_related('applicant', 'approver', 'project').order_by('start_date', 'pk'),
+        )
+        if has_role(user, {'hr_admin'}) or hr_pending.exists():
+            result['hr_approvals'] = bucket(hr_pending, HRRequestSerializer, 'hr_approvals')
     if not has_role(user, OPERATION_ROLES):
         return {key: value for key, value in result.items() if value is not None}
     projects = projects_for(user, Project.objects.all())

@@ -96,6 +96,7 @@ MODULE_FILES = {
         'FeedbackPage',
     ),
     'reports': ('reports', 'workbench', 'attention', 'ReportsPage', 'WorkbenchPage', 'ReportAttention', 'CostSources'),
+    'hr': ('hr', 'HRPage', 'HRRequestList', 'HRMonthlySummary'),
     'ota': ('ota', 'upgrade', 'SystemUpgrade'),
 }
 BROWSERS = {
@@ -188,11 +189,12 @@ BROWSERS = {
         'module-purge',
     ),
     'reports': ('reports', 'hardening-ui', 'transfers'),
+    'hr': ('hr', 'role-page-audit', 'module-tabs', 'attachments', 'admin-deletion'),
     'ota': ('system-upgrade', 'navigation-dialog'),
 }
 # 完整业务链只在显式 full 时运行，普通发版不包含，不属于任何模块。
 FULL_ONLY_BROWSERS = ('full-chain',)
-BUSINESS = ('sales', 'projects', 'bom', 'purchases', 'inventory', 'finance', 'masterdata', 'accounts', 'reports')
+BUSINESS = ('sales', 'projects', 'bom', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'accounts', 'reports')
 # 公共界面组件改动时额外运行的页面级用例：导航、页签、分页、各页面概览和各岗位逐页巡检。
 SHARED_UI_BROWSERS = (
     'admin-deletion',
@@ -244,7 +246,7 @@ SHARED_PATHS = (
             'frontend/src/components/InlineDocumentField.vue',
             'frontend/src/modules/documents.ts',
         ),
-        ('sales', 'purchases', 'projects', 'finance'),
+        ('sales', 'purchases', 'projects', 'finance', 'hr'),
     ),
     (
         (
@@ -284,7 +286,7 @@ SHARED_PATHS = (
         ('frontend/src/utils/password.ts', 'backend/apps/core/views.py', 'backend/apps/core/setup.py'),
         ('accounts',),
     ),
-    (('backend/apps/core/codes.py',), ('accounts', 'masterdata', 'sales', 'projects', 'purchases')),
+    (('backend/apps/core/codes.py',), ('accounts', 'masterdata', 'sales', 'projects', 'purchases', 'hr')),
     (('backend/apps/core/schema_guard.py', 'backend/apps/core/management/'), ('accounts', 'ota')),
     (
         (

@@ -8,7 +8,7 @@ import { deletionLabel, deletionNotice, canDeleteRecords, canRestoreRecord, rest
 import { message, requestKey } from '../utils/request'
 import ListPagination from './ListPagination.vue'
 import { pageSize } from '../pagination'
-const props = withDefaults(defineProps<{ resource: string; title: string; rows?: Row[]; projectId?: number; saleId?: number; purchaseId?: number; showOriginal?: boolean }>(), { showOriginal: true })
+const props = withDefaults(defineProps<{ resource: string; title: string; rows?: Row[]; projectId?: number; saleId?: number; purchaseId?: number; hrRequestId?: number; showOriginal?: boolean }>(), { showOriginal: true })
 const emit = defineEmits<{ close: []; saved: []; open: [number] }>()
 const history = computed(() => props.rows === undefined)
 const reason = ref(''), confirmed = ref(false), busy = ref(false), error = ref('')
@@ -43,13 +43,13 @@ async function load() {
   const current = ++generation
   busy.value = true; error.value = ''
   try {
-    const result = await read('/business/record-deletions/', { resource: props.resource, ...(props.projectId ? { project: props.projectId } : {}), ...(props.saleId ? { sale: props.saleId } : {}), ...(props.purchaseId ? { purchase: props.purchaseId } : {}), page: page.value, page_size: pageSize.value })
+    const result = await read('/business/record-deletions/', { resource: props.resource, ...(props.projectId ? { project: props.projectId } : {}), ...(props.saleId ? { sale: props.saleId } : {}), ...(props.purchaseId ? { purchase: props.purchaseId } : {}), ...(props.hrRequestId ? { hr_request: props.hrRequestId } : {}), page: page.value, page_size: pageSize.value })
     if (current !== generation) return
     records.value = result.results; count.value = result.count
   } catch (e) { if (current === generation) error.value = message(e) }
   finally { if (current === generation) busy.value = false }
 }
-watch([() => props.resource, () => props.projectId, () => props.saleId, () => props.purchaseId, history], () => { page.value = 1; detail.value = null; void load() }, { immediate: true })
+watch([() => props.resource, () => props.projectId, () => props.saleId, () => props.purchaseId, () => props.hrRequestId, history], () => { page.value = 1; detail.value = null; void load() }, { immediate: true })
 watch(pageSize, () => { page.value = 1; void load() })
 async function submit() {
   if (busy.value || !canDeleteRecords(props.resource)) return

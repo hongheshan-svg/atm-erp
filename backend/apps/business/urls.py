@@ -6,6 +6,7 @@ from .api.data_checks import DataCheckView
 from .api.deletions import DeletionView
 from .api.execution import DeliveryView, TaskView, TimeView
 from .api.finance import EntryView, PaymentView
+from .api.hr import HRRequestView
 from .api.inventory import IssueSlipView, MoveView, StockView
 from .api.masterdata import ItemView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView
@@ -40,6 +41,7 @@ router.register('tasks', TaskView)
 router.register('task-notices', TaskNoticeView)
 router.register('deliveries', DeliveryView)
 router.register('time', TimeView)
+router.register('hr-requests', HRRequestView, basename='hr-requests')
 router.register('documents', DocumentView)
 urlpatterns = [
     path('workbench/', WorkbenchView.as_view()),

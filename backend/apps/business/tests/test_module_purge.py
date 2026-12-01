@@ -391,6 +391,27 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
             {'offset': offset['id'], 'reason': '测试撤销退回'},
         )
 
+        # 人力行政申请（关联项目）+ 凭据附件
+        hr_req_id = self.post(
+            'member',
+            'hr-requests/',
+            {
+                'category': 'business_trip',
+                'start_date': TODAY,
+                'start_half': 'am',
+                'end_date': TODAY,
+                'end_half': 'pm',
+                'destination': '客户现场',
+                'transport': 'train',
+                'project': project.pk,
+                'approver': self.users['manager'].pk,
+                'reason': '清空验证出差',
+                'submit': True,
+            },
+            status=201,
+        )['id']
+        hr_doc = self.upload_doc('member', 'hr_request', hr_req_id, 'other', 'hr-trip.pdf')
+
         # 保留项：锁账日期 + 问题反馈记录
         company, _ = Company.objects.get_or_create(pk=1)
         company.locked_through = date.fromisoformat(TODAY) - timedelta(days=30)
@@ -407,6 +428,7 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
             'sale_doc_path': Path(self.tmpdir) / sale_doc.file.name,
             'po_doc_path': Path(self.tmpdir) / po_doc.file.name,
             'proj_doc_path': Path(self.tmpdir) / project_doc.file.name,
+            'hr_doc_path': Path(self.tmpdir) / hr_doc.file.name,
         }
 
     def test_every_business_model_covered_by_module_purge(self):
@@ -636,7 +658,7 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
         self.assertIsNone(models.RevisionDisposition.objects.get().move_id)
         self.assertGreater(models.BOMLine.all_objects.count(), 0)
 
-        # 4) 清空全部主数据（items + partners -> 自动级联全部 8 个业务模块）
+        # 4) 清空全部主数据 + 人力行政（自动级联全部 9 个业务模块）
         counters_before = dict(CodeRule.objects.values_list('key', 'counter'))
         user_count_before = User.objects.count()
         with self.captureOnCommitCallbacks(execute=True):
@@ -644,7 +666,7 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
                 'admin',
                 'module-purge/',
                 {
-                    'modules': ['items', 'partners'],
+                    'modules': ['hr', 'items', 'partners'],
                     'confirmed_modules': list(module_purge.MODULE_ORDER),
                     'reason': '上线前全部业务数据清零',
                     'confirm_text': '确认清空',
@@ -654,6 +676,7 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
         self.assertEqual(full_res['cleared_modules'], list(module_purge.MODULE_ORDER))
         self.assertFalse(seeded['po_doc_path'].exists())
         self.assertFalse(seeded['proj_doc_path'].exists())
+        self.assertFalse(seeded['hr_doc_path'].exists())
 
         # 全部 27 张业务模型表 + 2 张 M2M 关联表全部归零
         for model in apps.get_app_config('business').get_models():

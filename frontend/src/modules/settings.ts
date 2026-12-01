@@ -25,11 +25,11 @@ const auditObjects: Record<string, string> = {
   record: '业务记录', sale: '销售', salesorder: '销售单', project: '项目', purchase: '采购', purchaseorder: '采购单', purchaseline: '采购行', purchasewarranty: '质保',
   task: '任务', tasknotice: '任务提醒', bom: 'BOM', bomline: 'BOM 行', document: '附件', stock: '库存', stockmove: '出入库流水', payment: '收付款', paymentevidence: '收付凭证',
   entry: '款项', delivery: '交付单', reconciliation: '对账', bankrecord: '银行流水', bankmatch: '银行匹配', bankoffset: '银行冲抵', timeentry: '工时', contractamendment: '合同变更',
-  item: '物料', partner: '往来单位', supplier: '供应商', user: '用户', company: '公司', code: '编号', period: '锁账', import: '导入', module: '业务模块',
+  item: '物料', partner: '往来单位', supplier: '供应商', user: '用户', company: '公司', code: '编号', period: '锁账', import: '导入', module: '业务模块', hrrequest: '人力行政申请',
 }
 const auditActions: Record<string, string> = {
   create: '新增', update: '修改', edit: '编辑', delete: '删除', restore: '恢复', purge: '强制清空', quote: '报价', invalidate_quote: '需求变更后重新报价', sign: '签约', amend: '变更合同', transfer: '转交',
-  submit: '提交', approve: '批准', reject: '退回', receive: '收货', quality_accept: '质量验收', quality_return: '质量退货', warranty: '质保登记', cancel: '取消', cancel_remainder: '取消未收余量',
+  submit: '提交', approve: '批准', reject: '退回', withdraw: '撤回', return_early: '销假（提前返岗）', receive: '收货', quality_accept: '质量验收', quality_return: '质量退货', warranty: '质保登记', cancel: '取消', cancel_remainder: '取消未收余量',
   complete: '完成', start: '开始', 'start-date': '补录或更正开始日期', 'completion-date': '补录或更正完成日期', revise: '变更', milestones: '调整里程碑', supervisors: '调整负责人',
   close: '结项', reopen: '重开', budget: '调整预算', delivery_plan: '交付计划', notice_read: '已读提醒', 'notice-read': '已读提醒', ship: '发货', accept: '验收', pay: '登记收付款', reverse: '冲销',
   evidence: '上传付款凭证', match: '匹配', unmatch: '取消匹配', void: '作废', review: '复核', issue: '领料', return_material: '项目退料', return_purchase: '采购退货', opening: '期初入库', count: '盘点',
@@ -40,6 +40,7 @@ const auditFields: Record<string, string> = {
   reason: '原因', note: '备注', name: '名称', code: '编号', date: '日期', status: '状态', amount: '金额', quantity: '数量', unit_price: '单价', locked_through: '锁账截止',
   before: '修改前', after: '修改后', from: '原', to: '新', kind: '类型', title: '标题', operation: '操作',
   selected_modules: '勾选模块', cleared_modules: '实际清空模块', cascaded_modules: '级联模块', total_deleted: '共删除记录', deleted_documents: '删除附件', deleted_counts: '各模块删除条数', table_counts: '各表删除条数', unlinked: '解除关联',
+  category: '类型', duration_days: '申请天数', duration_hours: '申请小时', before_days: '原天数', after_days: '实际天数', actual_end_date: '实际结束日期',
 }
 const auditHidden = new Set(['expected_revision', 'revision', 'period_revision', 'fingerprint'])
 export function auditOperation(operation: string) {
@@ -67,7 +68,7 @@ export function auditDetail(detail: unknown) {
   }).join('；')
 }
 // 编号规则的用途、日期格式与重置周期名称，设置页与初次安装向导共用。
-export const codeRuleNames: Record<string, string> = { project: '项目', sale: '销售单', purchase: '采购单', delivery: '交付单', item: '物料', partner: '往来单位', reconciliation: '对账单', issue_slip: '领料单' }
+export const codeRuleNames: Record<string, string> = { project: '项目', sale: '销售单', purchase: '采购单', delivery: '交付单', item: '物料', partner: '往来单位', reconciliation: '对账单', issue_slip: '领料单', hr_request: '人力行政申请' }
 export const codeDateFormats: Record<string, string> = { YY: '两位年', YYYY: '年', YYYYMM: '年月', YYYYMMDD: '年月日' }
 export const codeResetCycles: Record<string, string> = { never: '不重置', year: '每年', month: '每月', day: '每天' }
 export const columns: Record<string, Column[]> = {
