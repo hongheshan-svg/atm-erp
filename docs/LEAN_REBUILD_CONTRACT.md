@@ -333,7 +333,10 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟；有
 
 ## 模块页面布局
 
-- 设置按用户管理、公司资料、编号规则、操作审计、管理员初始化、历史数据核查、我的账户分为独立页签；非管理员仅有我的账户。基础资料、库存、收付款中的原上下堆叠模块使用同一页签组件。
+- 设置按用户管理、公司资料、编号规则、操作审计、管理员初始化、历史数据核查、我的账户分为独立页签；非管理员仅有我的账户。基础资料、库存、销售、采购、收付款使用同一页签组件：
+  - 销售页分为「销售订单」「客户对账」两页签：`GET /api/business/sales/customer-reconciliation/`（`SALES_READERS` 权限，销售经理只看本人销售单，项目经理仅看本人销售及负责/参与项目，支持 `customer`/`project`/`search`/`only_unsettled`/`overdue`/`page`/`page_size` 与 `?file_format=csv|xlsx` 导出）只读投影已签约合同的交付进度、客户应收、已回款、待收/逾期与对账状态，不新建台账；财务与管理员可在客户对账中发起或确认客户应收对账。
+  - 采购页分为「采购订单」「供应商月度对账」（仅 `PURCHASE_MONEY_READERS`：`admin`/`finance`/`manager`/`purchaser`/`purchase_manager` 可见，仓管不可见）：`GET /api/business/reconciliations/supplier-monthly/` 开放 `PURCHASE_MONEY_READERS` 查询与 `?file_format=csv|xlsx` 导出（仅项目经理角色及兼任仓管仍限于参与项目），`POST` 确认月度对账并生成付款授权仍严格限于 `FINANCE`（`admin`/`finance`）。
+  - 收付款页分为「应收应付与费用」「付款与退款对账」（保留 `section=reconciliations` 参数）、「收付款流水」「银行到账与认领」（仅管理员/财务），不再重复放置供应商月度对账页签；旧链接 `/finance?section=monthly` 自动跳转至 `/purchases?section=monthly`。
 - `GET/POST /api/business/module-purge/`（仅 `admin`）：管理员初始化页的**强制清空模块数据**入口，覆盖 8 个核心业务模块（`sales`/`projects`/`bom`/`purchases`/`inventory`/`finance`/`items`/`partners`）及其归属附件。GET 支持 `?modules=...` 返回各模块实时全量记录数（含软删除历史）、按外键传递闭包展开的级联下游模块、风险提示及确认口令；POST 需 `Idempotency-Key`，严格校验 `modules`、`confirmed_modules`（必须等于服务端级联展开集合，否则 409）、`reason`、`confirm_text`（须等于“确认清空”）与当前管理员 `password`（回执使用加盐 HMAC，不保存明文），在 `core.actions.perform` 独占写锁内按子表先于父表顺序物理清空所选模块与级联模块（含必要的可空跨模块外键解绑），提交后删除磁盘附件，并永久写入 `module.purge` 审计记录；保留公司资料、员工账号、编号规则与计数器、问题反馈及全部审计日志。
 - 项目内任务/工时、BOM需求/明细、交付/售后、款项/流水分开显示；预算与预测、实际成本归入独立“成本与预算”入口，沿用原金额权限及业务投影。
 - `query.section` 支持模块直达，合法选择按用户及页面保留在当前浏览器会话；无效或无权限的页签回到合法选择。工作台 `resource/focus` 仍可定位原单据，主动切换模块清除旧定位。

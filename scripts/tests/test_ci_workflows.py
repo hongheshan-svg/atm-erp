@@ -280,7 +280,7 @@ class RoutingTests(unittest.TestCase):
         for name in SHARED_UI_BROWSERS:
             self.assertIn(f'e2e/{name}.spec.ts', scope['browser_specs'])
         narrow = plan(['frontend/src/components/SupplierMonthly.vue'])
-        self.assertEqual(narrow['modules'], ['finance'])
+        self.assertEqual(narrow['modules'], ['finance', 'purchases'])
         self.assertNotIn('e2e/ui-concepts.spec.ts', narrow['browser_specs'])
 
     def test_module_change_runs_its_cross_module_regressions(self):

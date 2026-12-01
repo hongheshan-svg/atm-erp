@@ -4,8 +4,9 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from apps.core.permissions import FINANCE, MANAGERS, MONEY_READERS
+from apps.core.permissions import FINANCE, MANAGERS, MONEY_READERS, PURCHASE_MONEY_READERS, PermissionMixin
 
 from ..models import BankMatch, BankOffset, BankRecord, Reconciliation
 from ..serializers import person_name
@@ -81,16 +82,6 @@ class ReconciliationView(ImportableMixin, ReadView):
     def get_serializer_class(self):
         return ReconciliationListSerializer if self.action in {'list', 'export'} else ReconciliationSerializer
 
-    @action(detail=False, methods=['get', 'post'], url_path='supplier-monthly')
-    def supplier_monthly(self, request):
-        from ..services import monthly
-
-        if request.method == 'POST':
-            return Response(monthly.confirm(request.user, key(request), request.data))
-        return Response(
-            monthly.summary(request.user, request.query_params.get('supplier'), request.query_params.get('month'))
-        )
-
     def create(self, request):
         return Response(reconciliation.create(request.user, key(request), request.data), status=201)
 
@@ -103,6 +94,28 @@ class ReconciliationView(ImportableMixin, ReadView):
         return Response(
             reconciliation.action(request.user, key(request), self.get_object().pk, request.data, void=True)
         )
+
+
+class SupplierMonthlyView(PermissionMixin, APIView):
+    """供应商月度对账：采购与金额可读岗位查询/导出，仅财务与管理员可确认并生成付款授权。"""
+
+    read_roles = PURCHASE_MONEY_READERS
+    write_roles = FINANCE
+
+    def get(self, request):
+        from ..services import monthly
+
+        supplier = request.query_params.get('supplier')
+        month = request.query_params.get('month')
+        file_format = request.query_params.get('file_format')
+        if file_format:
+            return monthly.export(request.user, supplier, month, file_format)
+        return Response(monthly.summary(request.user, supplier, month))
+
+    def post(self, request):
+        from ..services import monthly
+
+        return Response(monthly.confirm(request.user, key(request), request.data))
 
 
 class BankSerializer(serializers.ModelSerializer):

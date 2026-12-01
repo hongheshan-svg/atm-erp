@@ -3,7 +3,7 @@ import BusinessTable from './BusinessTable.vue'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useNarrow } from '../utils/media'
 import { ElDatePicker } from 'element-plus'
-import { read } from '../api'
+import { download, read } from '../api'
 import { message } from '../utils/request'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
@@ -16,11 +16,12 @@ const notCustomer = (partner: Row) => partner.kind !== 'customer'
 const supplier = ref<string | number>(), month = ref(today().slice(0, 7))
 // 报告抬头用的供应商名称：报告本身只带 ID，查询时一并读取所选供应商资料（读不到只显示编号，不影响报告）。
 const supplierName = ref('')
-const data = ref<Row | null>(null), error = ref(''), busy = ref(false), command = ref<Command | null>(null)
+const data = ref<Row | null>(null), error = ref(''), busy = ref(false), exporting = ref(false), command = ref<Command | null>(null)
 const feedback = ref('')
 let generation = 0
 // 手机宽度：月份用中文月份选择器并让标签在输入框上方，明细改为逐行卡片，免得表格横滚。
 const narrow = useNarrow()
+const canEntryLink = () => can(['admin', 'finance', 'manager'])
 watch([supplier, month], () => { generation++; data.value = null; command.value = null; busy.value = false; feedback.value = '' }, { flush: 'sync' })
 onBeforeUnmount(() => { generation++ })
 async function load() {
@@ -35,6 +36,17 @@ async function load() {
     if (current === generation) { data.value = report; supplierName.value = String(partner?.name || '') }
   }
   catch (e) { if (current === generation) error.value = message(e) } finally { if (current === generation) busy.value = false }
+}
+async function exportReport(fileFormat: 'xlsx' | 'csv') {
+  if (supplier.value == null || supplier.value === '' || exporting.value) return
+  exporting.value = true; error.value = ''
+  try {
+    await download(
+      '/business/reconciliations/supplier-monthly/',
+      `供应商月度对账-${supplierName.value || supplier.value}-${month.value}.${fileFormat}`,
+      { supplier: supplier.value, month: month.value, file_format: fileFormat },
+    )
+  } catch (e) { error.value = message(e) } finally { exporting.value = false }
 }
 function confirm() {
   const report = data.value!
@@ -54,22 +66,28 @@ function saved(result: Row) {
 <template>
   <section class="panel" aria-label="供应商月度对账">
     <h2>供应商月度对账</h2>
-    <form class="toolbar" @submit.prevent="load"><label class="supplier-picker">供应商 <RemoteSelect v-model="supplier" path="/business/partners/" label="对账供应商" :accept="notCustomer" required commit-on-select /></label><label>月份 <input v-if="!narrow" v-model="month" required type="month" aria-label="对账月份"><ElDatePicker v-else v-model="month" type="month" value-format="YYYY-MM" format="YYYY年MM月" :clearable="false" aria-label="对账月份" placeholder="选择月份" /></label><el-button native-type="submit" :loading="busy">查询月度对账</el-button></form>
+    <form class="toolbar monthly-filters" @submit.prevent="load"><label class="supplier-picker"><span>供应商</span><RemoteSelect v-model="supplier" path="/business/partners/" label="对账供应商" :accept="notCustomer" required commit-on-select /></label><label class="month-picker"><span>月份</span><input v-if="!narrow" v-model="month" required type="month" aria-label="对账月份"><ElDatePicker v-else v-model="month" type="month" value-format="YYYY-MM" format="YYYY年MM月" :clearable="false" aria-label="对账月份" placeholder="选择月份" /></label><el-button native-type="submit" :loading="busy">查询月度对账</el-button></form>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="feedback" :title="feedback" type="info" :closable="false" />
     <template v-if="data">
       <p>当前报告：{{ supplierName || `供应商 #${data.supplier}` }} · {{ data.month }}</p>
       <p>截至 {{ data.through }}；期初 {{ data.totals.opening }} ＋ 收货 {{ data.totals.received }} － 退货 {{ data.totals.returned }} － 净付款 {{ data.totals.paid }} ＝ 期末 {{ data.totals.closing }} 元。</p>
-      <p class="muted">按该供应商跨项目汇总，不受外层项目筛选影响；经理仅查看负责或参与项目。以合格收货及退货供应商贷项计账，隔离品、未收货合同额不计入；负余额表示预付净额。历史无收货日期的记录沿用创建日。</p>
-      <BusinessTable v-if="!narrow" label="供应商月结" :data="data.rows" max-height="450" stripe><el-table-column prop="project_name" label="项目" /><el-table-column prop="code" label="采购单" /><el-table-column v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末' }" :key="key" :prop="key" :label="label" /><el-table-column label="原单"><template #default="{ row }"><router-link :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link></template></el-table-column></BusinessTable>
-      <ul v-else class="monthly-cards" aria-label="供应商月结明细"><li v-for="row in data.rows" :key="row.code"><strong>{{ row.code }} · {{ row.project_name }}</strong><dl><template v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末' }" :key="key"><dt>{{ label }}</dt><dd>{{ row[key] }}</dd></template></dl><router-link :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link></li></ul>
-      <el-button v-if="can(['admin', 'finance']) && data.rows.length" type="primary" @click="confirm">确认月度对账</el-button>
+      <p class="muted">按该供应商跨项目汇总，不受外层项目筛选影响；仅具项目经理身份时查看负责或参与项目。以合格收货及退货供应商贷项计账，隔离品、未收货合同额不计入；负余额表示预付净额。采购可查询与导出对账单核对差异，最终「确认月度对账」及生成付款授权由财务办理。</p>
+      <div class="toolbar">
+        <el-button :loading="exporting" @click="exportReport('xlsx')">导出 Excel</el-button>
+        <el-button :loading="exporting" @click="exportReport('csv')">导出 CSV</el-button>
+        <el-button v-if="can(['admin', 'finance']) && data.rows.length" type="primary" @click="confirm">确认月度对账</el-button>
+      </div>
+      <BusinessTable v-if="!narrow" label="供应商月结" :data="data.rows" max-height="450" stripe><el-table-column prop="project_name" label="项目" /><el-table-column prop="code" label="采购单" /><el-table-column v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末' }" :key="key" :prop="key" :label="label" /><el-table-column label="原单"><template #default="{ row }"><router-link v-if="canEntryLink()" :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link><router-link v-else :to="{ path: '/purchases', query: { section: 'orders', resource: 'purchases', focus: row.purchase } }">查看采购单</router-link></template></el-table-column></BusinessTable>
+      <ul v-else class="monthly-cards" aria-label="供应商月结明细"><li v-for="row in data.rows" :key="row.code"><strong>{{ row.code }} · {{ row.project_name }}</strong><dl><template v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末' }" :key="key"><dt>{{ label }}</dt><dd>{{ row[key] }}</dd></template></dl><router-link v-if="canEntryLink()" :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link><router-link v-else :to="{ path: '/purchases', query: { section: 'orders', resource: 'purchases', focus: row.purchase } }">查看采购单</router-link></li></ul>
     </template>
     <ActionDialog :command="command" @close="command = null" @saved="saved" />
   </section>
 </template>
 <style scoped>
-.supplier-picker { display: flex; align-items: flex-start; gap: 8px; }
+.monthly-filters { align-items: flex-start; gap: 12px; }
+.supplier-picker, .month-picker { display: flex; align-items: flex-start; gap: 8px; }
+.supplier-picker > span, .month-picker > span { line-height: 38px; white-space: nowrap; }
 .supplier-picker :deep(.remote-select) { width: min(360px, 70vw); }
 .monthly-cards { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
 .monthly-cards li { border: 1px solid var(--surface-border); border-radius: 8px; padding: 10px 12px; }
@@ -81,6 +99,7 @@ function saved(result: Row) {
 @media (max-width: 600px) {
   .toolbar { flex-direction: column; align-items: stretch; gap: 12px; }
   .toolbar label { display: flex; flex-direction: column; gap: 6px; }
+  .supplier-picker > span, .month-picker > span { line-height: 1.4; }
   .toolbar .supplier-picker :deep(.remote-select) { width: 100%; }
   .toolbar .supplier-picker :deep(.remote-input input) { min-height: 40px; }
   .toolbar :deep(.el-date-editor) { width: 100%; }

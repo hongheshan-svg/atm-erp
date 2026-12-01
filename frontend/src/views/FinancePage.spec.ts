@@ -17,7 +17,7 @@ it('收付款流水与对账同时传递实际查询范围和详情项目范围�
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/finance', component: FinancePage }] })
   await router.push('/finance?section=payments&project=7')
   const wrapper = mount({ template: '<router-view />' }, { global: { plugins: [ElementPlus, router], stubs: {
-    RemoteSelect: true, ResourcePanel: true, FinanceTotals: true, SupplierMonthly: true,
+    RemoteSelect: true, ResourcePanel: true, FinanceTotals: true,
     ModuleTabs: { template: '<slot name="payments" /><slot name="reconciliations" />' },
   } } })
   unmount = () => wrapper.unmount()
@@ -57,4 +57,27 @@ it('登记收付款选择不同对账时，界面明示默认值且实际请求�
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(write).toHaveBeenCalledWith('/business/entries/7/pay/', expect.objectContaining({ amount: '120.25', reconciliation: 2 }), expect.any(String), 'post')
+})
+
+it('收付款旧月结链接自动跳转到采购页供应商月度对账，页签名称为付款与退款对账', async () => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/finance', component: FinancePage },
+      { path: '/purchases', component: { template: '<div class="purchases-target" />' } },
+    ],
+  })
+  await router.push('/finance?section=monthly')
+  const wrapper = mount({ template: '<router-view />' }, {
+    global: { plugins: [ElementPlus, router], stubs: { RemoteSelect: true, ResourcePanel: true, FinanceTotals: true } },
+  })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  expect(router.currentRoute.value.path).toBe('/purchases')
+  expect(router.currentRoute.value.query.section).toBe('monthly')
+
+  await router.push('/finance?section=reconciliations')
+  await flushPromises()
+  expect(wrapper.text()).toContain('付款与退款对账')
+  expect(wrapper.findAll('[role="tab"]').map(t => t.text())).not.toContain('供应商月度对账')
 })

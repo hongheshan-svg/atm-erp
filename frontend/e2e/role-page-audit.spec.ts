@@ -32,9 +32,14 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
     { label: '客户资料', roles: ['sales_manager'] },
   ],
   inventory: [{ label: '现有库存' }, { label: '库存流水' }, { label: '领料单' }, { label: '采购收货', roles: ['admin', 'warehouse'] }],
+  sales: [{ label: '销售订单' }, { label: '客户对账' }],
+  purchases: [
+    { label: '采购订单' },
+    { label: '供应商月度对账', roles: ['admin', 'general_manager', 'manager', 'finance', 'purchaser', 'purchase_manager'] },
+  ],
   projects: [{ label: '项目列表' }, { label: '任务' }, { label: '工时记录' }],
   finance: [
-    { label: '应收应付与费用' }, { label: '业务对账' }, { label: '供应商月度对账' }, { label: '收付款流水' },
+    { label: '应收应付与费用' }, { label: '付款与退款对账' }, { label: '收付款流水' },
     { label: '银行到账与认领', roles: ['admin', 'finance'] },
   ],
 }

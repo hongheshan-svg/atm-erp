@@ -269,7 +269,15 @@ SHARED_PATHS = (
     ),
     (('frontend/src/utils/batch-selection.ts', 'frontend/src/utils/batch-selection.spec.ts'), BUSINESS),
     (('frontend/src/batch-mode.ts', 'frontend/src/batch-mode.spec.ts'), BUSINESS),
-    (('frontend/src/components/SupplierMonthly.vue',), ('finance',)),
+    (('frontend/src/components/SupplierMonthly.vue',), ('purchases', 'finance')),
+    (
+        (
+            'backend/apps/business/services/customer_reconciliation.py',
+            'frontend/src/components/CustomerReconciliation.vue',
+            'frontend/src/components/CustomerReconciliation.spec.ts',
+        ),
+        ('sales', 'finance'),
+    ),
     (('frontend/src/components/ProjectAttention.vue',), ('projects', 'bom', 'purchases')),
     (('frontend/src/industry-forms.ts',), ('sales', 'projects')),
     (

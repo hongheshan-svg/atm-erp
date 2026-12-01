@@ -10,9 +10,10 @@ from rest_framework.exceptions import ValidationError
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import AuditLog
-from apps.core.permissions import FINANCE, MONEY_READERS, projects_for, require_role
+from apps.core.permissions import FINANCE, PURCHASE_MONEY_READERS, projects_for, require_role
 
-from ..models import Entry, Project, PurchaseOrder
+from ..models import Entry, Partner, Project, PurchaseOrder
+from . import tabular
 from .common import ZERO, fields, identity, text
 from .purchase_contract import fingerprint
 
@@ -69,13 +70,14 @@ def entry_totals(entry, month, *, excluded_statement=None):
 def summary(user, supplier, month):
     from decimal import Decimal
 
-    require_role(user, MONEY_READERS)
+    require_role(user, PURCHASE_MONEY_READERS)
     start, end = bounds(month)
     if not str(supplier).isdigit():
         raise ValidationError({'supplier': '请选择供应商。'})
     entries = (
         Entry.objects.filter(
-            purchase__supplier_id=supplier, project__in=projects_for(user, Project.objects.all(), MONEY_READERS)
+            purchase__supplier_id=supplier,
+            project__in=projects_for(user, Project.objects.all(), PURCHASE_MONEY_READERS),
         )
         .select_related('purchase__supplier', 'project')
         .prefetch_related('payments', 'purchase__lines__stockmove_set')
@@ -104,6 +106,50 @@ def summary(user, supplier, month):
     }
     result = {'supplier': int(supplier), 'month': month, 'through': str(end), 'rows': rows, 'totals': totals}
     return {**result, 'snapshot_hash': fingerprint(result)}
+
+
+def export(user, supplier, month, file_format='xlsx'):
+    """导出供应商月度对账单（与界面查询同一口径与权限范围，附带期末合计行）。"""
+    report = summary(user, supplier, month)
+    partner_name = Partner.all_objects.filter(pk=report['supplier']).values_list('name', flat=True).first() or ''
+    headers = ['供应商', '对账月份', '截至日期', '项目', '采购单', '期初', '收货', '退货', '净付款', '期末']
+    rows = [
+        [
+            partner_name or f'供应商 #{report["supplier"]}',
+            report['month'],
+            report['through'],
+            row['project_name'],
+            row['code'],
+            row['opening'],
+            row['received'],
+            row['returned'],
+            row['paid'],
+            row['closing'],
+        ]
+        for row in report['rows']
+    ]
+    totals = report['totals']
+    rows.append(
+        [
+            partner_name or f'供应商 #{report["supplier"]}',
+            report['month'],
+            report['through'],
+            '合计',
+            f'共 {len(report["rows"])} 单',
+            totals['opening'],
+            totals['received'],
+            totals['returned'],
+            totals['paid'],
+            totals['closing'],
+        ]
+    )
+    return tabular.document(
+        f'supplier-monthly-{report["supplier"]}-{report["month"]}',
+        headers,
+        rows,
+        file_format,
+        numeric={5, 6, 7, 8, 9},
+    )
 
 
 def confirm(actor, key, data):

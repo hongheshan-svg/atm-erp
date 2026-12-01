@@ -1,5 +1,6 @@
 import { businessDate } from './fixtures'
 import { cancelEditing, choose, submitDialog } from './fixtures'
+import { selectRemoteOption } from './remote-select-helpers'
 import { test, expect, expectHttpError, login, detailAction, type Page, type Locator, openRowAction } from './fixtures'
 
 const dialog = (p: Page) => p.getByRole('dialog')
@@ -138,4 +139,86 @@ test('对账差异阻断确认，银行到账认领匹配和多汇退回不重�
   expect((await read(page, `payments/?entry=${entry.id}`)).count).toBe(2)
   await focusBank(outgoing)
   await expect(dialog(page).getByRole('button', { name: '作废误录银行记录', exact: true })).toHaveCount(0)
+})
+
+test('销售客户对账与采购供应商月度对账按岗位隔离并支持对账闭环', async ({ page, session }, info) => {
+  const adminPass = process.env.E2E_ADMIN_PASSWORD!
+  const stamp = String(Date.now()).slice(-6)
+  const userPass = 'Domain-Recon-QA-2026!'
+  await login(page, 'admin', adminPass)
+  const token = await page.evaluate(() => localStorage.getItem('access_token'))
+  const post = async (url: string, data: Record<string, unknown>, auth = token) => {
+    const res = await page.request.post(url, {
+      headers: { Authorization: `Bearer ${auth}`, 'Idempotency-Key': crypto.randomUUID() },
+      data,
+    })
+    expect(res.ok(), `${url} -> ${res.status()} ${await res.text()}`).toBeTruthy()
+    return res.json()
+  }
+  const me = await (await page.request.get('/api/auth/me/', { headers: { Authorization: `Bearer ${token}` } })).json()
+  const salesUser = `reconsales${stamp}`
+  const buyerUser = `reconbuyer${stamp}`
+  await post('/api/auth/users/', { username: salesUser, display_name: '客户对账销售', roles: ['sales_manager'], password: userPass })
+  await post('/api/auth/users/', { username: buyerUser, display_name: '月结采购员', roles: ['purchaser'], password: userPass })
+  const salesToken = (await (await page.request.post('/api/auth/login/', { data: { username: salesUser, password: userPass } })).json()).access as string
+  const buyerToken = (await (await page.request.post('/api/auth/login/', { data: { username: buyerUser, password: userPass } })).json()).access as string
+
+  const customer = await post('/api/business/partners/', { name: `对账客户${stamp}`, kind: 'customer', contact: '甲', phone: '13800112233', address: '上海' })
+  const supplier = await post('/api/business/partners/', { name: `对账供方${stamp}`, kind: 'supplier', contact: '乙', phone: '13800445566', address: '苏州' })
+  const item = await post('/api/business/items/', { name: `对账物料${stamp}`, part_type: 'standard', product_category: '21', specification: 'M1', unit: '件' })
+  const today = businessDate()
+  const sale = await post('/api/business/sales/', { name: `客户对账专机${stamp}`, customer: customer.id, manager: (await (await page.request.get('/api/auth/me/', { headers: { Authorization: `Bearer ${salesToken}` } })).json()).id, equipment_quantity: 1, warranty_months: 12, due_date: businessDate(15) }, salesToken)
+  await post(`/api/business/sales/${sale.id}/quote/`, { amount: '8800', reason: '报价' }, salesToken)
+  const signed = await post(`/api/business/sales/${sale.id}/sign/`, {
+    date: today,
+    manager: me.id,
+    members: [me.id],
+    milestones: [{ title: '合同首付款', amount: '8800', due_date: businessDate(15) }],
+  }, salesToken)
+  const po = await post('/api/business/purchases/', {
+    project: signed.project,
+    supplier: supplier.id,
+    due_date: businessDate(10),
+    lines: [{ item: item.id, quantity: '3', unit_price: '200' }],
+  }, buyerToken)
+  await post(`/api/business/purchases/${po.id}/submit/`, {}, buyerToken)
+  await post(`/api/business/purchases/${po.id}/approve/`, { reason: '批准' })
+  const poDetail = await (await page.request.get(`/api/business/purchases/${po.id}/`, { headers: { Authorization: `Bearer ${token}` } })).json()
+  await post(`/api/business/purchases/${po.id}/receive/`, { received_date: today, lines: [{ line: poDetail.lines[0].id, quantity: '3' }] })
+
+  // 1) 管理员/财务在「销售 → 客户对账」发起并确认客户应收对账
+  await page.goto('/erp/sales?section=reconciliation')
+  const crPanel = page.getByRole('region', { name: '客户对账', exact: true })
+  await expect(crPanel).toBeVisible()
+  await crPanel.getByLabel('搜索客户对账', { exact: true }).fill(`对账客户${stamp}`)
+  await crPanel.getByRole('button', { name: '查询', exact: true }).click()
+  await expect(crPanel).toContainText(`对账客户${stamp}`)
+  await expect(crPanel).toContainText('8,800.00')
+  await page.screenshot({ path: info.outputPath('sales-customer-reconciliation.png'), fullPage: true, animations: 'disabled' })
+  await crPanel.getByRole('button', { name: '发起对账', exact: true }).first().click()
+  const created = await submitDialog(page, 'business/reconciliations/')
+  await expect(crPanel).toContainText('待确认')
+  await crPanel.getByRole('button', { name: '确认对账', exact: true }).first().click()
+  await submitDialog(page, `business/reconciliations/${created.id}/confirm/`)
+  await expect(crPanel).toContainText('已确认')
+
+  // 2) 销售经理只能只读查看本人客户对账，不能发起/确认
+  const salesPage = await session(salesUser, userPass)
+  await salesPage.goto('/erp/sales?section=reconciliation')
+  const smPanel = salesPage.getByRole('region', { name: '客户对账', exact: true })
+  await expect(smPanel).toContainText(`对账客户${stamp}`)
+  await expect(smPanel.getByRole('button', { name: '发起对账', exact: true })).toHaveCount(0)
+  await expect(smPanel.getByRole('button', { name: '确认对账', exact: true })).toHaveCount(0)
+
+  // 3) 采购员在「采购 → 供应商月度对账」可查跨项目月结并导出，但无「确认月度对账」按钮
+  const buyerPage = await session(buyerUser, userPass)
+  await buyerPage.goto('/erp/purchases?section=monthly')
+  const mPanel = buyerPage.getByRole('region', { name: '供应商月度对账', exact: true })
+  await expect(mPanel).toBeVisible()
+  await selectRemoteOption(mPanel.getByLabel('对账供应商', { exact: true }), { id: supplier.id, text: supplier.name })
+  await mPanel.getByRole('button', { name: '查询月度对账', exact: true }).click()
+  await expect(mPanel).toContainText('600.00')
+  await expect(mPanel.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
+  await expect(mPanel.getByRole('button', { name: '导出 Excel', exact: true })).toBeVisible()
+  await buyerPage.screenshot({ path: info.outputPath('purchases-supplier-monthly-buyer.png'), fullPage: true, animations: 'disabled' })
 })

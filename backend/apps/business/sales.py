@@ -9,7 +9,7 @@ from apps.core.permissions import MANAGERS, SALES, SALES_READERS, has_role, proj
 from .api.common import ImportableMixin, ReadView, key
 from .models import Project, SalesOrder
 from .serializers import PersonNameField
-from .services import amendments, finance, progress, sales
+from .services import amendments, customer_reconciliation, finance, progress, sales
 
 # 签约时合同额、原签约额均取自报价，三者都等于项目合同金额，按项目金额范围一起隐藏。
 SALE_AMOUNTS = (
@@ -123,6 +123,13 @@ class SalesView(ImportableMixin, ReadView):
 
     def get_queryset(self):
         return sales_for(self.request.user, super().get_queryset())
+
+    @action(detail=False, methods=['get'], url_path='customer-reconciliation')
+    def customer_reconciliation_view(self, request):
+        file_format = request.query_params.get('file_format')
+        if file_format:
+            return customer_reconciliation.export(request.user, request.query_params, file_format)
+        return Response(customer_reconciliation.listing(request.user, request.query_params))
 
     @action(detail=True, methods=['get'])
     def progress(self, request, pk=None):

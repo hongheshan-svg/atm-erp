@@ -278,7 +278,7 @@ onBeforeUnmount(() => { cancelSearch(); selectedGeneration++ })
 .remote-select { display: grid; position: relative; gap: 5px; min-width: 0; }
 .remote-select, :global(.project-filter) .remote-select { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
 .remote-input { display: flex; position: relative; min-width: 0; }
-.remote-input input { width: 100%; min-width: 0; padding-right: 64px; }
+.remote-input input { width: 100%; max-width: none; min-width: 0; padding-right: 64px; }
 .remote-select button { cursor: pointer; border: 1px solid var(--field-line); border-radius: 6px; background: white; color: var(--ink-2); padding: 7px 10px; font: inherit; }
 .remote-select button:disabled { cursor: default; opacity: .55; }
 .remote-input button { position: absolute; right: 0; top: 0; bottom: 0; border: 0; background: transparent; padding: 0 9px; }

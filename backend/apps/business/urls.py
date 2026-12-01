@@ -12,7 +12,7 @@ from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingV
 from .api.module_purge import ModulePurgeView
 from .api.projects import ProjectView
 from .api.purchases import PurchaseView
-from .api.reconciliation import BankMatchView, BankView, ReconciliationView
+from .api.reconciliation import BankMatchView, BankView, ReconciliationView, SupplierMonthlyView
 from .api.task_notices import TaskNoticeView
 from .attachments import DocumentView
 from .reports import ReportsView
@@ -48,5 +48,6 @@ urlpatterns = [
     path('module-purge/', ModulePurgeView.as_view()),
     path('material-tracking/', MaterialTrackingView.as_view()),
     path('material-tracking/export/', MaterialTrackingExportView.as_view()),
+    path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     *router.urls,
 ]
