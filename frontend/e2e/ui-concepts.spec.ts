@@ -46,8 +46,10 @@ test('概念图全部页面与子模块在真实数据下可查看，侧边详�
     ['masterdata-partners', '/masterdata?section=partners', '基础资料'],
     ['sales-reconciliation', '/sales?section=reconciliation', '销售'],
     ['purchases-monthly', '/purchases?section=monthly', '采购'],
-    ['hr-requests', '/hr', '人力行政'],
-    ['hr-summary', '/hr?section=summary', '人力行政'],
+    ['hr-my', '/hr', '人力行政'],
+    ['hr-attendance', '/hr?section=attendance', '人力行政'],
+    ['hr-quotas', '/hr?section=quotas', '人力行政'],
+    ['hr-payroll', '/hr?section=payroll', '人力行政'],
     ...['reconciliations', 'payments', 'bank'].map(section => [`finance-${section}`, `/finance?section=${section}&project=${project}`, '收付款']),
     ...['company', 'codes', 'audit', 'account'].map(section => [`settings-${section}`, `/settings?section=${section}`, '设置']),
     // BOM 页签只有一张表、成本与预算合为一个面板，二者没有子页签。

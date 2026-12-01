@@ -1,17 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { businessDate, submitDialog, test, expect, login, accountTokens } from './fixtures'
-import { selectRemoteOption } from './remote-select-helpers'
 
-test('人力行政全流程：提单附件、人事行政审批防自批、销假、月度汇总导出与财务差旅费用联动', async ({ page, browser }, info) => {
+test('人力行政企微考勤导入、假期额度自动查询、三段式自动算薪与个人工资条闭环', async ({ page, browser }, info) => {
   test.setTimeout(180000)
   const stamp = String(Date.now()).slice(-6)
   const userPass = 'Hr-Role-Audit-2026'
-  const today = businessDate(0)
-  const dayStart = businessDate(2)
-  const dayMid = businessDate(3)
-  const dayEnd = businessDate(4)
-  const tripStart = businessDate(6)
-  const tripEnd = businessDate(7)
+  const currentMonth = businessDate(0).slice(0, 7)
 
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const token = await page.evaluate(() => localStorage.getItem('access_token'))
@@ -27,19 +21,9 @@ test('人力行政全流程：提单附件、人事行政审批防自批、销�
   const hrUser = `hr_${stamp}`
   const empUser = `emp_${stamp}`
   const finUser = `hrfin_${stamp}`
-  const hrAccount = await post('/api/auth/users/', { username: hrUser, display_name: `人事${stamp}`, roles: ['hr_admin'], password: userPass })
+  await post('/api/auth/users/', { username: hrUser, display_name: `人事${stamp}`, roles: ['hr_admin'], password: userPass })
   const empAccount = await post('/api/auth/users/', { username: empUser, display_name: `员工${stamp}`, roles: ['member'], password: userPass })
   await post('/api/auth/users/', { username: finUser, display_name: `财务${stamp}`, roles: ['finance'], password: userPass })
-
-  const customer = await post('/api/business/partners/', { name: `差旅客户${stamp}`, kind: 'customer' })
-  const me = await (await page.request.get('/api/auth/me/', { headers: { Authorization: `Bearer ${token}` } })).json()
-  const project = await post('/api/business/projects/', {
-    name: `差旅专机${stamp}`,
-    customer: customer.id,
-    manager: me.id,
-    members: [empAccount.id],
-    due_date: businessDate(30),
-  })
 
   const openSession = async (username: string) => {
     const ctx = await browser.newContext({ baseURL: info.project.use.baseURL, viewport: info.project.use.viewport })
@@ -53,50 +37,7 @@ test('人力行政全流程：提单附件、人事行政审批防自批、销�
     return { ctx, page: p }
   }
 
-  // 1) 普通员工登录「人力行政 → 我的申请」提交 3 天年假 + 2 天关联项目出差
-  const emp = await openSession(empUser)
-  try {
-    await emp.page.goto('/erp/hr')
-    const myPanel = emp.page.getByRole('region', { name: '我的申请', exact: true })
-    await expect(myPanel).toBeVisible()
-    // 普通成员仅见「我的申请」，不见审批与月度汇总页签
-    await expect(emp.page.getByRole('tab', { name: '待我审批', exact: true })).toHaveCount(0)
-    await expect(emp.page.getByRole('tab', { name: '月度汇总', exact: true })).toHaveCount(0)
-
-    // 提一笔 3 天年假
-    await myPanel.getByRole('button', { name: '新建申请', exact: true }).click()
-    const dlg = emp.page.getByRole('dialog', { name: '新建人力行政申请', exact: true })
-    await dlg.getByLabel('申请类型', { exact: true }).selectOption('leave')
-    await dlg.getByLabel('假期类型', { exact: true }).selectOption('annual')
-    await dlg.getByLabel('审批人', { exact: true }).selectOption(String(hrAccount.id))
-    await dlg.getByLabel('开始日期', { exact: true }).fill(dayStart)
-    await dlg.getByLabel('开始时段', { exact: true }).selectOption('am')
-    await dlg.getByLabel('结束日期', { exact: true }).fill(dayEnd)
-    await dlg.getByLabel('结束时段', { exact: true }).selectOption('pm')
-    await dlg.getByLabel('申请事由', { exact: true }).fill(`年假探亲${stamp}`)
-    await submitDialog(emp.page, 'business/hr-requests/', 201, dlg)
-    await expect(myPanel).toContainText(`年假探亲${stamp}`)
-    await expect(myPanel).toContainText('3.0 天')
-
-    // 提一笔关联项目的出差申请
-    await myPanel.getByRole('button', { name: '新建申请', exact: true }).click()
-    const tripDlg = emp.page.getByRole('dialog', { name: '新建人力行政申请', exact: true })
-    await tripDlg.getByLabel('申请类型', { exact: true }).selectOption('business_trip')
-    await tripDlg.getByLabel('审批人', { exact: true }).selectOption(String(hrAccount.id))
-    await tripDlg.getByLabel('开始日期', { exact: true }).fill(tripStart)
-    await tripDlg.getByLabel('结束日期', { exact: true }).fill(tripEnd)
-    await tripDlg.getByLabel('目的地', { exact: true }).fill(`苏州现场${stamp}`)
-    await tripDlg.getByLabel('预估差旅费', { exact: true }).fill('1500.00')
-    await selectRemoteOption(tripDlg.getByLabel('关联项目', { exact: true }), { id: project.id, text: `差旅专机${stamp}` })
-    await tripDlg.getByLabel('申请事由', { exact: true }).fill(`现场安装调试${stamp}`)
-    await submitDialog(emp.page, 'business/hr-requests/', 201, tripDlg)
-    await expect(myPanel).toContainText(`苏州现场${stamp}`)
-    await emp.page.screenshot({ path: info.outputPath('hr-my-requests.png'), fullPage: true, animations: 'disabled' })
-  } finally {
-    await emp.ctx.close()
-  }
-
-  // 2) 人事行政登录：验证纯人事行政菜单隔离（仅 工作台 / 人力行政 / 问题反馈 / 设置）、工作台待办直达并批准两笔申请
+  // 1) 人事行政登录：验证纯人事行政菜单隔离、维护年假与期初调休、导入企微月度考勤并核销锁账
   const hr = await openSession(hrUser)
   try {
     await hr.page.goto('/erp/workbench')
@@ -104,74 +45,137 @@ test('人力行政全流程：提单附件、人事行政审批防自批、销�
     await expect(hrNav.getByRole('link', { includeHidden: true }).first()).toBeAttached()
     const hrNavTexts = await hrNav.getByRole('link', { includeHidden: true }).evaluateAll(nodes => nodes.map(n => n.textContent?.trim()))
     expect(hrNavTexts).toEqual(['工作台', '人力行政', '问题反馈', '设置'])
-    await expect(hr.page.getByRole('link', { name: '查看全部待审批人力行政申请' })).toBeVisible()
 
-    await hr.page.goto('/erp/hr?section=approvals')
-    const appPanel = hr.page.getByRole('region', { name: '待我审批', exact: true })
-    await expect(appPanel).toContainText(`年假探亲${stamp}`)
-    await expect(appPanel).toContainText(`苏州现场${stamp}`)
-    await hr.page.screenshot({ path: info.outputPath('hr-approvals.png'), fullPage: true, animations: 'disabled' })
+    // 设置员工当年年假（10 天）与期初调休（16 小时）
+    await hr.page.goto('/erp/hr?section=quotas')
+    const quotaPanel = hr.page.getByRole('region', { name: '假期额度', exact: true })
+    await quotaPanel.getByLabel('搜索员工假期额度', { exact: true }).fill(empUser)
+    await expect(quotaPanel).toContainText(`员工${stamp}`)
+    await quotaPanel.getByRole('button', { name: '设置年假', exact: true }).first().click()
+    const annDlg = hr.page.getByRole('dialog')
+    await annDlg.getByLabel('当年年假额度（天）', { exact: true }).fill('10.0')
+    await submitDialog(hr.page, 'business/hr-quotas/annual/', 200, annDlg)
 
-    // 批准两笔待审申请
-    for (let i = 0; i < 2; i++) {
-      await appPanel.getByRole('button', { name: '批准', exact: true }).first().click()
-      await submitDialog(hr.page)
-    }
-    await expect(appPanel).toContainText('当前没有待您审批的人力行政申请')
+    await quotaPanel.getByRole('button', { name: '调休调账', exact: true }).first().click()
+    const compDlg = hr.page.getByRole('dialog')
+    await compDlg.getByLabel('调整小时数（正数）', { exact: true }).fill('16.0')
+    await compDlg.getByLabel('调账原因', { exact: true }).fill('结转历史调休余额')
+    await submitDialog(hr.page, 'business/hr-quotas/comp-off-adjust/', 200, compDlg)
+    await expect(quotaPanel).toContainText('16.0 小时')
+    await hr.page.screenshot({ path: info.outputPath('hr-quotas.png'), fullPage: true, animations: 'disabled' })
+
+    // 导入企业微信月度考勤 CSV（含缺卡 1 次、年假 2 天、事假 1 天、调休 0.5 天、出差 3 天、工作日加班 4h、休息日加班 2.5h、加班转调休 8h）
+    await hr.page.goto('/erp/hr?section=attendance')
+    const attPanel = hr.page.getByRole('region', { name: '企微考勤核对', exact: true })
+    await attPanel.getByRole('button', { name: '导入企微考勤', exact: true }).click()
+    const impDlg = hr.page.getByRole('dialog')
+    const csvBody = [
+      '系统账号,员工姓名,部门,应出勤天数,实际出勤天数,迟到次数,迟到时长(分钟),早退次数,早退时长(分钟),缺卡次数,旷工天数,年假(天),事假(天),病假(天),调休(天),其他带薪假(天),出差(天),外出(天),工作日加班费(小时),休息日加班费(小时),节假日加班费(小时),加班转调休(小时),备注',
+      `${empUser},员工${stamp},自动化研发部,20.0,16.5,1,10,0,0,1,0.0,2.0,1.0,0.0,0.5,0.0,3.0,0.0,4.0,2.5,0.0,8.0,企微终表`,
+    ].join('\n')
+    await impDlg.getByLabel('选择企微考勤文件', { exact: true }).setInputFiles({
+      name: `企微月报-${currentMonth}.csv`,
+      mimeType: 'text/csv',
+      buffer: Buffer.from('\uFEFF' + csvBody, 'utf8'),
+    })
+    await impDlg.getByRole('button', { name: '解析预览', exact: true }).click()
+    await expect(impDlg).toContainText('匹配成功 1 人')
+    await expect(impDlg).toContainText('待核销差异 1 条')
+    await impDlg.getByRole('button', { name: '确认导入', exact: true }).click()
+    await expect(impDlg).toHaveCount(0)
+    await expect(attPanel).toContainText(`员工${stamp}`)
+    await expect(attPanel).toContainText('待人事核销')
+    // 尚有待核销差异时不可锁账
+    await expect(attPanel.getByRole('button', { name: '锁定本月考勤', exact: true })).toHaveCount(0)
+
+    // 核销缺卡异常 -> 锁定当月考勤底表
+    await attPanel.getByRole('button', { name: '核销调整', exact: true }).first().click()
+    const resDlg = hr.page.getByRole('dialog')
+    await resDlg.getByLabel('最终计扣缺卡次数', { exact: true }).fill('0')
+    await resDlg.getByLabel('核销说明', { exact: true }).fill('已核实外勤补卡豁免')
+    await submitDialog(hr.page)
+    await expect(attPanel).toContainText('已核销确认')
+    await attPanel.getByRole('button', { name: '锁定本月考勤', exact: true }).click()
+    await submitDialog(hr.page, 'business/hr-attendance/lock/', 200)
+    await expect(attPanel).toContainText('已锁定')
+    await hr.page.screenshot({ path: info.outputPath('hr-attendance.png'), fullPage: true, animations: 'disabled' })
+
+    // 配置员工薪资方案（基本 8000 + 岗位 2000 = 10000，应出勤 20 天 -> 日薪 500，加班时薪 50；出差 100/天，社保 800，公积金 500）
+    await post('/api/business/hr-compensation/', {
+      employee: empAccount.id,
+      base_salary: '8000.00',
+      position_allowance: '2000.00',
+      fixed_allowance: '500.00',
+      performance_base: '1000.00',
+      travel_allowance_per_day: '100.00',
+      sick_leave_deduction_rate: '40.00',
+      late_deduction_per_time: '50.00',
+      social_security_personal: '800.00',
+      housing_fund_personal: '500.00',
+      effective_date: businessDate(0),
+    })
+
+    // 人事生成月度工资表 -> 提交财务复核
+    await hr.page.goto('/erp/hr?section=payroll')
+    const payPanel = hr.page.getByRole('region', { name: '薪资核算', exact: true })
+    await payPanel.getByRole('button', { name: '生成月度工资表', exact: true }).click()
+    await submitDialog(hr.page, 'business/hr-payroll/generate/', 200)
+    await expect(payPanel).toContainText(`员工${stamp}`)
+    await expect(payPanel).toContainText('人事核算草稿')
+    await payPanel.getByRole('button', { name: '提交财务复核', exact: true }).click()
+    await submitDialog(hr.page, 'business/hr-payroll/submit/', 200)
+    await expect(payPanel).toContainText('待财务复核')
   } finally {
     await hr.ctx.close()
   }
 
-  // 3) 普通员工办理提前返岗销假（3.0 天 -> 1.5 天）
-  const emp2 = await openSession(empUser)
-  try {
-    await emp2.page.goto('/erp/hr?section=mine')
-    const myPanel = emp2.page.getByRole('region', { name: '我的申请', exact: true })
-    await myPanel.getByLabel('搜索人力行政申请', { exact: true }).fill(`年假探亲${stamp}`)
-    await myPanel.getByRole('button', { name: '查询', exact: true }).click()
-    await expect(myPanel).not.toContainText(`苏州现场${stamp}`)
-    await expect(myPanel).toContainText(`年假探亲${stamp}`)
-    await myPanel.getByRole('button', { name: '销假', exact: true }).first().click()
-    const retDlg = emp2.page.getByRole('dialog')
-    await expect(retDlg).toContainText('请假')
-    await retDlg.getByLabel('实际结束日期', { exact: true }).fill(dayMid)
-    await retDlg.getByLabel('实际结束时段', { exact: true }).selectOption('am')
-    await retDlg.getByLabel('销假说明', { exact: true }).fill('提前返岗复工')
-    await submitDialog(emp2.page)
-    await expect(myPanel).toContainText('1.5 天')
-  } finally {
-    await emp2.ctx.close()
-  }
-
-  // 4) 财务查看「月度汇总」（并可见导出按钮），管理员在全部台账为已批准出差一键登记差旅费用
+  // 2) 财务登录复核个税并确认提交审批
   const fin = await openSession(finUser)
   try {
-    await fin.page.goto('/erp/hr?section=summary')
-    const sumPanel = fin.page.getByRole('region', { name: '月度汇总', exact: true })
-    await expect(sumPanel).toBeVisible()
-    await expect(sumPanel.getByRole('button', { name: '导出 Excel', exact: true })).toBeVisible()
-    // 若 dayStart/tripStart 在下个月，同步切到 dayStart 所在月份查看统计结果
-    const targetMonth = dayStart.slice(0, 7)
-    if (targetMonth !== today.slice(0, 7) && info.project.name !== 'mobile') {
-      await sumPanel.getByLabel('统计月份', { exact: true }).fill(targetMonth)
-      await sumPanel.getByRole('button', { name: '查询汇总', exact: true }).click()
-    }
-    if (targetMonth === today.slice(0, 7) || info.project.name !== 'mobile') {
-      await expect(sumPanel).toContainText(`员工${stamp}`)
-      await expect(sumPanel).toContainText('1.5')
-    }
-    await fin.page.screenshot({ path: info.outputPath('hr-monthly-summary.png'), fullPage: true, animations: 'disabled' })
+    await fin.page.goto('/erp/hr?section=payroll')
+    const payPanel = fin.page.getByRole('region', { name: '薪资核算', exact: true })
+    await expect(payPanel).toContainText('待财务复核')
+    await expect(payPanel.getByRole('button', { name: '导出税前申报表', exact: true })).toBeVisible()
+    await payPanel.getByRole('button', { name: '填个税', exact: true }).first().click()
+    const taxDlg = fin.page.getByRole('dialog')
+    await taxDlg.getByLabel('当月个人所得税（元）', { exact: true }).fill('300.00')
+    await submitDialog(fin.page)
+    await expect(payPanel).toContainText('300.00')
+    await fin.page.screenshot({ path: info.outputPath('hr-payroll.png'), fullPage: true, animations: 'disabled' })
+
+    await payPanel.getByRole('button', { name: '财务复核确认', exact: true }).click()
+    await submitDialog(fin.page, 'business/hr-payroll/finance-confirm/', 200)
+    await expect(payPanel).toContainText('待批准发放')
   } finally {
     await fin.ctx.close()
   }
 
-  // 管理员在「人力行政 → 全部台账」为已批准的关联项目出差单直接登记差旅费用
-  await page.goto('/erp/hr?section=all')
-  const allPanel = page.getByRole('region', { name: '全部台账', exact: true })
-  await allPanel.getByLabel('搜索人力行政申请', { exact: true }).fill(`苏州现场${stamp}`)
-  await allPanel.getByRole('button', { name: '查询', exact: true }).click()
-  await expect(allPanel).not.toContainText(`年假探亲${stamp}`)
-  await expect(allPanel).toContainText(`苏州现场${stamp}`)
-  await allPanel.getByRole('button', { name: '登记差旅费', exact: true }).first().click()
-  await submitDialog(page, 'business/entries/expense/', 201)
+  // 3) 管理员批准并发放工资
+  await page.goto('/erp/hr?section=payroll')
+  const adminPay = page.getByRole('region', { name: '薪资核算', exact: true })
+  await expect(adminPay).toContainText('待批准发放')
+  await adminPay.getByRole('button', { name: '批准并发放', exact: true }).click()
+  await submitDialog(page, 'business/hr-payroll/approve-pay/', 200)
+  await expect(adminPay).toContainText('已批准发放')
+
+  // 4) 普通员工登录：仅见「我的假期与工资条」，自动查到剩余年假 8.0 天、可用调休 20.0 小时、企微考勤与已发放工资条明细
+  const emp = await openSession(empUser)
+  try {
+    await emp.page.goto('/erp/hr')
+    const myPanel = emp.page.getByRole('region', { name: '我的假期与工资条', exact: true })
+    await expect(myPanel).toBeVisible()
+    await expect(emp.page.getByRole('tab', { name: '企微考勤核对', exact: true })).toHaveCount(0)
+    await expect(emp.page.getByRole('tab', { name: '薪资核算', exact: true })).toHaveCount(0)
+    await expect(myPanel).toContainText('8.0 天')
+    await expect(myPanel).toContainText('20.0 小时')
+    await expect(myPanel).toContainText(currentMonth)
+    await myPanel.getByRole('button', { name: '查看明细', exact: true }).first().click()
+    const slipDlg = emp.page.getByRole('dialog')
+    await expect(slipDlg).toContainText('实发工资')
+    await expect(slipDlg).toContainText('300.00')
+    await emp.page.screenshot({ path: info.outputPath('hr-my-payslip.png'), fullPage: true, animations: 'disabled' })
+    await slipDlg.getByRole('button', { name: '关闭', exact: true }).click()
+  } finally {
+    await emp.ctx.close()
+  }
 })

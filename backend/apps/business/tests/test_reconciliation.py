@@ -1567,3 +1567,88 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
         # 6) 无权限角色拒绝
         for role in ('purchaser', 'warehouse', 'member'):
             self.assertEqual(self.clients[role].get(url).status_code, 403)
+
+    def test_supplier_monthly_ignores_closed_history_for_200_cap_and_allows_positive_rows_with_advances(self):
+        project = self.active_project()
+        month = TODAY[:7]
+        # 1) 造 205 笔无收货/无付款的历史零发生采购应付，不应触碰当月 200 单上限
+        old_pos = [
+            PurchaseOrder(
+                code=f'PO-HIST-{idx:04d}',
+                project=project,
+                supplier=self.supplier,
+                status='approved',
+                due_date=date.fromisoformat(TODAY),
+                created_by=self.users['purchaser'],
+                updated_by=self.users['purchaser'],
+            )
+            for idx in range(205)
+        ]
+        PurchaseOrder.objects.bulk_create(old_pos)
+        Entry.objects.bulk_create(
+            [
+                Entry(
+                    project=project,
+                    purchase=po,
+                    kind='payable',
+                    title=f'采购 {po.code}',
+                    amount=Decimal('100.00'),
+                    due_date=date.fromisoformat(TODAY),
+                    created_by=self.users['purchaser'],
+                    updated_by=self.users['purchaser'],
+                )
+                for po in old_pos
+            ]
+        )
+
+        # 2) 本月一笔正向已收货未付采购单（+500）+ 一笔预付负余额采购单（-200）
+        po_pos = self.purchase(project, price='100', qty='5')
+        self.post(
+            'warehouse',
+            f'purchases/{po_pos.pk}/receive/',
+            {'received_date': TODAY, 'lines': [{'line': po_pos.lines.get().pk, 'quantity': '5'}]},
+        )
+        po_adv = self.purchase(project, price='100', qty='5')
+        prep = self.post(
+            'finance',
+            'reconciliations/',
+            {
+                'entry': po_adv.entry.pk,
+                'kind': 'prepayment',
+                'counterparty_balance': '500.00',
+                'approved_amount': '200.00',
+                'basis': '合同预付',
+                'reason': '预付定金',
+            },
+            status=201,
+        )
+        self.post('manager', f'reconciliations/{prep["id"]}/confirm/', {'reason': '核准预付'})
+        self.post(
+            'finance',
+            f'entries/{po_adv.entry.pk}/pay/',
+            {'amount': '200.00', 'date': TODAY, 'reason': '付预付款', 'reconciliation': prep['id']},
+        )
+
+        path = 'reconciliations/supplier-monthly/'
+        report = self.get('finance', path, {'supplier': self.supplier.pk, 'month': month})
+        self.assertEqual(len(report['rows']), 2)
+        self.assertEqual(report['totals']['closing'], '300.00')
+
+        confirmed = self.post(
+            'finance',
+            path,
+            {
+                'supplier': self.supplier.pk,
+                'month': month,
+                'expected_snapshot': report['snapshot_hash'],
+                'counterparty_balance': '300.00',
+                'reason': '核对含预付月结',
+            },
+        )
+        # 正向采购单正常生成 1 笔结算授权，负余额预付单不跨单抵扣并给出提醒
+        self.assertEqual(len(confirmed['reconciliations']), 1)
+        self.assertTrue(confirmed['requires_advance_review'])
+        self.assertEqual(confirmed['advance_count'], 1)
+        stmt = Reconciliation.objects.get(pk=confirmed['reconciliations'][0])
+        self.assertEqual(stmt.entry_id, po_pos.entry.pk)
+        self.assertEqual(stmt.approved_amount, Decimal('500.00'))

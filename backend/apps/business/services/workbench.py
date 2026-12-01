@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.permissions import (
     ADMIN,
     FINANCE,
+    HR_ADMINS,
     HR_APPROVERS,
     MANAGERS,
     MONEY_READERS,
@@ -21,6 +22,7 @@ from apps.core.permissions import (
     WAREHOUSE,
     has_role,
     projects_for,
+    reports_allowed,
     sales_for,
 )
 
@@ -154,6 +156,8 @@ def summary(request):
         'contract_updates',
         'obsolete_parts',
         'hr_approvals',
+        'hr_attendance_pending',
+        'hr_payroll_tasks',
     }
     if selected_bucket and selected_bucket not in allowed:
         raise ValidationError('未知待办分类。')
@@ -238,8 +242,66 @@ def summary(request):
             user,
             HRRequest.objects.select_related('applicant', 'approver', 'project').order_by('start_date', 'pk'),
         )
-        if has_role(user, {'hr_admin'}) or hr_pending.exists():
+        if hr_pending.exists():
             result['hr_approvals'] = bucket(hr_pending, HRRequestSerializer, 'hr_approvals')
+    if has_role(user, HR_ADMINS) and (not selected_bucket or selected_bucket == 'hr_attendance_pending'):
+        from ..models import HRAttendancePeriod, HRAttendanceRecord
+
+        open_att = list(
+            HRAttendancePeriod.objects.filter(status=HRAttendancePeriod.Status.OPEN)
+            .annotate(
+                pending_count=Count(
+                    'records',
+                    filter=Q(
+                        records__is_deleted=False,
+                        records__review_status=HRAttendanceRecord.ReviewStatus.PENDING_REVIEW,
+                    ),
+                ),
+                record_count=Count('records', filter=Q(records__is_deleted=False)),
+            )
+            .order_by('-month')
+        )
+        att_rows = [
+            {
+                'id': p.pk,
+                'month': p.month,
+                'status': p.status,
+                'record_count': p.record_count,
+                'pending_count': p.pending_count,
+            }
+            for p in open_att
+        ]
+        if att_rows or has_role(user, {'hr_admin'}):
+            result['hr_attendance_pending'] = bucket(att_rows, Plain, 'hr_attendance_pending')
+    if (has_role(user, HR_ADMINS | FINANCE) or reports_allowed(user)) and (
+        not selected_bucket or selected_bucket == 'hr_payroll_tasks'
+    ):
+        from ..models import HRPayrollPeriod
+
+        statuses = set()
+        if has_role(user, HR_ADMINS):
+            statuses.add(HRPayrollPeriod.Status.DRAFT)
+        if has_role(user, FINANCE):
+            statuses.add(HRPayrollPeriod.Status.FINANCE_REVIEW)
+        if has_role(user, ADMIN) or reports_allowed(user):
+            statuses.add(HRPayrollPeriod.Status.PENDING_APPROVAL)
+        pay_periods = list(
+            HRPayrollPeriod.objects.filter(status__in=statuses)
+            .annotate(employee_count=Count('items', filter=Q(items__is_deleted=False)))
+            .order_by('-month')
+        )
+        pay_rows = [
+            {
+                'id': p.pk,
+                'month': p.month,
+                'status': p.status,
+                'status_label': p.get_status_display(),
+                'employee_count': p.employee_count,
+            }
+            for p in pay_periods
+        ]
+        if pay_rows:
+            result['hr_payroll_tasks'] = bucket(pay_rows, Plain, 'hr_payroll_tasks')
     if not has_role(user, OPERATION_ROLES):
         return {key: value for key, value in result.items() if value is not None}
     projects = projects_for(user, Project.objects.all())

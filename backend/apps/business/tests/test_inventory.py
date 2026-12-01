@@ -518,3 +518,59 @@ class IssueSlipTests(BusinessFixtures, TestCase):
         self.assertEqual(
             self.clients['warehouse'].post('/api/business/issue-slips/', {}, format='json').status_code, 405
         )
+
+    def test_controlled_over_bom_issue_requires_flag_and_reason_with_audit(self):
+        # 气缸 BOM 需求 2、库存 4；先按 BOM 领完 2 个
+        self.post(
+            'warehouse',
+            'stocks/issue/',
+            {'project': self.project.pk, 'stock': self.cylinders.pk, 'quantity': '2', 'reason': '正常领完'},
+        )
+        # 默认超 BOM 领料仍然被 409 拒绝
+        denied = self.post(
+            'warehouse',
+            'stocks/issue/',
+            {'project': self.project.pk, 'stock': self.cylinders.pk, 'quantity': '1', 'reason': '补领'},
+            status=409,
+        )
+        self.assertIn('气缸：领料超过 BOM 剩余需求', str(denied))
+        # 勾选允许超 BOM 但不填原因被 400 拒绝
+        self.post(
+            'warehouse',
+            'stocks/issue/',
+            {'project': self.project.pk, 'stock': self.cylinders.pk, 'quantity': '1', 'allow_over_bom': True},
+            status=400,
+        )
+        # 勾选允许超 BOM + 填写原因：单行领料与批量领料均可通过并记录完整审计
+        single = self.post(
+            'warehouse',
+            'stocks/issue/',
+            {
+                'project': self.project.pk,
+                'stock': self.cylinders.pk,
+                'quantity': '1',
+                'allow_over_bom': True,
+                'over_bom_reason': '调试烧毁损坏补领',
+            },
+        )
+        single_log = AuditLog.objects.get(operation='stock.issue', resource=f'stockmove:{single["id"]}')
+        self.assertTrue(single_log.detail['over_bom'])
+        self.assertEqual(single_log.detail['over_bom_excess'], '1.000')
+        self.assertEqual(single_log.detail['over_bom_reason'], '调试烧毁损坏补领')
+
+        # 密封圈不在本项目 BOM 中，同样可通过批量超 BOM 领料出库
+        batch = self.post(
+            'warehouse',
+            'stocks/bom-issue/',
+            {
+                'project': self.project.pk,
+                'allow_over_bom': True,
+                'over_bom_reason': '随设备易损备件',
+                'lines': [{'stock': self.seals.pk, 'quantity': '2'}],
+            },
+        )
+        self.assertEqual(batch['count'], 1)
+        batch_log = AuditLog.objects.get(operation='stock.issue', resource=f'stockmove:{batch["moves"][0]}')
+        self.assertTrue(batch_log.detail['over_bom'])
+        self.assertEqual(batch_log.detail['over_bom_excess'], '2.000')
+        self.assertEqual(batch_log.detail['over_bom_reason'], '随设备易损备件')

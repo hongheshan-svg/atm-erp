@@ -91,6 +91,7 @@ export const columns: Record<string, Column[]> = {
     C('project_name', '项目'),
     C('stage_label', '阶段'),
     C('milestone_label', '里程碑节点'),
+    { key: 'batch_no', label: '交付批次', format: row => (row.batch_no ? `第 ${row.batch_no} 批` : '通用') },
     C('assignee_name', '执行人'),
     C('discipline_label', '负责专业'),
     C('supervisor_name', '负责主管'),
@@ -415,8 +416,15 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     initial = { due_date: r.due_date || '' }
   }
   if (name === '重新分配') {
-    fields = [executorField(c, scope), disciplineField(), date('due_date', '计划完成日期', true), reason]
-    initial = { assignees: taskAssignees(r).filter(inScope), discipline: r.discipline, due_date: r.due_date || '' }
+    const preShipment = ['design', 'purchase', 'assembly', 'test', 'shipping'].includes(String(r.kind))
+    fields = [
+      executorField(c, scope),
+      disciplineField(),
+      date('due_date', '计划完成日期', true),
+      ...(preShipment ? [{ key: 'batch_no', label: '计划交付批次（选填）', type: 'text' as const, optional: true, placeholder: '如 1、2；留空表示全项目通用' }] : []),
+      reason,
+    ]
+    initial = { assignees: taskAssignees(r).filter(inScope), discipline: r.discipline, due_date: r.due_date || '', ...(preShipment ? { batch_no: r.batch_no ?? '' } : {}) }
   }
   if (name === '重开任务') {
     // 重开时必须确认执行人：原执行人可能已经被移出项目，沿用旧值只会在服务端被拒。
@@ -428,7 +436,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     ...(['补录开始日期', '更正开始日期'].includes(name) ? { prepare: (data: Row) => ({ ...data, expected_started_date: r.started_date || null }) } : {}),
     ...(['补录完成日期', '更正完成日期'].includes(name) ? { prepare: (data: Row) => ({ ...data, expected_completed_date: r.completed_date || null }) } : {}),
     // 选填项清空后也要提交空值，否则服务端按「未提交」保留原值：日期传 null，文本传空串，专业留空按阶段自动归属。
-    ...(name === '重新分配' ? { prepare: (data: Row) => ({ ...data, discipline: data.discipline || '', due_date: data.due_date || null }) } : {}),
+    ...(name === '重新分配' ? { prepare: (data: Row) => ({ ...data, discipline: data.discipline || '', due_date: data.due_date || null, ...(Object.prototype.hasOwnProperty.call(data, 'batch_no') ? { batch_no: data.batch_no === '' ? null : data.batch_no } : {}) }) } : {}),
     ...(name === '编辑项目' ? { prepare: (data: Row) => ({ ...data, requirements: data.requirements ?? '', due_date: data.due_date || null }) } : {}),
     ...(name === '编辑任务' ? { prepare: (data: Row) => ({ ...data, description: data.description ?? '' }) } : {}),
     ...(name === '编辑项目' && ['draft', 'quoted'].includes(r.status) ? { notice: { type: 'warning' as const, text: '历史未签约项目修改需求后将清除原报价，请到关联销售单重新报价并签约。' } } : {}),

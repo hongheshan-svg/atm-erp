@@ -12,7 +12,7 @@ from apps.core.api import Conflict
 from apps.core.models import AuditLog
 from apps.core.permissions import FINANCE, PURCHASE_MONEY_READERS, projects_for, require_role
 
-from ..models import Entry, Partner, Project, PurchaseOrder
+from ..models import Entry, Partner, Payment, Project, PurchaseOrder, StockMove
 from . import tabular
 from .common import ZERO, fields, identity, text
 from .purchase_contract import fingerprint
@@ -74,32 +74,69 @@ def summary(user, supplier, month):
     start, end = bounds(month)
     if not str(supplier).isdigit():
         raise ValidationError({'supplier': '请选择供应商。'})
-    entries = (
+    entries_meta = list(
         Entry.objects.filter(
             purchase__supplier_id=supplier,
             project__in=projects_for(user, Project.objects.all(), PURCHASE_MONEY_READERS),
         )
-        .select_related('purchase__supplier', 'project')
-        .prefetch_related('payments', 'purchase__lines__stockmove_set')
+        .values('pk', 'purchase_id', 'purchase__code', 'project_id', 'project__name')
         .order_by('project_id', 'id')
     )
-    if entries.count() > 200:
-        raise ValidationError('供应商应付超过200单，请分批在原应付页面核对。')
+    entry_ids = [item['pk'] for item in entries_meta]
+    purchase_to_entry = {item['purchase_id']: item['pk'] for item in entries_meta if item['purchase_id']}
+    buckets = {pk: [ZERO, ZERO, ZERO, ZERO] for pk in entry_ids}
+    if entry_ids:
+        for purchase_id, kind, received_date, created_at, value, supplier_credit in StockMove.objects.filter(
+            purchase_line__purchase_id__in=list(purchase_to_entry),
+            kind__in=['receipt', 'purchase_return', 'receipt_reversal'],
+        ).values_list(
+            'purchase_line__purchase_id',
+            'kind',
+            'received_date',
+            'created_at',
+            'value',
+            'supplier_credit',
+        ):
+            day = received_date or timezone.localdate(created_at)
+            amount = value if kind == 'receipt' else -supplier_credit
+            row_totals = buckets[purchase_to_entry[purchase_id]]
+            if day < start:
+                row_totals[0] += amount
+            elif day <= end:
+                if kind in ('receipt', 'receipt_reversal'):
+                    row_totals[1] += amount
+                else:
+                    row_totals[2] -= amount
+        for entry_id, pay_date, amount in Payment.objects.filter(entry_id__in=entry_ids).values_list(
+            'entry_id', 'date', 'amount'
+        ):
+            row_totals = buckets[entry_id]
+            if pay_date < start:
+                row_totals[0] -= amount
+            elif pay_date <= end:
+                row_totals[3] += amount
     rows = []
-    for entry in entries:
-        totals = entry_totals(entry, month)
-        if all(Decimal(value) == 0 for value in totals.values()):
+    for meta in entries_meta:
+        opening, received, returned, paid = buckets[meta['pk']]
+        closing = opening + received - returned - paid
+        if opening == ZERO and received == ZERO and returned == ZERO and paid == ZERO and closing == ZERO:
             continue
         rows.append(
             {
-                'entry': entry.pk,
-                'purchase': entry.purchase_id,
-                'code': entry.purchase.code,
-                'project': entry.project_id,
-                'project_name': entry.project.name,
-                **totals,
+                'entry': meta['pk'],
+                'purchase': meta['purchase_id'],
+                'code': meta['purchase__code'],
+                'project': meta['project_id'],
+                'project_name': meta['project__name'],
+                'opening': format(opening, '.2f'),
+                'received': format(received, '.2f'),
+                'returned': format(returned, '.2f'),
+                'paid': format(paid, '.2f'),
+                'closing': format(closing, '.2f'),
             }
         )
+    if len(rows) > 200:
+        raise ValidationError('本月有余额或发生额的供应商应付超过200单，请分批在原应付页面核对。')
     totals = {
         key: str(sum((Decimal(row[key]) for row in rows), ZERO))
         for key in ('opening', 'received', 'returned', 'paid', 'closing')
@@ -175,10 +212,12 @@ def confirm(actor, key, data):
         if not report['rows']:
             raise Conflict('该供应商本月没有收退货、付款或期初余额可核对。')
         has_advances = any(Decimal(row['closing']) < 0 for row in report['rows'])
+        advance_count = sum(1 for row in report['rows'] if Decimal(row['closing']) < 0)
         for row in report['rows']:
-            if has_advances:
-                # Do not invent a cross-order allocation of a supplier advance.
-                break
+            if Decimal(row['closing']) <= 0:
+                # 预付负余额或零余额采购单不自动跨单抵扣或生成付款授权，财务按原单核对退款或抵扣；
+                # 其余正向应付采购单正常生成本单对账授权，避免单一预付采购单阻断整月对账。
+                continue
             entry = Entry.objects.select_for_update().get(pk=row['entry'])
             provisional = reconciliation.Reconciliation(
                 entry=entry, kind='settlement', settlement_month=report['month']
@@ -210,9 +249,15 @@ def confirm(actor, key, data):
             actor=user,
             operation='supplier.monthly_confirm',
             resource=f'supplier:{report["supplier"]}',
-            detail={'report': report, 'reconciliations': created, 'reason': reason},
+            detail={
+                'report': report,
+                'reconciliations': created,
+                'has_advances': has_advances,
+                'advance_count': advance_count,
+                'reason': reason,
+            },
         )
-        return {'reconciliations': created, 'requires_advance_review': has_advances}
+        return {'reconciliations': created, 'requires_advance_review': has_advances, 'advance_count': advance_count}
 
     return perform(
         actor=actor,

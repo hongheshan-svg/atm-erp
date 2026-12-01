@@ -1,5 +1,8 @@
 """Business cutoff, not a statutory accounting period or a duplicate ledger."""
 
+import calendar
+from datetime import date
+
 from django.db import connection
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -7,6 +10,16 @@ from rest_framework.exceptions import ValidationError
 from .api import Conflict
 from .models import AuditLog, Company
 from .permissions import ADMIN, require_role
+
+
+def month_end(month_str):
+    if not month_str or not isinstance(month_str, str) or len(month_str) != 7 or month_str[4] != '-':
+        return None
+    try:
+        year, month = int(month_str[:4]), int(month_str[5:7])
+        return date(year, month, calendar.monthrange(year, month)[1])
+    except ValueError:
+        return None
 
 
 def mutation_lock(exclusive=False):
@@ -18,7 +31,7 @@ def mutation_lock(exclusive=False):
 
 def check_dates(*dates):
     cutoff = Company.objects.filter(pk=1).values_list('locked_through', flat=True).first()
-    if cutoff and any(date and date <= cutoff for date in dates):
+    if cutoff and any(d and d <= cutoff for d in dates):
         raise Conflict(
             f'业务已锁账至 {cutoff}。此日期的记录不能补录或更改，请联系管理员在公司资料中说明原因并重开期间。'
         )
@@ -36,6 +49,14 @@ def check_record(obj):
         # 取消未收余量、取消费用和合同减额抵减只是顺带更新旧 Entry 的 credit_amount，
         # 不该因为原单落在已锁期间被拒；对应的资金和收发货事实由 payment / stockmove 各自校验。
         check_dates(timezone.localdate())
+    elif name == 'hrattendanceperiod':
+        check_dates(month_end(obj.month))
+    elif name == 'hrattendancerecord':
+        check_dates(month_end(obj.period.month))
+    elif name == 'hrpayrollperiod':
+        check_dates(month_end(obj.month), obj.pay_date)
+    elif name == 'hrpayrollitem':
+        check_dates(month_end(obj.period.month))
 
 
 def configure(actor, key, data):

@@ -59,7 +59,15 @@ function confirm() {
   }
 }
 function saved(result: Row) {
-  feedback.value = result.requires_advance_review ? '月度核对已记录；存在预付负余额，请先按原单确认退款或抵扣处理。本次未新增付款授权，不自动跨采购单抵扣。' : `月度核对已记录，生成 ${result.reconciliations.length} 笔原应付对账授权。`
+  if (result.requires_advance_review) {
+    const created = result.reconciliations?.length || 0
+    const adv = result.advance_count || '部分'
+    feedback.value = created
+      ? `月度核对已记录，已为 ${created} 笔正向应付生成对账授权；另有 ${adv} 笔预付负余额采购单未自动跨单抵扣，请到原应付核对退款或抵扣处理。`
+      : `月度核对已记录；存在 ${adv} 笔预付负余额，请先按原单确认退款或抵扣处理。本次未新增付款授权，不自动跨采购单抵扣。`
+  } else {
+    feedback.value = `月度核对已记录，生成 ${result.reconciliations.length} 笔原应付对账授权。`
+  }
   void load()
 }
 </script>

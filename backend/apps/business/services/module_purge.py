@@ -30,16 +30,25 @@ PRESERVED = (
     '系统升级任务与操作审计日志',
 )
 
-# 9 个核心业务模块：覆盖 business 应用全部 28 张业务模型，互不重叠。
+# 9 个核心业务模块：覆盖 business 应用全部业务模型，互不重叠。
 # cascades 列出受强外键约束、必须随当前模块一并清空的直接下游模块。
 MODULES = (
     {
         'key': 'hr',
         'label': '人力行政',
-        'description': '请假、出差、外出、加班申请及归属申请单的附件',
+        'description': '企微月度考勤导入核对、年假额度、调休调账、员工薪资方案、月度工资表、历史审批申请及附件',
         'cascades': (),
         'document_field': 'hr_request_id',
-        'tables': (('hr_requests', '人力行政申请', models.HRRequest),),
+        'tables': (
+            ('hr_payroll_items', '月度工资明细', models.HRPayrollItem),
+            ('hr_payroll_periods', '月度工资周期', models.HRPayrollPeriod),
+            ('hr_compensation_profiles', '员工薪资方案', models.HRCompensationProfile),
+            ('hr_attendance_records', '月度考勤明细', models.HRAttendanceRecord),
+            ('hr_attendance_periods', '月度考勤周期', models.HRAttendancePeriod),
+            ('hr_leave_quotas', '年度年假额度', models.HRLeaveQuota),
+            ('hr_comp_off_adjustments', '调休调账记录', models.HRCompOffAdjustment),
+            ('hr_requests', '人力行政历史申请', models.HRRequest),
+        ),
     },
     {
         'key': 'sales',
@@ -434,10 +443,20 @@ def purge(actor, key, data):
                 record_delete('sales', '销售单', _delete_table(cursor, models.SalesOrder))
 
             if 'hr' in cleared:
+                for label, model in (
+                    ('月度工资明细', models.HRPayrollItem),
+                    ('月度工资周期', models.HRPayrollPeriod),
+                    ('员工薪资方案', models.HRCompensationProfile),
+                    ('月度考勤明细', models.HRAttendanceRecord),
+                    ('月度考勤周期', models.HRAttendancePeriod),
+                    ('年度年假额度', models.HRLeaveQuota),
+                    ('调休调账记录', models.HRCompOffAdjustment),
+                ):
+                    record_delete('hr', label, _delete_table(cursor, model))
                 docs = _delete_documents(cursor, 'hr_request_id')
                 deleted_documents += docs
                 record_delete('hr', '人力行政附件', docs)
-                record_delete('hr', '人力行政申请', _delete_table(cursor, models.HRRequest))
+                record_delete('hr', '人力行政历史申请', _delete_table(cursor, models.HRRequest))
             elif 'projects' in cleared:
                 hr_table = connection.ops.quote_name(models.HRRequest._meta.db_table)
                 cursor.execute(f'UPDATE {hr_table} SET project_id = NULL WHERE project_id IS NOT NULL')

@@ -25,7 +25,11 @@ const auditObjects: Record<string, string> = {
   record: '业务记录', sale: '销售', salesorder: '销售单', project: '项目', purchase: '采购', purchaseorder: '采购单', purchaseline: '采购行', purchasewarranty: '质保',
   task: '任务', tasknotice: '任务提醒', bom: 'BOM', bomline: 'BOM 行', document: '附件', stock: '库存', stockmove: '出入库流水', payment: '收付款', paymentevidence: '收付凭证',
   entry: '款项', delivery: '交付单', reconciliation: '对账', bankrecord: '银行流水', bankmatch: '银行匹配', bankoffset: '银行冲抵', timeentry: '工时', contractamendment: '合同变更',
-  item: '物料', partner: '往来单位', supplier: '供应商', user: '用户', company: '公司', code: '编号', period: '锁账', import: '导入', module: '业务模块', hrrequest: '人力行政申请',
+  item: '物料', partner: '往来单位', supplier: '供应商', user: '用户', company: '公司', code: '编号', period: '锁账', import: '导入', module: '业务模块',
+  hrrequest: '人力行政申请', hrattendance: '企微月度考勤', hrattendanceperiod: '企微考勤期间', hrattendancerecord: '考勤核对记录',
+  hrquota: '年假额度', hrleavequota: '年假额度', hrcompoff: '调休调账', hrcompoffadjustment: '调休调账',
+  hrcompensation: '员工薪资方案', hrcompensationprofile: '员工薪资方案', hrpayroll: '月度工资表', hrpayrollperiod: '月度工资表', hrpayrollitem: '工资单明细',
+  feedback: '问题反馈', system: '系统', upgradejob: '系统升级',
 }
 const auditActions: Record<string, string> = {
   create: '新增', update: '修改', edit: '编辑', delete: '删除', restore: '恢复', purge: '强制清空', quote: '报价', invalidate_quote: '需求变更后重新报价', sign: '签约', amend: '变更合同', transfer: '转交',
@@ -33,14 +37,19 @@ const auditActions: Record<string, string> = {
   complete: '完成', start: '开始', 'start-date': '补录或更正开始日期', 'completion-date': '补录或更正完成日期', revise: '变更', milestones: '调整里程碑', supervisors: '调整负责人',
   close: '结项', reopen: '重开', budget: '调整预算', delivery_plan: '交付计划', notice_read: '已读提醒', 'notice-read': '已读提醒', ship: '发货', accept: '验收', pay: '登记收付款', reverse: '冲销',
   evidence: '上传付款凭证', match: '匹配', unmatch: '取消匹配', void: '作废', review: '复核', issue: '领料', return_material: '项目退料', return_purchase: '采购退货', opening: '期初入库', count: '盘点',
-  upload: '上传', download: '下载', remove: '移除', confirm: '确认', monthly_confirm: '月度对账确认', configure: '修改规则', lock: '锁账', partners: '往来单位导入', entries: '款项导入',
+  upload: '上传', download: '下载', remove: '移除', confirm: '确认', monthly_confirm: '月度对账确认', configure: '修改规则', lock: '锁账', unlock: '解锁', partners: '往来单位导入', entries: '款项导入',
   'import-evidence': '导入凭证', 'return-unclaimed.reverse': '退回未认领款项冲销', 'return-unclaimed': '退回未认领款项',
+  import_confirm: '企微考勤导入', resolve: '核销差异', upsert: '设置额度', batch_init: '批量初始化', adjust: '登记调账',
+  generate: '核算生成', edit_item: '调整明细', import_tax: '批量导入个税', finance_confirm: '财务复核确认', approve_pay: '批准发放',
+  'upgrade.start': '发起升级', 'upgrade.complete': '升级完成', 'upgrade.fail': '升级失败',
 }
 const auditFields: Record<string, string> = {
   reason: '原因', note: '备注', name: '名称', code: '编号', date: '日期', status: '状态', amount: '金额', quantity: '数量', unit_price: '单价', locked_through: '锁账截止',
-  before: '修改前', after: '修改后', from: '原', to: '新', kind: '类型', title: '标题', operation: '操作',
+  before: '修改前', after: '修改后', from: '原', to: '新', kind: '类型', title: '标题', operation: '操作', month: '月份', year: '年度',
   selected_modules: '勾选模块', cleared_modules: '实际清空模块', cascaded_modules: '级联模块', total_deleted: '共删除记录', deleted_documents: '删除附件', deleted_counts: '各模块删除条数', table_counts: '各表删除条数', unlinked: '解除关联',
   category: '类型', duration_days: '申请天数', duration_hours: '申请小时', before_days: '原天数', after_days: '实际天数', actual_end_date: '实际结束日期',
+  over_bom: '超BOM领料', over_bom_excess: '超BOM数量', over_bom_reason: '超BOM原因', pay_date: '发放日期', gross_pay: '税前应发', income_tax: '个税', net_pay: '实发工资',
+  has_advances: '含预付负余额', advance_count: '预付负余额单数',
 }
 const auditHidden = new Set(['expected_revision', 'revision', 'period_revision', 'fingerprint'])
 export function auditOperation(operation: string) {

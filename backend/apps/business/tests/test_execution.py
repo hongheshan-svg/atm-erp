@@ -718,6 +718,53 @@ class ExecutionTests(ExecutionFixtures, TestCase):
                 self.assertIn('工时', str(denied))
                 self.assertEqual(Task.objects.get(pk=task.pk).status, status)
 
+    def test_multi_batch_delivery_tasks_do_not_block_earlier_batch_and_allow_reopen_before_shipping(self):
+        project = self.ready_project(equipment=2)
+        self.stock_and_issue(project)
+        # 为第 2 批提前建好装配与调试任务（batch_no=2）
+        b2_asm = self.post(
+            'manager',
+            'tasks/',
+            {
+                'project': project.pk,
+                'kind': 'assembly',
+                'title': '二批机台装配',
+                'assignee': self.users['member'].pk,
+                'batch_no': 2,
+            },
+            status=201,
+        )
+        b2_test = self.post(
+            'manager',
+            'tasks/',
+            {
+                'project': project.pk,
+                'kind': 'test',
+                'title': '二批机台调试',
+                'assignee': self.users['member'].pk,
+                'batch_no': 2,
+            },
+            status=201,
+        )
+        # 1) 第 1 批发货（发 1/2 台）不被 batch_no=2 的未完成任务阻塞
+        self.post('manager', f'projects/{project.pk}/ship/', {'quantity': 1, 'date': TODAY})
+        self.assertEqual(project.deliveries.count(), 1)
+        # 2) 第 2 批尚未发货，其已完成任务允许重新打开；通用任务仍受锁不可重开
+        b2_task = Task.objects.get(pk=b2_asm['id'])
+        self.complete(b2_task)
+        self.assertTrue(self.clients['manager'].get(f'/api/business/tasks/{b2_task.pk}/').data['can_reopen'])
+        self.post(
+            'manager',
+            f'tasks/{b2_task.pk}/reopen/',
+            {'reason': '二批尚未发货返修调整', 'assignee': self.users['member'].pk},
+        )
+        # 3) 第 2 批（最后一批）发货前，必须完成 batch_no=2 的全部任务
+        self.post('manager', f'projects/{project.pk}/ship/', {'quantity': 1, 'date': TODAY}, status=409)
+        self.complete(b2_task)
+        self.complete(Task.objects.get(pk=b2_test['id']))
+        self.post('manager', f'projects/{project.pk}/ship/', {'quantity': 1, 'date': TODAY})
+        self.assertEqual(project.deliveries.count(), 2)
+
 
 class ProjectTaskProgressTests(ExecutionFixtures, TestCase):
     def setUp(self):
