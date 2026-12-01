@@ -47,6 +47,7 @@ LABELS = {
     'application_date': '申请日期',
     'applicant': '申请人',
     'assembly_unit': '单元',
+    'batch_no': '计划交付批次',
     'id': '记录ID',
     'code': '编号',
     'name': '名称',

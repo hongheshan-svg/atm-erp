@@ -8,7 +8,7 @@ test('分模块页签支持直达、刷新、记忆和无效入口回退', async
     ['purchases', '采购订单', '供应商月度对账', 'monthly'],
     ['inventory', '现有库存', '库存流水', 'moves'],
     ['finance', '应收应付与费用', '收付款流水', 'payments'],
-    ['hr', '我的申请', '月度汇总', 'summary'],
+    ['hr', '我的假期与工资条', '假期额度', 'quotas'],
   ]) {
     await page.goto(`/erp/${path}`)
     await expect(page.getByRole('region', { name: first, exact: true })).toBeVisible()

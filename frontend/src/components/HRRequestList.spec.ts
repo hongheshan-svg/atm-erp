@@ -57,14 +57,17 @@ it('半天时长预览计算准确且过滤倒置时段', () => {
 })
 
 it('人力行政页签按岗位精准显隐', async () => {
-  vi.mocked(read).mockResolvedValue({ count: 0, results: [] })
+  vi.mocked(read).mockResolvedValue({ count: 0, results: [], payslips: [], attendance_records: [] })
   const mountTabs = async (roles: string[], management_reports = false) => {
     sessionStorage.clear()
     user.value = { id: 10, roles, management_reports }
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/hr', component: HRPage }] })
     await router.push('/hr')
     const wrapper = mount({ template: '<router-view />' }, {
-      global: { plugins: [ElementPlus, router], stubs: { HRRequestList: true, HRMonthlySummary: true } },
+      global: {
+        plugins: [ElementPlus, router],
+        stubs: { HRMyOverview: true, HRAttendancePanel: true, HRQuotaPanel: true, HRPayrollPanel: true },
+      },
     })
     await flushPromises()
     const labels = wrapper.findAll('[role="tab"]').map(tab => tab.text())
@@ -72,11 +75,11 @@ it('人力行政页签按岗位精准显隐', async () => {
     return labels
   }
 
-  expect(await mountTabs(['member'])).toEqual(['我的申请'])
-  expect(await mountTabs(['manager'])).toEqual(['我的申请', '待我审批', '全部台账'])
-  expect(await mountTabs(['finance'])).toEqual(['我的申请', '月度汇总'])
-  expect(await mountTabs(['hr_admin'])).toEqual(['我的申请', '待我审批', '全部台账', '月度汇总'])
-  expect(await mountTabs(['manager'], true)).toEqual(['我的申请', '待我审批', '全部台账', '月度汇总'])
+  expect(await mountTabs(['member'])).toEqual(['我的假期与工资条'])
+  expect(await mountTabs(['manager'])).toEqual(['我的假期与工资条'])
+  expect(await mountTabs(['finance'])).toEqual(['我的假期与工资条', '企微考勤核对', '假期额度', '薪资核算'])
+  expect(await mountTabs(['hr_admin'])).toEqual(['我的假期与工资条', '企微考勤核对', '假期额度', '薪资核算'])
+  expect(await mountTabs(['manager'], true)).toEqual(['我的假期与工资条', '企微考勤核对', '假期额度', '薪资核算'])
 })
 
 it('人力行政列表支持差旅费用联动与月度考勤导出', async () => {

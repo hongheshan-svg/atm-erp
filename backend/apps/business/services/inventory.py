@@ -264,18 +264,42 @@ def recipient_of(data):
     return value
 
 
-def take_issue(user, project, source, qty, *, slip, remark, confirm_shared, batch=None):
-    """在已加锁的项目内按领料单出库一条：校验 BOM 剩余（售后任务除外）、库存与共享到货，写库存流水和审计。
+def take_issue(
+    user,
+    project,
+    source,
+    qty,
+    *,
+    slip,
+    remark,
+    confirm_shared,
+    allow_over_bom=False,
+    over_bom_reason='',
+    batch=None,
+):
+    """在已加锁的项目内按领料单出库一条：校验 BOM 剩余（售后任务或已说明原因的超 BOM 领料除外）、库存与共享到货，写库存流水和审计。
 
     batch 为多行领料共用的 IssueBatch；缺省（单行领料）时逐项查库。
     """
     task = slip.task
     service = task is not None and task.kind == 'service'
     name = source.item.name
-    if not service and qty > (
-        bom_remaining(project, source.item_id) if batch is None else batch.remaining[source.item_id]
-    ):
-        raise Conflict(f'{name}：领料超过 BOM 剩余需求，请先修订 BOM。')
+    remaining = (
+        ZERO
+        if service
+        else (bom_remaining(project, source.item_id) if batch is None else batch.remaining[source.item_id])
+    )
+    over_bom_excess = ZERO
+    if not service and qty > remaining:
+        if not allow_over_bom:
+            raise Conflict(
+                f'{name}：领料超过 BOM 剩余需求，请先修订 BOM；如确属装配损耗补领、调试消耗或随设备备件，请勾选「允许超 BOM 领料」并填写原因。'
+            )
+        if not over_bom_reason:
+            raise ValidationError(
+                {'over_bom_reason': '允许超 BOM 领料时请填写超 BOM 领料原因（如装配损坏补领、调试消耗或备件）。'}
+            )
+        over_bom_excess = qty - max(ZERO, remaining)
     if batch is None:
         stock = lock_stocks([source.item_id], source.location, user)[source.item_id]
     else:
@@ -291,6 +315,10 @@ def take_issue(user, project, source, qty, *, slip, remark, confirm_shared, batc
     stock.quantity -= qty
     stock.value -= value
     save(stock, user)
+    move_remark = remark
+    if over_bom_excess > ZERO:
+        tag = f'超BOM领料：{over_bom_reason}'
+        move_remark = f'{remark}；{tag}' if remark else tag
     move = save(
         StockMove(
             stock=stock,
@@ -301,11 +329,27 @@ def take_issue(user, project, source, qty, *, slip, remark, confirm_shared, batc
             quantity=-qty,
             value=-value,
             reason=slip.reason,
-            remark=remark,
+            remark=move_remark[:500],
         ),
         user,
     )
-    audit(user, 'stock.issue', move, shared_from=shared, slip=slip.code, recipient=slip.recipient)
+    audit(
+        user,
+        'stock.issue',
+        move,
+        shared_from=shared,
+        slip=slip.code,
+        recipient=slip.recipient,
+        **(
+            {}
+            if over_bom_excess <= ZERO
+            else {
+                'over_bom': True,
+                'over_bom_excess': str(over_bom_excess),
+                'over_bom_reason': over_bom_reason,
+            }
+        ),
+    )
     if batch is not None:
         batch.took(source.item_id, qty, service)
     return move
@@ -322,10 +366,35 @@ def confirmation(data):
     return confirm_shared
 
 
+def over_bom_options(data):
+    allow_over_bom = data.get('allow_over_bom', False)
+    if not isinstance(allow_over_bom, bool):
+        raise ValidationError({'allow_over_bom': '必须为布尔值。'})
+    over_bom_reason = text(data, 'over_bom_reason', default='', maximum=300)
+    if not allow_over_bom and over_bom_reason:
+        raise ValidationError({'over_bom_reason': '请先勾选允许超 BOM 领料再填写原因。'})
+    return allow_over_bom, over_bom_reason
+
+
 def issue(actor, key, data):
     def execute(user, project):
-        fields(data, {'project', 'stock', 'task', 'quantity', 'reason', 'confirm_shared', 'remark', 'recipient'})
+        fields(
+            data,
+            {
+                'project',
+                'stock',
+                'task',
+                'quantity',
+                'reason',
+                'confirm_shared',
+                'allow_over_bom',
+                'over_bom_reason',
+                'remark',
+                'recipient',
+            },
+        )
         confirm_shared = confirmation(data)
+        allow_over_bom, over_bom_reason = over_bom_options(data)
         state(project, {'active', 'delivering', 'warranty'})
         source = lookup(Stock, data.get('stock'), 'stock')
         task = issue_task(project, data)
@@ -336,7 +405,17 @@ def issue(actor, key, data):
         recipient = recipient_of(data)
         # 单行领料也开一张单行领料单，领料记录不再零散。
         slip = open_slip(user, project, task, reason, recipient)
-        move = take_issue(user, project, source, qty, slip=slip, remark=remark, confirm_shared=confirm_shared)
+        move = take_issue(
+            user,
+            project,
+            source,
+            qty,
+            slip=slip,
+            remark=remark,
+            confirm_shared=confirm_shared,
+            allow_over_bom=allow_over_bom,
+            over_bom_reason=over_bom_reason,
+        )
         return {'id': move.pk, **slip_result(slip, [move])}
 
     return project_action(actor, key, 'stock.issue', data.get('project'), data, WAREHOUSE, execute)
@@ -412,8 +491,21 @@ def issue_batch(actor, key, data):
     售后领料不占 BOM 剩余。"""
 
     def execute(user, project):
-        fields(data, {'project', 'lines', 'task', 'reason', 'confirm_shared', 'recipient'})
+        fields(
+            data,
+            {
+                'project',
+                'lines',
+                'task',
+                'reason',
+                'confirm_shared',
+                'allow_over_bom',
+                'over_bom_reason',
+                'recipient',
+            },
+        )
         confirm_shared = confirmation(data)
+        allow_over_bom, over_bom_reason = over_bom_options(data)
         if data.get('task') is None and project.status == 'warranty':
             # 按 BOM 领料没有任务栏，保持原来的 409；提示改用库存页勾选领料并选售后任务。
             raise Conflict(
@@ -455,7 +547,18 @@ def issue_batch(actor, key, data):
         if not confirm_shared:
             batch.check_shared_lines(ordered)
         moves = [
-            take_issue(user, project, source, qty, slip=slip, remark=remark, confirm_shared=confirm_shared, batch=batch)
+            take_issue(
+                user,
+                project,
+                source,
+                qty,
+                slip=slip,
+                remark=remark,
+                confirm_shared=confirm_shared,
+                allow_over_bom=allow_over_bom,
+                over_bom_reason=over_bom_reason,
+                batch=batch,
+            )
             for source, qty, remark in ordered
         ]
         return slip_result(slip, moves)

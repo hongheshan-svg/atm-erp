@@ -272,7 +272,7 @@ def change_task(actor, key, task_id, data, operation):
     def execute(user, project, task):
         fields(
             data,
-            {'reason', 'assignee', 'assignees', 'due_date', 'discipline'}
+            {'reason', 'assignee', 'assignees', 'due_date', 'discipline', 'batch_no'}
             if operation == 'assign'
             else {'reason', 'assignee', 'assignees'}
             if operation == 'reopen'
@@ -288,6 +288,15 @@ def change_task(actor, key, task_id, data, operation):
                 from .task_supervision import discipline_value
 
                 task.discipline = discipline_value(data, task.kind, task.milestone)
+            if 'batch_no' in data:
+                from .execution import batch_no_value
+
+                new_batch = batch_no_value(data, task.kind)
+                delivery_count = project.deliveries.count()
+                if delivery_count > 0 and (task.batch_no is None or task.batch_no <= delivery_count):
+                    if task.started_date or task.time_entries.exists():
+                        raise Conflict('已发货批次对应且已开工的任务不能调整交付批次。')
+                task.batch_no = new_batch
             people = assigned_people(project, data)
             task.assignee = people[0]
             if 'due_date' in data:
@@ -325,7 +334,8 @@ def change_task(actor, key, task_id, data, operation):
             ):
                 raise Conflict('实际交付或验收事实不能通过重开汇总节点撤销；已验收后的问题请登记售后。')
             if task.kind in PRE_SHIPMENT and task.milestone not in AUTOMATIC:
-                if project.deliveries.exists():
+                delivery_count = project.deliveries.count()
+                if delivery_count > 0 and (task.batch_no is None or task.batch_no <= delivery_count):
                     raise Conflict('已有交付，不能重新打开原生产阶段任务。')
             task.status, task.completed_at = 'open', None
             task.completed_date = None

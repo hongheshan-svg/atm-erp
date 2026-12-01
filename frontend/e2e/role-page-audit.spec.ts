@@ -44,10 +44,10 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
     { label: '银行到账与认领', roles: ['admin', 'finance'] },
   ],
   hr: [
-    { label: '我的申请' },
-    { label: '待我审批', roles: ['admin', 'hr_admin', 'general_manager', 'manager', 'production_manager', 'sales_manager', 'purchase_manager'] },
-    { label: '全部台账', roles: ['admin', 'hr_admin', 'general_manager', 'manager', 'production_manager', 'sales_manager', 'purchase_manager'] },
-    { label: '月度汇总', roles: ['admin', 'hr_admin', 'general_manager', 'finance'] },
+    { label: '我的假期与工资条' },
+    { label: '企微考勤核对', roles: ['admin', 'hr_admin', 'general_manager', 'finance'] },
+    { label: '假期额度', roles: ['admin', 'hr_admin', 'general_manager', 'finance'] },
+    { label: '薪资核算', roles: ['admin', 'hr_admin', 'general_manager', 'finance'] },
   ],
 }
 // 项目详情各页签下的子页签；BOM 只有一张表、成本与预算合为一个面板，均不再分子页签。

@@ -78,6 +78,14 @@ export function milestoneFields(c: Catalog, metadata: Row, scope?: Row | null, c
     disciplineField(),
     executorField(c, scope),
     date('due_date', '计划完成日期', true),
+    {
+      key: 'batch_no',
+      label: '计划交付批次（选填）',
+      type: 'text',
+      optional: true,
+      placeholder: '如 1、2；留空表示全项目通用',
+      hint: '多台套分批交付项目可为后续批次的装配/调试任务标注 2、3…，不阻塞第 1 批发货。',
+    },
     { ...t('description', '完成要求', true), hint: '写明图档版本、交付物或验收标准。发货、现场安装接线、现场验收按实际业务记录同步。' },
   ]
 }

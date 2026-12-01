@@ -22,7 +22,7 @@ const steps = computed(() => [
   ...(can(['admin', 'warehouse']) ? [{ key: 'warehouse', title: '收货、领料与退料', note: '收货选择待收采购；领料选择现有库存；退料选择原领料流水。', to: '/inventory?section=receipts&project=all', action: '进入日常库存操作' }] : []),
   ...(can(['admin', 'finance']) ? [{ key: 'finance', title: '核对后登记收付款', note: '先核对业务单据和对账额度，再从款项登记实际收付款。', to: '/finance?section=reconciliations&project=all', action: '核对业务对账' }] : []),
   ...(can(['admin', 'sales_manager']) ? [{ key: 'sales', title: '建立销售单并报价', note: '进入销售，新建销售单，确认客户和需求后登记报价。', to: '/sales?search=', action: '进入销售' }] : []),
-  ...(can(['admin', 'hr_admin']) ? [{ key: 'hr', title: '处理人力行政审批与月结汇总', note: '进入人力行政，处理员工请假、出差、外出与加班审批，并导出月度考勤汇总。', to: '/hr?section=approvals', action: '进入人力行政' }] : []),
+  ...(can(['admin', 'hr_admin']) ? [{ key: 'hr', title: '导入企微考勤与月度算薪', note: '日常请假、出差、外出与加班在企业微信审批；月底导入企微考勤表核销锁账，维护年假调休额度并核算月度工资。', to: '/hr?section=attendance', action: '进入人力行政' }] : []),
 ])
 </script>
 

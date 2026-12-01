@@ -35,7 +35,7 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, Delivery, Entry, PurchaseOrder, StockMove, Task, TimeEntry
-from ..task_milestones import AUTOMATIC, DEFINITIONS, PHASES
+from ..task_milestones import AUTOMATIC, DEFINITIONS, PHASES, PRE_SHIPMENT
 from .bom import issued_by_item
 from .common import (
     ZERO,
@@ -63,9 +63,10 @@ OPEN_PROJECT = {'active', 'delivering', 'warranty'}
 def with_task_flags(queryset):
     """Annotate the project facts TaskSerializer needs, so listing N tasks costs no extra query.
 
-    是否已发货和首批发货时间由原交付记录投影；不注解的话序列化每行都要反查一次。
+    是否已发货、已发货批次数和首批发货时间由原交付记录投影；不注解的话序列化每行都要反查一次。
     """
     times = TimeEntry.objects.filter(task=OuterRef('pk')).order_by().values('task')
+    deliveries = Delivery.objects.filter(project=OuterRef('project_id')).order_by().values('project')
     return queryset.annotate(
         logged_hours=Coalesce(
             Subquery(times.annotate(total=Sum('hours')).values('total')),
@@ -77,6 +78,7 @@ def with_task_flags(queryset):
         project_first_shipped_at=Subquery(
             Delivery.objects.filter(project=OuterRef('project_id')).order_by('created_at').values('created_at')[:1]
         ),
+        project_delivery_count=Coalesce(Subquery(deliveries.annotate(total=Count('pk')).values('total')), Value(0)),
         task_has_moves=Exists(StockMove.objects.filter(task=OuterRef('pk'))),
     )
 
@@ -84,19 +86,22 @@ def with_task_flags(queryset):
 def stage_cancel_block(task):
     """已有交付时阶段任务是否还能取消；返回拒绝原因，None 表示可以取消。
 
-    首批发货前已存在的阶段任务是已发货批次的生产依据，已完成或已登记工时、领料的任务是已发生的事实，
-    都必须保留。首批发货后新建且尚未开工的任务（多为误建）取消后不影响任何已发生事实，
-    否则它会让下一批发货永远卡在「请先完成所有阶段任务」。列表行由 with_task_flags 预先注解。
+    首批发货前已存在的通用阶段任务是已发货批次的生产依据，已完成或已登记工时、领料的任务是已发生的事实，
+    都必须保留。归属尚未发货的后续批次（batch_no > 已发批次数）或首批发货后新建且尚未开工的任务取消后
+    不影响任何已发生事实，否则它会让下一批发货永远卡在「请先完成所有阶段任务」。列表行由 with_task_flags 预先注解。
     """
     if hasattr(task, 'project_first_shipped_at'):
         first_shipped_at = task.project_first_shipped_at
+        delivery_count = getattr(task, 'project_delivery_count', 0)
         has_work = task.time_entry_count > 0 or task.task_has_moves
     else:
         first_shipped_at = task.project.deliveries.aggregate(first=Min('created_at'))['first']
+        delivery_count = task.project.deliveries.count()
         has_work = task.time_entries.exists() or StockMove.objects.filter(task=task).exists()
     if first_shipped_at is None:
         return None
-    if task.created_at <= first_shipped_at:
+    future_batch = task.batch_no is not None and task.batch_no > delivery_count
+    if not future_batch and task.created_at <= first_shipped_at:
         return '已有交付，首批发货前的生产阶段任务是已发货批次的依据，不能取消。'
     if task.status != 'open' or task.started_date or has_work:
         return '此阶段任务已开工、已完成或已登记工时、领料，不能取消；请完成该任务后再安排后续发货。'
@@ -171,9 +176,21 @@ def check(key, ok, label, detail, *, blocking=True, target=None, message=''):
     }
 
 
-def stage_check(project, kind):
-    """发货前一个生产阶段是否完成：已取消的不计，必须至少有一项且全部完成。"""
-    tasks = project.tasks.filter(kind=kind).exclude(status='cancelled')
+def batch_scope_filter(project, *, batch_no=None, final=False):
+    """本批发货应校验的任务范围：通用任务（batch_no 为空）及归属当前/更早批次的任务；最后一批须全部完成。"""
+    if final:
+        return Q()
+    target = batch_no if batch_no is not None else (project.deliveries.count() + 1)
+    return Q(batch_no__isnull=True) | Q(batch_no__lte=target)
+
+
+def stage_check(project, kind, *, batch_no=None, final=False):
+    """发货前一个生产阶段是否完成：已取消的不计，必须至少有一项且本批范围全部完成。"""
+    tasks = (
+        project.tasks.filter(kind=kind)
+        .exclude(status='cancelled')
+        .filter(batch_scope_filter(project, batch_no=batch_no, final=final))
+    )
     total, done = tasks.count(), tasks.filter(status='done').count()
     label = dict(PHASES)[kind]
     if not total:
@@ -195,11 +212,12 @@ def stage_check(project, kind):
     )
 
 
-def follow_up_check(project):
+def follow_up_check(project, *, batch_no=None, final=False):
     """采购跟进、客户预验收和整改等发货前跟进任务；由实际业务同步的汇总节点不计。"""
     pending = list(
         project.tasks.filter(kind__in=['purchase', 'shipping'], status='open')
         .exclude(milestone__in=AUTOMATIC)
+        .filter(batch_scope_filter(project, batch_no=batch_no, final=final))
         .order_by('pk')
         .values_list('kind', 'title')
     )
@@ -248,8 +266,8 @@ def material_problem(line, previous, planned, final, issued):
     return None
 
 
-def completed_stage(project, kind):
-    item = stage_check(project, kind)
+def completed_stage(project, kind, *, batch_no=None, final=False):
+    item = stage_check(project, kind, batch_no=batch_no, final=final)
     if not item['ok']:
         raise Conflict(item['message'])
 
@@ -260,10 +278,12 @@ def ship_checks(project):
     领料只能按「最少发 1 台」核算：同配置项目按比例、最后一台须覆盖剩余 BOM；多单元项目的本批清单
     在发货时才填写，此时只作提示。发货时服务端仍按实际填写内容逐项复核。
     """
-    items = [stage_check(project, stage) for stage in STAGES]
-    items.append(follow_up_check(project))
     shipped = shipped_quantity(project)
     remaining = project.equipment_quantity - shipped
+    next_batch = project.deliveries.count() + 1
+    final = remaining <= 1
+    items = [stage_check(project, stage, batch_no=next_batch, final=final) for stage in STAGES]
+    items.append(follow_up_check(project, batch_no=next_batch, final=final))
     items.append(
         check(
             'quantity',
@@ -509,10 +529,30 @@ def attention(user, project):
     return result
 
 
+def batch_no_value(data, kind):
+    raw = data.get('batch_no')
+    if raw in (None, ''):
+        return None
+    if kind not in PRE_SHIPMENT:
+        raise ValidationError({'batch_no': '仅发货前阶段（设计、采购、装配、调试、发货）任务支持设置计划交付批次。'})
+    return integer({'batch_no': raw}, 'batch_no', None, minimum=1, maximum=99)
+
+
 def task_values(project, data):
     fields(
         data,
-        {'project', 'kind', 'milestone', 'title', 'description', 'assignee', 'assignees', 'due_date', 'discipline'},
+        {
+            'project',
+            'kind',
+            'milestone',
+            'title',
+            'description',
+            'assignee',
+            'assignees',
+            'due_date',
+            'discipline',
+            'batch_no',
+        },
     )
     kind = text(data, 'kind', maximum=20)
     if kind not in dict(PHASES):
@@ -539,6 +579,7 @@ def task_values(project, data):
         'assignee': people[0],
         'co_assignees': people[1:],
         'due_date': day(data, 'due_date', optional=True),
+        'batch_no': batch_no_value(data, kind),
     }
 
 
@@ -934,15 +975,17 @@ def ship(actor, key, project_id, data):
             },
         )
         state(project, {'active', 'delivering'})
-        for stage in STAGES:
-            completed_stage(project, stage)
-        follow_up = follow_up_check(project)
-        if not follow_up['ok']:
-            raise Conflict(follow_up['message'])
         qty = integer(data, 'quantity', None, minimum=1)
         shipped = shipped_quantity(project)
         if shipped + qty > project.equipment_quantity:
             raise Conflict('本次交付数量超过项目设备剩余数量。')
+        next_batch = project.deliveries.count() + 1
+        final_batch = shipped + qty == project.equipment_quantity
+        for stage in STAGES:
+            completed_stage(project, stage, batch_no=next_batch, final=final_batch)
+        follow_up = follow_up_check(project, batch_no=next_batch, final=final_batch)
+        if not follow_up['ok']:
+            raise Conflict(follow_up['message'])
         bom = bom_totals(project)
         if not bom:
             raise Conflict('请先登记设备 BOM 并完成领料。')

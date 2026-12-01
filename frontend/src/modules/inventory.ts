@@ -93,6 +93,22 @@ export async function createCommand(resource: string, projectId?: number): Promi
 }
 const sharedArrival: Field = { key: 'confirm_shared', label: '允许领用其他项目的到货', type: 'boolean', initial: false, optional: true }
 const sharedHint = '库存不按项目预留。系统提示本次领料会用到其他项目已到货、未领用的物料时，确认挪用再勾选，并通知相关项目补采。'
+const allowOverBom: Field = {
+  key: 'allow_over_bom',
+  label: '允许超 BOM / 非 BOM 领料',
+  type: 'boolean',
+  initial: false,
+  optional: true,
+  hint: '常规生产领料按 BOM 剩余需求卡控；确属装配损坏补领、调试消耗或随设备备件时勾选并填写原因，留存完整审计。',
+}
+const overBomReason: Field = {
+  key: 'over_bom_reason',
+  label: '超 BOM 领料原因',
+  type: 'textarea',
+  optional: true,
+  visibleWhen: (data: Row) => Boolean(data.allow_over_bom),
+  placeholder: '勾选「允许超 BOM 领料」时必填，如：调试烧毁传感器补领、随设备易损备件等',
+}
 // 领料关联的售后任务：只列所选项目未完成的售后任务；别的项目的任务选了也会被服务端拒绝。
 function serviceTask(tasks: Row[]): Field {
   return {
@@ -131,6 +147,8 @@ export async function stockIssueCommand(selected: Row[]): Promise<Command> {
       recipientField,
       optionalReason('领料说明', '选填，如使用工位；不填按「项目领料」记录，选售后任务按「售后领料」'),
       { ...sharedArrival, hint: sharedHint },
+      allowOverBom,
+      overBomReason,
     ],
     initial: { lines },
     notice: { type: droppedText ? 'warning' : 'info', text: `${droppedText}已勾选 ${lines.length} 行，逐行填写本次领料数量后一次出库，生成一张领料单；任一行不通过则整单不出库。已验收项目须选该项目的售后任务。` },
@@ -224,6 +242,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       recipientField,
       optionalReason(undefined, '选填，如使用工位；不填按「项目领料」记录'),
       { ...sharedArrival, hint: sharedHint },
+      allowOverBom,
+      overBomReason,
     ]
     prepare = ({ lines, ...data }) => ({ ...data, stock: r.id, quantity: lines[0].quantity, ...(lines[0].remark ? { remark: lines[0].remark } : {}) })
   }

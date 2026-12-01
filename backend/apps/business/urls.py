@@ -7,6 +7,29 @@ from .api.deletions import DeletionView
 from .api.execution import DeliveryView, TaskView, TimeView
 from .api.finance import EntryView, PaymentView
 from .api.hr import HRRequestView
+from .api.hr_settlement import (
+    HRAnnualQuotaBatchInitView,
+    HRAnnualQuotaUpsertView,
+    HRAttendanceConfirmView,
+    HRAttendanceLockView,
+    HRAttendancePreviewView,
+    HRAttendanceResolveView,
+    HRAttendanceTemplateView,
+    HRAttendanceUnlockView,
+    HRAttendanceView,
+    HRCompensationView,
+    HRCompOffAdjustView,
+    HRMyOverviewView,
+    HRPayrollApprovePayView,
+    HRPayrollFinanceConfirmView,
+    HRPayrollGenerateView,
+    HRPayrollImportTaxView,
+    HRPayrollItemEditView,
+    HRPayrollRejectView,
+    HRPayrollSubmitView,
+    HRPayrollView,
+    HRQuotaView,
+)
 from .api.inventory import IssueSlipView, MoveView, StockView
 from .api.masterdata import ItemView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView
@@ -51,5 +74,26 @@ urlpatterns = [
     path('material-tracking/', MaterialTrackingView.as_view()),
     path('material-tracking/export/', MaterialTrackingExportView.as_view()),
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
+    path('hr/my-overview/', HRMyOverviewView.as_view()),
+    path('hr-quotas/', HRQuotaView.as_view()),
+    path('hr-quotas/annual/', HRAnnualQuotaUpsertView.as_view()),
+    path('hr-quotas/batch-init/', HRAnnualQuotaBatchInitView.as_view()),
+    path('hr-quotas/comp-off-adjust/', HRCompOffAdjustView.as_view()),
+    path('hr-attendance/', HRAttendanceView.as_view()),
+    path('hr-attendance/template/', HRAttendanceTemplateView.as_view()),
+    path('hr-attendance/preview/', HRAttendancePreviewView.as_view()),
+    path('hr-attendance/confirm/', HRAttendanceConfirmView.as_view()),
+    path('hr-attendance/<int:record_id>/resolve/', HRAttendanceResolveView.as_view()),
+    path('hr-attendance/lock/', HRAttendanceLockView.as_view()),
+    path('hr-attendance/unlock/', HRAttendanceUnlockView.as_view()),
+    path('hr-compensation/', HRCompensationView.as_view()),
+    path('hr-payroll/', HRPayrollView.as_view()),
+    path('hr-payroll/generate/', HRPayrollGenerateView.as_view()),
+    path('hr-payroll/items/<int:item_id>/edit/', HRPayrollItemEditView.as_view()),
+    path('hr-payroll/import-tax/', HRPayrollImportTaxView.as_view()),
+    path('hr-payroll/submit/', HRPayrollSubmitView.as_view()),
+    path('hr-payroll/finance-confirm/', HRPayrollFinanceConfirmView.as_view()),
+    path('hr-payroll/approve-pay/', HRPayrollApprovePayView.as_view()),
+    path('hr-payroll/reject/', HRPayrollRejectView.as_view()),
     *router.urls,
 ]

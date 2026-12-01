@@ -941,6 +941,11 @@ class TaskSerializer(serializers.ModelSerializer):
             return True
         return stage_cancel_block(obj) is None and project_allowed(self.context['request'].user, obj.project, MANAGERS)
 
+    def delivery_count(self, obj):
+        if hasattr(obj, 'project_delivery_count'):
+            return obj.project_delivery_count
+        return obj.project.deliveries.count()
+
     def get_can_reopen(self, obj):
         if not (self.get_can_manage(obj) and obj.status in {'done', 'cancelled'} and self.can_change_service(obj)):
             return False
@@ -948,7 +953,11 @@ class TaskSerializer(serializers.ModelSerializer):
             return False
         if obj.milestone in AUTOMATIC:
             return obj.status == 'cancelled'
-        return obj.kind not in PRE_SHIPMENT or not self.shipped(obj)
+        if obj.kind not in PRE_SHIPMENT:
+            return True
+        if not self.shipped(obj):
+            return True
+        return obj.batch_no is not None and obj.batch_no > self.delivery_count(obj)
 
     class Meta:
         model = Task
@@ -961,6 +970,7 @@ class TaskSerializer(serializers.ModelSerializer):
             'project_name',
             'delivery',
             'kind',
+            'batch_no',
             'milestone',
             'milestone_label',
             'stage_label',

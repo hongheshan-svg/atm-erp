@@ -96,7 +96,20 @@ MODULE_FILES = {
         'FeedbackPage',
     ),
     'reports': ('reports', 'workbench', 'attention', 'ReportsPage', 'WorkbenchPage', 'ReportAttention', 'CostSources'),
-    'hr': ('hr', 'HRPage', 'HRRequestList', 'HRMonthlySummary'),
+    'hr': (
+        'hr',
+        'hr_quota',
+        'hr_attendance',
+        'hr_payroll',
+        'hr_settlement',
+        'HRPage',
+        'HRRequestList',
+        'HRMonthlySummary',
+        'HRMyOverview',
+        'HRAttendancePanel',
+        'HRQuotaPanel',
+        'HRPayrollPanel',
+    ),
     'ota': ('ota', 'upgrade', 'SystemUpgrade'),
 }
 BROWSERS = {
