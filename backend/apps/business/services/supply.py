@@ -8,12 +8,13 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from apps.core import wecom
 from apps.core.api import Conflict
 from apps.core.models import AuditLog, CodeRule
 from apps.core.periods import check_dates
 from apps.core.permissions import PURCHASE_APPROVERS, PURCHASERS, WAREHOUSE, has_role, require_project, require_role
 
-from ..models import BOMLine, Entry, Partner, PurchaseLine, PurchaseOrder, StockMove
+from ..models import BOMLine, Entry, Partner, Project, PurchaseLine, PurchaseOrder, StockMove
 from .approval import independent_approval
 from .bom import ItemSupply, allocation, check_line_limit, demand, issued, shortage
 from .common import (
@@ -45,9 +46,45 @@ def total(purchase):
 
 def receiving_status(lines):
     """已批准采购的收货状态：全部收完或取消为已收货/已取消；否则有合格收货或隔离中为部分收货，都没有回到已批准。"""
-    if all(line.received_quantity + line.cancelled_quantity == line.quantity for line in lines):
+    if all(line.received_quantity + line.cancelled_quantity == line.quantity + line.replace_quantity for line in lines):
         return 'received' if any(line.received_quantity for line in lines) else 'cancelled'
     return 'partial' if any(line.received_quantity or line.pending_quantity for line in lines) else 'approved'
+
+
+def ensure_stock_pool(actor):
+    """获取或延迟初始化公司公共安全库存备库虚拟项目（用于标准件安全库存补库采购，不进入客户项目利润表）。"""
+    from django.db import transaction
+
+    existing = Project.objects.filter(is_stock_pool=True).first()
+    if existing is not None:
+        return existing
+    with transaction.atomic():
+        existing = Project.objects.select_for_update().filter(is_stock_pool=True).first()
+        if existing is not None:
+            return existing
+        partner = Partner.objects.filter(code='INTERNAL-STOCK').first()
+        if partner is None:
+            partner = save(
+                Partner(
+                    code='INTERNAL-STOCK',
+                    name='公司公共备库',
+                    kind=Partner.Kind.CUSTOMER,
+                    is_active=True,
+                ),
+                actor,
+            )
+        return save(
+            Project(
+                code='STOCK-POOL',
+                name='公共安全库存备库',
+                customer=partner,
+                manager=actor,
+                status=Project.Status.ACTIVE,
+                is_stock_pool=True,
+                requirements='标准件与常备耗材安全库存补货专用备库池，到货后自动进入共享库存供各项目领用。',
+            ),
+            actor,
+        )
 
 
 def quarantine_arrivals(purchase):
@@ -212,7 +249,8 @@ def bom_cover(project, item_id, *, exclude_line=None):
         lines = lines.exclude(pk=exclude_line)
     totals = lines.aggregate(
         pending=Sum(
-            F('quantity') - F('received_quantity') - F('cancelled_quantity'), filter=~Q(purchase__status='cancelled')
+            F('quantity') + F('replace_quantity') - F('received_quantity') - F('cancelled_quantity'),
+            filter=~Q(purchase__status='cancelled'),
         ),
         received=Sum(F('received_quantity') - F('returned_quantity')),
     )
@@ -275,7 +313,7 @@ def bom_review(purchase):
     """审批时按最新 BOM 复核本单未关联 BOM 行的明细：超出本项目缺口或不在 BOM 内的逐条列出，附申请时填写的原因。"""
     notes, warnings, over, outside = {}, [], [], []
     for line in purchase.lines.select_related('item').order_by('pk'):
-        open_quantity = line.quantity - line.cancelled_quantity - line.received_quantity
+        open_quantity = line.quantity + line.replace_quantity - line.cancelled_quantity - line.received_quantity
         if line.bom_line_id or open_quantity <= ZERO:
             continue
         cover = bom_cover(purchase.project, line.item_id, exclude_line=line.pk)
@@ -307,11 +345,21 @@ def bom_review(purchase):
 
 
 def create_purchase(actor, key, data):
+    replenish = data.get('is_stock_replenishment', False) if isinstance(data, dict) else False
+    if not isinstance(replenish, bool):
+        raise ValidationError({'is_stock_replenishment': '必须为布尔值。'})
+    project_id = data.get('project') if isinstance(data, dict) else None
+    if replenish:
+        require_role(actor, PURCHASERS)
+        pool = ensure_stock_pool(actor)
+        project_id = pool.pk
+
     def execute(user, project):
         fields(
             data,
             {
                 'project',
+                'is_stock_replenishment',
                 'supplier',
                 'due_date',
                 'payment_due_date',
@@ -334,6 +382,8 @@ def create_purchase(actor, key, data):
         from_demand = data.get('from_demand', False)
         if not isinstance(from_demand, bool):
             raise ValidationError({'from_demand': '必须为布尔值。'})
+        if replenish and from_demand:
+            raise ValidationError({'from_demand': '安全库存补货采购不关联项目 BOM 缺口。'})
         prepared = {}
         for row in rows(data):
             fields(row, {'item', 'bom_line', 'quantity', 'unit_price', 'due_date'})
@@ -409,7 +459,7 @@ def create_purchase(actor, key, data):
             return audit(user, 'purchase.create', purchase, over_bom=overruns, over_bom_reason=over_bom_reason)
         return audit(user, 'purchase.create', purchase)
 
-    return project_action(actor, key, 'purchase.create', data.get('project'), data, PURCHASERS, execute)
+    return project_action(actor, key, 'purchase.create', project_id, data, PURCHASERS, execute)
 
 
 def purchase_action(actor, key, operation, purchase_id, data, roles, execute, *, authorize_action=None):
@@ -440,6 +490,13 @@ def submit(actor, key, purchase_id, data):
             raise ValidationError('采购单没有明细。')
         purchase.status = 'submitted'
         save(purchase, user)
+        approvers = wecom.users_with_roles(PURCHASE_APPROVERS, exclude_ids={user.pk})
+        wecom.notify_on_commit(
+            approvers,
+            f'待审批采购单：{purchase.code}',
+            f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{total(purchase):.2f}\n提交人：{user.display_name or user.username}',
+            f'/purchases?focus={purchase.pk}',
+        )
         return audit(user, 'purchase.submit', purchase)
 
     return purchase_action(actor, key, 'purchase.submit', purchase_id, data, PURCHASERS, execute)
@@ -498,6 +555,13 @@ def approve(actor, key, purchase_id, data, *, override=False):
         save(entry, user)
         purchase.status = 'approved'
         save(purchase, user)
+        if purchase.created_by_id and purchase.created_by_id != user.pk:
+            wecom.notify_on_commit(
+                [purchase.created_by_id],
+                f'采购单已批准：{purchase.code}',
+                f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n审批人：{user.display_name or user.username}\n说明：{reason}',
+                f'/purchases?focus={purchase.pk}',
+            )
         return audit(
             user,
             'purchase.approve',
@@ -551,12 +615,17 @@ def receive(actor, key, purchase_id, data, *, from_quarantine=False):
         # 正常到货的说明选填（可写送货单号），缺省记为动作名；补录、退货、取消等纠错动作仍须写明原因。
         reason = text(data, 'reason', default='') or ('隔离品合格入库' if from_quarantine else '采购收货')
         lines = {line.pk: line for line in purchase.lines.select_for_update().order_by('item_id', 'pk')}
-        selected, seen, remarks = {}, set(), {}
+        selected, seen, remarks, concessions = {}, set(), {}, {}
         # 「余量不再到货」：本次收货后取消该明细剩余未收数量，{明细ID: 请求中的行号}。
         cancels = {}
         row_fields = {'line', 'quantity', 'pending_quantity', 'remark'}
+        allowed_row = (
+            row_fields | {'concession_price', 'concession_reason'}
+            if from_quarantine
+            else row_fields | {'cancel_remainder'}
+        )
         for index, row in enumerate(rows(data)):
-            fields(row, row_fields if from_quarantine else row_fields | {'cancel_remainder'})
+            fields(row, allowed_row)
             try:
                 remark = text(row, 'remark', default='')
             except ValidationError as exc:
@@ -582,11 +651,31 @@ def receive(actor, key, purchase_id, data, *, from_quarantine=False):
             if from_quarantine:
                 if pending or qty <= ZERO or qty > line.pending_quantity:
                     raise Conflict('处理数量超过待处理数量。')
+                raw_cp = row.get('concession_price')
+                if raw_cp not in (None, ''):
+                    try:
+                        c_price = number(raw_cp, 'concession_price')
+                        c_reason = text(row, 'concession_reason')
+                    except ValidationError as exc:
+                        raise ValidationError({'lines': {index: exc.detail}}) from exc
+                    if c_price >= line.unit_price:
+                        raise ValidationError(
+                            {'lines': {index: {'concession_price': '让步接收折价单价必须低于原采购单价。'}}}
+                        )
+                    concessions[line_id] = (c_price, c_reason)
+                elif row.get('concession_reason'):
+                    raise ValidationError(
+                        {'lines': {index: {'concession_price': '填写让步原因时请同时填写折价单价。'}}}
+                    )
                 line.pending_quantity -= qty
             elif (
                 qty + pending <= ZERO
                 or qty + pending
-                > line.quantity - line.received_quantity - line.cancelled_quantity - line.pending_quantity
+                > line.quantity
+                + line.replace_quantity
+                - line.received_quantity
+                - line.cancelled_quantity
+                - line.pending_quantity
             ):
                 raise Conflict('收货数量超过未收余量，请刷新后重试。')
             line.pending_quantity += pending
@@ -616,13 +705,42 @@ def receive(actor, key, purchase_id, data, *, from_quarantine=False):
         # 在库旧版返修的收货要同时出库旧版：旧版与新版物料按主键一次锁齐，再锁新版收货库位。
         lock_items({line.item_id for line in arriving} | rework_items(arriving))
         stocks = lock_stocks([line.item_id for line in arriving], location, user)
+        credit_delta = ZERO
+        concession_details = []
         for line_id, qty in selected.items():
             if not qty:
                 continue
             line = lines[line_id]
-            value = rounded((line.received_quantity + qty) * line.unit_price) - rounded(
-                line.received_quantity * line.unit_price
-            )
+            before_received = line.received_quantity
+            full_value = rounded((before_received + qty) * line.unit_price) - rounded(before_received * line.unit_price)
+            # 退货换货补发收货：超出原合同有效量（quantity - cancelled_quantity）的部分属于补发，须回冲原退货应付贷项。
+            normal_cap = line.quantity - line.cancelled_quantity
+            rep_start = max(before_received, normal_cap)
+            rep_qty = max(ZERO, (before_received + qty) - rep_start)
+            if rep_qty > ZERO:
+                rep_restore = rounded((rep_start + rep_qty) * line.unit_price) - rounded(rep_start * line.unit_price)
+                credit_delta -= rep_restore
+            line_remark = remarks[line_id]
+            if line_id in concessions:
+                c_price, c_reason = concessions[line_id]
+                value = rounded(qty * c_price)
+                discount = max(ZERO, full_value - value)
+                credit_delta += discount
+                tag = f'让步接收（原价 ¥{line.unit_price:.2f} 折价 ¥{c_price:.2f}，扣款 ¥{discount:.2f}：{c_reason}）'
+                line_remark = f'{line_remark}；{tag}' if line_remark else tag
+                concession_details.append(
+                    {
+                        'line': line_id,
+                        'item': line.item.name,
+                        'quantity': str(qty),
+                        'before_price': f'{line.unit_price:.2f}',
+                        'concession_price': f'{c_price:.2f}',
+                        'discount': f'{discount:.2f}',
+                        'reason': c_reason,
+                    }
+                )
+            else:
+                value = full_value
             stock = stocks[line.item_id]
             stock.quantity += qty
             stock.value += value
@@ -637,13 +755,18 @@ def receive(actor, key, purchase_id, data, *, from_quarantine=False):
                     quantity=qty,
                     value=value,
                     reason=reason,
-                    remark=remarks[line_id],
+                    remark=line_remark[:500],
                 ),
                 user,
             )
             line.received_quantity += qty
             save(line, user)
             receive_rework(user, purchase.project, line, qty, purchase)
+        if credit_delta != ZERO:
+            entry = Entry.objects.select_for_update().filter(purchase=purchase).first()
+            if entry:
+                entry.credit_amount = max(ZERO, min(entry.amount, entry.credit_amount + credit_delta))
+                save(entry, user)
         purchase.status = receiving_status(purchase.lines.all())
         save(purchase, user)
         operation = 'purchase.quality_accept' if from_quarantine else 'purchase.receive'
@@ -657,13 +780,20 @@ def receive(actor, key, purchase_id, data, *, from_quarantine=False):
                 reason=f'{reason}；补录原因：{backfill_reason}' if backfill_reason else reason,
                 received_date=received_date.isoformat(),
                 backfill_reason=backfill_reason,
+                **(
+                    {'concessions': concession_details, 'credit': str(max(ZERO, credit_delta))}
+                    if concession_details
+                    else {}
+                ),
             )
         if cancels:
             # 与「取消未收余量」同一套规则：只取消本次收货后的剩余数量，隔离中的明细先处理，应付按累计舍入差冲减。
             remainder = {}
             for line_id, index in cancels.items():
                 line = lines[line_id]
-                remainder[line_id] = line.quantity - line.received_quantity - line.cancelled_quantity
+                remainder[line_id] = (
+                    line.quantity + line.replace_quantity - line.received_quantity - line.cancelled_quantity
+                )
                 if remainder[line_id] <= ZERO:
                     raise ValidationError({'lines': {index: {'cancel_remainder': '本次已收足，没有余量可取消。'}}})
             cancel_lines(user, purchase, list(lines.values()), remainder, cancel_reason)
@@ -696,9 +826,14 @@ def cancel_lines(user, purchase, lines, selected, reason):
     credit = ZERO
     for pk, qty in selected.items():
         line = by_id[pk]
+        # 退货待补发的余量在退货时已冲减应付，取消这部分不再重复冲减。
+        total_remaining = line.quantity + line.replace_quantity - line.received_quantity - line.cancelled_quantity
+        unreceived_replace = min(line.replace_quantity, total_remaining)
+        normal_cancel = max(ZERO, qty - unreceived_replace)
         retained = line.quantity - line.cancelled_quantity
-        # Difference of cumulative rounded amounts avoids losing a cent across partial cancellations.
-        credit += rounded(retained * line.unit_price) - rounded((retained - qty) * line.unit_price)
+        if normal_cancel > ZERO:
+            # Difference of cumulative rounded amounts avoids losing a cent across partial cancellations.
+            credit += rounded(retained * line.unit_price) - rounded((retained - normal_cancel) * line.unit_price)
         line.cancelled_quantity += qty
         save(line, user)
     entry = Entry.objects.select_for_update().filter(purchase=purchase).first()
@@ -741,7 +876,7 @@ def cancel_remainder(actor, key, purchase_id, data):
                 if pk not in by_id or pk in selected:
                     raise ValidationError({'lines': {index: {'line': '明细重复或不属于本采购单。'}}})
                 line = by_id[pk]
-                remaining = line.quantity - line.received_quantity - line.cancelled_quantity
+                remaining = line.quantity + line.replace_quantity - line.received_quantity - line.cancelled_quantity
                 try:
                     qty = number(row['quantity'], 'quantity', 3, positive=True) if 'quantity' in row else remaining
                 except ValidationError as exc:
@@ -751,9 +886,9 @@ def cancel_remainder(actor, key, purchase_id, data):
                 selected[pk] = qty
         else:
             selected = {
-                line.pk: line.quantity - line.received_quantity - line.cancelled_quantity
+                line.pk: line.quantity + line.replace_quantity - line.received_quantity - line.cancelled_quantity
                 for line in lines
-                if line.quantity > line.received_quantity + line.cancelled_quantity
+                if line.quantity + line.replace_quantity > line.received_quantity + line.cancelled_quantity
             }
         return cancel_lines(user, purchase, lines, selected, reason)
 
@@ -770,6 +905,13 @@ def reject(actor, key, purchase_id, data):
         self_approval = independent_approval(user, purchase_applicants(purchase), reason)
         purchase.status = 'draft'
         save(purchase, user)
+        if purchase.created_by_id and purchase.created_by_id != user.pk:
+            wecom.notify_on_commit(
+                [purchase.created_by_id],
+                f'采购单被退回修改：{purchase.code}',
+                f'项目：{purchase.project.name}\n退回人：{user.display_name or user.username}\n原因：{reason}',
+                f'/purchases?focus={purchase.pk}',
+            )
         return audit(user, 'purchase.reject', purchase, reason=reason, self_approval=self_approval)
 
     return purchase_action(actor, key, 'purchase.reject', purchase_id, data, PURCHASE_APPROVERS, execute)
@@ -801,7 +943,7 @@ def delivery_plan(actor, key, purchase_id, data):
                 raise ValidationError('明细重复。')
             seen.add(pk)
             line = lines.get(pk) or get_object_or_404(purchase.lines.select_for_update(), pk=pk)
-            if line.received_quantity + line.cancelled_quantity >= line.quantity:
+            if line.received_quantity + line.cancelled_quantity >= line.quantity + line.replace_quantity:
                 raise Conflict('已完成的明细不能更改到货计划。')
             before.append({'id': pk, 'due_date': str(line.due_date)})
             line.due_date = day(row, 'due_date')
@@ -868,35 +1010,74 @@ def edit(actor, key, purchase_id, data):
         if purchase.payment_term != 'manual':
             purchase.payment_due_date = None
         selected = {}
-        for row in rows(data):
-            fields(row, {'id', 'quantity', 'unit_price', 'due_date'})
-            pk = identity(row.get('id'), 'id')
-            if pk not in lines or pk in selected:
-                raise ValidationError('采购明细不属于本单或重复。')
-            selected[pk] = row
-        if set(selected) != set(lines):
-            raise ValidationError('请保留所有采购明细；不再需要的采购请取消后重建。')
-        before, overruns = [], []
-        # 其他单据的在途、本项目 BOM 与已领按物料一次读取；本单各行按内存中的当前值计入（前面改过的行已落库），
+        added_rows = []
+        raw_lines = rows(data)
+        if not raw_lines:
+            raise ValidationError({'lines': '采购单至少保留一条明细；不再需要的采购请使用作废采购。'})
+        seen_keys = set()
+        for index, row in enumerate(raw_lines):
+            if row.get('id') not in (None, ''):
+                fields(row, {'id', 'item', 'bom_line', 'quantity', 'unit_price', 'due_date'})
+                pk = identity(row.get('id'), 'id')
+                if pk not in lines or pk in selected:
+                    raise ValidationError('采购明细不属于本单或重复。')
+                existing_line = lines[pk]
+                row_key = (existing_line.item_id, existing_line.bom_line_id)
+                if row_key in seen_keys:
+                    raise ValidationError('同一采购单不能重复添加同一 BOM 行或未关联 BOM 的物料。')
+                seen_keys.add(row_key)
+                selected[pk] = (index, row)
+            else:
+                fields(row, {'id', 'item', 'bom_line', 'quantity', 'unit_price', 'due_date'})
+                try:
+                    item_id = identity(row.get('item'), 'item')
+                    bom_id = identity(row['bom_line'], 'bom_line') if row.get('bom_line') not in (None, '') else None
+                except ValidationError as exc:
+                    raise ValidationError({'lines': {index: exc.detail}}) from exc
+                row_key = (item_id, bom_id)
+                if row_key in seen_keys:
+                    raise ValidationError('同一采购单不能重复添加同一 BOM 行或未关联 BOM 的物料。')
+                seen_keys.add(row_key)
+                added_rows.append((index, item_id, bom_id, row))
+        removed_ids = sorted(set(lines) - set(selected))
+        for pk in removed_ids:
+            rem = lines[pk]
+            if rem.received_quantity or rem.cancelled_quantity or rem.pending_quantity or rem.revision_id:
+                raise Conflict('已有收货、隔离或换版记录的采购明细不能直接删除。')
+        new_items = lock_items({item_id for _, item_id, _, _ in added_rows}) if added_rows else {}
+        before = [
+            {
+                'id': pk,
+                'item': line.item_id,
+                'quantity': str(line.quantity),
+                'unit_price': str(line.unit_price),
+                'due_date': str(line.due_date),
+            }
+            for pk, line in sorted(lines.items())
+        ]
+        for pk in removed_ids:
+            lines[pk].soft_delete(user)
+        purchase.due_date = day(data, 'due_date')
+        if 'payment_due_date' in data:
+            purchase.payment_due_date = day(data, 'payment_due_date') if data.get('payment_due_date') else None
+        purchase.note = text(data, 'note', default='')
+        if 'warranty_months' in data:
+            purchase.warranty_months = integer(data, 'warranty_months', 12, minimum=1, maximum=120)
+        active_lines = {pk: lines[pk] for pk in selected}
+        all_item_ids = {line.item_id for line in active_lines.values()} | set(new_items)
+        overruns = []
+        # 其他单据的在途、本项目 BOM 与已领按物料一次读取；本单各行按内存中的当前值计入（已删除行不计入），
         # 与逐行查库（扣除本行）的结果相同。
-        supply = ItemSupply(purchase.project, {line.item_id for line in lines.values()}, exclude_purchase=purchase)
+        supply = ItemSupply(purchase.project, all_item_ids, exclude_purchase=purchase)
         items_loaded = False
-        for index, (pk, row) in enumerate(selected.items()):
-            line = lines[pk]
-            before.append(
-                {
-                    'id': pk,
-                    'quantity': str(line.quantity),
-                    'unit_price': str(line.unit_price),
-                    'due_date': str(line.due_date),
-                }
-            )
+        for pk, (index, row) in selected.items():
+            line = active_lines[pk]
             try:
                 qty = number(row.get('quantity'), 'quantity', 3, positive=True)
                 price = number(row.get('unit_price'), 'unit_price')
             except ValidationError as exc:
                 raise ValidationError({'lines': {index: exc.detail}}) from exc
-            others = [(purchase.status, other) for other in lines.values() if other.pk != pk]
+            others = [(purchase.status, other) for other in active_lines.values() if other.pk != pk]
             if line.bom_line_id:
                 bom = supply.line(line.bom_line_id, line.item_id)
                 if bom is None:
@@ -919,7 +1100,7 @@ def edit(actor, key, purchase_id, data):
                 if cover is not None:
                     if not items_loaded:
                         # 超缺口说明要用物料名称：本单明细的物料一次读出。
-                        prefetch_related_objects(list(lines.values()), 'item')
+                        prefetch_related_objects(list(active_lines.values()), 'item')
                         items_loaded = True
                     overrun = bom_overrun(purchase.project, line.item, qty, cover=cover)
                     if overrun:
@@ -929,18 +1110,59 @@ def edit(actor, key, purchase_id, data):
             line.due_date = day(row, 'due_date')
             number(rounded(qty * line.unit_price), 'line_amount')
             save(line, user)
-        purchase.due_date = day(data, 'due_date')
-        if 'payment_due_date' in data:
-            purchase.payment_due_date = day(data, 'payment_due_date') if data.get('payment_due_date') else None
-        purchase.note = text(data, 'note', default='')
-        if 'warranty_months' in data:
-            purchase.warranty_months = integer(data, 'warranty_months', 12, minimum=1, maximum=120)
+        added_ids = []
+        for index, item_id, bom_id, row in added_rows:
+            item_obj = new_items[item_id]
+            if not item_obj.is_active:
+                raise ValidationError('已停用物料不能新增采购明细。')
+            try:
+                qty = number(row.get('quantity'), 'quantity', 3, positive=True)
+                price = number(row.get('unit_price'), 'unit_price')
+            except ValidationError as exc:
+                raise ValidationError({'lines': {index: exc.detail}}) from exc
+            others = [(purchase.status, other) for other in active_lines.values()]
+            bom = None
+            if bom_id is not None:
+                bom = supply.line(bom_id, item_id)
+                if bom is None:
+                    bom = lookup(BOMLine, bom_id, 'bom_line', project=purchase.project, item_id=item_id)
+                    _, plan = allocation(bom.project_id, item_id=bom.item_id)
+                else:
+                    plan = supply.plan(item_id, others)
+                check_line_limit(bom, qty, plan=plan)
+                pending, _ = supply.purchased(item_id, others)
+                if qty > max(ZERO, (supply.needed(item_id) or ZERO) - supply.issued(item_id) - pending):
+                    raise Conflict('采购数量超过当前 BOM 剩余需求，请刷新后重新确认。')
+            else:
+                cover = supply_cover(supply, item_id, others)
+                if cover is not None:
+                    overrun = bom_overrun(purchase.project, item_obj, qty, cover=cover)
+                    if overrun:
+                        overruns.append(overrun)
+            number(rounded(qty * price), 'line_amount')
+            created_line = save(
+                PurchaseLine(
+                    purchase=purchase,
+                    item=item_obj,
+                    bom_line=bom,
+                    quantity=qty,
+                    unit_price=price,
+                    due_date=day(row, 'due_date') if row.get('due_date') else purchase.due_date,
+                ),
+                user,
+            )
+            active_lines[created_line.pk] = created_line
+            added_ids.append(created_line.pk)
         number(total(purchase), 'total_amount')
         require_overrun_reason(overruns, over_bom_reason)
         save(purchase, user)
         extra = {'over_bom': overruns, 'over_bom_reason': over_bom_reason} if overruns else {}
         if supplier_change:
             extra['supplier_change'] = supplier_change
+        if added_ids:
+            extra['added_lines'] = added_ids
+        if removed_ids:
+            extra['removed_lines'] = removed_ids
         return audit(user, 'purchase.edit', purchase, before=before, after=data, reason=reason, **extra)
 
     return purchase_action(actor, key, 'purchase.edit', purchase_id, data, PURCHASERS, execute)

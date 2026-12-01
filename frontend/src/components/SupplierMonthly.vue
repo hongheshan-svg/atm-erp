@@ -37,14 +37,14 @@ async function load() {
   }
   catch (e) { if (current === generation) error.value = message(e) } finally { if (current === generation) busy.value = false }
 }
-async function exportReport(fileFormat: 'xlsx' | 'csv') {
+async function exportReport(fileFormat: 'xlsx' | 'csv', detail = false) {
   if (supplier.value == null || supplier.value === '' || exporting.value) return
   exporting.value = true; error.value = ''
   try {
     await download(
       '/business/reconciliations/supplier-monthly/',
-      `供应商月度对账-${supplierName.value || supplier.value}-${month.value}.${fileFormat}`,
-      { supplier: supplier.value, month: month.value, file_format: fileFormat },
+      `供应商月度对账${detail ? '明细' : ''}-${supplierName.value || supplier.value}-${month.value}.${fileFormat}`,
+      { supplier: supplier.value, month: month.value, file_format: fileFormat, ...(detail ? { detail: 'true' } : {}) },
     )
   } catch (e) { error.value = message(e) } finally { exporting.value = false }
 }
@@ -83,6 +83,7 @@ function saved(result: Row) {
       <p class="muted">按该供应商跨项目汇总，不受外层项目筛选影响；仅具项目经理身份时查看负责或参与项目。以合格收货及退货供应商贷项计账，隔离品、未收货合同额不计入；负余额表示预付净额。采购可查询与导出对账单核对差异，最终「确认月度对账」及生成付款授权由财务办理。</p>
       <div class="toolbar">
         <el-button :loading="exporting" @click="exportReport('xlsx')">导出 Excel</el-button>
+        <el-button :loading="exporting" @click="exportReport('xlsx', true)">导出收退货明细 (Excel)</el-button>
         <el-button :loading="exporting" @click="exportReport('csv')">导出 CSV</el-button>
         <el-button v-if="can(['admin', 'finance']) && data.rows.length" type="primary" @click="confirm">确认月度对账</el-button>
       </div>

@@ -153,7 +153,16 @@ export function actionNames(resource: string, r: Row): string[] {
   }
   return a
 }
-const revisionPending = (line: Row) => line.revision_pending && Number(decimalDifference(line.quantity, line.received_quantity, line.cancelled_quantity)) > 0
+const revisionPending = (line: Row) => line.revision_pending && Number(lineRemaining(line, false)) > 0
+function lineRemaining(line: Row, subtractPending = true): string {
+  const q = toScaled(String(line.quantity || '0'), QUANTITY_SCALE) ?? 0n
+  const rep = toScaled(String(line.replace_quantity || '0'), QUANTITY_SCALE) ?? 0n
+  const recv = toScaled(String(line.received_quantity || '0'), QUANTITY_SCALE) ?? 0n
+  const canc = toScaled(String(line.cancelled_quantity || '0'), QUANTITY_SCALE) ?? 0n
+  const pend = subtractPending ? (toScaled(String(line.pending_quantity || '0'), QUANTITY_SCALE) ?? 0n) : 0n
+  const diff = q + rep - recv - canc - pend
+  return diff > 0n ? fromScaled(diff, QUANTITY_SCALE) : '0'
+}
 // 采购明细上的换版标记：由哪个旧版转来，或返修改制。
 export function revisionTag(line: Row): string {
   if (line.revision_role === 'converted') return `换版：由 ${line.revision_from} 按新图改单${line.revision_pending ? '，待采购确认' : ''}`
@@ -314,8 +323,12 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         return [l.item, priceNote].filter(Boolean).join(' · ')
       }
       if (l.operation === 'purchase.revision_cancel') return `取消数量 ${quantityText(l.quantity || '0')}`
+      const concessions = (l.concessions || []) as Row[]
+      const concessionText = concessions.length
+        ? `；让步接收：${concessions.map(c => `${c.item || ''} 折价 ¥${formatMoney(c.concession_price)}（扣款 ¥${formatMoney(c.discount)}：${c.reason || ''}）`).join('、')}`
+        : ''
       const text = (l.lines || []).map((row: Row) => `明细${row.line || row.id}：数量 ${row.quantity || '0'}${l.operation === 'purchase.cancel_remainder' ? '' : `，隔离 ${row.pending_quantity || '0'}`}${row.remark ? `，备注：${row.remark}` : ''}`).join('；')
-      return l.operation === 'purchase.cancel_remainder' && l.credit ? `${text}${text ? '；' : ''}冲减 ¥${formatMoney(l.credit)}` : text
+      return (l.operation === 'purchase.cancel_remainder' && l.credit ? `${text}${text ? '；' : ''}冲减 ¥${formatMoney(l.credit)}` : text) + concessionText
     }
     return { title: name, path: '', readonly: true, initial: { lines: (await all(`/business/purchases/${r.id}/handling-history/`)).map(l => ({ ...l, date: dateTimeText(l.date), quantity_summary: summary(l), operation: ({ 'purchase.request_change': '申请修改', 'purchase.review_change': l.decision === 'approve' ? '同意修改申请' : '驳回修改申请', 'purchase.reject': '退回修改', 'purchase.edit': '修改采购', 'purchase.receive': '到货登记', 'purchase.quality_accept': '隔离品合格入库', 'purchase.quality_return': '隔离品退回供应商', 'purchase.delivery_plan': '更新到货计划', 'purchase.cancel_remainder': '取消未收余量', 'purchase.revision_convert': '换版按新图改单', 'purchase.revision_confirm': '确认换版改单', 'purchase.revision_cancel': '取消换版余量', 'purchase.unapprove': '反审（退回草稿）' } as Record<string, string>)[l.operation] || l.operation })) }, fields: [rows('lines', '处理记录', [t('date', '时间'), t('actor', '操作人'), t('operation', '操作'), t('reason', '原因 / 处理意见'), t('quantity_summary', '明细与数量'), t('next_step', '后续处理')])] }
   }
@@ -328,16 +341,61 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       ...supplierField(), key: 'replacement_supplier', label: '更换供应商', optional: true,
       hint: '选择新供应商后，请核对本单账期和单价。留空沿用当前供应商。',
     })
-    return { title: name, subject: detail.code, path: `${endpoint(resource)}${r.id}/edit/`, fields: [...supplierFields, date('due_date', '交期'), ...termFields(true).map(f => ({ ...f, ...(f.key === 'payment_days' ? { visibleWhen: (d: Row) => (d.payment_term || detail.payment_term) === 'custom' } : {}), label: f.key === 'payment_term' ? '采购账期' : f.label, optional: true, hint: f.key === 'payment_term' ? '草稿阶段可调整；月结＝每批合格收货当月月底＋天数。' : f.hint })), { ...date('payment_due_date', '付款到期日'), optional: true, initial: '', visibleWhen: (d: Row) => (d.payment_term || detail.payment_term) === 'manual', hint: '仅指定日期账期填写；现付/月结由实际收货自动计算。' }, t('note', '说明', true), { key: 'warranty_months', label: '供应商质保月数', numeric: { scale: 0, min: 1, max: 120 } }, reason, overBomReason, { ...rows('lines', '采购明细', [{ key: 'id', label: '明细ID', hidden: true }, { ...t('item_name', '物料'), readonly: true }, { ...qty, numeric: { scale: 3, min: 0.001 } }, price, date('due_date', '明细交期')]), readonly: true, compact: true }], initial: { ...detail, lines: detail.lines.map((l: Row) => ({ ...l, due_date: l.due_date || detail.due_date })) }, prepare: data => ({ ...(detail.supplier_editable && data.replacement_supplier ? { supplier: data.replacement_supplier } : {}), due_date: data.due_date, ...((data.payment_term || detail.payment_term) === 'manual' ? { payment_due_date: data.payment_due_date } : {}), ...(data.payment_term ? { payment_term: data.payment_term } : {}), ...(data.payment_days !== undefined && data.payment_days !== '' && data.payment_days !== null ? { payment_days: data.payment_days } : {}), note: data.note, warranty_months: data.warranty_months, reason: data.reason, ...(data.over_bom_reason ? { over_bom_reason: data.over_bom_reason } : {}), expected_updated_at: detail.updated_at, lines: data.lines.map((l: Row) => ({ id: l.id, quantity: l.quantity, unit_price: l.unit_price, due_date: l.due_date })) }) }
+    return {
+      title: name, subject: detail.code, path: `${endpoint(resource)}${r.id}/edit/`,
+      fields: [
+        ...supplierFields,
+        date('due_date', '交期'),
+        ...termFields(true).map(f => ({ ...f, ...(f.key === 'payment_days' ? { visibleWhen: (d: Row) => (d.payment_term || detail.payment_term) === 'custom' } : {}), label: f.key === 'payment_term' ? '采购账期' : f.label, optional: true, hint: f.key === 'payment_term' ? '草稿阶段可调整；月结＝每批合格收货当月月底＋天数。' : f.hint })),
+        { ...date('payment_due_date', '付款到期日'), optional: true, initial: '', visibleWhen: (d: Row) => (d.payment_term || detail.payment_term) === 'manual', hint: '仅指定日期账期填写；现付/月结由实际收货自动计算。' },
+        t('note', '说明', true),
+        { key: 'warranty_months', label: '供应商质保月数', numeric: { scale: 0, min: 1, max: 120 } },
+        reason,
+        overBomReason,
+        {
+          ...rows('lines', '采购明细（草稿支持增删行，至少保留 1 行）', [
+            { key: 'id', label: '明细ID', hidden: true },
+            { ...item(), label: '物料' },
+            { ...qty, numeric: { scale: 3, min: 0.001 } },
+            price,
+            { ...date('due_date', '明细交期'), optional: true },
+          ]),
+          compact: true,
+        },
+      ],
+      initial: { ...detail, lines: detail.lines.map((l: Row) => ({ ...l, due_date: l.due_date || detail.due_date })) },
+      prepare: data => ({
+        ...(detail.supplier_editable && data.replacement_supplier ? { supplier: data.replacement_supplier } : {}),
+        due_date: data.due_date,
+        ...((data.payment_term || detail.payment_term) === 'manual' ? { payment_due_date: data.payment_due_date } : {}),
+        ...(data.payment_term ? { payment_term: data.payment_term } : {}),
+        ...(data.payment_days !== undefined && data.payment_days !== '' && data.payment_days !== null ? { payment_days: data.payment_days } : {}),
+        note: data.note,
+        warranty_months: data.warranty_months,
+        reason: data.reason,
+        ...(data.over_bom_reason ? { over_bom_reason: data.over_bom_reason } : {}),
+        expected_updated_at: detail.updated_at,
+        lines: (data.lines || []).map((l: Row) => (
+          l.id
+            ? { id: l.id, quantity: l.quantity, unit_price: l.unit_price, due_date: l.due_date || data.due_date }
+            : { item: l.item, quantity: l.quantity, unit_price: l.unit_price, ...(l.due_date ? { due_date: l.due_date } : {}) }
+        )),
+      }),
+    }
   }
   if (name === '批准采购') {
     const check = await read(`/business/purchases/${r.id}/budget-check/`)
+    const itemIds = [...new Set(((r.lines || []) as Row[]).map(l => Number(l.item)).filter(id => id > 0))]
+    const historyEntries = await Promise.all(
+      itemIds.map(async id => [id, await read(`/business/items/${id}/price-history/`, { limit: 5 }).catch(() => null)] as const),
+    )
+    const priceHistoryMap = Object.fromEntries(historyEntries.filter(([, v]) => v && v.count > 0))
     const summary = check.scope === 'purchasing'
       ? `本单 ¥${formatMoney(check.purchase_amount)}；材料占用 ¥${formatMoney(check.materials_occupied)}；累计采购净额 ¥${formatMoney(check.purchase_net)}${check.configured ? `；材料预算 ¥${formatMoney(check.materials_budget)}` : ''}。`
       : `本单 ¥${formatMoney(check.purchase_amount)}；批准后实际＋在途 ¥${formatMoney(check.occupied_total)}；累计采购净额 ¥${formatMoney(check.purchase_net)}。`
     const bomWarnings: string[] = check.bom_warnings || []
     const bomText = bomWarnings.length ? `BOM 核对：${bomWarnings.join('；')}。` : ''
-    const content = approvalContent(r, check)
+    const content = approvalContent(r, check, priceHistoryMap)
     if (check.over_budget) return {
       title: '超预算采购审批', path: `/business/purchases/${r.id}/approve-over-budget/`,
       notice: { type: 'warning', text: `${check.warnings.join('；')}。${summary}${bomText}` },
@@ -428,6 +486,10 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
           { key: 'item_label', label: '采购物料', readonly: true, displayOnly: true },
           qty,
           ...(name === '收货' ? [{ key: 'pending_quantity', label: '不合格隔离数量', initial: '0' }] : []),
+          ...(name === '隔离品合格入库' ? [
+            { key: 'concession_price', label: '让步折价单价（选填）', optional: true, placeholder: '正常合格留空；让步折价填折后单价' },
+            { key: 'concession_reason', label: '让步原因（折价时必填）', optional: true, placeholder: '如表面轻微划痕折价让步接收' },
+          ] : []),
         ]), readonly: true, compact: true },
       ]
       initial = {
@@ -435,8 +497,9 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
           .map((l: Row) => ({
             line: l.id,
             item_label: `${l.item_name} · ${l.assembly_unit || '未分单元'}`,
-            quantity: name === '收货' ? decimalDifference(l.quantity, l.received_quantity, l.cancelled_quantity, l.pending_quantity || '0') : l.pending_quantity,
+            quantity: name === '收货' ? lineRemaining(l, true) : l.pending_quantity,
             ...(name === '收货' ? { pending_quantity: '0' } : {}),
+            ...(name === '隔离品合格入库' ? { concession_price: '', concession_reason: '' } : {}),
           }))
           .filter((l: Row) => Number(l.quantity) > 0),
       }
@@ -446,8 +509,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         const lines = detail.lines.map((line: Row) => ({
           ...materialDetails(line), line: line.id, project_code: detail.project_code,
           required_quantity: line.bom_quantity ?? line.quantity,
-          remaining: decimalDifference(line.quantity, line.received_quantity, line.cancelled_quantity, line.pending_quantity || '0'),
-          quantity: decimalDifference(line.quantity, line.received_quantity, line.cancelled_quantity, line.pending_quantity || '0'),
+          remaining: lineRemaining(line, true),
+          quantity: lineRemaining(line, true),
           quarantined: line.pending_quantity || '0',
           selected: true, ...(cancel ? { cancel_remainder: false } : {}),
           pending_quantity: '0', remark: '',
@@ -481,7 +544,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
 // 采购详情明细：首列合并名称、编码、规格（及图号、品牌），项目号与单元一列；入库日期取逐批合格入库记录。
 export function purchaseDetailLine(line: Row, detail: Row): Row {
   const receipts: Row[] = line.receipts || []
-  const remaining = decimalDifference(line.quantity || '0', line.received_quantity || '0', line.cancelled_quantity || '0', line.pending_quantity || '0')
+  const remaining = lineRemaining(line, true)
   const drawing = line.drawing_number ? `图号 ${line.drawing_number}${line.drawing_revision ? `（${line.drawing_revision}）` : ''}` : ''
   return {
     ...line,
@@ -503,15 +566,28 @@ export function purchaseDetailLine(line: Row, detail: Row): Row {
 }
 // 审批、退回前不离开对话框就能核对的采购内容：供应商、项目、交期、账期、合计和逐行明细（含 BOM 核对结果）。
 // 只用列表行已有的数据，不额外读取明细；明细按“一行一条”的只读文本列出，侧栏和窄屏里也不会撑成逐行表单。
-export function approvalContent(r: Row, check: Row): { fields: Field[]; initial: Row } {
+export function approvalContent(r: Row, check: Row, priceHistoryMap: Record<number, Row> = {}): { fields: Field[]; initial: Row } {
   const shown = (key: string, label: string, extra: Partial<Field> = {}): Field => ({ key, label, readonly: true, displayOnly: true, ...extra })
   const notes: Record<string, string> = check.bom_lines || {}
-  const lines = (r.lines || []).map((line: Row, i: number) => [
-    `${i + 1}. ${[line.item_code, line.item_name, line.specification].filter(Boolean).join(' · ')}`,
-    ...(line.assembly_unit ? [line.assembly_unit] : []),
-    `${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${purchaseTotal([{ quantity: '1', unit_price: line.unit_price }])} = ${purchaseTotal([line])}`,
-    line.bom_line ? '按 BOM 下单' : notes[String(line.id)] || '未关联 BOM 行',
-  ].join('｜'))
+  const lines = (r.lines || []).map((line: Row, i: number) => {
+    const hist = priceHistoryMap[Number(line.item)]
+    let histNote = ''
+    if (hist && hist.avg_price != null) {
+      const cur = Number(line.unit_price || 0)
+      const avg = Number(hist.avg_price)
+      const diffPct = avg > 0 ? Math.round(((cur - avg) / avg) * 100) : 0
+      histNote = diffPct > 10
+        ? `⚠ 高于历史均价 +${diffPct}%（历史均价 ¥${hist.avg_price} / 最近 ¥${hist.last_price}）`
+        : `历史最近 ¥${hist.last_price}（均价 ¥${hist.avg_price}）`
+    }
+    return [
+      `${i + 1}. ${[line.item_code, line.item_name, line.specification].filter(Boolean).join(' · ')}`,
+      ...(line.assembly_unit ? [line.assembly_unit] : []),
+      `${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${purchaseTotal([{ quantity: '1', unit_price: line.unit_price }])} = ${purchaseTotal([line])}`,
+      line.bom_line ? '按 BOM 下单' : notes[String(line.id)] || '未关联 BOM 行',
+      ...(histNote ? [histNote] : []),
+    ].join('｜')
+  })
   return {
     fields: [
       shown('supplier_name', '供应商'),
@@ -537,14 +613,21 @@ export function receiptLines(data: Row, limits?: Record<string, string>): Row {
   const all: Row[] = data.lines || []
   if (limits && !all.some(l => l.selected !== false)) throw new Error('请至少勾选一条本次到货的明细。')
   const lines: Row[] = []
-  all.forEach(({ selected, cancel_remainder: cancel, ...line }, index) => {
+  all.forEach(({ selected, cancel_remainder: cancel, concession_price, concession_reason, ...line }, index) => {
     if (selected === false) return
     if (Number(line.quantity || 0) === 0 && Number(line.pending_quantity || 0) === 0 && cancel !== true) return
     const limit = limits?.[String(line.line)]
     if (limit != null && decimalDifference(limit, String(line.quantity || '0'), String(line.pending_quantity || '0')).startsWith('-')) {
       throw new Error(`第 ${index + 1} 行超过待收 ${quantityText(limit)}：多送部分不能入本单，请联系采购「新建采购」补单后再收。`)
     }
-    lines.push(cancel === true ? { ...line, cancel_remainder: true } : line)
+    const cleanLine: Row = {
+      ...line,
+      ...(cancel === true ? { cancel_remainder: true } : {}),
+      ...(concession_price !== undefined && concession_price !== '' && concession_price !== null
+        ? { concession_price, concession_reason: concession_reason || '' }
+        : {}),
+    }
+    lines.push(cleanLine)
   })
   if (!lines.length) throw new Error('请至少填写一条到货数量。')
   return { ...data, lines }

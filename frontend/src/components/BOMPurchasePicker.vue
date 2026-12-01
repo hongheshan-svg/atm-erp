@@ -108,10 +108,30 @@ function selectedIssue(row: Row) {
 // 单价模型：同物料一个组价（groupPrice），组内各行 unit_price 默认等于组价；
 // 某行「单独定价」后（own_price）脱离组价，组价改动不再覆盖它。提交仍是逐 bom_line 的明细。
 const groupPrice = ref<Record<number, string>>({})
+const priceHistory = ref<Record<number, Row | null>>({})
+const loadingHistory = new Set<number>()
+async function fetchPriceHistory(itemId: number) {
+  if (itemId in priceHistory.value || loadingHistory.has(itemId)) return
+  loadingHistory.add(itemId)
+  try {
+    const data = await read(`/business/items/${itemId}/price-history/`, { limit: 5 })
+    priceHistory.value = { ...priceHistory.value, [itemId]: data }
+  } catch {
+    priceHistory.value = { ...priceHistory.value, [itemId]: null }
+  } finally {
+    loadingHistory.delete(itemId)
+  }
+}
+function historySummary(itemId: number): string {
+  const info = priceHistory.value[itemId]
+  if (!info || !info.count) return ''
+  return `历史价：最近 ¥${info.last_price}（¥${info.min_price} ~ ¥${info.max_price}，近 ${info.count} 单）`
+}
 function add(row: Row) {
   if (selected.value.includes(row.bom_line) || !eligible(row)) return
   edits.value[row.bom_line] = { ...row, quantity: qty(row.shortage, ''), unit_price: groupPrice.value[row.item] ?? '', own_price: false, due_date: '' }
   selected.value.push(row.bom_line)
+  void fetchPriceHistory(Number(row.item))
 }
 const sameItemCount = (row: Row) => chosen.value.filter(value => value.item === row.item).length
 function setGroupPrice(item: number, value: string) {
@@ -284,13 +304,13 @@ async function save() {
             <p v-if="!chosen.length" class="draft-empty">在 BOM 选料区勾选有缺料的物料，采购明细会显示在这里。</p>
             <div v-for="group in groups" :key="group.item" class="draft-group" :class="{ 'draft-group-multi': group.multi }" :role="group.multi ? 'group' : undefined" :aria-label="group.multi ? `物料组 ${group.first.item_code}` : undefined">
               <div v-if="group.multi" class="draft-group-head">
-                <div class="draft-group-title"><strong>{{ group.first.item_name }}</strong><small>{{ group.first.item_code }} · {{ group.rows.length }} 个单元 · 合计 {{ group.quantity }} {{ group.first.unit }}</small><small v-if="group.first.specification" class="draft-spec" :title="group.first.specification">{{ group.first.specification }}</small></div>
+                <div class="draft-group-title"><strong>{{ group.first.item_name }}</strong><small>{{ group.first.item_code }} · {{ group.rows.length }} 个单元 · 合计 {{ group.quantity }} {{ group.first.unit }}</small><small v-if="group.first.specification" class="draft-spec" :title="group.first.specification">{{ group.first.specification }}</small><small v-if="historySummary(group.item)" class="price-history-hint">{{ historySummary(group.item) }} <button type="button" class="link-fill" :disabled="saving" @click="setGroupPrice(group.item, String(priceHistory[group.item]?.last_price || ''))">填入最近价</button></small></div>
                 <label>组含税单价（元）<input :value="groupPrice[group.item] ?? ''" inputmode="decimal" :aria-label="`${group.first.item_code} 组含税单价（元）`" placeholder="填一次，各单元同价" :disabled="saving" @input="setGroupPrice(group.item, ($event.target as HTMLInputElement).value)" /></label>
               </div>
               <div v-for="row in group.rows" :key="row.bom_line" class="draft-item" role="group" :aria-label="`采购明细 ${row.item_code} ${row.assembly_unit || ''}`">
                 <div class="draft-item-title"><div>
                   <strong v-if="group.multi">{{ row.assembly_unit || '未分单元' }}<small v-if="row.required_date" class="draft-due" :class="{ 'overdue-date': overdue(row) }">需求 {{ row.required_date }}</small></strong>
-                  <template v-else><strong>{{ row.item_name }}</strong><small>{{ row.item_code }} · {{ row.assembly_unit || '未分单元' }}</small><small v-if="row.specification || row.required_date"><span v-if="row.specification" class="draft-spec" :title="row.specification">{{ row.specification }}</span><span v-if="row.required_date" :class="{ 'overdue-date': overdue(row) }">{{ row.specification ? ' · ' : '' }}需求 {{ row.required_date }}</span></small></template>
+                  <template v-else><strong>{{ row.item_name }}</strong><small>{{ row.item_code }} · {{ row.assembly_unit || '未分单元' }}</small><small v-if="row.specification || row.required_date"><span v-if="row.specification" class="draft-spec" :title="row.specification">{{ row.specification }}</span><span v-if="row.required_date" :class="{ 'overdue-date': overdue(row) }">{{ row.specification ? ' · ' : '' }}需求 {{ row.required_date }}</span></small><small v-if="historySummary(row.item)" class="price-history-hint">{{ historySummary(row.item) }} <button type="button" class="link-fill" :disabled="saving" @click="setRowPrice(row, String(priceHistory[row.item]?.last_price || ''))">填入最近价</button></small></template>
                 </div><el-button text :icon="Close" :aria-label="`移除 ${row.item_code} ${row.assembly_unit || ''}`" :disabled="saving" @click="remove(row.bom_line)" /></div>
                 <div class="draft-price-row" :class="{ 'draft-price-row-grouped': group.multi }"><label>数量<span><input v-model="row.quantity" inputmode="decimal" aria-label="采购数量" required :disabled="saving" /><small>{{ row.unit }}</small></span></label>
                   <label v-if="!group.multi">含税单价（元）<input :value="row.unit_price" inputmode="decimal" aria-label="含税单价（元）" placeholder="请填写" required :disabled="saving" @input="setRowPrice(row, ($event.target as HTMLInputElement).value)" /></label>
@@ -351,6 +371,8 @@ async function save() {
 .sort-select { display: grid; gap: 6px; font-size: 13px; }
 .sort-select select { min-height: 38px; }
 .draft-spec { color: var(--ink-4); }
+.price-history-hint { color: var(--brand-ink); display: block; margin-top: 2px; }
+.link-fill { border: 0; background: transparent; color: var(--el-color-primary); cursor: pointer; padding: 0 2px; font-size: 11px; text-decoration: underline; }
 .purchase-materials :deep(.el-table .cell) { padding: 0 8px; }
 .purchase-materials :deep(.el-table__cell) { padding: 5px 0; }
 .purchase-materials :deep(.el-table .selected-bom-row) { --el-table-tr-bg-color: var(--brand-wash); }

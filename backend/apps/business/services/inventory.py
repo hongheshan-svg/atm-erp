@@ -838,12 +838,91 @@ def stale_stocks(user, params):
     return payload
 
 
+def low_stocks(user, params=None):
+    """安全库存低库存预警池：筛选已设安全库存下限且（全仓在库 + 公共备库在途）低于安全库存的在用物料。"""
+    from django.db.models import F
+
+    params = params or {}
+    require_role(user, PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS)
+    include_ok = str(params.get('all') or '').lower() in {'true', '1', 'yes'}
+    search = str(params.get('search') or '').strip()
+    part_type = str(params.get('part_type') or '').strip()
+    qs = Item.objects.filter(is_active=True, safety_stock__gt=0).order_by('code')
+    if part_type:
+        qs = qs.filter(part_type=part_type)
+    if search:
+        qs = qs.filter(
+            Q(code__icontains=search)
+            | Q(name__icontains=search)
+            | Q(specification__icontains=search)
+            | Q(brand__icontains=search)
+        )
+    items = list(qs)
+    item_ids = [item.pk for item in items]
+    on_hand_map = (
+        dict(
+            Stock.objects.filter(item_id__in=item_ids)
+            .values('item_id')
+            .annotate(total=Sum('quantity'))
+            .values_list('item_id', 'total')
+        )
+        if item_ids
+        else {}
+    )
+    incoming_map = (
+        dict(
+            PurchaseLine.objects.filter(
+                item_id__in=item_ids,
+                purchase__is_deleted=False,
+                purchase__project__is_stock_pool=True,
+                purchase__status__in=['draft', 'submitted', 'approved', 'partial'],
+            )
+            .values('item_id')
+            .annotate(
+                total=Sum(F('quantity') + F('replace_quantity') - F('received_quantity') - F('cancelled_quantity'))
+            )
+            .values_list('item_id', 'total')
+        )
+        if item_ids
+        else {}
+    )
+    rows_out = []
+    for item in items:
+        on_hand = on_hand_map.get(item.pk) or ZERO
+        incoming = max(ZERO, incoming_map.get(item.pk) or ZERO)
+        deficit = max(ZERO, item.safety_stock - on_hand - incoming)
+        if not include_ok and deficit <= ZERO:
+            continue
+        rows_out.append(
+            {
+                'item': item.pk,
+                'item_code': item.code,
+                'item_name': item.name,
+                'specification': item.specification,
+                'brand': item.brand,
+                'part_type': item.part_type,
+                'unit': item.unit,
+                'safety_stock': str(item.safety_stock),
+                'on_hand': str(on_hand),
+                'incoming': str(incoming),
+                'deficit': str(deficit),
+            }
+        )
+    rows_out.sort(key=lambda r: (-Decimal(r['deficit']), r['item_code']))
+    return {'count': len(rows_out), 'results': rows_out}
+
+
 def return_purchase(actor, key, source_id, data):
     source = lookup(StockMove, source_id, kind='receipt')
 
     def execute(user, project):
-        fields(data, {'quantity', 'reason', 'confirm_shared'})
+        from .supply import receiving_status
+
+        fields(data, {'quantity', 'reason', 'confirm_shared', 'replace_expected'})
         confirm_shared = confirmation(data)
+        replace_expected = data.get('replace_expected', False)
+        if not isinstance(replace_expected, bool):
+            raise ValidationError({'replace_expected': '必须为布尔值。'})
         state(project, {'active', 'delivering', 'warranty'})
         original = get_object_or_404(StockMove.objects, pk=source.pk, project=project, kind='receipt')
         purchase = PurchaseOrder.objects.select_for_update().get(pk=original.purchase_line.purchase_id, project=project)
@@ -865,9 +944,14 @@ def return_purchase(actor, key, source_id, data):
         stock.value -= value
         save(stock, user)
         line.returned_quantity += qty
+        if replace_expected:
+            line.replace_quantity += qty
         save(line, user)
         entry.credit_amount += credit
         save(entry, user)
+        if replace_expected:
+            purchase.status = receiving_status(purchase.lines.all())
+            save(purchase, user)
         move = save(
             StockMove(
                 stock=stock,
@@ -879,10 +963,11 @@ def return_purchase(actor, key, source_id, data):
                 value=-value,
                 supplier_credit=credit,
                 reason=text(data, 'reason'),
+                remark='退货待供应商补发' if replace_expected else '',
             ),
             user,
         )
-        return audit(user, 'stock.return_purchase', move, shared_from=shared)
+        return audit(user, 'stock.return_purchase', move, shared_from=shared, replace_expected=replace_expected)
 
     return project_action(
         actor, key, 'stock.return_purchase', source.project_id, {'source': source.pk, 'data': data}, WAREHOUSE, execute

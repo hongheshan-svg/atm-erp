@@ -311,6 +311,20 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     })
   }
   if (name === '退料') fields = [positiveQuantity, reason]
-  if (name === '采购退货') fields = [positiveQuantity, reason, { ...sharedArrival, hint: '库存不按项目预留。系统提示本次退货会用到其他项目已到货、未领用的物料时，确认挪用再勾选，并通知相关项目补采。' }]
+  if (name === '采购退货') {
+    fields = [
+      positiveQuantity,
+      reason,
+      {
+        key: 'replace_expected',
+        label: '要求供应商免费补发（退货换货）',
+        type: 'boolean',
+        initial: false,
+        optional: true,
+        hint: '勾选后该采购单重新开放同数量待收额度，供应商补发到货后可直接按原采购单再次收货并回冲退货贷项；不勾选则按正常扣款退货结案。',
+      },
+      { ...sharedArrival, hint: '库存不按项目预留。系统提示本次退货会用到其他项目已到货、未领用的物料时，确认挪用再勾选，并通知相关项目补采。' },
+    ]
+  }
   return { title: name, path, fields, initial, method, readonly, prepare }
 }

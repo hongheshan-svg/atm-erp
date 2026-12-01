@@ -25,12 +25,18 @@ class User(AbstractUser):
     additional_roles = ArrayField(models.CharField(max_length=20, choices=Role.choices), default=list, blank=True)
     hourly_cost = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     management_reports = models.BooleanField(default=False)
+    wecom_userid = models.CharField(max_length=100, blank=True, default='')
 
     class Meta:
         db_table = 'lean_user'
         ordering = ['id']
         constraints = [
             models.CheckConstraint(condition=models.Q(hourly_cost__gte=0), name='lean_nonnegative_hourly_cost'),
+            models.UniqueConstraint(
+                fields=['wecom_userid'],
+                condition=~models.Q(wecom_userid=''),
+                name='lean_user_wecom_userid_unique',
+            ),
             models.CheckConstraint(
                 condition=models.Q(
                     role__in=[

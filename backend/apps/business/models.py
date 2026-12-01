@@ -112,10 +112,15 @@ class Item(BaseModel):
     unit = models.CharField(max_length=20, default='件')
     # 网购件（淘宝、京东等）的商品页链接：采购按链接下单。不参与查重和物料身份，可随时改。
     purchase_url = models.CharField(max_length=1000, blank=True, default='')
+    # 标准件/常用耗材安全库存下限；大于 0 且全仓现存 + 补库在途低于该值时进入低库存预警池。
+    safety_stock = quantity(validators=[MinValueValidator(0)])
     is_active = models.BooleanField(default=True)
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_item'
+        constraints = [
+            models.CheckConstraint(condition=Q(safety_stock__gte=0), name='lean_item_safety_stock_nonnegative'),
+        ]
         indexes = [
             # 建料、改料和 BOM 物料导入的每一行都要按规范化名称、规格、图号查重；
             # 没有函数索引时这三处都是整表顺序扫描，导入 1000 行就扫 1000 次。
@@ -192,11 +197,18 @@ class Project(BaseModel):
     remaining_materials = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     forecast_at = models.DateTimeField(null=True, blank=True)
     forecast_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    # 公共安全库存备库虚拟项目：用于承接标准件安全库存补货采购，不参与客户项目利润表。
+    is_stock_pool = models.BooleanField(default=False)
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_project'
         constraints = [
             models.CheckConstraint(condition=Q(equipment_quantity__gt=0), name='lean_equipment_positive'),
+            models.UniqueConstraint(
+                fields=['is_stock_pool'],
+                condition=Q(is_stock_pool=True, is_deleted=False),
+                name='lean_single_stock_pool',
+            ),
             models.CheckConstraint(
                 condition=Q(budget_materials__isnull=True, budget_labor__isnull=True, budget_expenses__isnull=True)
                 | Q(
@@ -359,6 +371,8 @@ class PurchaseLine(BaseModel):
     received_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
     cancelled_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
     returned_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
+    # 采购退货后约定供应商免费补发的数量：允许原采购单重新收货该数量并在补发收货时回冲退货贷项。
+    replace_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
     pending_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
     due_date = models.DateField(null=True, blank=True)
 
@@ -380,21 +394,32 @@ class PurchaseLine(BaseModel):
             models.CheckConstraint(
                 condition=Q(
                     pending_quantity__gte=0,
-                    quantity__gte=F('received_quantity') + F('cancelled_quantity') + F('pending_quantity'),
+                    quantity__gte=F('received_quantity')
+                    + F('cancelled_quantity')
+                    + F('pending_quantity')
+                    - F('replace_quantity'),
                 ),
                 name='lean_purchase_pending_limit',
             ),
             models.CheckConstraint(condition=Q(quantity__gt=0, unit_price__gte=0), name='lean_purchase_positive'),
             models.CheckConstraint(
-                condition=Q(received_quantity__gte=0, cancelled_quantity__gte=0, returned_quantity__gte=0),
+                condition=Q(
+                    received_quantity__gte=0,
+                    cancelled_quantity__gte=0,
+                    returned_quantity__gte=0,
+                    replace_quantity__gte=0,
+                ),
                 name='lean_purchase_progress_nonnegative',
             ),
             models.CheckConstraint(
-                condition=Q(quantity__gte=F('received_quantity') + F('cancelled_quantity')),
+                condition=Q(quantity__gte=F('received_quantity') + F('cancelled_quantity') - F('replace_quantity')),
                 name='lean_purchase_no_overreceive',
             ),
             models.CheckConstraint(
                 condition=Q(returned_quantity__lte=F('received_quantity')), name='lean_purchase_no_overreturn'
+            ),
+            models.CheckConstraint(
+                condition=Q(replace_quantity__lte=F('returned_quantity')), name='lean_purchase_replace_limit'
             ),
         ]
 

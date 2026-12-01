@@ -720,6 +720,15 @@ def approve_and_pay_payroll(actor, key, data):
             self_approved=context['self_approve'],
             note=period.approval_note,
         )
+        from apps.core import wecom
+
+        employee_ids = list(HRPayrollItem.objects.filter(period=period).values_list('employee_id', flat=True))
+        wecom.notify_on_commit(
+            employee_ids,
+            f'{month_str} 月度工资条已发放',
+            f'发放日期：{pay_date}\n您本月的工资条明细已在 ERP 中公布，请前往「人事行政 → 我的考勤与工资」查看。',
+            '/hr?section=my',
+        )
         return payroll_report(user, {'month': month_str})
 
     return perform(

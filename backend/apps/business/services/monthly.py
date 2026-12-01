@@ -169,8 +169,52 @@ def summary(user, supplier, month):
     return {**result, 'snapshot_hash': fingerprint(result)}
 
 
-def export(user, supplier, month, file_format='xlsx'):
-    """导出供应商月度对账单（与界面查询同一口径与权限范围，附带期末合计与进项收票进度）。"""
+def detail_rows(user, supplier, month):
+    """查询该供应商在指定月份内的每一笔收货、退货及反审冲回物料明细（供供应商逐行核账导出）。"""
+    require_role(user, PURCHASE_MONEY_READERS)
+    start, end = bounds(month)
+    if not str(supplier).isdigit():
+        raise ValidationError({'supplier': '请选择供应商。'})
+    allowed_projects = projects_for(user, Project.objects.all(), PURCHASE_MONEY_READERS)
+    moves = (
+        StockMove.objects.filter(
+            purchase_line__purchase__supplier_id=supplier,
+            project__in=allowed_projects,
+            kind__in=['receipt', 'purchase_return', 'receipt_reversal'],
+        )
+        .select_related('purchase_line__purchase', 'purchase_line__item', 'project')
+        .order_by('received_date', 'created_at', 'pk')
+    )
+    kind_labels = {'receipt': '采购收货', 'purchase_return': '采购退货', 'receipt_reversal': '反审冲回'}
+    result = []
+    for move in moves:
+        day = move.received_date or timezone.localdate(move.created_at)
+        if day < start or day > end:
+            continue
+        line = move.purchase_line
+        item = line.item
+        amount = move.value if move.kind == 'receipt' else -move.supplier_credit
+        result.append(
+            {
+                'date': day.isoformat(),
+                'kind': kind_labels.get(move.kind, move.kind),
+                'po_code': line.purchase.code,
+                'project_name': move.project.name if move.project_id else '',
+                'item_code': item.code,
+                'item_name': item.name,
+                'specification': item.specification,
+                'unit': item.unit,
+                'quantity': str(move.quantity),
+                'unit_price': f'{line.unit_price:.2f}',
+                'amount': f'{amount:.2f}',
+                'remark': move.remark or move.reason,
+            }
+        )
+    return result
+
+
+def export(user, supplier, month, file_format='xlsx', *, detail=False):
+    """导出供应商月度对账单（与界面查询同一口径与权限范围，附带期末合计与进项收票进度；detail=True 附加物料逐行收退货明细）。"""
     report = summary(user, supplier, month)
     partner_name = Partner.all_objects.filter(pk=report['supplier']).values_list('name', flat=True).first() or ''
     headers = [
@@ -221,6 +265,56 @@ def export(user, supplier, month, file_format='xlsx'):
             totals['uninvoiced'],
         ]
     )
+    if detail:
+        details = detail_rows(user, supplier, month)
+        d_headers = [
+            '日期',
+            '类型',
+            '采购单',
+            '项目',
+            '物料编码',
+            '物料名称',
+            '规格型号',
+            '单位',
+            '数量',
+            '单价',
+            '对账金额',
+            '备注/送货说明',
+        ]
+        d_rows = [
+            [
+                row['date'],
+                row['kind'],
+                row['po_code'],
+                row['project_name'],
+                row['item_code'],
+                row['item_name'],
+                row['specification'],
+                row['unit'],
+                row['quantity'],
+                row['unit_price'],
+                row['amount'],
+                row['remark'],
+            ]
+            for row in details
+        ]
+        if file_format == 'csv':
+            return tabular.document(
+                f'supplier-monthly-detail-{report["supplier"]}-{report["month"]}',
+                d_headers,
+                d_rows,
+                'csv',
+                numeric={8, 9, 10},
+            )
+        return tabular.document(
+            f'supplier-monthly-detail-{report["supplier"]}-{report["month"]}',
+            headers,
+            rows,
+            file_format,
+            numeric={5, 6, 7, 8, 9, 10, 11},
+            sheet_name='月度汇总',
+            extra_sheets=[('收退货明细', d_headers, d_rows, {8, 9, 10})],
+        )
     return tabular.document(
         f'supplier-monthly-{report["supplier"]}-{report["month"]}',
         headers,

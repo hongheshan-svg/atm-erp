@@ -40,7 +40,9 @@ def incoming(project, item_id):
     return (
         PurchaseLine.objects.filter(purchase__project=project, purchase__is_deleted=False, item_id=item_id)
         .exclude(purchase__status='cancelled')
-        .aggregate(total=Sum(F('quantity') - F('received_quantity') - F('cancelled_quantity')))['total']
+        .aggregate(total=Sum(F('quantity') + F('replace_quantity') - F('received_quantity') - F('cancelled_quantity')))[
+            'total'
+        ]
         or ZERO
     )
 
@@ -53,7 +55,10 @@ def linked_incoming(bom_line, *, exclude_line=None):
     if exclude_line is not None:
         queryset = queryset.exclude(pk=exclude_line)
     return (
-        queryset.aggregate(total=Sum(F('quantity') - F('received_quantity') - F('cancelled_quantity')))['total'] or ZERO
+        queryset.aggregate(
+            total=Sum(F('quantity') + F('replace_quantity') - F('received_quantity') - F('cancelled_quantity'))
+        )['total']
+        or ZERO
     )
 
 
@@ -106,7 +111,9 @@ def incoming_by_item(project, item_ids):
             PurchaseLine.objects.filter(purchase__project=project, purchase__is_deleted=False, item_id__in=list(totals))
             .exclude(purchase__status='cancelled')
             .values('item_id')
-            .annotate(total=Sum(F('quantity') - F('received_quantity') - F('cancelled_quantity')))
+            .annotate(
+                total=Sum(F('quantity') + F('replace_quantity') - F('received_quantity') - F('cancelled_quantity'))
+            )
         ):
             totals[row['item_id']] = row['total'] or ZERO
     return totals
@@ -120,7 +127,9 @@ def linked_incoming_by_line(line_ids):
             PurchaseLine.objects.filter(bom_line_id__in=list(totals), purchase__is_deleted=False)
             .exclude(purchase__status='cancelled')
             .values('bom_line_id')
-            .annotate(total=Sum(F('quantity') - F('received_quantity') - F('cancelled_quantity')))
+            .annotate(
+                total=Sum(F('quantity') + F('replace_quantity') - F('received_quantity') - F('cancelled_quantity'))
+            )
         ):
             totals[row['bom_line_id']] = row['total'] or ZERO
     return totals
@@ -321,7 +330,7 @@ def claimed_by_others(project, item_id):
 
 def purchase_groups(queryset, *keys):
     """allocation 用的采购分组合计：按 (物料, BOM 行) 的在途、其中未批准部分、已收扣除退货、待检隔离与未到货承诺交期。"""
-    remaining = F('quantity') - F('received_quantity') - F('cancelled_quantity')
+    remaining = F('quantity') + F('replace_quantity') - F('received_quantity') - F('cancelled_quantity')
     return queryset.values(*keys, 'item_id', 'bom_line_id').annotate(
         pending=Sum(remaining, filter=~Q(purchase__status='cancelled')),
         unapproved=Sum(remaining, filter=Q(purchase__status__in=UNAPPROVED)),
@@ -330,7 +339,12 @@ def purchase_groups(queryset, *keys):
         promised_due=Max(
             Coalesce('due_date', 'purchase__due_date'),
             filter=~Q(purchase__status='cancelled')
-            & Q(quantity__gt=F('received_quantity') + F('cancelled_quantity') + F('pending_quantity')),
+            & Q(
+                quantity__gt=F('received_quantity')
+                + F('cancelled_quantity')
+                + F('pending_quantity')
+                - F('replace_quantity')
+            ),
         ),
     )
 
@@ -627,7 +641,7 @@ class ItemSupply:
         for status, line in extra:
             if line.item_id != item_id:
                 continue
-            remaining = line.quantity - line.received_quantity - line.cancelled_quantity
+            remaining = line.quantity + line.replace_quantity - line.received_quantity - line.cancelled_quantity
             row = merged.setdefault(
                 line.bom_line_id,
                 {

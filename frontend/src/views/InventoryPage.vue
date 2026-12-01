@@ -4,6 +4,7 @@ import ResourcePanel from '../components/ResourcePanel.vue'
 import ModuleTabs from '../components/ModuleTabs.vue'
 import ActionDialog from '../components/ActionDialog.vue'
 import StaleStockPanel from '../components/StaleStockPanel.vue'
+import LowStockPanel from '../components/LowStockPanel.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { can, purchaseReader } from '../session'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -15,6 +16,7 @@ const router = useRouter()
 const tabs = computed(() => [
   { key: 'stocks', label: '现有库存' },
   { key: 'stale', label: '呆滞料复用' },
+  { key: 'low-stock', label: '低库存补货' },
   ...(purchaseReader() ? [{ key: 'moves', label: '库存流水' }, { key: 'slips', label: '领料单' }] : []),
   ...(can(['admin', 'warehouse']) ? [{ key: 'receipts', label: '采购收货' }] : []),
 ])
@@ -76,7 +78,7 @@ function closeBomIssue() {
       title="现有库存"
       :allow-create="false"
       :revision="revision"
-      @changed="refresh" /><p v-if="can(['admin'])" class="muted">安装时的期初入库请到 <router-link to="/settings?section=initialization">管理员初始化</router-link>。</p></template><template #stale><StaleStockPanel :revision="revision" /></template><template #moves>
+      @changed="refresh" /><p v-if="can(['admin'])" class="muted">安装时的期初入库请到 <router-link to="/settings?section=initialization">管理员初始化</router-link>。</p></template><template #stale><StaleStockPanel :revision="revision" /></template><template #low-stock><LowStockPanel :revision="revision" @changed="refresh" /></template><template #moves>
       <div v-if="can(['admin', 'warehouse'])" class="toolbar" style="margin-bottom: 10px">
         <el-button type="primary" plain @click="openBatchReturn(projectId)">项目批量退料</el-button>
       </div>

@@ -43,7 +43,7 @@ def _margin_pct(contract, cost_val):
 def company_overview(today=None):
     """老板经营驾驶舱：全公司级只读汇总（在手订单积压、商机报价、库存与呆滞资金、全口径人工成本、公司费用与近 6 个月现金收支趋势）。"""
     today = today or timezone.localdate()
-    backlog_qs = Project.objects.filter(status__in=['active', 'delivering']).select_related('sale')
+    backlog_qs = Project.objects.filter(status__in=['active', 'delivering'], is_stock_pool=False).select_related('sale')
     backlog_amount = ZERO
     backlog_count = 0
     for prj in backlog_qs:
@@ -177,7 +177,7 @@ def summary(params, *, export=False):
     filters = ReportFilters(data=params)
     filters.is_valid(raise_exception=True)
     values = filters.validated_data
-    projects = Project.objects.select_related('manager', 'sale').order_by('-pk')
+    projects = Project.objects.filter(is_stock_pool=False).select_related('manager', 'sale').order_by('-pk')
     if values['search']:
         projects = projects.filter(Q(code__icontains=values['search']) | Q(name__icontains=values['search']))
     if values['status']:

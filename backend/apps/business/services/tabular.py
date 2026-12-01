@@ -39,6 +39,8 @@ LABELS = {
     'document': '凭证ID',
     'brand': '品牌',
     'purchase_url': '购买链接',
+    'safety_stock': '安全库存',
+    'replace_quantity': '待补发数量',
     'part_type': '物料类别',
     'product_category': '产品编码类别',
     'drawing_number': '图号',
@@ -298,7 +300,9 @@ NUMERIC_KEYS = {
     'refund_in',
     'refund_out',
     'remaining_amount',
+    'replace_quantity',
     'returned_quantity',
+    'safety_stock',
     'size',
     'supplier_credit',
     'unit_cost',
@@ -332,10 +336,11 @@ def spreadsheet_number(value):
     return Decimal(value)
 
 
-def document(name, headers, rows, file_format='csv', numeric=()):
+def document(name, headers, rows, file_format='csv', numeric=(), *, sheet_name='数据', extra_sheets=()):
     if file_format not in {'csv', 'xlsx'}:
         raise ValidationError({'file_format': '请选择 csv 或 xlsx。'})
-    check_export_size(len(rows))
+    total_rows = len(rows) + sum(len(s_rows) for _, _, s_rows, _ in extra_sheets)
+    check_export_size(total_rows)
     if file_format == 'csv':
         output = io.StringIO(newline='')
         writer = csv.writer(output)
@@ -345,13 +350,14 @@ def document(name, headers, rows, file_format='csv', numeric=()):
         content_type = 'text/csv; charset=utf-8'
     else:
         book = Workbook(write_only=True)
-        sheet = book.create_sheet('数据')
-        sheet.append(headers)
-        for row in rows:
-            values = [cell(v) for v in row]
-            sheet.append(
-                [spreadsheet_number(value) if index in numeric else value for index, value in enumerate(values)]
-            )
+        for title, s_headers, s_rows, s_numeric in [(sheet_name, headers, rows, numeric), *extra_sheets]:
+            sheet = book.create_sheet(title)
+            sheet.append(s_headers)
+            for row in s_rows:
+                values = [cell(v) for v in row]
+                sheet.append(
+                    [spreadsheet_number(value) if index in s_numeric else value for index, value in enumerate(values)]
+                )
         output = io.BytesIO()
         book.save(output)
         content = output.getvalue()

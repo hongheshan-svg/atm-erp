@@ -11,7 +11,7 @@ from rest_framework.throttling import SimpleRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
-from rest_framework_simplejwt.tokens import AccessToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from apps.core.actions import perform, receipt_data
@@ -59,6 +59,45 @@ class LoginThrottle(SimpleRateThrottle):
 
 class LoginView(TokenObtainPairView):
     throttle_classes = [LoginThrottle]
+
+
+class WeComConfigView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        from apps.core import wecom
+
+        redirect_uri = request.query_params.get('redirect_uri', '')
+        return Response(wecom.config_public(redirect_uri=redirect_uri))
+
+
+class WeComCallbackView(APIView):
+    """企业微信扫码/OAuth 回调登录：校验授权码并按 wecom_userid 签发标准 JWT。"""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [LoginThrottle]
+
+    def post(self, request):
+        from apps.core import wecom
+
+        if not isinstance(request.data, dict):
+            raise ValidationError('请提交 JSON 对象。')
+        wecom_userid = wecom.exchange_code(request.data.get('code'))
+        user = User.objects.filter(wecom_userid=wecom_userid).first()
+        if user is None:
+            raise AuthenticationFailed(f'企微账号 {wecom_userid} 尚未绑定 ERP 用户，请联系管理员在「用户管理」中绑定。')
+        if not user.is_active:
+            raise AuthenticationFailed('该 ERP 账号已停用，无法登录。')
+        refresh = RefreshToken.for_user(user)
+        AuditLog.objects.create(
+            actor=user,
+            operation='user.wecom_login',
+            resource=f'user:{user.pk}',
+            detail={'wecom_userid': wecom_userid},
+        )
+        return Response({'access': str(refresh.access_token), 'refresh': str(refresh), 'user': profile(user)})
 
 
 class RefreshSerializer(TokenRefreshSerializer):
@@ -233,9 +272,20 @@ class UserSerializer(serializers.ModelSerializer):
             'is_active',
             'password',
             'management_reports',
+            'wecom_userid',
         ]
         read_only_fields = ['id']
         extra_kwargs = {'hourly_cost': {'min_value': 0}}
+
+    def validate_wecom_userid(self, value):
+        cleaned = (value or '').strip()
+        if cleaned:
+            dup = User.objects.filter(wecom_userid=cleaned)
+            if self.instance:
+                dup = dup.exclude(pk=self.instance.pk)
+            if dup.exists():
+                raise ValidationError('该企业微信 UserId 已绑定到其他账号。')
+        return cleaned
 
     def validate(self, attrs):
         selected = attrs.pop('roles', None)
@@ -292,7 +342,7 @@ class UserView(
     queryset = User.objects.all()
     serializer_class = UserSerializer
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
-    search_fields = ['username', 'display_name']
+    search_fields = ['username', 'display_name', 'wecom_userid']
     filterset_fields = ['is_active']
 
     def get_queryset(self):

@@ -117,6 +117,8 @@ class ProjectView(ImportableMixin, ReadView):
             ),
         )
         params = self.request.query_params
+        if self.action == 'list' and str(params.get('include_stock_pool') or '').lower() not in {'true', '1'}:
+            queryset = queryset.filter(is_stock_pool=False)
         overdue = params.get('overdue', '')
         if overdue not in {'', 'true', 'false'}:
             raise ValidationError({'overdue': '请选择是否只看有逾期的项目。'})

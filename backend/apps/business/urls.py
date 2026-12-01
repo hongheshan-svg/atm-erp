@@ -52,7 +52,7 @@ from .api.task_notices import TaskNoticeView
 from .attachments import DocumentView
 from .reports import ReportsView
 from .sales import SalesView
-from .workbench import WorkbenchView
+from .workbench import WorkbenchPushRemindersView, WorkbenchView
 
 router = SimpleRouter()
 router.register('record-deletions', DeletionView, basename='record-deletions')
@@ -79,6 +79,7 @@ router.register('hr-requests', HRRequestView, basename='hr-requests')
 router.register('documents', DocumentView)
 urlpatterns = [
     path('workbench/', WorkbenchView.as_view()),
+    path('workbench/push-reminders/', WorkbenchPushRemindersView.as_view()),
     path('reports/', ReportsView.as_view()),
     path('data-checks/', DataCheckView.as_view()),
     path('module-purge/', ModulePurgeView.as_view()),

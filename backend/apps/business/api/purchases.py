@@ -99,6 +99,12 @@ class PurchaseView(ImportableMixin, ReadView):
     def create(self, request):
         return Response(supply.create_purchase(request.user, key(request), request.data), status=201)
 
+    @action(detail=False, methods=['post'])
+    def replenish(self, request):
+        """标准件安全库存补货采购（自动归属公司公共安全库存备库，不占用客户项目预算）。"""
+        data = {**(request.data if isinstance(request.data, dict) else {}), 'is_stock_replenishment': True}
+        return Response(supply.create_purchase(request.user, key(request), data), status=201)
+
     @action(detail=True, methods=['post'])
     def submit(self, request, pk=None):
         return Response(supply.submit(request.user, key(request), self.get_object().pk, request.data))
@@ -174,6 +180,7 @@ class PurchaseView(ImportableMixin, ReadView):
                     'before_price': log.detail.get('before_price', ''),
                     'after_price': log.detail.get('after_price', ''),
                     'credit': log.detail.get('credit', ''),
+                    'concessions': log.detail.get('concessions', []),
                     'lines': [
                         {
                             key: value
