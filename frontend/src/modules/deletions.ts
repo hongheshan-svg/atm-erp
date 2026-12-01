@@ -3,7 +3,7 @@ import type { Row } from '../types'
 
 export const removableResources = new Set([
   'items', 'partners', 'sales', 'projects', 'bom', 'purchases', 'stocks', 'moves',
-  'entries', 'payments', 'reconciliations', 'bank-records', 'tasks', 'deliveries', 'time', 'documents', 'users',
+  'entries', 'payments', 'reconciliations', 'bank-records', 'tasks', 'deliveries', 'time', 'hr-requests', 'documents', 'users',
 ])
 export const deletionLimit = (resource: string) => removableResources.has(resource) ? 1000 : 0
 export const canDeleteRecords = (resource: string) => can(['admin']) && removableResources.has(resource)

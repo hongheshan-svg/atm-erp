@@ -79,7 +79,9 @@ test('供应商月结默认值带入采购，跨月收货显示各自到期金�
   await expect(dialog(page).getByRole('button', { name: '关闭', exact: true })).toBeInViewport()
   await page.screenshot({ path: info.outputPath('monthly-payment-schedule.png'), animations: 'disabled' })
 
+  // 兼容旧链接：/erp/finance?section=monthly 自动跳到采购页「供应商月度对账」页签。
   await page.goto('/erp/finance?section=monthly')
+  await expect(page).toHaveURL(/\/erp\/purchases\?.*section=monthly/)
   // 供应商改为远程搜索选择（非客户单位），按资料 ID 选中。
   await selectRemoteOption(page.getByLabel('对账供应商', { exact: true }), { id: supplier.id, text: supplier.name })
   const month = page.getByLabel('对账月份', { exact: true })

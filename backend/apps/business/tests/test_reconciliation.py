@@ -2,7 +2,7 @@ import csv
 import io
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from threading import Barrier
 from unittest.mock import patch
@@ -13,7 +13,9 @@ from django.test import TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from openpyxl import load_workbook
+from rest_framework.test import APIClient
 
+from apps.accounts.models import User
 from apps.business.models import (
     BankMatch,
     BankRecord,
@@ -35,7 +37,7 @@ from apps.business.services import banking, finance, reconciliation
 from apps.core.api import Conflict
 from apps.core.models import ActionReceipt, AuditLog, CodeRule, Company
 
-from .test_commercial_chain import TODAY, BusinessFixtures
+from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
 
 
 class ReconciliationTests(BusinessFixtures, TestCase):
@@ -1375,3 +1377,193 @@ class DataCheckTests(BusinessFixtures, TestCase):
             self.group(index)
         self.assertEqual(self.counts()['deleted-open'], 70)
         self.assertEqual(measured(), small)
+
+
+class DomainReconciliationTests(BusinessFixtures, TestCase):
+    """方案 B：采购开放供应商月度对账只读查询/导出（确认仍归财务），销售新增按权限隔离的客户对账。"""
+
+    def setUp(self):
+        self.setup_business()
+        self.enterContext(freeze_today(TODAY))
+
+    def make_client(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client
+
+    def test_supplier_monthly_allows_purchasing_read_and_export_but_blocks_confirm_and_warehouse(self):
+        project = self.active_project()
+        po = self.post(
+            'purchaser',
+            'purchases/',
+            {
+                'project': project.pk,
+                'supplier': self.supplier.pk,
+                'due_date': TODAY,
+                'lines': [{'item': self.item.pk, 'quantity': '4', 'unit_price': '125'}],
+            },
+            status=201,
+        )
+        self.post('purchaser', f'purchases/{po["id"]}/submit/', {})
+        self.post('manager', f'purchases/{po["id"]}/approve/', {'reason': '批准'})
+        line_id = self.clients['admin'].get(f'/api/business/purchases/{po["id"]}/').data['lines'][0]['id']
+        self.post(
+            'warehouse',
+            f'purchases/{po["id"]}/receive/',
+            {'received_date': TODAY, 'lines': [{'line': line_id, 'quantity': '4'}]},
+        )
+
+        month = TODAY[:7]
+        path = '/api/business/reconciliations/supplier-monthly/'
+        pm_buyer = User.objects.create_user(username='pm_buyer_b', password='x', role='purchase_manager')
+        buyer_client = self.clients['purchaser']
+        pm_buyer_client = self.make_client(pm_buyer)
+
+        for client in (buyer_client, pm_buyer_client):
+            resp = client.get(path, {'supplier': self.supplier.pk, 'month': month})
+            self.assertEqual(resp.status_code, 200, resp.data)
+            self.assertEqual(resp.data['totals']['closing'], '500.00')
+            self.assertEqual(len(resp.data['rows']), 1)
+            # 支持 CSV 与 XLSX 导出
+            csv_resp = client.get(path, {'supplier': self.supplier.pk, 'month': month, 'file_format': 'csv'})
+            self.assertEqual(csv_resp.status_code, 200)
+            self.assertIn('500.00', csv_resp.content.decode('utf-8-sig'))
+            xlsx_resp = client.get(path, {'supplier': self.supplier.pk, 'month': month, 'file_format': 'xlsx'})
+            self.assertEqual(xlsx_resp.status_code, 200)
+            wb = load_workbook(io.BytesIO(xlsx_resp.content))
+            self.assertEqual(wb.active.cell(row=2, column=10).value, 500)
+            # 采财分离：采购不能确认月度对账，也不能读取通用对账单列表
+            confirm_resp = client.post(
+                path,
+                {
+                    'supplier': self.supplier.pk,
+                    'month': month,
+                    'expected_snapshot': resp.data['snapshot_hash'],
+                    'counterparty_balance': '500.00',
+                    'reason': '越权确认',
+                },
+                format='json',
+                HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+            )
+            self.assertEqual(confirm_resp.status_code, 403)
+            self.assertEqual(client.get('/api/business/reconciliations/').status_code, 403)
+
+        # 仓管、销售经理、普通成员均不可读供应商月度对账
+        for role in ('warehouse', 'sales_manager', 'member'):
+            self.assertEqual(
+                self.clients[role].get(path, {'supplier': self.supplier.pk, 'month': month}).status_code, 403
+            )
+
+    def test_customer_reconciliation_scopes_roles_filters_and_exports(self):
+        other_sales = User.objects.create_user(username='other_sales_b', password='x', role='sales_manager')
+        other_sales_client = self.make_client(other_sales)
+        other_customer = Partner.objects.create(code='CUS-B2', name='乙客户', kind='customer')
+        past_due = (date.fromisoformat(TODAY) - timedelta(days=5)).isoformat()
+        future_due = (date.fromisoformat(TODAY) + timedelta(days=10)).isoformat()
+
+        # 销售经理 1 签约销售单（含一笔已逾期、一笔未到期且已部分回款）
+        s1 = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                'name': '甲客户专机',
+                'customer': self.customer.pk,
+                'manager': self.users['sales_manager'].pk,
+                'equipment_quantity': 2,
+                'warranty_months': 12,
+                'due_date': future_due,
+            },
+            status=201,
+        )
+        self.post('sales_manager', f'sales/{s1["id"]}/quote/', {'amount': '10000', 'reason': '报价'})
+        signed1 = self.post(
+            'sales_manager',
+            f'sales/{s1["id"]}/sign/',
+            {
+                'date': TODAY,
+                'manager': self.users['manager'].pk,
+                'members': [self.users['member'].pk],
+                'milestones': [
+                    {'title': '首付款', 'amount': '4000', 'due_date': past_due},
+                    {'title': '发货款', 'amount': '6000', 'due_date': future_due},
+                ],
+            },
+        )
+        e1_first = Entry.objects.get(project_id=signed1['project'], title='首付款')
+        self.post('finance', f'entries/{e1_first.pk}/pay/', {'amount': '1000', 'date': TODAY, 'reason': '部分回款'})
+
+        # 销售经理 2 签约另一客户销售单，交由管理员（非 self.users['manager']）负责项目
+        s2_resp = other_sales_client.post(
+            '/api/business/sales/',
+            {
+                'name': '乙客户专机',
+                'customer': other_customer.pk,
+                'manager': other_sales.pk,
+                'equipment_quantity': 1,
+                'warranty_months': 12,
+                'due_date': future_due,
+            },
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(s2_resp.status_code, 201, s2_resp.data)
+        s2_id = s2_resp.data['id']
+        other_sales_client.post(
+            f'/api/business/sales/{s2_id}/quote/',
+            {'amount': '5000', 'reason': '报价'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        other_sales_client.post(
+            f'/api/business/sales/{s2_id}/sign/',
+            {
+                'date': TODAY,
+                'manager': self.users['admin'].pk,
+                'members': [self.users['admin'].pk],
+                'milestones': [{'title': '全款', 'amount': '5000', 'due_date': future_due}],
+            },
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+
+        url = '/api/business/sales/customer-reconciliation/'
+        # 1) 财务看到全部两张销售单（3 条应收节点），汇总精确
+        fin_data = self.clients['finance'].get(url).data
+        self.assertEqual(fin_data['count'], 3)
+        self.assertEqual(fin_data['totals']['contract_amount'], '15000.00')
+        self.assertEqual(fin_data['totals']['paid_amount'], '1000.00')
+        self.assertEqual(fin_data['totals']['balance_amount'], '14000.00')
+        self.assertEqual(fin_data['totals']['overdue_amount'], '3000.00')
+
+        # 2) 按客户与仅看逾期筛选
+        overdue_data = self.clients['finance'].get(url, {'customer': self.customer.pk, 'overdue': 'true'}).data
+        self.assertEqual(overdue_data['count'], 1)
+        self.assertEqual(overdue_data['results'][0]['title'], '首付款')
+        self.assertEqual(overdue_data['results'][0]['balance'], '3000.00')
+
+        # 3) 销售经理严格隔离：只看本人负责的销售单
+        sm1_data = self.clients['sales_manager'].get(url).data
+        self.assertEqual(sm1_data['count'], 2)
+        self.assertEqual({r['sale'] for r in sm1_data['results']}, {s1['id']})
+        sm2_data = other_sales_client.get(url).data
+        self.assertEqual(sm2_data['count'], 1)
+        self.assertEqual(sm2_data['results'][0]['sale'], s2_id)
+
+        # 4) 项目经理只看负责/参与项目，看不到管理员负责的乙客户销售单
+        pm_data = self.clients['manager'].get(url).data
+        self.assertEqual({r['sale'] for r in pm_data['results']}, {s1['id']})
+
+        # 5) 导出 CSV / XLSX
+        csv_resp = self.clients['sales_manager'].get(url, {'file_format': 'csv'})
+        self.assertEqual(csv_resp.status_code, 200)
+        csv_text = csv_resp.content.decode('utf-8-sig')
+        self.assertIn('首付款', csv_text)
+        self.assertNotIn('乙客户', csv_text)
+        xlsx_resp = self.clients['finance'].get(url, {'file_format': 'xlsx'})
+        self.assertEqual(xlsx_resp.status_code, 200)
+        wb = load_workbook(io.BytesIO(xlsx_resp.content))
+        self.assertGreaterEqual(wb.active.max_row, 4)
+
+        # 6) 无权限角色拒绝
+        for role in ('purchaser', 'warehouse', 'member'):
+            self.assertEqual(self.clients[role].get(url).status_code, 403)

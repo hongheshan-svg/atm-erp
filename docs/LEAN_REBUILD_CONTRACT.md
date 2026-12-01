@@ -333,7 +333,17 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟；有
 
 ## 模块页面布局
 
-- 设置按用户管理、公司资料、编号规则、操作审计、管理员初始化、历史数据核查、我的账户分为独立页签；非管理员仅有我的账户。基础资料、库存、收付款中的原上下堆叠模块使用同一页签组件。
+- 设置按用户管理、公司资料、编号规则、操作审计、管理员初始化、历史数据核查、我的账户分为独立页签；非管理员仅有我的账户。基础资料、库存、销售、采购、收付款使用同一页签组件：
+  - 销售页分为「销售订单」「客户对账」两页签：`GET /api/business/sales/customer-reconciliation/`（`SALES_READERS` 权限，销售经理只看本人销售单，项目经理仅看本人销售及负责/参与项目，支持 `customer`/`project`/`search`/`only_unsettled`/`overdue`/`page`/`page_size` 与 `?file_format=csv|xlsx` 导出）只读投影已签约合同的交付进度、客户应收、已回款、待收/逾期与对账状态，不新建台账；财务与管理员可在客户对账中发起或确认客户应收对账。
+  - 采购页分为「采购订单」「供应商月度对账」（仅 `PURCHASE_MONEY_READERS`：`admin`/`finance`/`manager`/`purchaser`/`purchase_manager` 可见，仓管不可见）：`GET /api/business/reconciliations/supplier-monthly/` 开放 `PURCHASE_MONEY_READERS` 查询与 `?file_format=csv|xlsx` 导出（仅项目经理角色及兼任仓管仍限于参与项目），`POST` 确认月度对账并生成付款授权仍严格限于 `FINANCE`（`admin`/`finance`）。
+  - 收付款页分为「应收应付与费用」「付款与退款对账」（保留 `section=reconciliations` 参数）、「收付款流水」「银行到账与认领」（仅管理员/财务），不再重复放置供应商月度对账页签；旧链接 `/finance?section=monthly` 自动跳转至 `/purchases?section=monthly`。
+- `GET/POST /api/business/module-purge/`（仅 `admin`）：管理员初始化页的**强制清空模块数据**入口，覆盖 9 个核心业务模块（`hr`/`sales`/`projects`/`bom`/`purchases`/`inventory`/`finance`/`items`/`partners`）及其归属附件。GET 支持 `?modules=...` 返回各模块实时全量记录数（含软删除历史）、按外键传递闭包展开的级联下游模块、风险提示及确认口令；POST 需 `Idempotency-Key`，严格校验 `modules`、`confirmed_modules`（必须等于服务端级联展开集合，否则 409）、`reason`、`confirm_text`（须等于“确认清空”）与当前管理员 `password`（回执使用加盐 HMAC，不保存明文），在 `core.actions.perform` 独占写锁内按子表先于父表顺序物理清空所选模块与级联模块（含必要的可空跨模块外键解绑，如单独清空项目时解除人力行政申请的项目关联），提交后删除磁盘附件，并永久写入 `module.purge` 审计记录；保留公司资料、员工账号、编号规则与计数器、问题反馈及全部审计日志。
+- 人力行政页（`/erp/hr`）分为「我的申请」（全员）、「待我审批」（审批角色）、「全部台账」（审批/人事行政/授权总经理）与「月度汇总」（`admin`/`hr_admin`/`finance`/授权总经理）：
+  - 新增第 12 个固定角色 `hr_admin`（人事行政）及编号规则 `hr_request`（默认前缀 `HR`）；`Document` 新增可空 `hr_request` 归属（四选一约束，支持 `other`/`receipt` 分类及鉴权预览下载）。
+  - `GET/POST /api/business/hr-requests/`：支持 `scope=mine|to_approve|all`、`category=leave|business_trip|outing|overtime`、`leave_type`、`status`、`applicant`、`approver`、`project`、`month=YYYY-MM`、`search` 与 `?file_format=csv|xlsx` 导出；POST 支持 `submit=true` 一步提交或存草稿，并按申请人锁串行校验时间重叠。
+  - 动作接口：`edit/`、`submit/`、`withdraw/`、`approve/`、`reject/`、`return-early/`（销假调整实际结束日期/时段或实际加班小时，保留原计划与审计）、`cancel/`（取消草稿/待审或整单销假取消已批准记录）。非管理员严禁自批本人申请，管理员例外自批须填原因。
+  - `GET /api/business/hr-requests/approvers/` 返回有效审批人候选；`GET /api/business/hr-requests/monthly-summary/`（支持 `mine=true` 查本人概览，或由 `admin`/`hr_admin`/`finance`/授权总经理查全公司并导出 `?file_format=csv|xlsx`）按自然月精确分摊已批准记录的有效时长。
+  - 工作台 `hr_approvals` 桶为审批人汇总待审批人力行政申请并直达 `/erp/hr?section=approvals&focus=<id>`；出差关联执行项目批准后，财务可直接在列表/详情调用既有 `POST /api/business/entries/expense/` 登记差旅费用。
 - 项目内任务/工时、BOM需求/明细、交付/售后、款项/流水分开显示；预算与预测、实际成本归入独立“成本与预算”入口，沿用原金额权限及业务投影。
 - `query.section` 支持模块直达，合法选择按用户及页面保留在当前浏览器会话；无效或无权限的页签回到合法选择。工作台 `resource/focus` 仍可定位原单据，主动切换模块清除旧定位。
 - 页签首次打开时加载，同组已打开模块保留列表状态；全局项目筛选仍作用于所属业务流水，共享库存不新增项目归属。

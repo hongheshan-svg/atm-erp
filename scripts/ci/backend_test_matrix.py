@@ -14,6 +14,7 @@ TARGETS = {
     'business': (
         'apps.business.tests.test_models',
         'apps.business.tests.test_deletions',
+        'apps.business.tests.test_module_purge',
         'apps.business.tests.test_progress',
         'apps.business.tests.test_sales',
         'apps.business.tests.test_budgets',
@@ -52,6 +53,7 @@ TARGETS = {
         'apps.business.tests.test_audit_remediation',
         'apps.business.tests.test_audit_business',
         'apps.business.tests.test_supply_handover',
+        'apps.business.tests.test_hr',
     ),
     # 只是调度划分：整个模块都是多会话抢锁用例的放这里，CI（run_selected）不加 --parallel 串行执行。
     # 其他模块里零散的线程化 TransactionTestCase（对账、银行导入、删除、手工编号、里程碑、采购变更、审计回归）
@@ -72,6 +74,7 @@ MODULE_TESTS = {
         'document_preview',
         'progress',
         'deletions',
+        'module_purge',
         'audit_business',
         'import_dedup',
         'sales',
@@ -88,6 +91,7 @@ MODULE_TESTS = {
         'document_preview',
         'progress',
         'deletions',
+        'module_purge',
         'audit_business',
         'import_dedup',
         'money_scope',
@@ -114,6 +118,7 @@ MODULE_TESTS = {
         'bom_revision',
         'bom_export',
         'deletions',
+        'module_purge',
         'audit_business',
         'import_dedup',
         'permission_queries',
@@ -136,6 +141,7 @@ MODULE_TESTS = {
         'document_preview',
         'progress',
         'deletions',
+        'module_purge',
         'audit_business',
         'import_dedup',
         'money_scope',
@@ -161,6 +167,7 @@ MODULE_TESTS = {
         'material_tracking',
         'bom_revision',
         'deletions',
+        'module_purge',
         'audit_business',
         'import_dedup',
         'money_scope',
@@ -179,6 +186,7 @@ MODULE_TESTS = {
         'document_preview',
         'progress',
         'deletions',
+        'module_purge',
         'audit_business',
         'import_dedup',
         'money_scope',
@@ -201,6 +209,7 @@ MODULE_TESTS = {
     ),
     'masterdata': (
         'deletions',
+        'module_purge',
         'import_dedup',
         'import_concurrency',
         'manual_codes',
@@ -217,6 +226,7 @@ MODULE_TESTS = {
     ),
     'accounts': (
         'deletions',
+        'module_purge',
         'auth',
         'setup',
         'platform',
@@ -227,6 +237,7 @@ MODULE_TESTS = {
     ),
     'reports': (
         'deletions',
+        'module_purge',
         'money_scope',
         'reports',
         'workbench',
@@ -239,6 +250,15 @@ MODULE_TESTS = {
         'transfers',
         'import_feedback',
         'supply_handover',
+    ),
+    'hr': (
+        'hr',
+        'deletions',
+        'module_purge',
+        'workbench',
+        'document_preview',
+        'auth',
+        'platform',
     ),
     'ota': ('ota',),
 }

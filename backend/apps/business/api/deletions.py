@@ -52,7 +52,7 @@ class DeletionView(PermissionMixin, mixins.ListModelMixin, viewsets.GenericViewS
         )
         from ..services.common import identity
 
-        for scope in ('project', 'sale', 'purchase'):
+        for scope in ('project', 'sale', 'purchase', 'hr_request'):
             value = self.request.query_params.get(scope)
             if value:
                 queryset = queryset.filter(**{f'detail__record__{scope}': identity(value, scope)})

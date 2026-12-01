@@ -277,8 +277,12 @@ class MoneyScopeTests(BusinessFixtures, TestCase):
             'reconciliations/supplier-monthly/', {'supplier': self.supplier.pk, 'month': self.today[:7]}
         )
         self.assertEqual(monthly.status_code, 200, monthly.data)
-        if other in {row['project'] for row in monthly.data['rows']}:
-            leaks.append('供应商月度对账含非参与项目应付')
+        if extra == 'warehouse' and other in {row['project'] for row in monthly.data['rows']}:
+            leaks.append('兼任仓管后供应商月度对账含非参与项目应付')
+        customer_rec = self.fetch('sales/customer-reconciliation/')
+        self.assertEqual(customer_rec.status_code, 200, customer_rec.data)
+        if other in {row['project'] for row in customer_rec.data['results']}:
+            leaks.append('客户对账含非参与项目应收')
         rows = self.fetch('time/', {'task__project': other}).data['results']
         self.assertEqual(len(rows), 1, '兼任全局岗位后工时行仍按原范围可见')
         if {'hourly_cost', 'cost'} & set(rows[0]):

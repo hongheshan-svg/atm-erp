@@ -144,7 +144,7 @@ test('采购经理从工作台审核采购与超预算摘要，本人申请仍�
   const entry = page.getByRole('link', { name: '查看全部待批准采购', exact: true })
   await expect(entry).toContainText(String(approvals))
   await entry.click()
-  await expect(page).toHaveURL(/\/erp\/purchases$/)
+  await expect(page).toHaveURL(/\/erp\/purchases(?:\?section=orders)?$/)
   await action(page, row(page, first.code), '查看明细')
   await d(page).getByRole('button', { name: '批准采购', exact: true }).click()
   await expect(d(page).getByRole('alert')).toContainText('材料')

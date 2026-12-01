@@ -27,6 +27,7 @@ class Command(BaseCommand):
                 ('partner', 'PTY'),
                 ('reconciliation', 'DZ'),
                 ('issue_slip', 'LL'),
+                ('hr_request', 'HR'),
             ]:
                 defaults = {'prefix': prefix}
                 if key == 'project':

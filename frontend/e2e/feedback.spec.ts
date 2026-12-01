@@ -6,12 +6,12 @@ test('问题反馈：从当前页面进入带上路径，未配置连接时不�
   await page.goto('/erp/purchases?resource=purchases&search=不该带上的客户')
   await expect(page.locator('h1')).toBeVisible()
   if (info.project.name === 'mobile' && !(await page.getByRole('link', { name: '反馈问题', exact: true }).isVisible())) {
-    await page.goto('/erp/feedback?from=' + encodeURIComponent('/purchases?resource=purchases&search=不该带上的客户'))
+    await page.goto('/erp/feedback?from=' + encodeURIComponent('/purchases?resource=purchases&search=不该带上的客户&section=orders'))
   } else {
     await page.getByRole('link', { name: '反馈问题', exact: true }).click()
   }
   await expect(page.getByRole('heading', { name: '问题反馈', exact: true, level: 1 })).toBeVisible()
-  await expect(page.getByLabel('相关页面（选填）')).toHaveValue('/purchases?resource=purchases')
+  await expect(page.getByLabel('相关页面（选填）')).toHaveValue('/purchases?resource=purchases&section=orders')
   await expect(page.getByText('只有系统维护者能看到')).toBeVisible()
   await expect(page.getByText('尚未配置 GitHub 连接')).toBeVisible()
   await page.getByLabel('标题', { exact: true }).fill('浏览器验收')

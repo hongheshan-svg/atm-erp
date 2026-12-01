@@ -52,6 +52,7 @@ RESOURCES = {
     'tasks': (models.Task, '项目任务'),
     'deliveries': (models.Delivery, '交付记录'),
     'time': (models.TimeEntry, '工时记录'),
+    'hr-requests': (models.HRRequest, '人力行政申请'),
     'documents': (models.Document, '附件'),
     'users': (User, '用户'),
 }
@@ -69,7 +70,12 @@ RELATED_LABELS = {
     models.BankOffset: '银行退回登记',
 }
 NAME_FIELDS = ('code', 'title', 'reference', 'original_name', 'name')
-OWNER_FIELDS = {models.Project: 'project', models.SalesOrder: 'sale', models.PurchaseOrder: 'purchase'}
+OWNER_FIELDS = {
+    models.Project: 'project',
+    models.SalesOrder: 'sale',
+    models.PurchaseOrder: 'purchase',
+    models.HRRequest: 'hr_request',
+}
 KEPT_LIMIT = 100
 
 
@@ -372,6 +378,14 @@ def mode_for(obj, actor):
             raise Conflict(f'采购单已有{used}，请先处理关联记录。')
         check_owned_documents(obj, '采购单')
         return 'purchase'
+    elif isinstance(obj, models.HRRequest):
+        if obj.status == models.HRRequest.Status.PENDING:
+            raise Conflict('待审批申请不能直接删除，请先审批处理或撤回后再删除。')
+        if obj.status == models.HRRequest.Status.APPROVED:
+            raise Conflict('已批准申请不能直接删除，请先整单取消后再删除。')
+        used = references(obj, ignore=(models.Document,))
+        if not used:
+            check_owned_documents(obj, '人力行政申请')
     elif isinstance(obj, models.Task):
         if obj.status == 'done':
             return 'archive'
@@ -392,6 +406,7 @@ def snapshot(obj, request, *, many=False):
     from apps.accounts.api import UserSerializer
 
     from .. import serializers
+    from ..api.hr import HRRequestSerializer
     from ..api.reconciliation import BankMatchSerializer, BankSerializer, ReconciliationSerializer
     from ..attachments import DocumentSerializer
     from ..sales import SalesSerializer
@@ -413,6 +428,7 @@ def snapshot(obj, request, *, many=False):
         models.Reconciliation: ReconciliationSerializer,
         models.BankRecord: BankSerializer,
         models.BankMatch: BankMatchSerializer,
+        models.HRRequest: HRRequestSerializer,
         models.Document: DocumentSerializer,
         User: UserSerializer,
     }

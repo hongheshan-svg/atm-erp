@@ -96,6 +96,7 @@ MODULE_FILES = {
         'FeedbackPage',
     ),
     'reports': ('reports', 'workbench', 'attention', 'ReportsPage', 'WorkbenchPage', 'ReportAttention', 'CostSources'),
+    'hr': ('hr', 'HRPage', 'HRRequestList', 'HRMonthlySummary'),
     'ota': ('ota', 'upgrade', 'SystemUpgrade'),
 }
 BROWSERS = {
@@ -185,13 +186,15 @@ BROWSERS = {
         'coding-rules',
         'navigation-dialog',
         'feedback',
+        'module-purge',
     ),
     'reports': ('reports', 'hardening-ui', 'transfers'),
+    'hr': ('hr', 'role-page-audit', 'module-tabs', 'attachments', 'admin-deletion'),
     'ota': ('system-upgrade', 'navigation-dialog'),
 }
 # 完整业务链只在显式 full 时运行，普通发版不包含，不属于任何模块。
 FULL_ONLY_BROWSERS = ('full-chain',)
-BUSINESS = ('sales', 'projects', 'bom', 'purchases', 'inventory', 'finance', 'masterdata', 'accounts', 'reports')
+BUSINESS = ('sales', 'projects', 'bom', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'accounts', 'reports')
 # 公共界面组件改动时额外运行的页面级用例：导航、页签、分页、各页面概览和各岗位逐页巡检。
 SHARED_UI_BROWSERS = (
     'admin-deletion',
@@ -220,6 +223,15 @@ SHARED_PATHS = (
     ),
     (
         (
+            'backend/apps/business/services/module_purge.py',
+            'backend/apps/business/api/module_purge.py',
+            'frontend/src/components/ModulePurgePanel.vue',
+            'frontend/src/components/ModulePurgePanel.spec.ts',
+        ),
+        BUSINESS,
+    ),
+    (
+        (
             'backend/apps/business/services/documents.py',
             'backend/apps/business/attachments.py',
             'backend/apps/business/document_preview.py',
@@ -234,7 +246,7 @@ SHARED_PATHS = (
             'frontend/src/components/InlineDocumentField.vue',
             'frontend/src/modules/documents.ts',
         ),
-        ('sales', 'purchases', 'projects', 'finance'),
+        ('sales', 'purchases', 'projects', 'finance', 'hr'),
     ),
     (
         (
@@ -259,14 +271,22 @@ SHARED_PATHS = (
     ),
     (('frontend/src/utils/batch-selection.ts', 'frontend/src/utils/batch-selection.spec.ts'), BUSINESS),
     (('frontend/src/batch-mode.ts', 'frontend/src/batch-mode.spec.ts'), BUSINESS),
-    (('frontend/src/components/SupplierMonthly.vue',), ('finance',)),
+    (('frontend/src/components/SupplierMonthly.vue',), ('purchases', 'finance')),
+    (
+        (
+            'backend/apps/business/services/customer_reconciliation.py',
+            'frontend/src/components/CustomerReconciliation.vue',
+            'frontend/src/components/CustomerReconciliation.spec.ts',
+        ),
+        ('sales', 'finance'),
+    ),
     (('frontend/src/components/ProjectAttention.vue',), ('projects', 'bom', 'purchases')),
     (('frontend/src/industry-forms.ts',), ('sales', 'projects')),
     (
         ('frontend/src/utils/password.ts', 'backend/apps/core/views.py', 'backend/apps/core/setup.py'),
         ('accounts',),
     ),
-    (('backend/apps/core/codes.py',), ('accounts', 'masterdata', 'sales', 'projects', 'purchases')),
+    (('backend/apps/core/codes.py',), ('accounts', 'masterdata', 'sales', 'projects', 'purchases', 'hr')),
     (('backend/apps/core/schema_guard.py', 'backend/apps/core/management/'), ('accounts', 'ota')),
     (
         (

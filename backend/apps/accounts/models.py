@@ -13,6 +13,7 @@ class User(AbstractUser):
         PURCHASER = 'purchaser', '采购员'
         WAREHOUSE = 'warehouse', '仓管'
         FINANCE = 'finance', '财务'
+        HR_ADMIN = 'hr_admin', '人事行政'
         MECHANICAL_ENGINEER = 'mechanical_engineer', '机械工程师'
         ELECTRICAL_ENGINEER = 'electrical_engineer', '电气工程师'
         MEMBER = 'member', '普通成员'
@@ -41,6 +42,7 @@ class User(AbstractUser):
                         'purchaser',
                         'warehouse',
                         'finance',
+                        'hr_admin',
                         'mechanical_engineer',
                         'electrical_engineer',
                         'member',

@@ -1,4 +1,4 @@
-import { can, reports, operations, purchaseReader } from './session'
+import { can, reports, operations, purchaseReader, masterdataReader } from './session'
 import {
   House,
   Folder,
@@ -8,6 +8,7 @@ import {
   ShoppingCart,
   Box,
   Wallet,
+  Calendar,
   Collection,
   Setting,
   ChatDotRound,
@@ -28,7 +29,8 @@ export function navigation() {
     ...(can(['admin', 'manager', 'finance'])
       ? [{ key: 'finance', label: '收付款', icon: Wallet }]
       : []),
-    { key: 'masterdata', label: '基础资料', icon: Collection },
+    { key: 'hr', label: '人力行政', icon: Calendar },
+    ...(masterdataReader() ? [{ key: 'masterdata', label: '基础资料', icon: Collection }] : []),
     { key: 'feedback', label: '问题反馈', icon: ChatDotRound },
     { key: 'settings', label: '设置', icon: Setting },
   ]

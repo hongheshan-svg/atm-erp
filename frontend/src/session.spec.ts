@@ -10,22 +10,23 @@ afterEach(() => { user.value = null })
 
 describe('固定岗位与权限并集', () => {
   const oldNavigation: Record<string, string[]> = {
-    admin: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'masterdata', 'feedback', 'settings'],
-    manager: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'masterdata', 'feedback', 'settings'],
-    sales_manager: ['workbench', 'sales', 'masterdata', 'feedback', 'settings'],
-    purchaser: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'masterdata', 'feedback', 'settings'],
-    warehouse: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'masterdata', 'feedback', 'settings'],
-    finance: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'masterdata', 'feedback', 'settings'],
-    member: ['workbench', 'projects', 'bom', 'tracking', 'masterdata', 'feedback', 'settings'],
+    admin: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'],
+    manager: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'],
+    sales_manager: ['workbench', 'sales', 'hr', 'masterdata', 'feedback', 'settings'],
+    purchaser: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'],
+    warehouse: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'],
+    finance: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'],
+    hr_admin: ['workbench', 'hr', 'feedback', 'settings'],
+    member: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'],
   }
-  for (const [role, pages] of Object.entries(oldNavigation)) it(`原岗位 ${role} 菜单保持不变`, () => {
+  for (const [role, pages] of Object.entries(oldNavigation)) it(`岗位 ${role} 菜单保持准确`, () => {
     user.value = { roles: [role] }
     expect(navigation().map(page => page.key)).toEqual(pages)
   })
 
-  it('用户创建、筛选与标签共用十一个固定岗位', () => {
-    expect(roleLabels).toMatchObject({ purchase_manager: '采购经理', mechanical_engineer: '机械工程师', electrical_engineer: '电气工程师', production_manager: '生产经理', member: '普通成员' })
-    expect(Object.keys(roleLabels)).toHaveLength(11)
+  it('用户创建、筛选与标签共用十二个固定岗位', () => {
+    expect(roleLabels).toMatchObject({ purchase_manager: '采购经理', mechanical_engineer: '机械工程师', electrical_engineer: '电气工程师', production_manager: '生产经理', hr_admin: '人事行政', member: '普通成员' })
+    expect(Object.keys(roleLabels)).toHaveLength(12)
     expect(userFields.find(field => field.key === 'roles')?.options).toEqual(Object.entries(roleLabels).map(([value, label]) => ({ value, label })))
     expect(resourceFilters.users?.options).toEqual(roleLabels)
   })

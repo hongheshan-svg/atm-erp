@@ -62,7 +62,7 @@ class RoutingTests(unittest.TestCase):
             'frontend/e2e/fixtures/document-preview/comparison.xlsx',
         ):
             scope = plan([path])
-            self.assertEqual(set(scope['modules']), {'sales', 'projects', 'purchases', 'finance'}, path)
+            self.assertEqual(set(scope['modules']), {'sales', 'projects', 'purchases', 'finance', 'hr'}, path)
             self.assertIn('apps.business.tests.test_document_preview', scope['backend_targets'], path)
             self.assertIn('e2e/document-preview.spec.ts', scope['browser_specs'], path)
             self.assertNotIn('e2e/full-chain.spec.ts', scope['browser_specs'], path)
@@ -280,7 +280,7 @@ class RoutingTests(unittest.TestCase):
         for name in SHARED_UI_BROWSERS:
             self.assertIn(f'e2e/{name}.spec.ts', scope['browser_specs'])
         narrow = plan(['frontend/src/components/SupplierMonthly.vue'])
-        self.assertEqual(narrow['modules'], ['finance'])
+        self.assertEqual(narrow['modules'], ['finance', 'purchases'])
         self.assertNotIn('e2e/ui-concepts.spec.ts', narrow['browser_specs'])
 
     def test_module_change_runs_its_cross_module_regressions(self):

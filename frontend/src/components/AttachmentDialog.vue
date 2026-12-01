@@ -16,13 +16,15 @@ import { canDeleteRecords, deletionLimit, deletionLabel } from '../modules/delet
 import { openDocumentPreview } from '../document-preview'
 import { dateTimeText } from '../utils/datetime'
 
-const props = defineProps<{ owner: 'sale' | 'purchase'; record: Row }>()
+const props = defineProps<{ owner: 'sale' | 'purchase' | 'hr_request'; record: Row }>()
 const emit = defineEmits<{ close: [] }>()
-const title = computed(() => `${props.owner === 'sale' ? '销售' : '采购'}附件 · ${props.record.code}`)
+const title = computed(() => `${props.owner === 'sale' ? '销售' : props.owner === 'purchase' ? '采购' : '人力行政'}附件 · ${props.record.code}`)
 const writable = computed(() => props.record.status !== 'cancelled' && (
   props.owner === 'sale'
     ? (props.record.can_upload_documents ?? can(['admin', 'manager', 'sales_manager']))
-    : (props.record.can_edit_purchase ?? purchasing())
+    : props.owner === 'hr_request'
+      ? Boolean(props.record.can_upload_documents)
+      : (props.record.can_edit_purchase ?? purchasing())
 ))
 const records = ref<Row[]>([])
 const total = ref(0)
@@ -76,12 +78,23 @@ async function load(preserveSelection: unknown = false) {
   finally { if (current === generation) loading.value = false }
 }
 function upload() {
+  const isHR = props.owner === 'hr_request'
   command.value = {
-    title: props.owner === 'sale' ? '上传销售附件' : '上传采购附件', path: '/business/documents/',
+    title: props.owner === 'sale' ? '上传销售附件' : isHR ? '上传人力行政凭据附件' : '上传采购附件',
+    path: '/business/documents/',
     fields: [
-      { key: 'category', label: '分类', type: 'select', options: [{ value: 'contract', label: '合同' }, { value: 'other', label: '其他（报价及技术资料）' }] },
+      {
+        key: 'category',
+        label: '分类',
+        type: 'select',
+        options: isHR
+          ? [{ value: 'other', label: '其他（请假/行程/外出证明）' }, { value: 'receipt', label: '结算凭证（车票/票据）' }]
+          : [{ value: 'contract', label: '合同' }, { value: 'other', label: '其他（报价及技术资料）' }],
+      },
       { key: 'file', label: '文件', type: 'file', hint: '单个文件不超过 20 MB；重新上传会保留原文件。' },
-    ], initial: { category: 'contract' }, prepare: data => ({ ...data, [props.owner]: props.record.id }),
+    ],
+    initial: { category: isHR ? 'other' : 'contract' },
+    prepare: data => ({ ...data, [props.owner]: props.record.id }),
   }
 }
 async function downloadFile(row: Row) {
@@ -93,7 +106,7 @@ watch(pageSize, () => { page.value = 1; void load(true) })
 </script>
 <template>
   <el-dialog class="transfer-dialog" :model-value="true" :title="title" width="min(800px, 94vw)" append-to-body @close="emit('close')">
-    <p class="muted">附件关联当前单据，项目中自动汇总。仅有权限的人员可查看和下载。</p>
+    <p class="muted">{{ owner === 'hr_request' ? '附件关联当前人力行政申请，供审批人与人事行政核查。仅有权限的人员可查看和下载。' : '附件关联当前单据，项目中自动汇总。仅有权限的人员可查看和下载。' }}</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <div class="toolbar"><el-button :loading="loading" @click="load">刷新</el-button><el-button v-if="writable" type="primary" @click="upload">上传附件</el-button><el-button v-if="deletionAllowed" type="danger" plain :disabled="loading || selectingAll || !selection.length" @click="deleting = [...selection]">批量删除{{ selection.length ? `（${selection.length}）` : '' }}</el-button><el-button v-if="removalMode" type="danger" plain :disabled="loading || !selection.length" @click="removing = [...selection]">删除所选{{ selection.length ? `（${selection.length}）` : '' }}</el-button><el-button v-if="deletionAllowed" @click="deletionHistory = true">已删除记录</el-button></div>
     <div v-if="deletionAllowed" class="attachment-batch-selection" role="group" aria-label="附件批量选择">
@@ -117,7 +130,7 @@ watch(pageSize, () => { page.value = 1; void load(true) })
   </el-dialog>
   <ActionDialog :command="command" @close="command = null" @saved="saved" />
   <AttachmentRemovalDialog v-if="removing" :rows="removing" @close="removing = null" @saved="saved" />
-  <RecordDeletionDialog v-if="deletionAllowed && (deleting || deletionHistory)" resource="documents" title="附件" :rows="deleting || undefined" :sale-id="owner === 'sale' ? record.id : undefined" :purchase-id="owner === 'purchase' ? record.id : undefined" :show-original="false" @close="deleting = null; deletionHistory = false" @saved="saved" />
+  <RecordDeletionDialog v-if="deletionAllowed && (deleting || deletionHistory)" resource="documents" title="附件" :rows="deleting || undefined" :sale-id="owner === 'sale' ? record.id : undefined" :purchase-id="owner === 'purchase' ? record.id : undefined" :hr-request-id="owner === 'hr_request' ? record.id : undefined" :show-original="false" @close="deleting = null; deletionHistory = false" @saved="saved" />
 </template>
 <style scoped>
 .attachment-batch-selection { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0; }

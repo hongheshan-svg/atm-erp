@@ -761,6 +761,100 @@ class TimeEntry(ImmutableLedger):
         ]
 
 
+class HRRequest(BaseModel):
+    class Category(models.TextChoices):
+        LEAVE = 'leave', '请假'
+        BUSINESS_TRIP = 'business_trip', '出差'
+        OUTING = 'outing', '外出'
+        OVERTIME = 'overtime', '加班'
+
+    class LeaveType(models.TextChoices):
+        ANNUAL = 'annual', '年假'
+        PERSONAL = 'personal', '事假'
+        SICK = 'sick', '病假'
+        COMP = 'comp', '调休'
+        MARRIAGE = 'marriage', '婚假'
+        MATERNITY = 'maternity', '产假/陪产假'
+        BEREAVEMENT = 'bereavement', '丧假'
+        OTHER = 'other', '其他假期'
+
+    class Status(models.TextChoices):
+        DRAFT = 'draft', '草稿'
+        PENDING = 'pending', '待审批'
+        APPROVED = 'approved', '已批准'
+        REJECTED = 'rejected', '已驳回'
+        CANCELLED = 'cancelled', '已取消'
+
+    class Half(models.TextChoices):
+        AM = 'am', '上午'
+        PM = 'pm', '下午'
+
+    class Transport(models.TextChoices):
+        TRAIN = 'train', '高铁/火车'
+        FLIGHT = 'flight', '飞机'
+        CAR = 'car', '自驾/公车'
+        OTHER = 'other', '其他'
+
+    code = models.CharField(max_length=30, unique=True)
+    category = models.CharField(max_length=20, choices=Category.choices)
+    leave_type = models.CharField(max_length=20, choices=LeaveType.choices, blank=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
+    applicant = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='hr_requests')
+    approver = models.ForeignKey(
+        settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='hr_approvals'
+    )
+    project = models.ForeignKey(Project, models.PROTECT, null=True, blank=True, related_name='hr_requests')
+    start_date = models.DateField()
+    start_half = models.CharField(max_length=2, choices=Half.choices, default=Half.AM)
+    end_date = models.DateField()
+    end_half = models.CharField(max_length=2, choices=Half.choices, default=Half.PM)
+    duration_days = models.DecimalField(max_digits=6, decimal_places=1, default=0)
+    duration_hours = models.DecimalField(max_digits=6, decimal_places=1, default=0)
+    destination = models.CharField(max_length=150, blank=True)
+    transport = models.CharField(max_length=20, choices=Transport.choices, blank=True)
+    estimated_cost = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    reason = models.CharField(max_length=500)
+    handover_note = models.CharField(max_length=300, blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.CharField(max_length=500, blank=True)
+    returned_early = models.BooleanField(default=False)
+    actual_end_date = models.DateField(null=True, blank=True)
+    actual_end_half = models.CharField(max_length=2, choices=Half.choices, blank=True)
+    actual_days = models.DecimalField(max_digits=6, decimal_places=1, null=True, blank=True)
+    actual_hours = models.DecimalField(max_digits=6, decimal_places=1, null=True, blank=True)
+    return_note = models.CharField(max_length=500, blank=True)
+    returned_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    returned_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.CharField(max_length=500, blank=True)
+    cancelled_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_hr_request'
+        indexes = [
+            models.Index(fields=['applicant', 'status', 'start_date'], name='lean_hr_applicant_status'),
+            models.Index(fields=['approver', 'status'], name='lean_hr_approver_status'),
+            models.Index(fields=['start_date', 'end_date'], name='lean_hr_date_range'),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(end_date__gt=F('start_date'))
+                | (Q(end_date=F('start_date')) & (Q(start_half='am') | Q(end_half='pm'))),
+                name='lean_hr_date_order',
+            ),
+            models.CheckConstraint(
+                condition=Q(duration_days__gt=0) | Q(duration_hours__gt=0),
+                name='lean_hr_positive_duration',
+            ),
+            models.CheckConstraint(
+                condition=Q(estimated_cost__isnull=True) | Q(estimated_cost__gte=0),
+                name='lean_hr_nonneg_cost',
+            ),
+        ]
+
+
 class Document(BaseModel):
     class Category(models.TextChoices):
         DRAWING = 'drawing', '图纸'
@@ -772,6 +866,7 @@ class Document(BaseModel):
     project = models.ForeignKey(Project, models.PROTECT, related_name='documents', null=True, blank=True)
     sale = models.ForeignKey(SalesOrder, models.PROTECT, related_name='documents', null=True, blank=True)
     purchase = models.ForeignKey(PurchaseOrder, models.PROTECT, related_name='documents', null=True, blank=True)
+    hr_request = models.ForeignKey(HRRequest, models.PROTECT, related_name='documents', null=True, blank=True)
     category = models.CharField(max_length=20, choices=Category.choices)
     file = models.FileField(upload_to='protected/%Y/%m/')
     original_name = models.CharField(max_length=250)
@@ -783,9 +878,10 @@ class Document(BaseModel):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    Q(project__isnull=False, sale__isnull=True, purchase__isnull=True)
-                    | Q(project__isnull=True, sale__isnull=False, purchase__isnull=True)
-                    | Q(project__isnull=True, sale__isnull=True, purchase__isnull=False)
+                    Q(project__isnull=False, sale__isnull=True, purchase__isnull=True, hr_request__isnull=True)
+                    | Q(project__isnull=True, sale__isnull=False, purchase__isnull=True, hr_request__isnull=True)
+                    | Q(project__isnull=True, sale__isnull=True, purchase__isnull=False, hr_request__isnull=True)
+                    | Q(project__isnull=True, sale__isnull=True, purchase__isnull=True, hr_request__isnull=False)
                 ),
                 name='lean_document_one_owner',
             )

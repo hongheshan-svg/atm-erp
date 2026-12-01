@@ -4,18 +4,19 @@ import { test, expect, login, accountTokens, type Page } from './fixtures'
 // Fixtures use the public API; successful business mutations are covered by full-chain.spec.ts.
 // Expected navigation is deliberately independent of the production navigation helper.
 const identities = [
-  { key: 'admin', roles: ['admin'], pages: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'masterdata', 'feedback', 'settings'] },
-  { key: 'general_manager', roles: ['manager'], pages: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'masterdata', 'feedback', 'settings'] },
-  { key: 'manager', roles: ['manager'], pages: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'masterdata', 'feedback', 'settings'] },
-  { key: 'sales_manager', roles: ['sales_manager'], pages: ['workbench', 'sales', 'masterdata', 'feedback', 'settings'] },
-  { key: 'purchaser', roles: ['purchaser'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'masterdata', 'feedback', 'settings'] },
-  { key: 'warehouse', roles: ['warehouse'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'masterdata', 'feedback', 'settings'] },
-  { key: 'finance', roles: ['finance'], pages: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'masterdata', 'feedback', 'settings'] },
-  { key: 'member', roles: ['member'], pages: ['workbench', 'projects', 'bom', 'tracking', 'masterdata', 'feedback', 'settings'] },
-  { key: 'purchase_manager', roles: ['purchase_manager'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'masterdata', 'feedback', 'settings'] },
-  { key: 'mechanical_engineer', roles: ['mechanical_engineer'], pages: ['workbench', 'projects', 'bom', 'tracking', 'masterdata', 'feedback', 'settings'] },
-  { key: 'electrical_engineer', roles: ['electrical_engineer'], pages: ['workbench', 'projects', 'bom', 'tracking', 'masterdata', 'feedback', 'settings'] },
-  { key: 'production_manager', roles: ['production_manager'], pages: ['workbench', 'projects', 'bom', 'tracking', 'masterdata', 'feedback', 'settings'] },
+  { key: 'admin', roles: ['admin'], pages: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'general_manager', roles: ['manager'], pages: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'manager', roles: ['manager'], pages: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'sales_manager', roles: ['sales_manager'], pages: ['workbench', 'sales', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'purchaser', roles: ['purchaser'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'warehouse', roles: ['warehouse'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'finance', roles: ['finance'], pages: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'hr_admin', roles: ['hr_admin'], pages: ['workbench', 'hr', 'feedback', 'settings'] },
+  { key: 'member', roles: ['member'], pages: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'purchase_manager', roles: ['purchase_manager'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'mechanical_engineer', roles: ['mechanical_engineer'], pages: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'electrical_engineer', roles: ['electrical_engineer'], pages: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'production_manager', roles: ['production_manager'], pages: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'] },
 ]
 const accounts: Record<string, { id: number; username: string }> = {}
 const everyone = (...except: string[]) => identities.map(identity => identity.key).filter(key => !except.includes(key))
@@ -27,15 +28,26 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
     { label: '我的账户' },
   ],
   masterdata: [
-    { label: '物料', roles: everyone('sales_manager') },
-    { label: '客户与供应商', roles: everyone('sales_manager') },
+    { label: '物料', roles: everyone('sales_manager', 'hr_admin') },
+    { label: '客户与供应商', roles: everyone('sales_manager', 'hr_admin') },
     { label: '客户资料', roles: ['sales_manager'] },
   ],
   inventory: [{ label: '现有库存' }, { label: '库存流水' }, { label: '领料单' }, { label: '采购收货', roles: ['admin', 'warehouse'] }],
+  sales: [{ label: '销售订单' }, { label: '客户对账' }],
+  purchases: [
+    { label: '采购订单' },
+    { label: '供应商月度对账', roles: ['admin', 'general_manager', 'manager', 'finance', 'purchaser', 'purchase_manager'] },
+  ],
   projects: [{ label: '项目列表' }, { label: '任务' }, { label: '工时记录' }],
   finance: [
-    { label: '应收应付与费用' }, { label: '业务对账' }, { label: '供应商月度对账' }, { label: '收付款流水' },
+    { label: '应收应付与费用' }, { label: '付款与退款对账' }, { label: '收付款流水' },
     { label: '银行到账与认领', roles: ['admin', 'finance'] },
+  ],
+  hr: [
+    { label: '我的申请' },
+    { label: '待我审批', roles: ['admin', 'hr_admin', 'general_manager', 'manager', 'production_manager', 'sales_manager', 'purchase_manager'] },
+    { label: '全部台账', roles: ['admin', 'hr_admin', 'general_manager', 'manager', 'production_manager', 'sales_manager', 'purchase_manager'] },
+    { label: '月度汇总', roles: ['admin', 'hr_admin', 'general_manager', 'finance'] },
   ],
 }
 // 项目详情各页签下的子页签；BOM 只有一张表、成本与预算合为一个面板，均不再分子页签。
@@ -126,7 +138,7 @@ async function inspect(page: Page, visited: Record<string, unknown>[]) {
 }
 
 for (const identity of identities) {
-  test(`十一岗位逐页巡检：${identity.key}`, async ({ page }, info) => {
+  test(`十二岗位逐页巡检：${identity.key}`, async ({ page }, info) => {
     test.setTimeout(240000)
     const visited: Record<string, unknown>[] = []
     await login(page, accounts[identity.key]!.username, password)

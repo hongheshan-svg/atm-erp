@@ -57,6 +57,7 @@ class BusinessFixtures:
         ('item', 'MAT'),
         ('partner', 'PTY'),
         ('issue_slip', 'LL'),
+        ('hr_request', 'HR'),
     )
 
     @classmethod

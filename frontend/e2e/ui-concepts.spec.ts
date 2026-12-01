@@ -44,7 +44,11 @@ test('概念图全部页面与子模块在真实数据下可查看，侧边详�
     ['14-setup-ready', '/setup', '配置已就绪'],
     ['inventory-moves', `/inventory?section=moves&project=${project}`, '库存'],
     ['masterdata-partners', '/masterdata?section=partners', '基础资料'],
-    ...['reconciliations', 'monthly', 'payments', 'bank'].map(section => [`finance-${section}`, `/finance?section=${section}&project=${project}`, '收付款']),
+    ['sales-reconciliation', '/sales?section=reconciliation', '销售'],
+    ['purchases-monthly', '/purchases?section=monthly', '采购'],
+    ['hr-requests', '/hr', '人力行政'],
+    ['hr-summary', '/hr?section=summary', '人力行政'],
+    ...['reconciliations', 'payments', 'bank'].map(section => [`finance-${section}`, `/finance?section=${section}&project=${project}`, '收付款']),
     ...['company', 'codes', 'audit', 'account'].map(section => [`settings-${section}`, `/settings?section=${section}`, '设置']),
     // BOM 页签只有一张表、成本与预算合为一个面板，二者没有子页签。
     ...[['tasks', 'time'], ['deliveries', 'deliveries'], ['deliveries', 'service'], ['finance', 'entries'], ['finance', 'reconciliations'], ['finance', 'payments']].map(([tab, section]) => [`project-${tab}-${section}`, `/projects/${project}?tab=${tab}&section=${section}`, '转子自动装配检测线 · 界面验收']),
@@ -63,7 +67,7 @@ test('概念图全部页面与子模块在真实数据下可查看，侧边详�
     const width = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }))
     expect(width.document, `${name} 不应出现整页横向溢出`).toBeLessThanOrEqual(width.viewport + 1)
   }
-  await page.goto('/erp/sales')
+  await page.goto('/erp/sales?section=orders')
   const saleDetail = await (await page.request.get(`/api/business/sales/${sale.id}/`, { headers })).json()
   await page.getByRole('button', { name: saleDetail.code, exact: true }).click()
   const detail = page.getByRole('dialog', { name: '销售明细', exact: true })

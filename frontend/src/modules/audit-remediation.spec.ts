@@ -49,8 +49,11 @@ it('操作审计把操作名、对象编号和详情转成可读中文', () => {
   expect(auditOperation('delivery.accept')).toBe('交付单 · 验收')
   expect(auditOperation('entry.pay')).toBe('款项 · 登记收付款')
   expect(auditOperation('stock.issue')).toBe('库存 · 领料')
+  expect(auditOperation('module.purge')).toBe('业务模块 · 强制清空')
   expect(auditObject({ resource: 'purchaseorder:50', resource_label: 'PO000049' })).toBe('采购单 PO000049')
   expect(auditObject({ resource: 'task:97' })).toBe('任务 #97')
+  expect(auditObject({ resource: 'module:all' })).toBe('业务模块 全部业务模块')
+  expect(auditObject({ resource: 'module:finance' })).toBe('业务模块 finance')
   expect(auditDetail({ date: '2026-11-05', reason: '更正', expected_revision: 3, paid: true, note: '' })).toBe('日期：2026-11-05；原因：更正；paid：是；备注：空')
 })
 

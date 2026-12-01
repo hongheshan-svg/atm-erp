@@ -1,0 +1,327 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { download, read } from '../api'
+import { can } from '../session'
+import { pageSize } from '../pagination'
+import { useNarrow } from '../utils/media'
+import { money } from '../utils/money'
+import { message } from '../utils/request'
+import type { Command, Row } from '../types'
+import ActionDialog from './ActionDialog.vue'
+import BusinessTable from './BusinessTable.vue'
+import ListPagination from './ListPagination.vue'
+import RemoteSelect from './RemoteSelect.vue'
+
+const props = defineProps<{ revision?: number }>()
+const emit = defineEmits<{ changed: [] }>()
+
+const notSupplier = (partner: Row) => partner.kind !== 'supplier'
+const narrow = useNarrow()
+const customer = ref<string | number>()
+const search = ref('')
+const onlyUnsettled = ref(false)
+const overdueOnly = ref(false)
+const page = ref(1)
+const count = ref(0)
+const rows = ref<Row[]>([])
+const totals = ref<Row | null>(null)
+const busy = ref(false)
+const exporting = ref(false)
+const error = ref('')
+const command = ref<Command | null>(null)
+
+const canFinanceAct = computed(() => can(['admin', 'finance']))
+const canProjectLink = computed(() => can(['admin', 'finance', 'manager']))
+
+let generation = 0
+onBeforeUnmount(() => { generation++ })
+
+function queryParams(includePage = true) {
+  return {
+    ...(customer.value != null && customer.value !== '' ? { customer: customer.value } : {}),
+    ...(search.value.trim() ? { search: search.value.trim() } : {}),
+    ...(onlyUnsettled.value ? { only_unsettled: 'true' } : {}),
+    ...(overdueOnly.value ? { overdue: 'true' } : {}),
+    ...(includePage ? { page: page.value, page_size: pageSize.value } : {}),
+  }
+}
+
+async function load() {
+  if (!can(['admin', 'finance', 'manager', 'sales_manager'])) return
+  const current = ++generation
+  busy.value = true
+  error.value = ''
+  try {
+    const result = await read('/business/sales/customer-reconciliation/', queryParams(true))
+    if (current !== generation) return
+    rows.value = Array.isArray(result?.results) ? result.results : []
+    count.value = Number(result?.count) || 0
+    totals.value = result?.totals || null
+  } catch (e) {
+    if (current === generation) error.value = message(e)
+  } finally {
+    if (current === generation) busy.value = false
+  }
+}
+
+function submitFilter() {
+  page.value = 1
+  void load()
+}
+
+function resetFilters() {
+  customer.value = undefined
+  search.value = ''
+  onlyUnsettled.value = false
+  overdueOnly.value = false
+  page.value = 1
+  void load()
+}
+
+async function exportStatement(fileFormat: 'xlsx' | 'csv') {
+  if (exporting.value) return
+  exporting.value = true
+  error.value = ''
+  try {
+    await download('/business/sales/customer-reconciliation/', `客户对账单.${fileFormat}`, {
+      ...queryParams(false),
+      file_format: fileFormat,
+    })
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    exporting.value = false
+  }
+}
+
+function duePrimary(row: Row) {
+  if (row.awaiting_trigger) return `预计 ${row.planned_date || row.due_date || '—'}`
+  return row.due_date || '—'
+}
+
+function dueTrigger(row: Row) {
+  if (!row.awaiting_trigger) return ''
+  return `待${row.trigger_label || '触发事件'} + ${row.trigger_days ?? 0} 天`
+}
+
+function statusTone(status: string) {
+  if (status === 'overdue' || status === 'refund') return 'tone-danger'
+  if (status === 'open' || status === 'awaiting') return 'tone-warning'
+  return 'tone-ok'
+}
+
+function reconciliationText(row: Row) {
+  const rec = row.latest_reconciliation
+  if (!rec) return '—'
+  return `${rec.code} · ${rec.status === 'confirmed' ? '已确认' : '待确认'}`
+}
+
+function draftReconciliation(row: Row) {
+  return (Array.isArray(row.reconciliations) ? row.reconciliations : []).find((rec: Row) => rec.status === 'draft') || null
+}
+
+function openCreateReconciliation(row: Row) {
+  const numericBalance = Number(row.balance)
+  const isRefund = numericBalance < 0
+  command.value = {
+    title: isRefund ? '发起客户退款对账' : '发起客户应收对账',
+    path: '/business/reconciliations/',
+    subject: `${row.customer_name} · ${row.project_name} · ${row.title}`,
+    fields: [
+      { key: 'counterparty_balance', label: isRefund ? '客户确认待退金额（负数）' : '客户确认未收余额', initial: String(row.balance) },
+      { key: 'approved_amount', label: '本次核准结算额度', initial: Math.abs(numericBalance).toFixed(2) },
+      { key: 'basis', label: '对账依据', type: 'textarea', optional: true, placeholder: '如合同节点、验收单或客户确认邮件' },
+      { key: 'reason', label: '说明', type: 'textarea', optional: true, placeholder: '选填；不填按「发起对账」记录' },
+    ],
+    prepare: values => ({
+      ...values,
+      entry: row.entry,
+      kind: isRefund ? 'refund' : 'settlement',
+    }),
+  }
+}
+
+function openConfirmReconciliation(row: Row, rec: Row) {
+  command.value = {
+    title: `确认客户对账单 ${rec.code}`,
+    path: `/business/reconciliations/${rec.id}/confirm/`,
+    subject: `${row.customer_name} · ${row.project_name} · ${row.title}`,
+    fields: [
+      { key: 'reason', label: '确认说明', type: 'textarea', optional: true, placeholder: '选填；不填按「确认对账」记录' },
+    ],
+    notice: { type: 'info', text: `将确认对账单 ${rec.code}（核准额度 ¥ ${money(rec.approved_amount)}）；实际客户收款与银行认领请在收付款页办理。` },
+  }
+}
+
+function onSaved() {
+  ElMessage.success('客户对账单已更新。')
+  emit('changed')
+  void load()
+}
+
+watch(pageSize, () => { page.value = 1; void load() })
+watch(() => props.revision, () => { void load() })
+void load()
+</script>
+<template>
+  <section class="panel customer-reconciliation" aria-label="客户对账">
+    <div class="cr-header">
+      <div>
+        <h2>客户对账</h2>
+        <p class="muted">
+          按已签约销售合同与项目应收节点汇总回款进度，支持按客户筛选与导出对账单。
+          <template v-if="canFinanceAct">财务可直接发起或确认客户对账；实际收款与银行认领请在<router-link to="/finance?section=entries">收付款</router-link>办理。</template>
+          <template v-else>销售经理仅查看本人负责销售单的客户应收明细；正式对账确认与收款登记由财务处理。</template>
+        </p>
+      </div>
+      <div class="toolbar">
+        <el-button :loading="exporting" @click="exportStatement('xlsx')">导出 Excel</el-button>
+        <el-button :loading="exporting" @click="exportStatement('csv')">导出 CSV</el-button>
+        <el-button :loading="busy" @click="load">刷新</el-button>
+      </div>
+    </div>
+
+    <div v-if="totals" class="cr-totals" aria-label="客户对账汇总">
+      <div class="cr-metric"><span>已签约合同额</span><strong>¥ {{ money(totals.contract_amount) }}</strong><small>共 {{ totals.sale_count }} 张销售单（不含取消项目）</small></div>
+      <div class="cr-metric"><span>净应收总额</span><strong>¥ {{ money(totals.receivable_amount) }}</strong><small>共 {{ totals.row_count }} 个收款节点</small></div>
+      <div class="cr-metric"><span>已回款</span><strong>¥ {{ money(totals.paid_amount) }}</strong><small>客户累计净收款</small></div>
+      <div class="cr-metric"><span>待收余额</span><strong>¥ {{ money(totals.balance_amount) }}</strong><small :class="{ 'tone-danger': Number(totals.overdue_amount) > 0 }">其中已逾期 ¥ {{ money(totals.overdue_amount) }}</small></div>
+      <div v-if="Number(totals.refund_amount) > 0" class="cr-metric tone-danger"><span>待退客户款</span><strong>¥ {{ money(totals.refund_amount) }}</strong><small>多收或减额取消产生的应退金额</small></div>
+    </div>
+
+    <form class="toolbar cr-filters" @submit.prevent="submitFilter">
+      <label class="cr-customer-picker">
+        <span>客户</span>
+        <RemoteSelect v-model="customer" path="/business/partners/" label="对账客户" :accept="notSupplier" commit-on-select @update:model-value="submitFilter" />
+      </label>
+      <input v-model="search" type="search" class="cr-search" aria-label="搜索客户对账" placeholder="搜索客户、销售单号、合同号、项目或节点" />
+      <label class="cr-check"><input v-model="onlyUnsettled" type="checkbox" @change="submitFilter" />仅看未结</label>
+      <label class="cr-check"><input v-model="overdueOnly" type="checkbox" @change="submitFilter" />仅看逾期</label>
+      <el-button native-type="submit" type="primary" :loading="busy">查询</el-button>
+      <el-button :disabled="busy" @click="resetFilters">重置</el-button>
+    </form>
+
+    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
+    <p v-if="busy && !rows.length" role="status">正在加载客户对账…</p>
+    <p v-else-if="!rows.length && !error" class="muted" role="status">当前筛选条件下暂无客户应收节点。</p>
+
+    <BusinessTable v-if="rows.length && !narrow" label="客户对账明细" :data="rows" :numbered="true" stripe>
+      <el-table-column label="客户 / 销售单" min-width="200">
+        <template #default="{ row }">
+          <strong>{{ row.customer_name }}</strong>
+          <small class="record-secondary">{{ row.sale_code }}<template v-if="row.contract_number"> · 合同 {{ row.contract_number }}</template></small>
+        </template>
+      </el-table-column>
+      <el-table-column label="项目 / 交付进度" min-width="190">
+        <template #default="{ row }">
+          <span>{{ row.project_code }} · {{ row.project_name }}</span>
+          <small class="record-secondary">已发 {{ row.shipped_quantity }}/{{ row.equipment_quantity }} 台 · 已验收 {{ row.accepted_quantity }} 台</small>
+        </template>
+      </el-table-column>
+      <el-table-column label="收款节点 / 到期日" min-width="175">
+        <template #default="{ row }">
+          <span>{{ row.title }}</span>
+          <small class="record-secondary">{{ duePrimary(row) }}<template v-if="dueTrigger(row)"> · {{ dueTrigger(row) }}</template></small>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" width="90">
+        <template #default="{ row }">
+          <span class="cr-status" :class="statusTone(row.status)">{{ row.status_label }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="净应收" width="120" align="right">
+        <template #default="{ row }">{{ money(row.net_amount) }}</template>
+      </el-table-column>
+      <el-table-column label="已回款" width="120" align="right">
+        <template #default="{ row }">{{ money(row.paid) }}</template>
+      </el-table-column>
+      <el-table-column label="待收 / 待退" width="125" align="right">
+        <template #default="{ row }">
+          <strong :class="{ 'tone-danger': row.overdue || Number(row.balance) < 0 }">{{ money(row.balance) }}</strong>
+        </template>
+      </el-table-column>
+      <el-table-column label="对账单" min-width="140">
+        <template #default="{ row }">{{ reconciliationText(row) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="175" fixed="right">
+        <template #default="{ row }">
+          <div class="cr-row-actions">
+            <template v-if="canFinanceAct">
+              <el-button v-if="draftReconciliation(row)" size="small" type="primary" plain @click="openConfirmReconciliation(row, draftReconciliation(row)!)">确认对账</el-button>
+              <el-button v-else-if="Number(row.balance) !== 0" size="small" plain @click="openCreateReconciliation(row)">发起对账</el-button>
+              <router-link :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">收付款</router-link>
+            </template>
+            <router-link v-else-if="canProjectLink" :to="`/projects/${row.project}`">打开项目</router-link>
+            <router-link v-else :to="{ path: '/sales', query: { section: 'orders', resource: 'sales', focus: row.sale } }">查看销售单</router-link>
+          </div>
+        </template>
+      </el-table-column>
+    </BusinessTable>
+
+    <ul v-else-if="rows.length" class="cr-cards" aria-label="客户对账明细">
+      <li v-for="row in rows" :key="row.entry" class="cr-card">
+        <div class="cr-card-top">
+          <strong>{{ row.customer_name }} · {{ row.title }}</strong>
+          <span class="cr-status" :class="statusTone(row.status)">{{ row.status_label }}</span>
+        </div>
+        <p class="record-secondary">{{ row.sale_code }} · {{ row.project_code }} {{ row.project_name }}</p>
+        <p class="record-secondary">交付：已发 {{ row.shipped_quantity }}/{{ row.equipment_quantity }} · 已验收 {{ row.accepted_quantity }} · {{ duePrimary(row) }}<template v-if="dueTrigger(row)">（{{ dueTrigger(row) }}）</template></p>
+        <dl class="cr-card-amounts">
+          <div><dt>净应收</dt><dd>{{ money(row.net_amount) }}</dd></div>
+          <div><dt>已回款</dt><dd>{{ money(row.paid) }}</dd></div>
+          <div><dt>待收/待退</dt><dd>{{ money(row.balance) }}</dd></div>
+          <div><dt>对账单</dt><dd>{{ reconciliationText(row) }}</dd></div>
+        </dl>
+        <div class="cr-row-actions">
+          <template v-if="canFinanceAct">
+            <el-button v-if="draftReconciliation(row)" size="small" type="primary" plain @click="openConfirmReconciliation(row, draftReconciliation(row)!)">确认对账</el-button>
+            <el-button v-else-if="Number(row.balance) !== 0" size="small" plain @click="openCreateReconciliation(row)">发起对账</el-button>
+            <router-link :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">收付款</router-link>
+          </template>
+          <router-link v-else-if="canProjectLink" :to="`/projects/${row.project}`">打开项目</router-link>
+          <router-link v-else :to="{ path: '/sales', query: { section: 'orders', resource: 'sales', focus: row.sale } }">查看销售单</router-link>
+        </div>
+      </li>
+    </ul>
+
+    <ListPagination v-if="count > 0" :page="page" :total="count" @change="page = $event; load()" />
+    <ActionDialog :command="command" @close="command = null" @saved="onSaved" />
+  </section>
+</template>
+<style scoped>
+.customer-reconciliation { display: flex; flex-direction: column; gap: 14px; }
+.cr-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.cr-header h2 { margin: 0 0 4px; }
+.cr-header p { margin: 0; font-size: 13px; line-height: 1.5; }
+.cr-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
+.cr-metric { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--surface-border); border-radius: 8px; background: var(--surface); }
+.cr-metric span { font-size: 12px; color: var(--ink-4); }
+.cr-metric strong { font-size: 20px; font-variant-numeric: tabular-nums; color: var(--brand-ink); }
+.cr-metric.tone-danger strong, .tone-danger { color: var(--risk); }
+.cr-metric small { font-size: 12px; color: var(--ink-4); }
+.cr-filters { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; }
+.cr-customer-picker { display: inline-flex; align-items: flex-start; gap: 8px; }
+.cr-customer-picker > span { line-height: 38px; white-space: nowrap; }
+.cr-customer-picker :deep(.remote-select) { width: min(260px, 68vw); }
+.cr-search { min-width: 220px; max-width: none; flex: 1 1 220px; height: 38px; padding: 0 12px; border: 1px solid var(--field-line); border-radius: var(--r-field); font-size: 14px; }
+.cr-check { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; font-size: 13px; cursor: pointer; }
+.cr-status { display: inline-flex; padding: 2px 8px; border-radius: 5px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.cr-status.tone-danger { background: var(--risk-wash); color: var(--risk); }
+.cr-status.tone-warning { background: var(--warn-wash); color: var(--warn); }
+.cr-status.tone-ok { background: color-mix(in srgb, var(--ok, #16a34a) 12%, white); color: var(--ok, #15803d); }
+.cr-row-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cr-cards { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.cr-card { padding: 12px; border: 1px solid var(--surface-border); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
+.cr-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cr-card-amounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin: 4px 0; }
+.cr-card-amounts dt { font-size: 11px; color: var(--ink-4); }
+.cr-card-amounts dd { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) {
+  .cr-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cr-customer-picker { flex-direction: column; align-items: stretch; width: 100%; gap: 4px; }
+  .cr-customer-picker > span { line-height: 1.4; }
+  .cr-customer-picker :deep(.remote-select) { width: 100%; }
+  .cr-search { min-width: 0; width: 100%; flex-basis: 100%; }
+}
+</style>
