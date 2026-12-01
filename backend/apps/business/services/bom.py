@@ -660,19 +660,93 @@ class ItemSupply:
         return pending or ZERO, received or ZERO
 
 
+def _open_po_schedule(project, item_ids):
+    """一次查询本项目有效采购明细的待检隔离量与未到货承诺交期，供缺料表真实齐套与交期冲突计算。"""
+    pending_by_line, pending_by_item = {}, {}
+    promised_by_line, promised_by_item = {}, {}
+    if not item_ids:
+        return pending_by_line, pending_by_item, promised_by_line, promised_by_item
+    for (
+        bom_line_id,
+        item_id,
+        qty,
+        received,
+        cancelled,
+        pending,
+        line_due,
+        po_due,
+    ) in (
+        PurchaseLine.objects.filter(purchase__project=project, purchase__is_deleted=False, item_id__in=list(item_ids))
+        .exclude(purchase__status='cancelled')
+        .values_list(
+            'bom_line_id',
+            'item_id',
+            'quantity',
+            'received_quantity',
+            'cancelled_quantity',
+            'pending_quantity',
+            'due_date',
+            'purchase__due_date',
+        )
+    ):
+        if pending and pending > ZERO:
+            if bom_line_id:
+                pending_by_line[bom_line_id] = pending_by_line.get(bom_line_id, ZERO) + pending
+            else:
+                pending_by_item[item_id] = pending_by_item.get(item_id, ZERO) + pending
+        open_qty = (qty or ZERO) - (received or ZERO) - (cancelled or ZERO) - (pending or ZERO)
+        due = line_due or po_due
+        if open_qty > ZERO and due is not None:
+            if bom_line_id:
+                prev = promised_by_line.get(bom_line_id)
+                if prev is None or due > prev:
+                    promised_by_line[bom_line_id] = due
+            else:
+                prev = promised_by_item.get(item_id)
+                if prev is None or due > prev:
+                    promised_by_item[item_id] = due
+    return pending_by_line, pending_by_item, promised_by_line, promised_by_item
+
+
 def demand(project):
     result = []
     from .revision_chain import newer
 
     lines, plan = allocation(project)
-    competing = competing_demand(project, {line.item_id for line in lines})
+    item_ids = {line.item_id for line in lines}
+    competing = competing_demand(project, item_ids)
     # 同图号在别的项目已换成新版：本项目仍用旧版的行标出来，由工程师决定是否跟着升版。
     latest = newer([line.item_id for line in lines])
-    received_on = last_received(project, {line.item_id for line in lines})
+    received_on = last_received(project, item_ids)
+    pending_by_line, pending_by_item, promised_by_line, promised_by_item = _open_po_schedule(project, item_ids)
     for line in lines:
         entry = plan[line.pk]
         used, ordered, unapproved = line_supply(entry)
         available = entry['available']
+        short_qty = shortage(line, entry)
+        # 真实物理齐套量：仅计入本项目已领出 + 仓库合格在库可用量（不含采购在途、待批草稿与待检隔离品）。
+        physical_ready_qty = min(line.quantity, used + available)
+        physical_ready = physical_ready_qty >= line.quantity
+        # 待检隔离量：优先归属关联到本 BOM 行的待检，其次分摊同物料未关联 BOM 行的待检池。
+        pending_qty = pending_by_line.get(line.pk, ZERO)
+        if pending_qty <= ZERO and not physical_ready:
+            pool = pending_by_item.get(line.item_id, ZERO)
+            if pool > ZERO:
+                take = min(pool, max(ZERO, line.quantity - physical_ready_qty))
+                pending_qty = take
+                pending_by_item[line.item_id] = pool - take
+        promised = promised_by_line.get(line.pk) or promised_by_item.get(line.item_id)
+        date_mismatch = bool(not physical_ready and line.required_date and promised and promised > line.required_date)
+        if used >= line.quantity:
+            kitting_status = 'issued'
+        elif physical_ready:
+            kitting_status = 'ready'
+        elif pending_qty > ZERO and physical_ready_qty + pending_qty >= line.quantity:
+            kitting_status = 'quarantine'
+        elif short_qty > ZERO:
+            kitting_status = 'shortage'
+        else:
+            kitting_status = 'in_transit'
         result.append(
             {
                 'bom_line': line.pk,
@@ -699,14 +773,72 @@ def demand(project):
                 # 在途里仍是草稿或待批准的部分：缺料照常扣除，界面单独标出，免得草稿被遗忘后没人再提醒。
                 'unapproved': str(unapproved),
                 'available': str(available),
+                'pending_quantity': str(pending_qty),
+                'promised_due_date': promised.isoformat() if promised else None,
+                'date_mismatch': date_mismatch,
+                'physical_ready_qty': str(physical_ready_qty),
+                'physical_ready': physical_ready,
+                'kitting_status': kitting_status,
                 'other_demand': str(competing.get(line.item_id, {}).get('quantity', ZERO)),
                 'other_projects': competing.get(line.item_id, {}).get('projects', 0),
-                'shortage': str(shortage(line, entry)),
+                'shortage': str(short_qty),
                 'newer_revision': latest.get(line.item_id),
                 'last_received_date': received_on.get(line.item_id),
             }
         )
     return result
+
+
+def unit_kitting(lines):
+    """基于 demand() 结果按整机与装配单元统计真实物理齐套率、待检行数与交期冲突行数。"""
+    total = len(lines)
+    ready = issued_cnt = shortage_cnt = quarantine_cnt = mismatch_cnt = 0
+    by_unit = {}
+    for row in lines:
+        unit = row['assembly_unit'] or '未分单元'
+        bucket = by_unit.setdefault(
+            unit,
+            {
+                'assembly_unit': unit,
+                'total_lines': 0,
+                'ready_lines': 0,
+                'issued_lines': 0,
+                'shortage_lines': 0,
+                'quarantine_lines': 0,
+                'mismatch_lines': 0,
+            },
+        )
+        bucket['total_lines'] += 1
+        if row['physical_ready']:
+            ready += 1
+            bucket['ready_lines'] += 1
+        if row['kitting_status'] == 'issued':
+            issued_cnt += 1
+            bucket['issued_lines'] += 1
+        if Decimal(row['shortage']) > ZERO:
+            shortage_cnt += 1
+            bucket['shortage_lines'] += 1
+        if Decimal(row['pending_quantity']) > ZERO:
+            quarantine_cnt += 1
+            bucket['quarantine_lines'] += 1
+        if row['date_mismatch']:
+            mismatch_cnt += 1
+            bucket['mismatch_lines'] += 1
+    units = []
+    for bucket in by_unit.values():
+        pct = round(bucket['ready_lines'] / bucket['total_lines'] * 100, 1) if bucket['total_lines'] else 0.0
+        units.append({**bucket, 'kitting_pct': pct})
+    units.sort(key=lambda u: (u['kitting_pct'], u['assembly_unit']))
+    return {
+        'total_lines': total,
+        'ready_lines': ready,
+        'issued_lines': issued_cnt,
+        'shortage_lines': shortage_cnt,
+        'quarantine_lines': quarantine_cnt,
+        'mismatch_lines': mismatch_cnt,
+        'kitting_pct': round(ready / total * 100, 1) if total else 0.0,
+        'units': units,
+    }
 
 
 def last_received(project, item_ids):

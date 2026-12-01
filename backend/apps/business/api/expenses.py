@@ -1,0 +1,85 @@
+"""员工费用报销与公司级日常费用 API 视图。"""
+
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.core.permissions import ALL_ROLES, FINANCE, MANAGERS, PermissionMixin
+
+from ..services import expenses
+from .common import key
+
+
+class CompanyExpenseView(PermissionMixin, APIView):
+    """公司级非项目运营费用（房租/水电/软件/售后公共/售前等）查询、导出与登记。"""
+
+    read_roles = FINANCE | MANAGERS
+    write_roles = FINANCE
+
+    def get(self, request):
+        if request.query_params.get('file_format'):
+            return expenses.list_company_expenses(request.user, request.query_params, export=True)
+        return Response(expenses.list_company_expenses(request.user, request.query_params))
+
+    def post(self, request):
+        return Response(expenses.create_company_expense(request.user, key(request), request.data), status=201)
+
+
+class CompanyExpenseCancelView(PermissionMixin, APIView):
+    read_roles = FINANCE
+    write_roles = FINANCE
+
+    def post(self, request, expense_id):
+        return Response(expenses.cancel_company_expense(request.user, key(request), expense_id, request.data))
+
+
+class ExpenseClaimView(PermissionMixin, APIView):
+    """员工费用报销单查询与创建。"""
+
+    read_roles = ALL_ROLES
+    write_roles = ALL_ROLES
+
+    def get(self, request):
+        return Response(expenses.list_claims(request.user, request.query_params))
+
+    def post(self, request):
+        return Response(expenses.create_claim(request.user, key(request), request.data), status=201)
+
+
+class ExpenseClaimSubmitView(PermissionMixin, APIView):
+    read_roles = ALL_ROLES
+    write_roles = ALL_ROLES
+
+    def post(self, request, claim_id):
+        return Response(expenses.submit_claim(request.user, key(request), claim_id, request.data))
+
+
+class ExpenseClaimApproveView(PermissionMixin, APIView):
+    read_roles = expenses.CLAIM_APPROVERS
+    write_roles = expenses.CLAIM_APPROVERS
+
+    def post(self, request, claim_id):
+        return Response(expenses.approve_claim(request.user, key(request), claim_id, request.data))
+
+
+class ExpenseClaimRejectView(PermissionMixin, APIView):
+    read_roles = expenses.CLAIM_APPROVERS
+    write_roles = expenses.CLAIM_APPROVERS
+
+    def post(self, request, claim_id):
+        return Response(expenses.reject_claim(request.user, key(request), claim_id, request.data))
+
+
+class ExpenseClaimCancelView(PermissionMixin, APIView):
+    read_roles = ALL_ROLES
+    write_roles = ALL_ROLES
+
+    def post(self, request, claim_id):
+        return Response(expenses.cancel_claim(request.user, key(request), claim_id, request.data))
+
+
+class ExpenseClaimPayView(PermissionMixin, APIView):
+    read_roles = FINANCE
+    write_roles = FINANCE
+
+    def post(self, request, claim_id):
+        return Response(expenses.pay_claim(request.user, key(request), claim_id, request.data))

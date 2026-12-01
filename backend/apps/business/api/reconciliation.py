@@ -150,24 +150,36 @@ class BankSerializer(serializers.ModelSerializer):
         return str(banking.remaining(obj))
 
     def get_matches(self, obj):
-        if hasattr(obj, 'list_matches'):
-            return [
-                {
-                    'id': r.pk,
-                    'payment_id': r.payment_id,
-                    'payment__entry__title': r.payment.entry.title,
-                    'amount': r.amount,
-                    'reason': r.reason,
-                    'reversal_of': r.reversal_of_id,
-                    'reversal__id': getattr(getattr(r, 'reversal', None), 'pk', None),
-                }
-                for r in obj.list_matches
-            ]
-        return list(
-            obj.matches.order_by('pk').values(
-                'id', 'payment_id', 'payment__entry__title', 'amount', 'reason', 'reversal_of', 'reversal__id'
+        def _target_label(rec):
+            if rec.payment_id:
+                return rec.payment.entry.title
+            if rec.payroll_period_id:
+                return f'月度工资 · {rec.payroll_period.month}'
+            if rec.company_expense_id:
+                return f'公司费用 · {rec.company_expense.title}'
+            return ''
+
+        rows = (
+            obj.list_matches
+            if hasattr(obj, 'list_matches')
+            else obj.matches.select_related('payment__entry', 'payroll_period', 'company_expense', 'reversal').order_by(
+                'pk'
             )
         )
+        return [
+            {
+                'id': r.pk,
+                'payment_id': r.payment_id,
+                'payroll_period_id': r.payroll_period_id,
+                'company_expense_id': r.company_expense_id,
+                'payment__entry__title': _target_label(r),
+                'amount': r.amount,
+                'reason': r.reason,
+                'reversal_of': r.reversal_of_id,
+                'reversal__id': getattr(getattr(r, 'reversal', None), 'pk', None),
+            }
+            for r in rows
+        ]
 
     class Meta:
         model = BankRecord
@@ -196,7 +208,9 @@ def bank_list(queryset):
     return queryset.prefetch_related(
         Prefetch(
             'matches',
-            queryset=BankMatch.objects.select_related('payment__entry', 'reversal').order_by('pk'),
+            queryset=BankMatch.objects.select_related(
+                'payment__entry', 'payroll_period', 'company_expense', 'reversal'
+            ).order_by('pk'),
             to_attr='list_matches',
         ),
         Prefetch('returned_funds', queryset=returns, to_attr='list_returns'),
@@ -239,6 +253,14 @@ class BankView(ReadView):
     def match(self, request, pk=None):
         return Response(banking.match(request.user, key(request), self.get_object().pk, request.data))
 
+    @action(detail=True, methods=['post'], url_path='match-payroll')
+    def match_payroll(self, request, pk=None):
+        return Response(banking.match_payroll(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path='match-company-expense')
+    def match_company_expense(self, request, pk=None):
+        return Response(banking.match_company_expense(request.user, key(request), self.get_object().pk, request.data))
+
     @action(detail=True, methods=['post'])
     def unmatch(self, request, pk=None):
         from ..services.common import fields, lookup
@@ -265,11 +287,11 @@ class BankView(ReadView):
 class BankMatchSerializer(serializers.ModelSerializer):
     class Meta:
         model = BankMatch
-        fields = ['id', 'bank', 'payment', 'amount', 'reversal_of', 'reason']
+        fields = ['id', 'bank', 'payment', 'payroll_period', 'company_expense', 'amount', 'reversal_of', 'reason']
 
 
 class BankMatchView(ReadView):
     read_roles = write_roles = FINANCE
     queryset = BankMatch.objects.all().order_by('-id')
     serializer_class = BankMatchSerializer
-    filterset_fields = ['bank', 'payment']
+    filterset_fields = ['bank', 'payment', 'payroll_period', 'company_expense']

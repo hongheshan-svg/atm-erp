@@ -1,0 +1,331 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { read } from '../api'
+import { today } from '../forms'
+import { remote } from '../modules/shared'
+import { pageSize } from '../pagination'
+import { can, operations } from '../session'
+import { useNarrow } from '../utils/media'
+import { money } from '../utils/money'
+import { message } from '../utils/request'
+import type { Command, Row } from '../types'
+import ActionDialog from './ActionDialog.vue'
+import AttachmentDialog from './AttachmentDialog.vue'
+import BusinessTable from './BusinessTable.vue'
+import ListPagination from './ListPagination.vue'
+
+const props = withDefaults(defineProps<{ mode?: 'mine' | 'manage'; projectId?: number; revision?: number }>(), { mode: 'mine' })
+const emit = defineEmits<{ changed: [] }>()
+
+const narrow = useNarrow()
+const statusFilter = ref('')
+const scopeFilter = ref(props.mode === 'mine' ? 'mine' : 'pending')
+const search = ref('')
+const page = ref(1)
+const count = ref(0)
+const totalAmount = ref('0.00')
+const rows = ref<Row[]>([])
+const busy = ref(false)
+const error = ref('')
+const command = ref<Command | null>(null)
+const attachmentRow = ref<Row | null>(null)
+
+const isFinance = computed(() => can(['admin', 'finance']))
+const hasProjectScope = computed(() => operations() || isFinance.value)
+
+let generation = 0
+onBeforeUnmount(() => { generation++ })
+
+async function load() {
+  const current = ++generation
+  busy.value = true
+  error.value = ''
+  try {
+    const res = await read('/business/expense-claims/', {
+      scope: props.mode === 'mine' ? 'mine' : scopeFilter.value,
+      ...(props.projectId ? { project: props.projectId } : {}),
+      ...(statusFilter.value ? { status: statusFilter.value } : {}),
+      ...(search.value.trim() ? { search: search.value.trim() } : {}),
+      page: page.value,
+      page_size: pageSize.value,
+    })
+    if (current !== generation) return
+    rows.value = Array.isArray(res?.results) ? res.results : []
+    count.value = Number(res?.count) || 0
+    totalAmount.value = String(res?.total_amount || '0.00')
+  } catch (e) {
+    if (current === generation) error.value = message(e)
+  } finally {
+    if (current === generation) busy.value = false
+  }
+}
+
+function submitFilter() {
+  page.value = 1
+  void load()
+}
+
+function openCreate() {
+  command.value = {
+    title: '发起费用报销',
+    path: '/business/expense-claims/',
+    fields: [
+      {
+        key: 'category',
+        label: '报销类别',
+        type: 'select',
+        initial: 'travel',
+        options: [
+          { value: 'travel', label: '差旅交通 / 住宿' },
+          { value: 'site_purchase', label: '现场零星采购' },
+          { value: 'freight', label: '运费 / 快递' },
+          { value: 'service', label: '售后 / 质保现场费用' },
+          { value: 'office', label: '办公日常费用' },
+          { value: 'other', label: '其他报销' },
+        ],
+      },
+      { key: 'expense_date', label: '费用发生日期', type: 'date', initial: today() },
+      { key: 'amount', label: '报销金额（元）' },
+      { key: 'title', label: '报销事由', placeholder: '如：苏州客户现场调试往返高铁与住宿' },
+      ...(hasProjectScope.value
+        ? [
+            remote('project', '归属项目（选填；留空归入公司日常费用）', '/business/projects/', { optional: true }),
+            remote('task', '关联任务（售后费用请选择售后任务以便拆算售后成本）', '/business/tasks/', { optional: true }),
+          ]
+        : []),
+      { key: 'detail', label: '费用明细说明（选填）', type: 'textarea', optional: true },
+    ],
+    initial: { ...(props.projectId ? { project: props.projectId } : {}) },
+    prepare: data => ({
+      ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== '' && v != null)),
+      submit: true,
+    }),
+    notice: { type: 'info', text: '提交后可立即点「票据附件」上传发票 PDF 或手机拍票照片；审批通过并经财务核付后自动计入项目或公司成本。' },
+  }
+}
+
+function openSubmit(row: Row) {
+  command.value = {
+    title: `重新提交报销 · ${row.code}`,
+    path: `/business/expense-claims/${row.id}/submit/`,
+    subject: `${row.title} · ¥ ${money(row.amount)}`,
+    fields: [{ key: 'note', label: '补充说明（选填）', optional: true, type: 'textarea' }],
+  }
+}
+
+function openApprove(row: Row) {
+  const selfReq = Boolean(row.self_requested)
+  command.value = {
+    title: `审核通过报销 · ${row.code}`,
+    path: `/business/expense-claims/${row.id}/approve/`,
+    subject: `${row.applicant_name} · ${row.project_name} · ${row.title} · ¥ ${money(row.amount)}`,
+    fields: [
+      {
+        key: 'reason',
+        label: selfReq ? '管理员例外自审原因（必填）' : '审核意见（选填）',
+        type: 'textarea',
+        optional: !selfReq,
+        placeholder: selfReq ? '管理员自审本人报销单须填写例外原因' : '核对票据与事由无误',
+      },
+    ],
+    notice: selfReq
+      ? { type: 'warning', text: '该报销单由您本人提交，非管理员禁止自审；管理员例外审批须记录原因。' }
+      : { type: 'info', text: '审核通过后流转至财务办理核付与成本入账。' },
+  }
+}
+
+function openReject(row: Row) {
+  command.value = {
+    title: `驳回报销 · ${row.code}`,
+    path: `/business/expense-claims/${row.id}/reject/`,
+    subject: `${row.applicant_name} · ${row.title} · ¥ ${money(row.amount)}`,
+    fields: [{ key: 'reason', label: '驳回原因（必填）', type: 'textarea', placeholder: '如：缺发票附件或归属项目有误' }],
+  }
+}
+
+function openCancel(row: Row) {
+  command.value = {
+    title: `撤销报销 · ${row.code}`,
+    path: `/business/expense-claims/${row.id}/cancel/`,
+    subject: `${row.title} · ¥ ${money(row.amount)}`,
+    fields: [{ key: 'reason', label: '撤销原因（选填）', optional: true, type: 'textarea' }],
+  }
+}
+
+function openPay(row: Row) {
+  command.value = {
+    title: `财务核付入账 · ${row.code}`,
+    path: `/business/expense-claims/${row.id}/pay/`,
+    subject: `${row.applicant_name} · ${row.project_name} · ${row.title} · ¥ ${money(row.amount)}`,
+    fields: [
+      { key: 'pay_date', label: '付款日期', type: 'date', initial: today() },
+      {
+        key: 'method',
+        label: '打款方式',
+        type: 'select',
+        initial: 'bank',
+        options: [
+          { value: 'bank', label: '银行转账' },
+          { value: 'cash', label: '现金' },
+          { value: 'other', label: '其他' },
+        ],
+      },
+      { key: 'account', label: '付款账户标识（选填）', optional: true },
+      { key: 'reference', label: '银行流水号（选填）', optional: true },
+      { key: 'note', label: '财务备注（选填）', type: 'textarea', optional: true },
+    ],
+    notice: {
+      type: 'info',
+      text: row.project
+        ? `核付后将原子生成项目「${row.project_code}」的实际费用与付款流水，直接落入项目成本${row.task ? '（已关联任务，售后任务自动归入质保/售后成本）' : ''}。`
+        : '核付后将原子生成公司级日常运营费用，可在银行到账页核销出账流水。',
+    },
+  }
+}
+
+function statusTone(st: string) {
+  if (st === 'paid') return 'tone-ok'
+  if (st === 'approved') return 'tone-primary'
+  if (st === 'submitted') return 'tone-warning'
+  if (st === 'rejected') return 'tone-danger'
+  return 'tone-muted'
+}
+
+function onSaved() {
+  ElMessage.success('报销单状态已更新。')
+  emit('changed')
+  void load()
+}
+
+watch([() => props.projectId, () => props.revision], () => { page.value = 1; void load() })
+watch(pageSize, () => { page.value = 1; void load() })
+void load()
+</script>
+
+<template>
+  <section class="panel claim-panel" :aria-label="mode === 'mine' ? '我的费用报销' : '员工费用报销审批与核付'">
+    <div class="claim-head">
+      <div>
+        <h2>{{ mode === 'mine' ? '我的费用报销' : '员工报销审核与核付' }} <span class="record-count">{{ count }}</span></h2>
+        <p class="muted">
+          <template v-if="mode === 'mine'">现场出差、零星采购或日常报销随手提交并上传发票/票据照片；项目经理审核通过后由财务打款入账。</template>
+          <template v-else>项目报销由本项目经理或管理员审核、公司报销由财务/人事审核；财务点击「核付入账」自动落入项目成本或公司费用（合计 ¥ {{ money(totalAmount) }}）。</template>
+        </p>
+      </div>
+      <div class="toolbar">
+        <el-button type="primary" @click="openCreate">发起报销</el-button>
+        <el-button :loading="busy" @click="load">刷新</el-button>
+      </div>
+    </div>
+
+    <form class="toolbar claim-filters" @submit.prevent="submitFilter">
+      <select v-if="mode === 'manage'" v-model="scopeFilter" aria-label="查看范围" @change="submitFilter">
+        <option value="pending">待我审批 / 待核付</option>
+        <option value="">全部可见报销单</option>
+        <option value="mine">仅看我发起的</option>
+      </select>
+      <select v-model="statusFilter" aria-label="报销状态" @change="submitFilter">
+        <option value="">全部状态</option>
+        <option value="submitted">待审批</option>
+        <option value="approved">待财务核付</option>
+        <option value="paid">已报销入账</option>
+        <option value="rejected">已驳回</option>
+        <option value="cancelled">已取消</option>
+      </select>
+      <input v-model="search" type="search" class="claim-search" aria-label="搜索报销单" placeholder="单号、事由、报销人或项目" />
+      <el-button native-type="submit" :loading="busy">查询</el-button>
+    </form>
+
+    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
+    <p v-if="busy && !rows.length" role="status">正在加载报销单…</p>
+    <p v-else-if="!rows.length && !error" class="muted" role="status">当前暂无报销单记录。</p>
+
+    <BusinessTable v-if="rows.length && !narrow" :label="mode === 'mine' ? '我的报销明细' : '员工报销明细'" :data="rows" :numbered="true" stripe>
+      <el-table-column label="单号 / 报销人" min-width="155">
+        <template #default="{ row }">
+          <strong>{{ row.code }}</strong>
+          <small class="record-secondary">{{ row.applicant_name }} · {{ row.expense_date }}</small>
+        </template>
+      </el-table-column>
+      <el-table-column label="类别 / 事由" min-width="200">
+        <template #default="{ row }">
+          <span>[{{ row.category_label }}] {{ row.title }}</span>
+          <small v-if="row.approval_note || row.finance_note" class="record-secondary">{{ row.finance_note || row.approval_note }}</small>
+        </template>
+      </el-table-column>
+      <el-table-column label="归属项目 / 任务" min-width="175">
+        <template #default="{ row }">
+          <span>{{ row.project_code ? `${row.project_code} · ${row.project_name}` : '公司日常费用' }}</span>
+          <small v-if="row.task_title" class="record-secondary">任务：{{ row.task_title }}</small>
+        </template>
+      </el-table-column>
+      <el-table-column label="金额（元）" width="110" align="right"><template #default="{ row }"><strong>{{ money(row.amount) }}</strong></template></el-table-column>
+      <el-table-column label="票据" width="90">
+        <template #default="{ row }">
+          <el-button size="small" text type="primary" @click="attachmentRow = row">附件 ({{ row.document_count || 0 }})</el-button>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" width="110">
+        <template #default="{ row }">
+          <span class="claim-badge" :class="statusTone(row.status)">{{ row.status_label }}</span>
+          <small v-if="row.pay_date" class="record-secondary">{{ row.pay_date }}</small>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" min-width="195" fixed="right">
+        <template #default="{ row }">
+          <div class="claim-actions">
+            <el-button v-if="row.can_approve" size="small" type="primary" @click="openApprove(row)">审批通过</el-button>
+            <el-button v-if="row.can_pay" size="small" type="success" @click="openPay(row)">核付入账</el-button>
+            <el-button v-if="row.can_approve || row.can_pay" size="small" type="danger" text @click="openReject(row)">驳回</el-button>
+            <el-button v-if="row.can_submit" size="small" type="primary" plain @click="openSubmit(row)">提交</el-button>
+            <el-button v-if="row.can_cancel" size="small" text @click="openCancel(row)">撤销</el-button>
+          </div>
+        </template>
+      </el-table-column>
+    </BusinessTable>
+
+    <ul v-else-if="rows.length" class="claim-cards" aria-label="报销单列表">
+      <li v-for="row in rows" :key="row.id" class="claim-card">
+        <div class="claim-card-top">
+          <strong>[{{ row.category_label }}] {{ row.title }}</strong>
+          <span class="claim-badge" :class="statusTone(row.status)">{{ row.status_label }}</span>
+        </div>
+        <p class="record-secondary">{{ row.code }} · {{ row.applicant_name }} · {{ row.expense_date }} · <strong>¥ {{ money(row.amount) }}</strong></p>
+        <p class="record-secondary">{{ row.project_code ? `${row.project_code} ${row.project_name}` : '公司日常费用' }}<template v-if="row.task_title"> · {{ row.task_title }}</template></p>
+        <div class="claim-actions">
+          <el-button size="small" plain @click="attachmentRow = row">票据附件 ({{ row.document_count || 0 }})</el-button>
+          <el-button v-if="row.can_approve" size="small" type="primary" @click="openApprove(row)">审批通过</el-button>
+          <el-button v-if="row.can_pay" size="small" type="success" @click="openPay(row)">核付入账</el-button>
+          <el-button v-if="row.can_approve || row.can_pay" size="small" type="danger" plain @click="openReject(row)">驳回</el-button>
+          <el-button v-if="row.can_submit" size="small" type="primary" plain @click="openSubmit(row)">重新提交</el-button>
+          <el-button v-if="row.can_cancel" size="small" plain @click="openCancel(row)">撤销</el-button>
+        </div>
+      </li>
+    </ul>
+
+    <ListPagination v-if="count > 0" :page="page" :total="count" @change="page = $event; load()" />
+    <ActionDialog :command="command" @close="command = null" @saved="onSaved" />
+    <AttachmentDialog v-if="attachmentRow" owner="expense_claim" :record="attachmentRow" @close="attachmentRow = null; load()" />
+  </section>
+</template>
+
+<style scoped>
+.claim-panel { display: flex; flex-direction: column; gap: 14px; }
+.claim-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.claim-head h2 { margin: 0 0 4px; }
+.claim-head p { margin: 0; font-size: 13px; }
+.claim-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.claim-filters select, .claim-search { height: 36px; padding: 0 10px; border: 1px solid var(--field-line); border-radius: var(--r-field); background: #fff; font-size: 13px; }
+.claim-search { flex: 1 1 200px; min-width: 180px; }
+.claim-badge { display: inline-flex; padding: 2px 8px; border-radius: 5px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.tone-ok { background: var(--ok-wash); color: var(--ok); }
+.tone-primary { background: var(--brand-wash); color: var(--brand); }
+.tone-warning { background: var(--warn-wash); color: var(--warn); }
+.tone-danger { background: var(--risk-wash); color: var(--risk); }
+.tone-muted { background: var(--line-2); color: var(--ink-4); }
+.claim-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.claim-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.claim-card { padding: 12px; border: 1px solid var(--surface-border); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
+.claim-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+</style>

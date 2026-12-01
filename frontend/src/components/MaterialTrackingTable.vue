@@ -27,13 +27,13 @@ const loading = ref(false)
 const exporting = ref(false)
 const error = ref('')
 const search = ref('')
-const filters = ref({ search: '', status: '', partType: '', supplier: undefined as string | number | undefined, outsideBom: false, allProjects: false })
+const filters = ref({ search: '', status: '', partType: '', supplier: undefined as string | number | undefined, outsideBom: false, allProjects: false, dateMismatch: false })
 // 采购单号、供应商只给能看采购单的岗位；单价金额只给能看采购价的岗位（服务端同样不返回）。
 const purchaseInfo = computed(() => purchaseReader())
 const priceInfo = computed(() => money() || purchasing())
 const notCustomer = (partner: Row) => partner.kind !== 'customer'
 const params = computed(() => trackingParams(filters.value, props.projectId))
-const filtered = computed(() => Boolean(filters.value.search || filters.value.status || filters.value.partType || filters.value.supplier || filters.value.outsideBom || filters.value.allProjects))
+const filtered = computed(() => Boolean(filters.value.search || filters.value.status || filters.value.partType || filters.value.supplier || filters.value.outsideBom || filters.value.allProjects || filters.value.dateMismatch))
 let generation = 0
 onBeforeUnmount(() => { generation++ })
 async function load() {
@@ -55,7 +55,7 @@ function apply() { filters.value.search = search.value.trim(); page.value = 1; v
 function setStatus(value: string) { filters.value.status = value; page.value = 1; void load() }
 function reset() {
   search.value = ''
-  filters.value = { search: '', status: '', partType: '', supplier: undefined, outsideBom: false, allProjects: false }
+  filters.value = { search: '', status: '', partType: '', supplier: undefined, outsideBom: false, allProjects: false, dateMismatch: false }
   page.value = 1
   void load()
 }
@@ -87,6 +87,7 @@ const emptyTitle = computed(() => (filtered.value ? '没有符合当前筛选条
       <select v-model="filters.partType" aria-label="筛选物料类别" @change="apply"><option value="">全部类别</option><option v-for="(label, value) in partTypes" :key="value" :value="value">{{ label }}</option></select>
       <RemoteSelect v-if="purchaseInfo" v-model="filters.supplier" path="/business/partners/" label="供应商筛选" :accept="notCustomer" commit-on-select />
       <label class="inline-check"><input v-model="filters.outsideBom" type="checkbox" @change="apply" />只看不在 BOM 的物料</label>
+      <label class="inline-check"><input v-model="filters.dateMismatch" type="checkbox" @change="apply" />仅看交期晚于需求</label>
       <label v-if="!projectId" class="inline-check"><input v-model="filters.allProjects" type="checkbox" @change="apply" />包括已验收、已结项项目</label>
       <el-button native-type="submit">搜索</el-button>
       <el-button v-if="filtered || search" text @click="reset">重置</el-button>
@@ -118,7 +119,7 @@ const emptyTitle = computed(() => (filtered.value ? '没有符合当前筛选条
       <el-table-column label="状态" width="92"><template #default="{ row }"><span class="tracking-status" :class="`status-${tone(row)}`">{{ row.status_label }}</span></template></el-table-column>
       <el-table-column label="需求" width="80" align="right"><template #default="{ row }">{{ needText(row) }}</template></el-table-column>
       <el-table-column label="已采购" width="92" align="right"><template #default="{ row }">{{ qtyText(row, 'ordered') }}<small v-if="Number(row.unapproved) > 0" class="tracking-sub">待批 {{ qtyText(row, 'unapproved') }}</small></template></el-table-column>
-      <el-table-column label="已收" width="80" align="right"><template #default="{ row }">{{ qtyText(row, 'received') }}</template></el-table-column>
+      <el-table-column label="已收" width="88" align="right"><template #default="{ row }">{{ qtyText(row, 'received') }}<small v-if="Number(row.pending_quantity) > 0" class="tracking-sub">待检 {{ qtyText(row, 'pending_quantity') }}</small></template></el-table-column>
       <el-table-column label="已领" width="80" align="right"><template #default="{ row }">{{ qtyText(row, 'issued') }}</template></el-table-column>
       <el-table-column label="缺料" width="80" align="right"><template #default="{ row }"><span :class="shortageClass(row)">{{ row.in_bom === false ? '—' : qtyText(row, 'shortage') }}</span></template></el-table-column>
       <el-table-column label="在途" width="80" align="right"><template #default="{ row }">{{ qtyText(row, 'incoming') }}</template></el-table-column>
@@ -126,7 +127,7 @@ const emptyTitle = computed(() => (filtered.value ? '没有符合当前筛选条
       <el-table-column v-if="purchaseInfo" label="供应商" min-width="130"><template #default="{ row }">{{ textOr(row.suppliers) }}</template></el-table-column>
       <el-table-column v-if="priceInfo" label="单价" width="90" align="right"><template #default="{ row }"><span :title="row.unit_prices || ''">{{ unitPriceText(row) }}</span></template></el-table-column>
       <el-table-column v-if="priceInfo" label="金额" width="100" align="right"><template #default="{ row }">{{ textOr(row.amount) }}</template></el-table-column>
-      <el-table-column label="采购交期" min-width="110"><template #default="{ row }">{{ textOr(row.due_dates) }}</template></el-table-column>
+      <el-table-column label="采购交期" min-width="120"><template #default="{ row }">{{ textOr(row.due_dates) }}<small v-if="row.date_mismatch" class="tracking-shortage" style="display:block">晚于需求日</small></template></el-table-column>
       <el-table-column label="最近入库" width="104"><template #default="{ row }">{{ textOr(row.last_received_date) }}</template></el-table-column>
       <el-table-column v-if="purchaseInfo" label="送货单号 / 收货说明" min-width="150"><template #default="{ row }">{{ textOr(row.delivery_notes) }}</template></el-table-column>
       <el-table-column v-if="purchaseInfo" label="采购员" width="96"><template #default="{ row }">{{ textOr(row.buyers) }}</template></el-table-column>

@@ -17,6 +17,11 @@ import { materialEditor, partnerEditor, customerOnly } from '../session'
 import { termFields, termLabel } from './payment-terms'
 import { partTypeLabel, partTypes, productCategories } from '../product-categories'
 import { linkLabel, purchaseLink } from '../utils/links'
+const partnerInvoiceTypes: Record<string, string> = {
+  vat_special: '增值税专票',
+  vat_normal: '增值税普票',
+  none: '无需开票',
+}
 function partnerPayload(data: Row): Row {
   // 转为纯客户时同步清除已保存的供应商条款，避免后端沿用原账期后拒绝保存。
   return data.kind === 'customer' ? { ...data, payment_term: 'manual', payment_days: 0 } : data
@@ -43,6 +48,8 @@ export const columns: Record<string, Column[]> = {
     C('kind', '类型'),
     C('contact', '联系人'),
     C('phone', '电话'),
+    { key: 'invoice_type', label: '发票类型', format: r => partnerInvoiceTypes[String(r.invoice_type)] || '—' },
+    C('tax_id', '纳税人识别号'),
     { key: 'payment_term', label: '采购账期', format: r => r.kind === 'customer' ? '—' : termLabel(r) },
     C('address', '地址'),
     C('is_active', '启用'),
@@ -87,6 +94,10 @@ export async function createCommand(resource: string, projectId?: number): Promi
       t('contact', '联系人', true),
       t('phone', '电话', true),
       t('address', '地址', true),
+      select('invoice_type', '常用发票类型', choices(partnerInvoiceTypes), true),
+      t('tax_id', '纳税人识别号（税号）', true),
+      t('bank_name', '开户银行', true),
+      t('bank_account', '银行账号', true),
       ...(!customerOnly() ? termFields().map(field => ({
         ...field,
         visibleWhen: (data: Row) => data.kind === 'supplier' || data.kind === 'both',
@@ -117,7 +128,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     // 选填文本清空后也提交空串，否则服务端按「未提交」保留原值；已编码物料的规格、图号、图档版本只读，不提交。
     prepare: data => resource === 'items'
       ? { ...data, brand: data.brand ?? '', part_type: data.part_type ?? '', purchase_url: data.purchase_url ?? '', ...(r.product_category ? {} : { specification: data.specification ?? '', drawing_number: data.drawing_number ?? '', drawing_revision: data.drawing_revision ?? '' }) }
-      : partnerPayload({ ...data, contact: data.contact ?? '', phone: data.phone ?? '', address: data.address ?? '' }),
+      : partnerPayload({ ...data, contact: data.contact ?? '', phone: data.phone ?? '', address: data.address ?? '', tax_id: data.tax_id ?? '', bank_name: data.bank_name ?? '', bank_account: data.bank_account ?? '', invoice_type: data.invoice_type ?? '' }),
     // 前后端口径一致：已按产品编码类别编码的物料，类别、规格、图号、图档版本不可覆盖；另外被 BOM、采购、库存引用后，已有的单位、规格、图档也不能改写（由服务端校验）。
     ...(resource === 'items' && r.product_category ? { notice: { type: 'info' as const, text: '该物料已按产品编码类别编码：产品编码类别、规格、图号、图档版本不能在此修改；版本升级请新增物料编码并修订 BOM。物料一旦被 BOM、采购或库存引用，已有的单位、规格、图档也不能改写。' } } : {}),
   }

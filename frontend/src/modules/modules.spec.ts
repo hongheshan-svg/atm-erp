@@ -203,7 +203,7 @@ describe('模块边界', () => {
     expect(account.fields.find(f => f.key === 'password')?.optional).toBe(true)
     expect(account.fields.filter(f => f.key === 'is_active')).toHaveLength(1)
     const company = await actionCommand('company', { id: 1 }, '编辑')
-    expect(company.fields.map(f => f.key)).toEqual(['name', 'address', 'phone'])
+    expect(company.fields.map(f => f.key)).toEqual(['name', 'tax_id', 'bank_name', 'bank_account', 'address', 'phone'])
     await expect(actionCommand('audit', { id: 1 }, '编辑')).rejects.toThrow('不支持')
   })
 
@@ -226,7 +226,7 @@ describe('模块边界', () => {
     const task = await actionCommand('tasks', { id: 3, project: 1, status: 'open', title: '装配', description: '旧要求' }, '编辑任务')
     expect(task.prepare?.({ title: '装配', reason: '要求作废' })).toEqual({ title: '装配', reason: '要求作废', description: '' })
     const company = await actionCommand('company', { id: 1, name: '公司', address: '旧地址', phone: '123' }, '编辑')
-    expect(company.prepare?.({ name: '公司' })).toEqual({ name: '公司', address: '', phone: '' })
+    expect(company.prepare?.({ name: '公司' })).toEqual({ name: '公司', address: '', phone: '', tax_id: '', bank_name: '', bank_account: '' })
     expect((await actionCommand('users', { id: 2 }, '编辑')).prepare).toBeUndefined()
     const item = await actionCommand('items', { id: 1, specification: '旧规格' }, '编辑')
     expect(item.prepare?.({ name: '电机', unit: '台' })).toEqual({ name: '电机', unit: '台', brand: '', part_type: '', purchase_url: '', specification: '', drawing_number: '', drawing_revision: '' })

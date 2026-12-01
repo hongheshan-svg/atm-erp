@@ -66,7 +66,7 @@ it('人力行政页签按岗位精准显隐', async () => {
     const wrapper = mount({ template: '<router-view />' }, {
       global: {
         plugins: [ElementPlus, router],
-        stubs: { HRMyOverview: true, HRAttendancePanel: true, HRQuotaPanel: true, HRPayrollPanel: true },
+        stubs: { HRMyOverview: true, HRAttendancePanel: true, HRQuotaPanel: true, HRPayrollPanel: true, ExpenseClaimPanel: true },
       },
     })
     await flushPromises()
@@ -75,11 +75,11 @@ it('人力行政页签按岗位精准显隐', async () => {
     return labels
   }
 
-  expect(await mountTabs(['member'])).toEqual(['我的假期与工资条'])
-  expect(await mountTabs(['manager'])).toEqual(['我的假期与工资条'])
-  expect(await mountTabs(['finance'])).toEqual(['我的假期与工资条', '企微考勤核对', '假期额度', '薪资核算'])
-  expect(await mountTabs(['hr_admin'])).toEqual(['我的假期与工资条', '企微考勤核对', '假期额度', '薪资核算'])
-  expect(await mountTabs(['manager'], true)).toEqual(['我的假期与工资条', '企微考勤核对', '假期额度', '薪资核算'])
+  expect(await mountTabs(['member'])).toEqual(['我的假期与工资条', '我的报销'])
+  expect(await mountTabs(['manager'])).toEqual(['我的假期与工资条', '我的报销'])
+  expect(await mountTabs(['finance'])).toEqual(['我的假期与工资条', '我的报销', '企微考勤核对', '假期额度', '薪资核算'])
+  expect(await mountTabs(['hr_admin'])).toEqual(['我的假期与工资条', '我的报销', '企微考勤核对', '假期额度', '薪资核算'])
+  expect(await mountTabs(['manager'], true)).toEqual(['我的假期与工资条', '我的报销', '企微考勤核对', '假期额度', '薪资核算'])
 })
 
 it('人力行政列表支持差旅费用联动与月度考勤导出', async () => {

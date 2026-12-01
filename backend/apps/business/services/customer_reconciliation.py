@@ -17,7 +17,7 @@ from apps.core.permissions import (
     sales_for,
 )
 
-from ..models import Entry, Project, Reconciliation, SalesOrder
+from ..models import Entry, Invoice, Project, Reconciliation, SalesOrder
 from . import finance, reconciliation, tabular
 from .common import ZERO, identity
 
@@ -109,6 +109,21 @@ def _collect_rows(user, params):
 
     today = timezone.localdate()
     can_view_rec_detail = has_role(user, MONEY_READERS)
+    sale_ids = list(sales_qs.values_list('pk', flat=True))
+    invoiced_by_sale = {
+        row['sale_id']: row['total'] or ZERO
+        for row in Invoice.objects.filter(direction=Invoice.Direction.OUTPUT, void_reason='', sale_id__in=sale_ids)
+        .values('sale_id')
+        .annotate(total=Sum('amount'))
+    }
+    invoiced_by_entry = {
+        row['entry_id']: row['total'] or ZERO
+        for row in Invoice.objects.filter(
+            direction=Invoice.Direction.OUTPUT, void_reason='', entry__project__sale__in=sale_ids
+        )
+        .values('entry_id')
+        .annotate(total=Sum('amount'))
+    }
     rows = []
     seen_sales = {}
     receivable_total = ZERO
@@ -171,6 +186,9 @@ def _collect_rows(user, params):
         elif balance < ZERO:
             refund_total += -balance
 
+        sale_invoiced = invoiced_by_sale.get(sale.pk, ZERO)
+        entry_invoiced = invoiced_by_entry.get(entry.pk, ZERO)
+        sale_uninvoiced = max(ZERO, sale.contract_amount - sale_invoiced)
         rows.append(
             {
                 'entry': entry.pk,
@@ -203,6 +221,9 @@ def _collect_rows(user, params):
                 'net_amount': f'{net_amount:.2f}',
                 'paid': f'{paid:.2f}',
                 'balance': f'{balance:.2f}',
+                'invoiced_amount': f'{sale_invoiced:.2f}',
+                'uninvoiced_amount': f'{sale_uninvoiced:.2f}',
+                'entry_invoiced_amount': f'{entry_invoiced:.2f}',
                 'reconciliations': rec_items,
                 'latest_reconciliation': latest_rec,
             }
@@ -212,6 +233,11 @@ def _collect_rows(user, params):
         (amount for status, amount in seen_sales.values() if status != 'cancelled'),
         Decimal('0.00'),
     )
+    invoiced_total = sum(
+        (invoiced_by_sale.get(sid, ZERO) for sid, (st, _) in seen_sales.items() if st != 'cancelled'),
+        Decimal('0.00'),
+    )
+    uninvoiced_total = max(ZERO, contract_total - invoiced_total)
     totals = {
         'sale_count': len(seen_sales),
         'row_count': len(rows),
@@ -221,6 +247,8 @@ def _collect_rows(user, params):
         'balance_amount': f'{balance_total:.2f}',
         'overdue_amount': f'{overdue_total:.2f}',
         'refund_amount': f'{refund_total:.2f}',
+        'invoiced_amount': f'{invoiced_total:.2f}',
+        'uninvoiced_amount': f'{uninvoiced_total:.2f}',
     }
     return rows, totals
 
@@ -258,6 +286,8 @@ def export(user, params, file_format='xlsx'):
         '已回款',
         '待收/待退余额',
         '对账单状态',
+        '合同已开票',
+        '合同未开票',
     ]
     body = []
     for row in rows:
@@ -286,6 +316,8 @@ def export(user, params, file_format='xlsx'):
                 row['paid'],
                 row['balance'],
                 rec_text,
+                row['invoiced_amount'],
+                row['uninvoiced_amount'],
             ]
         )
     body.append(
@@ -306,6 +338,8 @@ def export(user, params, file_format='xlsx'):
             totals['paid_amount'],
             totals['balance_amount'],
             f'待退客户款 {totals["refund_amount"]}',
+            totals['invoiced_amount'],
+            totals['uninvoiced_amount'],
         ]
     )
     return tabular.document(
@@ -313,5 +347,5 @@ def export(user, params, file_format='xlsx'):
         headers,
         body,
         file_format,
-        numeric={5, 10, 11, 12, 13, 14},
+        numeric={5, 10, 11, 12, 13, 14, 16, 17},
     )

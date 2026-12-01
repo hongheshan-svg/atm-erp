@@ -204,6 +204,56 @@ export async function bomIssueCommand(projectId?: number): Promise<Command> {
     },
   }
 }
+// 项目余料批量退回：按项目列出原领料流水，填写需要退回的数量与目标库位后一次原子退库。
+export async function batchReturnCommand(projectId?: number): Promise<Command> {
+  const path = '/business/stocks/return-batch/'
+  const base = { title: '项目批量退料', path, submitLabel: '确认批量退料入库' }
+  if (!projectId) return { ...base, fields: [], blocked: '请先在上方「项目筛选」选择项目，再发起该项目的批量退料。' }
+  const data = await read('/business/moves/', { project: projectId, kind: 'issue', page_size: 100 })
+  const issues = (data?.results || []) as Row[]
+  if (!issues.length) return { ...base, fields: [], blocked: '当前项目暂无可退的原领料流水。' }
+  const rows = issues.map(m => ({
+    move: m.id,
+    item_label: `${m.item_code || ''} ${m.item_name || ''}`.trim(),
+    issued_qty: quantityText(Math.abs(Number(m.quantity || 0))),
+    origin_location: m.location || '主仓',
+    quantity: '',
+    location: m.location || '主仓',
+  }))
+  return {
+    ...base,
+    fields: [
+      {
+        key: 'lines',
+        label: '原领料流水（仅填写需要退回行的数量，留空或填 0 表示不退）',
+        type: 'rows',
+        fields: [
+          { key: 'move', label: '流水ID', readonly: true },
+          { key: 'item_label', label: '物料', readonly: true },
+          { key: 'issued_qty', label: '原领数量', readonly: true },
+          { key: 'quantity', label: '本次退回数量', optional: true },
+          { key: 'location', label: '退回库位（可改为余料仓）', optional: true },
+        ],
+      },
+      reason,
+    ],
+    initial: { lines: rows },
+    notice: { type: 'info', text: '仅退回填写了大于 0 数量的行；整批原子入库，任一行超可退余量或触及已交付设备必留量则全部不退。' },
+    prepare: ({ lines: edited, ...rest }) => {
+      const picked = ((edited || []) as Row[]).filter(row => Number(row.quantity || 0) > 0)
+      if (!picked.length) throw new Error('请至少在一行填写大于 0 的本次退回数量。')
+      return {
+        ...rest,
+        project: projectId,
+        lines: picked.map(row => ({
+          move: row.move,
+          quantity: String(row.quantity).trim(),
+          ...(row.location && String(row.location).trim() ? { location: String(row.location).trim() } : {}),
+        })),
+      }
+    },
+  }
+}
 export function actionNames(resource: string, r: Row): string[] {
   const a: string[] = []
   // 库存为 0 时不给「领料」：勾选框本来就不可选，按钮也不能让人填完整张领料单再被拒绝。

@@ -187,6 +187,7 @@ void load()
       <div class="cr-metric"><span>净应收总额</span><strong>¥ {{ money(totals.receivable_amount) }}</strong><small>共 {{ totals.row_count }} 个收款节点</small></div>
       <div class="cr-metric"><span>已回款</span><strong>¥ {{ money(totals.paid_amount) }}</strong><small>客户累计净收款</small></div>
       <div class="cr-metric"><span>待收余额</span><strong>¥ {{ money(totals.balance_amount) }}</strong><small :class="{ 'tone-danger': Number(totals.overdue_amount) > 0 }">其中已逾期 ¥ {{ money(totals.overdue_amount) }}</small></div>
+      <div v-if="totals.invoiced_amount != null" class="cr-metric"><span>合同已开票</span><strong>¥ {{ money(totals.invoiced_amount) }}</strong><small>合同未开票 ¥ {{ money(totals.uninvoiced_amount) }}</small></div>
       <div v-if="Number(totals.refund_amount) > 0" class="cr-metric tone-danger"><span>待退客户款</span><strong>¥ {{ money(totals.refund_amount) }}</strong><small>多收或减额取消产生的应退金额</small></div>
     </div>
 
@@ -239,6 +240,12 @@ void load()
       <el-table-column label="待收 / 待退" width="125" align="right">
         <template #default="{ row }">
           <strong :class="{ 'tone-danger': row.overdue || Number(row.balance) < 0 }">{{ money(row.balance) }}</strong>
+        </template>
+      </el-table-column>
+      <el-table-column label="已开票 / 未开票" width="145" align="right">
+        <template #default="{ row }">
+          <span>{{ money(row.invoiced_amount) }}</span>
+          <small class="record-secondary">未开 {{ money(row.uninvoiced_amount) }}</small>
         </template>
       </el-table-column>
       <el-table-column label="对账单" min-width="140">

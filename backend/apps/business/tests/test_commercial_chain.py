@@ -58,6 +58,7 @@ class BusinessFixtures:
         ('partner', 'PTY'),
         ('issue_slip', 'LL'),
         ('hr_request', 'HR'),
+        ('expense_claim', 'BX'),
     )
 
     @classmethod

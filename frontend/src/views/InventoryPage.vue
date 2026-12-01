@@ -3,18 +3,27 @@ import ModulePage from '../components/ModulePage.vue'
 import ResourcePanel from '../components/ResourcePanel.vue'
 import ModuleTabs from '../components/ModuleTabs.vue'
 import ActionDialog from '../components/ActionDialog.vue'
+import StaleStockPanel from '../components/StaleStockPanel.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { can } from '../session'
+import { can, purchaseReader } from '../session'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { bomIssueCommand, slipRoute } from '../modules/inventory'
+import { batchReturnCommand, bomIssueCommand, slipRoute } from '../modules/inventory'
 import { message } from '../utils/request'
 import type { Command, Row } from '../types'
 const route = useRoute()
 const router = useRouter()
 const tabs = computed(() => [
-  { key: 'stocks', label: '现有库存' }, { key: 'moves', label: '库存流水' }, { key: 'slips', label: '领料单' },
+  { key: 'stocks', label: '现有库存' },
+  { key: 'stale', label: '呆滞料复用' },
+  ...(purchaseReader() ? [{ key: 'moves', label: '库存流水' }, { key: 'slips', label: '领料单' }] : []),
   ...(can(['admin', 'warehouse']) ? [{ key: 'receipts', label: '采购收货' }] : []),
 ])
+const batchReturnCmd = ref<Command | null>(null)
+async function openBatchReturn(projectId?: number) {
+  issueError.value = ''
+  try { batchReturnCmd.value = await batchReturnCommand(projectId) }
+  catch (e) { issueError.value = message(e) }
+}
 const returning = computed(() => route.query.intent === 'return')
 const receiptStatus = computed(() => route.query.receipt === 'partial' ? 'partial' : 'approved')
 const projectQuery = computed(() => route.query.project || 'all')
@@ -61,12 +70,16 @@ function closeBomIssue() {
     <el-alert v-if="issueError" :title="`按 BOM 领料读取失败：${issueError}`" type="error" :closable="false" show-icon role="alert" />
     <section v-if="issuedSlip" class="saved-result" role="status"><strong>按 BOM 领料成功 · 领料单 {{ issuedSlip.code }}</strong><span>可查看并打印领料单，交领料人签字。</span><router-link class="el-button el-button--primary" :to="slipRoute(issuedSlip.id)">查看 / 打印领料单</router-link><el-button text aria-label="关闭结果提示" @click="issuedSlip = null">关闭提示</el-button></section>
     <ActionDialog :command="issueCommand" @close="closeBomIssue" @saved="bomIssued($event, refresh)" />
+    <ActionDialog :command="batchReturnCmd" @close="batchReturnCmd = null" @saved="batchReturnCmd = null; refresh()" />
     <ModuleTabs :tabs="tabs" storage-key="inventory"><template #stocks><p class="muted tab-hint"><span class="full-hint">点该行“领料”出库；多种物料勾选后点“批量领料”，生成一张领料单（可翻页继续勾选）。整个项目按 BOM 领料请用上方“按 BOM 领料”。库存为全公司共享。</span><span class="short-hint">点该行“领料”；多种物料勾选后点“批量领料”。</span></p><ResourcePanel
       resource="stocks"
       title="现有库存"
       :allow-create="false"
       :revision="revision"
-      @changed="refresh" /><p v-if="can(['admin'])" class="muted">安装时的期初入库请到 <router-link to="/settings?section=initialization">管理员初始化</router-link>。</p></template><template #moves>
+      @changed="refresh" /><p v-if="can(['admin'])" class="muted">安装时的期初入库请到 <router-link to="/settings?section=initialization">管理员初始化</router-link>。</p></template><template #stale><StaleStockPanel :revision="revision" /></template><template #moves>
+      <div v-if="can(['admin', 'warehouse'])" class="toolbar" style="margin-bottom: 10px">
+        <el-button type="primary" plain @click="openBatchReturn(projectId)">项目批量退料</el-button>
+      </div>
       <p v-if="returning" class="muted">选择原领料流水，点“退料”核对本次退回数量。无记录时先核对项目筛选，或联系仓管确认原领料记录。<router-link :to="{ path: '/inventory', query: { section: 'moves', project: projectId || 'all' } }">查看全部库存流水</router-link></p>
       <ResourcePanel
       :key="returning ? 'returns' : 'moves'"

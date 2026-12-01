@@ -21,7 +21,17 @@ def health(request):
 class CompanySerializer(serializers.ModelSerializer):
     class Meta:
         model = Company
-        fields = ['id', 'name', 'address', 'phone', 'locked_through', 'period_revision']
+        fields = [
+            'id',
+            'name',
+            'address',
+            'phone',
+            'tax_id',
+            'bank_name',
+            'bank_account',
+            'locked_through',
+            'period_revision',
+        ]
         read_only_fields = ['id', 'locked_through', 'period_revision']
 
 

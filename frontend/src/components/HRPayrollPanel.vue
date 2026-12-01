@@ -117,6 +117,8 @@ function openEditPayrollItem(row: Row) {
         { key: 'income_tax', label: '当月个人所得税（元）', initial: String(row.income_tax) },
         { key: 'social_security_personal', label: '个人社保扣款（元）', initial: String(row.social_security_personal) },
         { key: 'housing_fund_personal', label: '个人公积金扣款（元）', initial: String(row.housing_fund_personal) },
+        { key: 'social_security_company', label: '企业承担社保（元）', initial: String(row.social_security_company || '0.00') },
+        { key: 'housing_fund_company', label: '企业承担公积金（元）', initial: String(row.housing_fund_company || '0.00') },
         { key: 'other_deduction', label: '其他扣款（元）', initial: String(row.other_deduction) },
         { key: 'adjustment_note', label: '复核备注', type: 'textarea', optional: true, initial: String(row.adjustment_note || '') },
       ],
@@ -203,6 +205,8 @@ function openEditProfile(row: Row) {
       { key: 'missing_card_deduction_per_time', label: '缺卡单次扣款（元/次）', initial: String(row.missing_card_deduction_per_time || '0.00') },
       { key: 'social_security_personal', label: '个人社保月扣款（元）', initial: String(row.social_security_personal || '0.00') },
       { key: 'housing_fund_personal', label: '个人公积金月扣款（元）', initial: String(row.housing_fund_personal || '0.00') },
+      { key: 'social_security_company', label: '企业承担社保（元/月）', initial: String(row.social_security_company || '0.00') },
+      { key: 'housing_fund_company', label: '企业承担公积金（元/月）', initial: String(row.housing_fund_company || '0.00') },
       { key: 'other_fixed_deduction', label: '其他固定扣款（元）', initial: String(row.other_fixed_deduction || '0.00') },
       { key: 'effective_date', label: '生效日期', type: 'date', initial: row.effective_date || today() },
       { key: 'note', label: '调薪/配置说明（选填）', type: 'textarea', optional: true, initial: String(row.note || '') },
@@ -317,6 +321,7 @@ void loadPayroll()
           <div class="hrp-kpi"><span>考勤扣款合计</span><strong>-¥ {{ money(report.totals.attendance_deduction_total) }}</strong><small>事假/病假/旷工/违纪与微调</small></div>
           <div class="hrp-kpi"><span>五险一金 / 个税</span><strong>¥ {{ money(Number(report.totals.social_security_total) + Number(report.totals.housing_fund_total)) }}</strong><small>当月个税 ¥ {{ money(report.totals.income_tax_total) }}</small></div>
           <div class="hrp-kpi is-net"><span>最终实发总额</span><strong>¥ {{ money(report.totals.net_pay_total) }}</strong><small>批准发放后向员工开放本人只读工资条</small></div>
+          <div v-if="report.totals.employer_cost_total != null" class="hrp-kpi"><span>企业全口径人工成本</span><strong>¥ {{ money(report.totals.employer_cost_total) }}</strong><small>含企业社保 ¥{{ money(report.totals.social_security_company_total) }} · 企业公积金 ¥{{ money(report.totals.housing_fund_company_total) }}</small></div>
         </div>
 
         <p v-if="!report.rows.length" class="muted" role="status">
@@ -353,6 +358,9 @@ void loadPayroll()
           </el-table-column>
           <el-table-column label="实发工资" width="120" align="right">
             <template #default="{ row }"><strong class="hrp-net">¥ {{ money(row.net_pay) }}</strong></template>
+          </el-table-column>
+          <el-table-column label="企业全口径" width="120" align="right">
+            <template #default="{ row }">¥ {{ money(row.employer_cost) }}</template>
           </el-table-column>
           <el-table-column label="操作" width="160" fixed="right">
             <template #default="{ row }">
@@ -406,8 +414,11 @@ void loadPayroll()
         <el-table-column label="出差日补 / 病假扣%" width="145" align="right">
           <template #default="{ row }">¥{{ money(row.travel_allowance_per_day) }} / {{ row.sick_leave_deduction_rate }}%</template>
         </el-table-column>
-        <el-table-column label="个人社保 / 公积金" min-width="150" align="right">
-          <template #default="{ row }">¥{{ money(row.social_security_personal) }} / ¥{{ money(row.housing_fund_personal) }}</template>
+        <el-table-column label="个人 / 企业社保公积金" min-width="180" align="right">
+          <template #default="{ row }">
+            <span>个人 ¥{{ money(row.social_security_personal) }} / ¥{{ money(row.housing_fund_personal) }}</span>
+            <small class="record-secondary">企业 ¥{{ money(row.social_security_company) }} / ¥{{ money(row.housing_fund_company) }}</small>
+          </template>
         </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">

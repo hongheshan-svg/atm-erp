@@ -1,15 +1,27 @@
-from django.db.models import Sum
+from datetime import timedelta
+from decimal import Decimal
+
+from django.db.models import Count, Max, Q, Sum
 from django.db.models.functions import Collate
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
-from apps.core.permissions import ADMIN, WAREHOUSE, require_role
+from apps.core.permissions import (
+    ADMIN,
+    ENGINEERS,
+    PRODUCTION_MANAGERS,
+    PURCHASE_READERS,
+    WAREHOUSE,
+    can_read_stock_value,
+    require_role,
+)
 
-from ..models import BOMLine, Entry, IssueSlip, Project, PurchaseLine, PurchaseOrder, Stock, StockMove, Task
+from ..models import BOMLine, Entry, IssueSlip, Item, Project, PurchaseLine, PurchaseOrder, Stock, StockMove, Task
 from .bom import claimed_by_others, claimed_by_others_by_item, issued, issued_by_item
 from .common import (
     ZERO,
@@ -616,6 +628,214 @@ def return_material(actor, key, source_id, data):
     return project_action(
         actor, key, 'stock.return_material', source.project_id, {'source': source.pk, 'data': data}, WAREHOUSE, execute
     )
+
+
+def return_batch(actor, key, data):
+    """一次事务批量退回同一项目的多条领料余料，可选退回目标库位（默认退回原库位）。"""
+
+    def execute(user, project):
+        fields(data, {'project', 'reason', 'lines'})
+        state(project, {'active', 'delivering', 'warranty'})
+        reason = text(data, 'reason')
+        prepared, seen = [], set()
+        raw_lines = rows(data)
+        candidates = set()
+        for row in raw_lines:
+            try:
+                candidates.add(identity(row.get('move'), 'move'))
+            except ValidationError:
+                continue
+        originals_map = StockMove.objects.select_related('stock__item', 'task').in_bulk(candidates)
+        for index, row in enumerate(raw_lines):
+            try:
+                fields(row, {'move', 'quantity', 'location'})
+                move_id = identity(row.get('move'), 'move')
+                qty = number(row.get('quantity'), 'quantity', 3, positive=True)
+                target_loc = (
+                    location_value({'location': row['location']}, allow_new=True)
+                    if row.get('location') not in (None, '')
+                    else None
+                )
+            except ValidationError as exc:
+                raise ValidationError({'lines': {index: exc.detail}}) from exc
+            if move_id in seen:
+                raise ValidationError({'lines': {index: {'move': '同一领料流水不能重复退料。'}}})
+            seen.add(move_id)
+            original = originals_map.get(move_id)
+            if original is None or original.project_id != project.pk or original.kind != 'issue':
+                raise ValidationError({'lines': {index: {'move': '请选择本项目的有效领料流水。'}}})
+            prepared.append((original, qty, target_loc or original.stock.location))
+
+        # 逐条核对原领料可退余量，并按物料累计校验已交付设备必留领料。
+        non_service_by_item = {}
+        returned_map = {}
+        for original, qty, _ in prepared:
+            returned = original.returns.filter(kind='return').aggregate(total=Sum('quantity'))['total'] or ZERO
+            if qty + returned > -original.quantity:
+                raise Conflict(f'{original.stock.item.name}：退料数量超过原领料可退余量。')
+            returned_map[original.pk] = returned
+            if original.task_id is None or original.task.kind != 'service':
+                non_service_by_item[original.stock.item_id] = (
+                    non_service_by_item.get(original.stock.item_id, ZERO) + qty
+                )
+
+        if non_service_by_item:
+            from .execution import delivered_materials, shipped_quantity
+
+            if shipped_quantity(project):
+                required_map = delivered_materials(project)
+                bom_items = set(
+                    BOMLine.objects.filter(project=project, item_id__in=list(non_service_by_item))
+                    .values_list('item_id', flat=True)
+                    .distinct()
+                )
+                used_map = issued_by_item(project, list(bom_items))
+                for item_id in bom_items:
+                    required = required_map.get(item_id, ZERO)
+                    if used_map.get(item_id, ZERO) - non_service_by_item[item_id] < required:
+                        raise Conflict('已交付设备对应的领料不能退回，请只退回未使用余料。')
+
+        # 按固定锁序锁定全部涉及物料，再按 (item_id, location) 排序逐行加锁写库存。
+        ordered = sorted(prepared, key=lambda pair: (pair[0].stock.item_id, pair[2], pair[0].pk))
+        lock_items({orig.stock.item_id for orig, _, _ in ordered})
+        created_moves = []
+        for original, qty, loc in ordered:
+            returned = returned_map[original.pk]
+            stock = lock_stocks([original.stock.item_id], loc, user)[original.stock.item_id]
+            value = rounded((-original.value) * (returned + qty) / (-original.quantity)) - rounded(
+                (-original.value) * returned / (-original.quantity)
+            )
+            stock.quantity += qty
+            stock.value += value
+            save(stock, user)
+            move = save(
+                StockMove(
+                    stock=stock,
+                    project=project,
+                    task=original.task,
+                    source=original,
+                    kind='return',
+                    quantity=qty,
+                    value=value,
+                    reason=reason,
+                ),
+                user,
+            )
+            created_moves.append(move)
+        audit(
+            user,
+            'stock.return_batch',
+            project,
+            count=len(created_moves),
+            moves=[m.pk for m in created_moves],
+            reason=reason,
+        )
+        return {'project': project.pk, 'count': len(created_moves), 'moves': [m.pk for m in created_moves]}
+
+    return project_action(actor, key, 'stock.return_batch', data.get('project'), data, WAREHOUSE, execute)
+
+
+def stale_stocks(user, params):
+    """呆滞料复用池：向工程、生产、采购、仓管与财务开放只读查询（成本金额仅对库存金额可读岗位可见）。"""
+    require_role(user, PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS)
+    raw_days = str(params.get('days') or '90').strip()
+    try:
+        days = int(raw_days)
+    except (TypeError, ValueError):
+        raise ValidationError({'days': '呆滞天数须为正整数。'})
+    if not 1 <= days <= 3650:
+        raise ValidationError({'days': '呆滞天数须在 1 到 3650 天之间。'})
+    part_type = str(params.get('part_type') or '').strip()
+    if part_type and part_type not in dict(Item.PartType.choices):
+        raise ValidationError({'part_type': '请选择标准件或非标件。'})
+    search = str(params.get('search') or '').strip()
+    unused_only = str(params.get('unused_only') or '').lower() in {'true', '1', 'yes'}
+
+    now = timezone.now()
+    cutoff = now - timedelta(days=days)
+    qs = Stock.objects.filter(quantity__gt=0).select_related('item').annotate(last_move_at=Max('moves__created_at'))
+    if part_type:
+        qs = qs.filter(item__part_type=part_type)
+    if search:
+        qs = qs.filter(
+            Q(item__code__icontains=search)
+            | Q(item__name__icontains=search)
+            | Q(item__specification__icontains=search)
+            | Q(item__drawing_number__icontains=search)
+            | Q(item__brand__icontains=search)
+            | Q(location__icontains=search)
+        )
+
+    candidates = []
+    for stock in qs.order_by('last_move_at', 'updated_at', 'pk'):
+        last_at = stock.last_move_at or stock.updated_at
+        if last_at and last_at <= cutoff:
+            candidates.append((stock, last_at))
+
+    item_ids = {stock.item_id for stock, _ in candidates}
+    active_bom_counts = (
+        dict(
+            BOMLine.objects.filter(item_id__in=item_ids, project__status__in=['active', 'delivering'])
+            .values('item_id')
+            .annotate(cnt=Count('project_id', distinct=True))
+            .values_list('item_id', 'cnt')
+        )
+        if item_ids
+        else {}
+    )
+    show_value = can_read_stock_value(user)
+    rows_out = []
+    total_qty = ZERO
+    total_value = ZERO
+    for stock, last_at in candidates:
+        active_projects = active_bom_counts.get(stock.item_id, 0)
+        if unused_only and active_projects > 0:
+            continue
+        idle_days = max(0, (now - last_at).days)
+        total_qty += stock.quantity
+        total_value += stock.value
+        item = stock.item
+        entry = {
+            'id': stock.pk,
+            'item': item.pk,
+            'item_code': item.code,
+            'item_name': item.name,
+            'specification': item.specification,
+            'drawing_number': item.drawing_number,
+            'drawing_revision': item.drawing_revision,
+            'brand': item.brand,
+            'part_type': item.part_type,
+            'unit': item.unit,
+            'location': stock.location,
+            'quantity': str(stock.quantity),
+            'idle_days': idle_days,
+            'last_move_date': timezone.localdate(last_at).isoformat(),
+            'active_bom_projects': active_projects,
+        }
+        if show_value:
+            unit_cost = rounded(stock.value / stock.quantity) if stock.quantity > ZERO else Decimal('0.00')
+            entry['value'] = f'{stock.value:.2f}'
+            entry['unit_cost'] = f'{unit_cost:.2f}'
+        rows_out.append(entry)
+
+    rows_out.sort(key=lambda r: (-r['idle_days'], r['item_code'], r['location']))
+    try:
+        page = max(1, int(params.get('page', 1)))
+        page_size = max(1, min(200, int(params.get('page_size', 50))))
+    except (TypeError, ValueError):
+        raise ValidationError('页码与每页条数须为正整数。')
+    start = (page - 1) * page_size
+    payload = {
+        'days': days,
+        'count': len(rows_out),
+        'page': page,
+        'page_size': page_size,
+        'total_quantity': str(total_qty),
+        'results': rows_out[start : start + page_size],
+    }
+    if show_value:
+        payload['total_value'] = f'{rounded(total_value):.2f}'
+    return payload
 
 
 def return_purchase(actor, key, source_id, data):

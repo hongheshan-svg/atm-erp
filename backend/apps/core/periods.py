@@ -57,6 +57,12 @@ def check_record(obj):
         check_dates(month_end(obj.month), obj.pay_date)
     elif name == 'hrpayrollitem':
         check_dates(month_end(obj.period.month))
+    elif name == 'invoice':
+        check_dates(obj.invoice_date)
+    elif name == 'companyexpense':
+        check_dates(obj.date)
+    elif name == 'expenseclaim' and obj.pay_date:
+        check_dates(obj.pay_date)
 
 
 def configure(actor, key, data):

@@ -36,13 +36,14 @@ export function trackingSummary(row: Row) {
   return parts.join(' · ')
 }
 // 筛选条件 → 查询参数；空值不传，指定项目时「包括已验收、已结项」没有意义。
-export function trackingParams(filters: { search?: string; status?: string; partType?: string; supplier?: string | number; outsideBom?: boolean; allProjects?: boolean }, projectId?: number): Row {
+export function trackingParams(filters: { search?: string; status?: string; partType?: string; supplier?: string | number; outsideBom?: boolean; allProjects?: boolean; dateMismatch?: boolean }, projectId?: number): Row {
   return {
     ...(filters.search ? { search: filters.search } : {}),
     ...(filters.status ? { status: filters.status } : {}),
     ...(filters.partType ? { part_type: filters.partType } : {}),
     ...(filters.supplier != null && filters.supplier !== '' ? { supplier: filters.supplier } : {}),
     ...(filters.outsideBom ? { outside_bom: 'true' } : {}),
+    ...(filters.dateMismatch ? { date_mismatch: 'true' } : {}),
     ...(projectId ? { project: projectId } : filters.allProjects ? { all_projects: 'true' } : {}),
   }
 }

@@ -12,7 +12,18 @@ from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.permissions import FINANCE, require_role
 
-from ..models import BankMatch, BankOffset, BankRecord, Entry, Payment, Project, Reconciliation
+from ..models import (
+    BankMatch,
+    BankOffset,
+    BankRecord,
+    CompanyExpense,
+    Entry,
+    HRPayrollItem,
+    HRPayrollPeriod,
+    Payment,
+    Project,
+    Reconciliation,
+)
 from . import bank_identity, finance
 from .common import ZERO, audit, event_date, fields, lookup, number, project_action, save, text
 from .reconciliation import signed_number
@@ -163,7 +174,7 @@ def create(actor, key, data):
 
 def closed_project(bank):
     return (bank.project_id and bank.project.status == 'closed') or bank.matches.filter(
-        payment__entry__project__status='closed'
+        payment__isnull=False, payment__entry__project__status='closed'
     ).exists()
 
 
@@ -324,8 +335,91 @@ def match(actor, key, bank_id, data, *, allocate=False):
     )
 
 
+def match_payroll(actor, key, bank_id, data):
+    """将银行代发工资出账流水与已批准发放的月度工资表匹配核销。"""
+    fields(data, {'payroll_period', 'amount', 'reason'})
+    period_id = lookup(HRPayrollPeriod, data.get('payroll_period'), 'payroll_period').pk
+
+    def execute(user):
+        bank_ref = lookup(BankRecord, bank_id, 'bank')
+        bank_identity.lock_accounts([bank_ref.account])
+        bank = BankRecord.objects.select_for_update().get(pk=bank_ref.pk)
+        check_review(bank)
+        if bank.void_reason or bank.amount >= ZERO:
+            raise Conflict('工资核销必须匹配有效的银行支出流水（负金额）。')
+        period = HRPayrollPeriod.objects.select_for_update().get(pk=period_id)
+        if period.status != HRPayrollPeriod.Status.PAID:
+            raise Conflict('仅已批准发放的月度工资表可以与银行流水匹配核销。')
+        net_total = HRPayrollItem.objects.filter(period=period).aggregate(total=Sum('net_pay'))['total'] or ZERO
+        already = period.bank_matches.aggregate(total=Sum('amount'))['total'] or ZERO
+        unmatched = max(ZERO, net_total - already)
+        amount = number(data.get('amount'), 'amount', positive=True)
+        if amount > remaining(bank):
+            raise Conflict('核销金额超过该银行流水的待匹配余额。')
+        if amount > unmatched:
+            raise Conflict(f'核销金额超过 {period.month} 工资表未核销实发余额（剩余 {unmatched:.2f} 元）。')
+        reason = text(data, 'reason', default='') or f'核销 {period.month} 月度工资代发'
+        created = save(BankMatch(bank=bank, payroll_period=period, amount=amount, reason=reason), user)
+        return audit(user, 'bank.match', created, payroll_period=period.pk, month=period.month, amount=str(amount))
+
+    return bank_action(actor, key, 'bank.match_payroll', {'bank': bank_id, 'data': data}, execute)
+
+
+def match_company_expense(actor, key, bank_id, data):
+    """将银行出账流水与公司级运营费用匹配核销。"""
+    fields(data, {'company_expense', 'amount', 'reason'})
+    exp_id = lookup(CompanyExpense, data.get('company_expense'), 'company_expense').pk
+
+    def execute(user):
+        bank_ref = lookup(BankRecord, bank_id, 'bank')
+        bank_identity.lock_accounts([bank_ref.account])
+        bank = BankRecord.objects.select_for_update().get(pk=bank_ref.pk)
+        check_review(bank)
+        if bank.void_reason or bank.amount >= ZERO:
+            raise Conflict('公司费用核销必须匹配有效的银行支出流水（负金额）。')
+        exp = CompanyExpense.objects.select_for_update().get(pk=exp_id)
+        if exp.cancelled:
+            raise Conflict('已取消的公司费用不能核销银行流水。')
+        already = exp.bank_matches.aggregate(total=Sum('amount'))['total'] or ZERO
+        unmatched = max(ZERO, exp.amount - already)
+        amount = number(data.get('amount'), 'amount', positive=True)
+        if amount > remaining(bank):
+            raise Conflict('核销金额超过该银行流水的待匹配余额。')
+        if amount > unmatched:
+            raise Conflict(f'核销金额超过该公司费用未核销余额（剩余 {unmatched:.2f} 元）。')
+        reason = text(data, 'reason', default='') or f'核销公司费用：{exp.title}'
+        created = save(BankMatch(bank=bank, company_expense=exp, amount=amount, reason=reason), user)
+        return audit(user, 'bank.match', created, company_expense=exp.pk, amount=str(amount))
+
+    return bank_action(actor, key, 'bank.match_company_expense', {'bank': bank_id, 'data': data}, execute)
+
+
 def unmatch(actor, key, match_id, data):
     initial = lookup(BankMatch, match_id)
+
+    if initial.payment_id is None:
+
+        def execute_non_payment(user):
+            fields(data, {'reason'})
+            bank_identity.lock_accounts([initial.bank.account])
+            BankRecord.objects.select_for_update().get(pk=initial.bank_id)
+            source = BankMatch.objects.select_for_update().get(pk=initial.pk)
+            if source.reversal_of_id or BankMatch.objects.filter(reversal_of=source).exists():
+                raise Conflict('此匹配已撤销，不能重复撤销。')
+            reverse = save(
+                BankMatch(
+                    bank=source.bank,
+                    payroll_period=source.payroll_period,
+                    company_expense=source.company_expense,
+                    amount=-source.amount,
+                    reversal_of=source,
+                    reason=text(data, 'reason'),
+                ),
+                user,
+            )
+            return audit(user, 'bank.unmatch', reverse)
+
+        return bank_action(actor, key, 'bank.unmatch', {'match': match_id, 'data': data}, execute_non_payment)
 
     def execute(user, project):
         fields(data, {'reason'})

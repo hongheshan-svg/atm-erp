@@ -497,10 +497,11 @@ class InitializationTests(TestCase):
             call_command('init_system', stdout=io.StringIO())
         user.refresh_from_db()
         self.assertEqual(user.password, first_hash)
-        self.assertEqual(CodeRule.objects.count(), 9)
+        self.assertEqual(CodeRule.objects.count(), 10)
         self.assertEqual(CodeRule.objects.get(key='reconciliation').prefix, 'DZ')
         self.assertEqual(CodeRule.objects.get(key='issue_slip').prefix, 'LL')
         self.assertEqual(CodeRule.objects.get(key='hr_request').prefix, 'HR')
+        self.assertEqual(CodeRule.objects.get(key='expense_claim').prefix, 'BX')
         self.assertEqual(CodeRule.objects.get(key='project').counter, 1)
         self.assertEqual(AuditLog.objects.count(), 1)
 

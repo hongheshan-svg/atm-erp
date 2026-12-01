@@ -16,15 +16,17 @@ import { canDeleteRecords, deletionLimit, deletionLabel } from '../modules/delet
 import { openDocumentPreview } from '../document-preview'
 import { dateTimeText } from '../utils/datetime'
 
-const props = defineProps<{ owner: 'sale' | 'purchase' | 'hr_request'; record: Row }>()
+const props = defineProps<{ owner: 'sale' | 'purchase' | 'hr_request' | 'expense_claim'; record: Row }>()
 const emit = defineEmits<{ close: [] }>()
-const title = computed(() => `${props.owner === 'sale' ? '销售' : props.owner === 'purchase' ? '采购' : '人力行政'}附件 · ${props.record.code}`)
+const title = computed(() => `${props.owner === 'sale' ? '销售' : props.owner === 'purchase' ? '采购' : props.owner === 'hr_request' ? '人力行政' : '报销单'}附件 · ${props.record.code}`)
 const writable = computed(() => props.record.status !== 'cancelled' && (
   props.owner === 'sale'
     ? (props.record.can_upload_documents ?? can(['admin', 'manager', 'sales_manager']))
     : props.owner === 'hr_request'
       ? Boolean(props.record.can_upload_documents)
-      : (props.record.can_edit_purchase ?? purchasing())
+      : props.owner === 'expense_claim'
+        ? props.record.status !== 'paid' && (props.record.can_submit || props.record.can_approve || can(['admin', 'finance']))
+        : (props.record.can_edit_purchase ?? purchasing())
 ))
 const records = ref<Row[]>([])
 const total = ref(0)
@@ -79,8 +81,9 @@ async function load(preserveSelection: unknown = false) {
 }
 function upload() {
   const isHR = props.owner === 'hr_request'
+  const isClaim = props.owner === 'expense_claim'
   command.value = {
-    title: props.owner === 'sale' ? '上传销售附件' : isHR ? '上传人力行政凭据附件' : '上传采购附件',
+    title: props.owner === 'sale' ? '上传销售附件' : isHR ? '上传人力行政凭据附件' : isClaim ? '上传报销发票 / 票据' : '上传采购附件',
     path: '/business/documents/',
     fields: [
       {
@@ -89,11 +92,13 @@ function upload() {
         type: 'select',
         options: isHR
           ? [{ value: 'other', label: '其他（请假/行程/外出证明）' }, { value: 'receipt', label: '结算凭证（车票/票据）' }]
-          : [{ value: 'contract', label: '合同' }, { value: 'other', label: '其他（报价及技术资料）' }],
+          : isClaim
+            ? [{ value: 'receipt', label: '结算凭证（发票/车票/小票）' }, { value: 'other', label: '其他补充说明' }]
+            : [{ value: 'contract', label: '合同' }, { value: 'other', label: '其他（报价及技术资料）' }],
       },
-      { key: 'file', label: '文件', type: 'file', hint: '单个文件不超过 20 MB；重新上传会保留原文件。' },
+      { key: 'file', label: '文件', type: 'file', hint: '单个文件不超过 20 MB；支持 PDF 或手机拍票照片，重新上传会保留原文件。' },
     ],
-    initial: { category: isHR ? 'other' : 'contract' },
+    initial: { category: isClaim ? 'receipt' : isHR ? 'other' : 'contract' },
     prepare: data => ({ ...data, [props.owner]: props.record.id }),
   }
 }
@@ -106,7 +111,7 @@ watch(pageSize, () => { page.value = 1; void load(true) })
 </script>
 <template>
   <el-dialog class="transfer-dialog" :model-value="true" :title="title" width="min(800px, 94vw)" append-to-body @close="emit('close')">
-    <p class="muted">{{ owner === 'hr_request' ? '附件关联当前人力行政申请，供审批人与人事行政核查。仅有权限的人员可查看和下载。' : '附件关联当前单据，项目中自动汇总。仅有权限的人员可查看和下载。' }}</p>
+    <p class="muted">{{ owner === 'hr_request' ? '附件关联当前人力行政申请，供审批人与人事行政核查。仅有权限的人员可查看和下载。' : owner === 'expense_claim' ? '附件关联当前报销单（支持发票 PDF 与票据照片），供项目经理审核与财务核付留档。' : '附件关联当前单据，项目中自动汇总。仅有权限的人员可查看和下载。' }}</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <div class="toolbar"><el-button :loading="loading" @click="load">刷新</el-button><el-button v-if="writable" type="primary" @click="upload">上传附件</el-button><el-button v-if="deletionAllowed" type="danger" plain :disabled="loading || selectingAll || !selection.length" @click="deleting = [...selection]">批量删除{{ selection.length ? `（${selection.length}）` : '' }}</el-button><el-button v-if="removalMode" type="danger" plain :disabled="loading || !selection.length" @click="removing = [...selection]">删除所选{{ selection.length ? `（${selection.length}）` : '' }}</el-button><el-button v-if="deletionAllowed" @click="deletionHistory = true">已删除记录</el-button></div>
     <div v-if="deletionAllowed" class="attachment-batch-selection" role="group" aria-label="附件批量选择">

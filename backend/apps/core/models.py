@@ -211,6 +211,9 @@ class Company(models.Model):
     name = models.CharField(max_length=150, default='我的公司')
     address = models.CharField(max_length=250, blank=True)
     phone = models.CharField(max_length=50, blank=True)
+    tax_id = models.CharField(max_length=50, blank=True, default='')
+    bank_name = models.CharField(max_length=150, blank=True, default='')
+    bank_account = models.CharField(max_length=80, blank=True, default='')
     locked_through = models.DateField(null=True, blank=True)
     period_revision = models.PositiveIntegerField(default=0)
     # 问题反馈的 GitHub 令牌，只授予私有反馈仓库的 Issues 与 Contents 读写；只由管理员写入，任何接口都不回显。
@@ -238,6 +241,7 @@ CODE_MODELS = {
     'reconciliation': 'Reconciliation',
     'issue_slip': 'IssueSlip',
     'hr_request': 'HRRequest',
+    'expense_claim': 'ExpenseClaim',
 }
 
 

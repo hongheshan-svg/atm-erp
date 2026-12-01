@@ -90,6 +90,11 @@ class InventoryTests(BusinessFixtures, TestCase):
                 'purchase_return_variance': '-80.00',
                 'labor': '0.00',
                 'expenses': '0.00',
+                'service_materials': '0.00',
+                'service_labor': '0.00',
+                'service_expenses': '0.00',
+                'service_total': '0.00',
+                'delivery_total': '100.00',
                 'total': '100.00',
             },
         )

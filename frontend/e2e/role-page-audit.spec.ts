@@ -14,9 +14,9 @@ const identities = [
   { key: 'hr_admin', roles: ['hr_admin'], pages: ['workbench', 'hr', 'feedback', 'settings'] },
   { key: 'member', roles: ['member'], pages: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'] },
   { key: 'purchase_manager', roles: ['purchase_manager'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'] },
-  { key: 'mechanical_engineer', roles: ['mechanical_engineer'], pages: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'] },
-  { key: 'electrical_engineer', roles: ['electrical_engineer'], pages: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'] },
-  { key: 'production_manager', roles: ['production_manager'], pages: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'mechanical_engineer', roles: ['mechanical_engineer'], pages: ['workbench', 'projects', 'bom', 'tracking', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'electrical_engineer', roles: ['electrical_engineer'], pages: ['workbench', 'projects', 'bom', 'tracking', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'] },
+  { key: 'production_manager', roles: ['production_manager'], pages: ['workbench', 'projects', 'bom', 'tracking', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'] },
 ]
 const accounts: Record<string, { id: number; username: string }> = {}
 const everyone = (...except: string[]) => identities.map(identity => identity.key).filter(key => !except.includes(key))
@@ -32,7 +32,13 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
     { label: '客户与供应商', roles: everyone('sales_manager', 'hr_admin') },
     { label: '客户资料', roles: ['sales_manager'] },
   ],
-  inventory: [{ label: '现有库存' }, { label: '库存流水' }, { label: '领料单' }, { label: '采购收货', roles: ['admin', 'warehouse'] }],
+  inventory: [
+    { label: '现有库存' },
+    { label: '呆滞料复用' },
+    { label: '库存流水', roles: ['admin', 'general_manager', 'manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'] },
+    { label: '领料单', roles: ['admin', 'general_manager', 'manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'] },
+    { label: '采购收货', roles: ['admin', 'warehouse'] },
+  ],
   sales: [{ label: '销售订单' }, { label: '客户对账' }],
   purchases: [
     { label: '采购订单' },
@@ -40,11 +46,16 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
   ],
   projects: [{ label: '项目列表' }, { label: '任务' }, { label: '工时记录' }],
   finance: [
-    { label: '应收应付与费用' }, { label: '付款与退款对账' }, { label: '收付款流水' },
+    { label: '应收应付与费用' },
+    { label: '付款与退款对账' },
+    { label: '收付款流水' },
+    { label: '发票台账' },
+    { label: '报销与公司费用' },
     { label: '银行到账与认领', roles: ['admin', 'finance'] },
   ],
   hr: [
     { label: '我的假期与工资条' },
+    { label: '我的报销' },
     { label: '企微考勤核对', roles: ['admin', 'hr_admin', 'general_manager', 'finance'] },
     { label: '假期额度', roles: ['admin', 'hr_admin', 'general_manager', 'finance'] },
     { label: '薪资核算', roles: ['admin', 'hr_admin', 'general_manager', 'finance'] },

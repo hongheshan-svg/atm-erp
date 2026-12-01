@@ -26,6 +26,7 @@ export const taskConfirmer = (record: Row) => record.can_confirm === true
 export const serviceRegistrar = (record: Row) => manager() ? (record.can_register_service ?? record.can_manage !== false) : production() && record.can_register_service === true
 export const purchasing = () => can(['admin', 'manager', 'purchase_manager', 'purchaser'])
 export const purchaseReader = () => purchasing() || can(['warehouse', 'finance'])
+export const stockReader = () => purchaseReader() || engineer() || production()
 export const materialEditor = () => purchasing() || engineer()
 export const partnerEditor = () => purchasing() || can(['sales_manager'])
 export const bomEditor = (record?: Row) => manager() ? record?.can_edit_bom !== false : engineer() && record?.can_edit_bom === true
