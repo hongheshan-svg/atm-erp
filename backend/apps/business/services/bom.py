@@ -4,7 +4,8 @@ import unicodedata
 from decimal import Decimal
 from functools import cached_property
 
-from django.db.models import F, Q, Sum
+from django.db.models import F, Max, Q, Sum
+from django.db.models.functions import Coalesce
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
@@ -319,12 +320,18 @@ def claimed_by_others(project, item_id):
 
 
 def purchase_groups(queryset, *keys):
-    """allocation 用的采购分组合计：按 (物料, BOM 行) 的在途、其中未批准部分、已收扣除退货。"""
+    """allocation 用的采购分组合计：按 (物料, BOM 行) 的在途、其中未批准部分、已收扣除退货、待检隔离与未到货承诺交期。"""
     remaining = F('quantity') - F('received_quantity') - F('cancelled_quantity')
     return queryset.values(*keys, 'item_id', 'bom_line_id').annotate(
         pending=Sum(remaining, filter=~Q(purchase__status='cancelled')),
         unapproved=Sum(remaining, filter=Q(purchase__status__in=UNAPPROVED)),
         received=Sum(F('received_quantity') - F('returned_quantity')),
+        quarantine=Sum('pending_quantity', filter=~Q(purchase__status='cancelled')),
+        promised_due=Max(
+            Coalesce('due_date', 'purchase__due_date'),
+            filter=~Q(purchase__status='cancelled')
+            & Q(quantity__gt=F('received_quantity') + F('cancelled_quantity') + F('pending_quantity')),
+        ),
     )
 
 
@@ -370,7 +377,7 @@ def claimed_by_others_by_item(project, item_ids):
     return result
 
 
-def allocation(project, *, item_id=None, exclude_line=None):
+def allocation(project, *, item_id=None, exclude_line=None, include_groups=False):
     """把本项目已领、在途和共享库存分摊到 BOM 行，只用于展示缺口和单行采购上限，不是第二本账。
 
     每种物料先按原规则算出已领、共享在途和库存可计入的总量，再分到各行：关联本行的未收采购计入本行在途
@@ -396,7 +403,11 @@ def allocation(project, *, item_id=None, exclude_line=None):
     if exclude_line is not None:
         purchases = purchases.exclude(pk=exclude_line)
     stock = available_to_project(stock, claimed_by_others_by_item(project, stock))
-    return lines, allocate(lines, used, stock, purchase_groups(purchases))
+    groups = list(purchase_groups(purchases))
+    plan = allocate(lines, used, stock, groups)
+    if include_groups:
+        return lines, plan, groups
+    return lines, plan
 
 
 def allocations(project_ids):
@@ -660,43 +671,21 @@ class ItemSupply:
         return pending or ZERO, received or ZERO
 
 
-def _open_po_schedule(project, item_ids):
-    """一次查询本项目有效采购明细的待检隔离量与未到货承诺交期，供缺料表真实齐套与交期冲突计算。"""
+def _schedule_from_groups(groups):
+    """复用 purchase_groups 聚合结果提取待检隔离量与未到货承诺交期（不增加额外 SQL 查询）。"""
     pending_by_line, pending_by_item = {}, {}
     promised_by_line, promised_by_item = {}, {}
-    if not item_ids:
-        return pending_by_line, pending_by_item, promised_by_line, promised_by_item
-    for (
-        bom_line_id,
-        item_id,
-        qty,
-        received,
-        cancelled,
-        pending,
-        line_due,
-        po_due,
-    ) in (
-        PurchaseLine.objects.filter(purchase__project=project, purchase__is_deleted=False, item_id__in=list(item_ids))
-        .exclude(purchase__status='cancelled')
-        .values_list(
-            'bom_line_id',
-            'item_id',
-            'quantity',
-            'received_quantity',
-            'cancelled_quantity',
-            'pending_quantity',
-            'due_date',
-            'purchase__due_date',
-        )
-    ):
-        if pending and pending > ZERO:
+    for row in groups:
+        bom_line_id = row['bom_line_id']
+        item_id = row['item_id']
+        pending = row.get('quarantine') or ZERO
+        if pending > ZERO:
             if bom_line_id:
                 pending_by_line[bom_line_id] = pending_by_line.get(bom_line_id, ZERO) + pending
             else:
                 pending_by_item[item_id] = pending_by_item.get(item_id, ZERO) + pending
-        open_qty = (qty or ZERO) - (received or ZERO) - (cancelled or ZERO) - (pending or ZERO)
-        due = line_due or po_due
-        if open_qty > ZERO and due is not None:
+        due = row.get('promised_due')
+        if due is not None:
             if bom_line_id:
                 prev = promised_by_line.get(bom_line_id)
                 if prev is None or due > prev:
@@ -712,13 +701,13 @@ def demand(project):
     result = []
     from .revision_chain import newer
 
-    lines, plan = allocation(project)
+    lines, plan, groups = allocation(project, include_groups=True)
     item_ids = {line.item_id for line in lines}
     competing = competing_demand(project, item_ids)
     # 同图号在别的项目已换成新版：本项目仍用旧版的行标出来，由工程师决定是否跟着升版。
     latest = newer([line.item_id for line in lines])
     received_on = last_received(project, item_ids)
-    pending_by_line, pending_by_item, promised_by_line, promised_by_item = _open_po_schedule(project, item_ids)
+    pending_by_line, pending_by_item, promised_by_line, promised_by_item = _schedule_from_groups(groups)
     for line in lines:
         entry = plan[line.pk]
         used, ordered, unapproved = line_supply(entry)

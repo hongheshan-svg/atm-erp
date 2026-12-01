@@ -355,6 +355,11 @@ class ExecutionTests(ExecutionFixtures, TestCase):
                 'purchase_return_variance': '0.00',
                 'labor': '400.00',
                 'expenses': '50.00',
+                'service_materials': '100.00',
+                'service_labor': '100.00',
+                'service_expenses': '0.00',
+                'service_total': '200.00',
+                'delivery_total': '750.00',
                 'total': '950.00',
             },
         )
