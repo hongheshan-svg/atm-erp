@@ -185,6 +185,7 @@ BROWSERS = {
         'coding-rules',
         'navigation-dialog',
         'feedback',
+        'module-purge',
     ),
     'reports': ('reports', 'hardening-ui', 'transfers'),
     'ota': ('system-upgrade', 'navigation-dialog'),
@@ -215,6 +216,15 @@ SHARED_PATHS = (
             'backend/apps/business/api/deletions.py',
             'frontend/src/modules/deletions.ts',
             'frontend/src/components/RecordDeletionDialog.vue',
+        ),
+        BUSINESS,
+    ),
+    (
+        (
+            'backend/apps/business/services/module_purge.py',
+            'backend/apps/business/api/module_purge.py',
+            'frontend/src/components/ModulePurgePanel.vue',
+            'frontend/src/components/ModulePurgePanel.spec.ts',
         ),
         BUSINESS,
     ),

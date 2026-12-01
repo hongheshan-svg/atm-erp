@@ -25,10 +25,10 @@ const auditObjects: Record<string, string> = {
   record: '业务记录', sale: '销售', salesorder: '销售单', project: '项目', purchase: '采购', purchaseorder: '采购单', purchaseline: '采购行', purchasewarranty: '质保',
   task: '任务', tasknotice: '任务提醒', bom: 'BOM', bomline: 'BOM 行', document: '附件', stock: '库存', stockmove: '出入库流水', payment: '收付款', paymentevidence: '收付凭证',
   entry: '款项', delivery: '交付单', reconciliation: '对账', bankrecord: '银行流水', bankmatch: '银行匹配', bankoffset: '银行冲抵', timeentry: '工时', contractamendment: '合同变更',
-  item: '物料', partner: '往来单位', supplier: '供应商', user: '用户', company: '公司', code: '编号', period: '锁账', import: '导入',
+  item: '物料', partner: '往来单位', supplier: '供应商', user: '用户', company: '公司', code: '编号', period: '锁账', import: '导入', module: '业务模块',
 }
 const auditActions: Record<string, string> = {
-  create: '新增', update: '修改', edit: '编辑', delete: '删除', restore: '恢复', quote: '报价', invalidate_quote: '需求变更后重新报价', sign: '签约', amend: '变更合同', transfer: '转交',
+  create: '新增', update: '修改', edit: '编辑', delete: '删除', restore: '恢复', purge: '强制清空', quote: '报价', invalidate_quote: '需求变更后重新报价', sign: '签约', amend: '变更合同', transfer: '转交',
   submit: '提交', approve: '批准', reject: '退回', receive: '收货', quality_accept: '质量验收', quality_return: '质量退货', warranty: '质保登记', cancel: '取消', cancel_remainder: '取消未收余量',
   complete: '完成', start: '开始', 'start-date': '补录或更正开始日期', 'completion-date': '补录或更正完成日期', revise: '变更', milestones: '调整里程碑', supervisors: '调整负责人',
   close: '结项', reopen: '重开', budget: '调整预算', delivery_plan: '交付计划', notice_read: '已读提醒', 'notice-read': '已读提醒', ship: '发货', accept: '验收', pay: '登记收付款', reverse: '冲销',
@@ -39,6 +39,7 @@ const auditActions: Record<string, string> = {
 const auditFields: Record<string, string> = {
   reason: '原因', note: '备注', name: '名称', code: '编号', date: '日期', status: '状态', amount: '金额', quantity: '数量', unit_price: '单价', locked_through: '锁账截止',
   before: '修改前', after: '修改后', from: '原', to: '新', kind: '类型', title: '标题', operation: '操作',
+  selected_modules: '勾选模块', cleared_modules: '实际清空模块', cascaded_modules: '级联模块', total_deleted: '共删除记录', deleted_documents: '删除附件', deleted_counts: '各模块删除条数', table_counts: '各表删除条数', unlinked: '解除关联',
 }
 const auditHidden = new Set(['expected_revision', 'revision', 'period_revision', 'fingerprint'])
 export function auditOperation(operation: string) {
@@ -52,7 +53,8 @@ export function auditObject(row: Row) {
   const [model = '', id = ''] = String(row.resource ?? '').split(':')
   const name = auditObjects[model]
   if (!name) return String(row.resource ?? '')
-  return `${name} ${row.resource_label || `#${id}`}`
+  if (row.resource_label) return `${name} ${row.resource_label}`
+  return /^\d+$/.test(id) ? `${name} #${id}` : `${name} ${id === 'all' ? '全部业务模块' : id}`
 }
 // 详情原样是 JSON 对象；这里按「字段：值」逐项展示，未知字段保留原名，避免整段截断的花括号。
 export function auditDetail(detail: unknown) {
