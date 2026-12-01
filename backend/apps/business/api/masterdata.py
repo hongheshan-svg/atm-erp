@@ -4,8 +4,10 @@ from rest_framework.response import Response
 from apps.core.permissions import (
     ITEM_WRITERS,
     OPERATION_ROLES,
+    PURCHASE_MONEY_READERS,
     PURCHASERS,
     has_role,
+    require_role,
 )
 
 from ..models import (
@@ -57,6 +59,61 @@ class ItemView(MasterView):
         from ..services.revision_chain import history
 
         return Response(history(request.user, self.get_object()))
+
+    @action(detail=True, methods=['get'], url_path='price-history')
+    def price_history(self, request, pk=None):
+        """历史采购单价参考（按已批准/收货采购单倒序，供采购员核价与审批人对照）。"""
+        from decimal import Decimal
+
+        from ..models import PurchaseLine
+        from ..services.common import ZERO, rounded
+
+        require_role(request.user, PURCHASE_MONEY_READERS)
+        item = self.get_object()
+        raw_limit = request.query_params.get('limit', '5')
+        try:
+            limit = max(1, min(20, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 5
+        lines = list(
+            PurchaseLine.objects.filter(
+                item=item,
+                purchase__is_deleted=False,
+                purchase__status__in=['approved', 'partial', 'received'],
+            )
+            .select_related('purchase__supplier', 'purchase__project')
+            .order_by('-purchase__created_at', '-pk')[:limit]
+        )
+        prices = [line.unit_price for line in lines]
+        return Response(
+            {
+                'item': item.pk,
+                'item_code': item.code,
+                'item_name': item.name,
+                'count': len(lines),
+                'last_price': f'{prices[0]:.2f}' if prices else None,
+                'min_price': f'{min(prices):.2f}' if prices else None,
+                'max_price': f'{max(prices):.2f}' if prices else None,
+                'avg_price': f'{rounded(sum(prices, ZERO) / Decimal(len(prices))):.2f}' if prices else None,
+                'records': [
+                    {
+                        'id': line.pk,
+                        'purchase': line.purchase_id,
+                        'po_code': line.purchase.code,
+                        'date': line.purchase.created_at.date().isoformat(),
+                        'supplier': line.purchase.supplier_id,
+                        'supplier_name': line.purchase.supplier.name,
+                        'project': line.purchase.project_id,
+                        'project_code': line.purchase.project.code,
+                        'project_name': line.purchase.project.name,
+                        'quantity': str(line.quantity),
+                        'unit_price': f'{line.unit_price:.2f}',
+                        'status': line.purchase.status,
+                    }
+                    for line in lines
+                ],
+            }
+        )
 
     @action(detail=False, methods=['get'])
     def similar(self, request):

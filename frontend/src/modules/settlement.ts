@@ -50,7 +50,7 @@ export function actionNames(resource: string, r: Row): string[] {
   if (!finance()) return []
   return ['查看银行明细', ...(!r.void_reason ? [
     ...(r.needs_review ? ['核实对方户名'] : []),
-    ...(!r.needs_review && Number(r.remaining_amount) > 0 ? [...(Number(r.amount) > 0 ? ['认领到账', '关联未认领款退回'] : ['核销月度工资', '核销公司费用']), '匹配已有收付款'] : []),
+    ...(!r.needs_review && Number(r.remaining_amount) > 0 ? [...(Number(r.amount) > 0 ? ['认领到账', '关联未认领款退回'] : ['批量核销多笔应付', '核销月度工资', '核销公司费用']), '匹配已有收付款'] : []),
     ...(Number(r.amount) > 0 && (r.returns || []).some((m: Row) => !m.reversal_of && !m.reversal__id) ? ['撤销退回关联'] : []),
     ...(r.matches.some((m: Row) => !m.reversal_of && !m.reversal__id) ? ['撤销银行匹配'] : []),
     ...(Number(r.remaining_amount) === Math.abs(Number(r.amount)) ? ['作废误录银行记录'] : []),
@@ -108,6 +108,56 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   if (name === '查看银行明细') return { title: name, path: '', readonly: true, initial: { ...r, lines: r.matches }, fields: [t('reference', '银行流水号'), t('counterparty', '对方户名'), t('amount', '银行金额'), t('remaining_amount', '未匹配金额'), t('reason', '说明'), t('void_reason', '作废原因'), { key: 'lines', label: '匹配与撤销历史', type: 'rows', fields: [t('id', '记录ID'), t('payment_id', '收付流水ID'), t('payment__entry__title', '款项'), t('amount', '匹配金额'), t('reason', '原因'), t('reversal_of', '撤销原匹配')] }, { key: 'returns', label: '未认领款退回历史', type: 'rows', fields: [t('id', '记录ID'), t('source_id', '原收入ID'), t('returned_id', '退回支出ID'), t('amount', '退回金额'), t('reason', '原因'), t('reversal_of', '撤销原关联')] }] }
   if (name === '作废误录银行记录') return { title: name, path: path + 'void/', fields: [reason] }
   if (name === '撤销银行匹配') return { title: name, path: path + 'unmatch/', fields: [{ key: 'match', label: '原匹配', type: 'select', options: r.matches.filter((m: Row) => !m.reversal_of && !m.reversal__id).map((m: Row) => ({ value: m.id, label: `${m.payment_id ? `流水 ${m.payment_id}` : (m.payment__entry__title || '非款项核销')} · ${money(m.amount)}` })) }, reason], notice: { type: 'info', text: '仅撤销银行匹配并保留历史，不冲销原收付款、工资或公司费用。' } }
+  if (name === '批量核销多笔应付') {
+    const recs = await all('/business/reconciliations/', {
+      status: 'confirmed',
+      ...(r.project ? { entry__project: r.project } : {}),
+    })
+    const eligible = recs.filter(s => s.valid && Number(s.remaining_amount) > 0 && s.kind !== 'refund')
+    return {
+      title: '汇总出账批量核销多笔应付',
+      subject: `${r.counterparty || ''} · 待匹配 ¥${money(r.remaining_amount)}`,
+      path: path + 'batch-match/',
+      submitLabel: '确认批量付款并核销',
+      blocked: eligible.length ? undefined : '当前没有可用的已确认应付对账单；请先在「付款与退款对账」或「供应商月度对账」中确认对账单。',
+      notice: {
+        type: 'info',
+        text: `本笔银行出账剩余可匹配 ¥${money(r.remaining_amount)}。仅填写本次需要核销的应付对账单金额（留空或填 0 的行不核销）；提交后在同一事务内自动生成多笔银行付款流水并全部核销至本条银行记录。`,
+      },
+      fields: [
+        {
+          key: 'items',
+          label: '已确认应付对账单（填写本次核销金额，留空不选）',
+          type: 'rows',
+          readonly: true,
+          compact: true,
+          fields: [
+            { key: 'reconciliation', label: 'ID', hidden: true },
+            { key: 'label', label: '对账单 / 项目 / 款项', readonly: true, displayOnly: true },
+            { key: 'remaining', label: '可核销额度', readonly: true, displayOnly: true },
+            { key: 'amount', label: '本次核销金额（元）', optional: true, placeholder: '留空不核销' },
+          ],
+        },
+        optionalReason(undefined, '选填；不填按「批量核销银行流水」记录'),
+      ],
+      initial: {
+        items: eligible.map(s => ({
+          reconciliation: s.id,
+          label: `${s.code} · ${s.project_name || ''} · ${s.entry_title || ''}`,
+          remaining: money(s.remaining_amount),
+          amount: '',
+        })),
+      },
+      prepare: data => {
+        const picked = ((data.items || []) as Row[]).filter(row => Number(row.amount || 0) > 0)
+        if (!picked.length) throw new Error('请至少在一行填写大于 0 的本次核销金额。')
+        return {
+          items: picked.map(row => ({ reconciliation: row.reconciliation, amount: String(row.amount).trim() })),
+          ...(data.reason ? { reason: data.reason } : {}),
+        }
+      },
+    }
+  }
   if (name === '核销月度工资') {
     const res = await read('/business/hr-payroll/', { scope: 'paid' })
     const periods = ((res?.results || []) as Row[]).filter(p => Number(p.bank_unmatched) > 0)

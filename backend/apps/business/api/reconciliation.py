@@ -108,8 +108,16 @@ class SupplierMonthlyView(PermissionMixin, APIView):
         supplier = request.query_params.get('supplier')
         month = request.query_params.get('month')
         file_format = request.query_params.get('file_format')
+        detail = str(request.query_params.get('detail') or '').lower() in {'true', '1', 'yes'}
         if file_format:
-            return monthly.export(request.user, supplier, month, file_format)
+            return monthly.export(request.user, supplier, month, file_format, detail=detail)
+        if detail:
+            return Response(
+                {
+                    **monthly.summary(request.user, supplier, month),
+                    'details': monthly.detail_rows(request.user, supplier, month),
+                }
+            )
         return Response(monthly.summary(request.user, supplier, month))
 
     def post(self, request):
@@ -248,6 +256,10 @@ class BankView(ReadView):
     @action(detail=True, methods=['post'])
     def allocate(self, request, pk=None):
         return Response(banking.match(request.user, key(request), self.get_object().pk, request.data, allocate=True))
+
+    @action(detail=True, methods=['post'], url_path='batch-match')
+    def batch_match(self, request, pk=None):
+        return Response(banking.batch_match(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['post'])
     def match(self, request, pk=None):

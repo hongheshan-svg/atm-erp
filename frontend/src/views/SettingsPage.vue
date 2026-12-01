@@ -9,6 +9,7 @@ import ModuleTabs from '../components/ModuleTabs.vue'
 import CodingRules from '../components/CodingRules.vue'
 import DataChecks from '../components/DataChecks.vue'
 import ModulePurgePanel from '../components/ModulePurgePanel.vue'
+import WeComSettingsPanel from '../components/WeComSettingsPanel.vue'
 import { createCommand } from '../business'
 import { message } from '../utils/request'
 const tabs = computed(() => [
@@ -62,7 +63,7 @@ function password() {
     <p><router-link to="/workbench?guide=show">再次查看岗位首任务指引</router-link></p>
     </section></template>
     <template #users><ResourcePanel v-if="can(['admin'])" resource="users" title="用户管理" /></template>
-    <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /></template>
+    <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /><WeComSettingsPanel v-if="can(['admin'])" /></template>
     <template #codes><CodingRules v-if="can(['admin'])" /><ResourcePanel v-if="can(['admin'])" resource="codes" title="编号规则" /></template>
     <template #audit><ResourcePanel v-if="can(['admin'])" resource="audit" title="操作审计" /></template>
     <template #data-checks><DataChecks v-if="can(['admin'])" /></template>

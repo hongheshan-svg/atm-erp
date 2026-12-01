@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useNarrow } from '../utils/media'
 import { useRoute, useRouter } from 'vue-router'
-import { login } from '../session'
+import { read } from '../api'
+import { login, wecomLogin } from '../session'
 import { message } from '../utils/request'
 import { View, Hide } from '@element-plus/icons-vue'
 import automation from '../assets/login-automation.jpg'
@@ -16,6 +17,9 @@ const password = ref('')
 const error = ref('')
 const busy = ref(false)
 const passwordVisible = ref(false)
+const wecomEnabled = ref(false)
+const wecomAuthorizeUrl = ref('')
+
 async function submit() {
   busy.value = true
   error.value = ''
@@ -28,6 +32,40 @@ async function submit() {
     busy.value = false
   }
 }
+
+function startWecomLogin() {
+  if (wecomAuthorizeUrl.value) {
+    window.location.href = wecomAuthorizeUrl.value
+  }
+}
+
+onMounted(async () => {
+  const code = typeof route.query.code === 'string' ? route.query.code.trim() : ''
+  const state = typeof route.query.state === 'string' ? route.query.state : ''
+  if (code && state === 'erp_wecom_sso') {
+    busy.value = true
+    error.value = ''
+    try {
+      await wecomLogin(code)
+      await router.replace('/workbench')
+      return
+    } catch (e) {
+      error.value = message(e)
+    } finally {
+      busy.value = false
+    }
+  }
+  try {
+    const redirectUri = `${window.location.origin}${window.location.pathname}`
+    const cfg = await read('/auth/wecom/config/', { redirect_uri: redirectUri })
+    if (cfg?.enabled && cfg.authorize_url) {
+      wecomEnabled.value = true
+      wecomAuthorizeUrl.value = String(cfg.authorize_url)
+    }
+  } catch {
+    // 企微未配置或不可用时静默回退到标准账号密码登录。
+  }
+})
 </script>
 <template>
   <main class="login-page">
@@ -55,6 +93,7 @@ async function submit() {
             placeholder="请输入密码"
             autocomplete="current-password" /><button type="button" :aria-label="passwordVisible ? '隐藏密码' : '显示密码'" :aria-pressed="passwordVisible" @click="passwordVisible = !passwordVisible"><el-icon><component :is="passwordVisible ? Hide : View" /></el-icon></button></span></label
         ><el-button type="primary" native-type="submit" :loading="busy">登录</el-button>
+        <el-button v-if="wecomEnabled" plain style="margin-left: 0; margin-top: 10px" :disabled="busy" @click="startWecomLogin">企业微信扫码登录</el-button>
       </form>
       <p class="login-help">账号由管理员分配，如需帮助请联系管理员。</p>
     </section>

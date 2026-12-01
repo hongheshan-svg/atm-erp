@@ -3,13 +3,13 @@ import BusinessTable from '../components/BusinessTable.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useNarrow } from '../utils/media'
 import { CircleCheck, List, Document, Box, Wallet, ArrowRight, Upload, Download } from '@element-plus/icons-vue'
-import { ElSkeleton } from 'element-plus'
-import { read } from '../api'
+import { ElMessage, ElSkeleton } from 'element-plus'
+import { read, write } from '../api'
 import { today } from '../forms'
 import { can, operations, productionTaskKinds, user } from '../session'
 import TaskNotices from '../components/TaskNotices.vue'
 import RoleTaskGuide from '../components/RoleTaskGuide.vue'
-import { message } from '../utils/request'
+import { message, requestKey } from '../utils/request'
 import { money } from '../utils/money'
 import { quantityText } from '../utils/quantity'
 import type { Row } from '../types'
@@ -20,19 +20,19 @@ const day = ref(today())
 let generation = 0
 // 手机宽度（与列表组件同一判定）：待办表改为「事项 / 状态 / 处理」三列，类型和截止日期并入事项下方的副行。
 const narrow = useNarrow()
-const icons = { handover_projects: List, kitting_projects: Box, supervised_tasks: List, sales: Document, quoted_sales: Document, sale_receivables: Wallet, tasks: List, production_tasks: List, approvals: CircleCheck, prepayments: CircleCheck, hr_approvals: CircleCheck, hr_attendance_pending: Document, hr_payroll_tasks: Wallet, expense_claims: Wallet, receipts: Box, drafts: Document, approved_purchases: Document, shortage_projects: Box, revision_reviews: Document, contract_updates: Document, obsolete_parts: Box, settlements: Wallet, overdue_purchases: Box, reconciliations: Document, bank_records: Wallet }
+const icons = { handover_projects: List, kitting_projects: Box, supervised_tasks: List, sales: Document, quoted_sales: Document, sale_receivables: Wallet, tasks: List, production_tasks: List, approvals: CircleCheck, prepayments: CircleCheck, hr_approvals: CircleCheck, hr_attendance_pending: Document, hr_payroll_tasks: Wallet, expense_claims: Wallet, receipts: Box, drafts: Document, approved_purchases: Document, shortage_projects: Box, low_stock: Box, revision_reviews: Document, contract_updates: Document, obsolete_parts: Box, settlements: Wallet, overdue_purchases: Box, reconciliations: Document, bank_records: Wallet }
 // 交接待办：签约后待启动的项目、批准后待下单的采购、有缺料的项目、本人合同的逾期应收，各自成类，不再只能逐个项目翻找。
 const labels: Record<string, string> = {
   handover_projects: '待启动项目', kitting_projects: '物理齐套与交期预警', supervised_tasks: '我负责确认的任务', tasks: '我的待办', production_tasks: '生产与售后派工', overdue_purchases: '采购明细逾期', approvals: '待批准采购', prepayments: '待核准预付款', expense_claims: '待审批 / 核付报销', hr_approvals: '待审批人力行政申请', hr_attendance_pending: '待核销企微月度考勤', hr_payroll_tasks: '待处理月度工资表',
   settlements: '到期收付 / 待退款', reconciliations: '待确认业务对账', bank_records: '银行待认领 / 匹配',
-  receipts: '待收货', drafts: '采购草稿', approved_purchases: '已批准待下单', shortage_projects: '缺料待采购项目', revision_reviews: '换版改单待确认', contract_updates: '换版待重签合同', obsolete_parts: '旧版待处理',
+  receipts: '待收货', drafts: '采购草稿', approved_purchases: '已批准待下单', shortage_projects: '缺料待采购项目', low_stock: '安全库存低位预警', revision_reviews: '换版改单待确认', contract_updates: '换版待重签合同', obsolete_parts: '旧版待处理',
   sale_receivables: '我的合同逾期应收', quoted_sales: '已报价待签约', sales: '我的销售订单',
 }
 const notes: Record<string, string> = {
   handover_projects: '本人负责的新项目，尽快排任务计划、建 BOM、设预算', kitting_projects: '在执行项目的真实物理齐套率（仅计已领+仓库合格在库）与采购交期晚于需求预警', supervised_tasks: '按负责专业确认完成，并按人员和日期登记实际工时', tasks: '按计划推进项目任务', production_tasks: '参与项目的装配、调试、安装与售后任务，安排人员并跟进完成', overdue_purchases: '跟进超出承诺交期的未到货物料', approvals: '确认采购，衔接后续执行',
   prepayments: '按合同条款核准预付款', expense_claims: '及时审核员工费用报销或办理财务核付入账', hr_approvals: '及时审批历史人力行政申请', hr_attendance_pending: '完成企业微信月度考勤差异核销并锁账，供当月自动算薪', hr_payroll_tasks: '跟进月度工资表核算、财务个税复核与批准发放', settlements: '处理到期款项与退款', reconciliations: '核对差异，确认可结算额度',
   bank_records: '核实户名和用途后认领或匹配', receipts: '核对到货，及时更新库存', drafts: '完善采购明细后提交',
-  approved_purchases: '归档采购合同、向供应商下单并跟进到货', shortage_projects: '项目 BOM 仍有缺料，点项目直接打开 BOM 缺料清单，勾选后「从 BOM 多选下单」',
+  approved_purchases: '归档采购合同、向供应商下单并跟进到货', shortage_projects: '项目 BOM 仍有缺料，点项目直接打开 BOM 缺料清单，勾选后「从 BOM 多选下单」', low_stock: '常备标准件低于安全库存下限，可一键生成公共备库补货采购单',
   revision_reviews: 'BOM 换版后已批准采购里的新版明细，向供应商确认新图或取消余量，确认前仓库不能收货',
   contract_updates: '已归档合同的采购按新图改单后合同内容变了，与供应商签回后归档新版本',
   obsolete_parts: '换版后多出来的旧版：仓管报废或留作备件，工程师登记已装机报废，采购开返修单',
@@ -62,6 +62,7 @@ function collection(key: string) {
   if (key === 'hr_approvals') return { path: '/hr', query: { section: 'legacy' } }
   if (key === 'expense_claims') return can(['admin', 'manager', 'finance']) ? { path: '/finance', query: { section: 'expenses' } } : { path: '/hr', query: { section: 'claims' } }
   if (key === 'kitting_projects') return { path: '/bom' }
+  if (key === 'low_stock') return { path: '/inventory', query: { section: 'low-stock' } }
   if (key === 'bank_records') return { path: '/finance', query: { section: 'bank', project: 'all' } }
   if (['prepayments', 'reconciliations'].includes(key)) return { path: '/finance', query: { section: 'reconciliations', project: 'all' } }
   if (key === 'settlements') return { path: '/finance', query: { section: 'entries', project: 'all' } }
@@ -81,6 +82,7 @@ function target(key: string, row: Row) {
   if (key === 'hr_approvals') return { path: '/hr', query: { section: 'legacy' } }
   if (key === 'expense_claims') return can(['admin', 'manager', 'finance']) ? { path: '/finance', query: { section: 'expenses' } } : { path: '/hr', query: { section: 'claims' } }
   if (key === 'kitting_projects') return { path: '/bom', query: { project: String(row.project), view: 'purchase' } }
+  if (key === 'low_stock') return { path: '/inventory', query: { section: 'low-stock' } }
   if (key === 'bank_records') return { path: '/finance', query: { section: 'bank', project: 'all', resource: 'bank-records', focus: row.id } }
   if (['prepayments', 'reconciliations'].includes(key)) return { path: '/finance', query: { section: 'reconciliations', project: 'all', resource: 'reconciliations', focus: row.id } }
   if (['sales', 'quoted_sales'].includes(key)) return { path: '/sales', query: { search: row.code } }
@@ -117,6 +119,7 @@ function urgency(key: string, row: Row) {
   if (key === 'handover_projects') return { text: '待启动', tone: 'warning', rank: 2 }
   if (key === 'approved_purchases') return { text: '待下单', tone: 'warning', rank: 3 }
   if (key === 'shortage_projects') return { text: '缺料', tone: 'warning', rank: 3 }
+  if (key === 'low_stock') return { text: '低库存', tone: 'warning', rank: 3 }
   if (key === 'revision_reviews') return { text: '待确认新图', tone: 'warning', rank: 2 }
   if (key === 'contract_updates') return { text: '待重签合同', tone: 'warning', rank: 3 }
   if (key === 'obsolete_parts') return { text: '旧版待处理', tone: 'warning', rank: 3 }
@@ -149,10 +152,12 @@ function title(key: string, row: Row) {
   if (key === 'hr_payroll_tasks') return `${row.month} 月度工资表 · ${row.status_label}`
   if (key === 'hr_approvals') return `${row.code} · ${row.applicant_name} · ${row.category_label}${row.leave_type_label ? `（${row.leave_type_label}）` : ''}`
   if (key === 'expense_claims') return `${row.code} · ${row.applicant_name} · ${row.title}`
+  if (key === 'low_stock') return `${row.item_code} · ${row.item_name}`
   return key === 'bank_records' ? row.counterparty || '待核实户名' : row.title || row.code || row.reference || '待处理事项'
 }
 
 function amount(key: string, row: Row) {
+  if (key === 'low_stock') return `在库 ${quantityText(row.on_hand)} / 安全库存 ${quantityText(row.safety_stock)}（缺口 ${quantityText(row.deficit)} ${row.unit || ''}）`
   if (key === 'expense_claims') return `¥ ${money(row.amount)} · ${row.project_name || '公司日常费用'}`
   if (key === 'kitting_projects') return `齐套 ${row.kitting_pct}%（${row.ready_lines}/${row.total_lines} 行）${Number(row.mismatch_lines) > 0 ? ` · 交期冲突 ${row.mismatch_lines} 行` : ''}${Number(row.quarantine_lines) > 0 ? ` · 待检 ${row.quarantine_lines} 行` : ''}`
   if (key === 'hr_attendance_pending') return `共 ${row.record_count} 人 · 待核销 ${row.pending_count} 条`
@@ -175,8 +180,28 @@ function amount(key: string, row: Row) {
   return ''
 }
 function context(key: string, row: Row) {
-  const party = key === 'sale_receivables' ? [row.partner_name, row.project_name].filter(Boolean).join(' · ') : ['handover_projects', 'kitting_projects', 'shortage_projects', 'obsolete_parts', 'hr_approvals', 'hr_attendance_pending', 'hr_payroll_tasks', 'expense_claims'].includes(key) ? (key === 'hr_approvals' ? row.project_name || '' : '') : row.project_name || row.supplier_name || row.customer_name || '—'
+  const party = key === 'sale_receivables' ? [row.partner_name, row.project_name].filter(Boolean).join(' · ') : ['handover_projects', 'kitting_projects', 'shortage_projects', 'low_stock', 'obsolete_parts', 'hr_approvals', 'hr_attendance_pending', 'hr_payroll_tasks', 'expense_claims'].includes(key) ? (key === 'hr_approvals' ? row.project_name || '' : '') : row.project_name || row.supplier_name || row.customer_name || '—'
   return [party, amount(key, row)].filter(Boolean).join(' · ')
+}
+const pushingWecom = ref(false)
+const wecomEnabled = ref(false)
+async function pushWecomReminders() {
+  if (pushingWecom.value) return
+  pushingWecom.value = true
+  try {
+    const res = await write('/business/workbench/push-reminders/', {}, requestKey())
+    if (!res.enabled) {
+      ElMessage.warning('企业微信集成未启用，请管理员先在「设置 → 公司资料」完成配置。')
+    } else if (res.sent_cards > 0) {
+      ElMessage.success(`已向企业微信推送 ${res.sent_cards} 类预警卡片（触达 ${res.total_recipients} 人次）。`)
+    } else {
+      ElMessage.info('当前没有需要推送的逾期/临期预警，或责任人尚未绑定企业微信账号。')
+    }
+  } catch (e) {
+    ElMessage.error(message(e))
+  } finally {
+    pushingWecom.value = false
+  }
 }
 async function load() {
   const current = ++generation
@@ -186,6 +211,9 @@ async function load() {
     if (current !== generation) return
     work.value = result; day.value = today(); initialized.value = true
     updated.value = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    if (can(['admin', 'finance', 'manager'])) {
+      read('/auth/wecom/config/').then(cfg => { if (current === generation) wecomEnabled.value = Boolean(cfg?.enabled) }).catch(() => {})
+    }
   } catch (e) { if (current === generation) error.value = message(e) }
   finally { if (current === generation) loading.value = false }
 }
@@ -194,7 +222,7 @@ onBeforeUnmount(() => { generation++ })
 </script>
 <template>
   <div class="workbench-page">
-    <header class="page-heading"><div><p class="eyebrow">今日协作 / {{ day }}</p><h1>工作台</h1><p class="muted">{{ user?.display_name }}，先处理紧急事项，再推进今天的工作。</p></div><div class="work-refresh"><span v-if="updated" role="status">{{ updated }} 更新</span><el-button :loading="loading" @click="load">刷新</el-button></div></header>
+    <header class="page-heading"><div><p class="eyebrow">今日协作 / {{ day }}</p><h1>工作台</h1><p class="muted">{{ user?.display_name }}，先处理紧急事项，再推进今天的工作。</p></div><div class="work-refresh"><span v-if="updated" role="status">{{ updated }} 更新</span><el-button v-if="wecomEnabled && can(['admin', 'finance', 'manager'])" plain :loading="pushingWecom" @click="pushWecomReminders">推送企微预警</el-button><el-button :loading="loading" @click="load">刷新</el-button></div></header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <div v-if="!initialized && loading" class="panel" role="status" aria-label="正在加载工作台"><el-skeleton :rows="8" animated /></div>
     <RoleTaskGuide v-if="idle" />

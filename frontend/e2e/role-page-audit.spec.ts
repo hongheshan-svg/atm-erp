@@ -35,6 +35,7 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
   inventory: [
     { label: '现有库存' },
     { label: '呆滞料复用' },
+    { label: '低库存补货' },
     { label: '库存流水', roles: ['admin', 'general_manager', 'manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'] },
     { label: '领料单', roles: ['admin', 'general_manager', 'manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'] },
     { label: '采购收货', roles: ['admin', 'warehouse'] },

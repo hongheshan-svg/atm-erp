@@ -87,6 +87,11 @@ class StockView(ImportableMixin, ReadView):
         """呆滞料复用池（默认 90 天无出入库记录，金额按库存金额权限自动屏蔽）。"""
         return Response(inventory.stale_stocks(request.user, request.query_params))
 
+    @action(detail=False, methods=['get'], url_path='low-stock')
+    def low_stock(self, request):
+        """标准件安全库存低库存预警池。"""
+        return Response(inventory.low_stocks(request.user, request.query_params))
+
     @action(detail=False, methods=['post'], url_path='return-batch')
     def return_batch(self, request):
         """同一项目多条领料余料一次原子退料，可选退回目标库位。"""

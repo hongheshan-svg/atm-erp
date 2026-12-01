@@ -218,6 +218,12 @@ class Company(models.Model):
     period_revision = models.PositiveIntegerField(default=0)
     # 问题反馈的 GitHub 令牌，只授予私有反馈仓库的 Issues 与 Contents 读写；只由管理员写入，任何接口都不回显。
     feedback_token = models.CharField(max_length=255, blank=True, default='')
+    # 企业微信自建应用集成：用于扫码登录与审批/到期主动推送；密钥加密落库，任何接口都不回显明文。
+    wecom_enabled = models.BooleanField(default=False)
+    wecom_corp_id = models.CharField(max_length=100, blank=True, default='')
+    wecom_agent_id = models.CharField(max_length=50, blank=True, default='')
+    wecom_secret_encrypted = models.CharField(max_length=500, blank=True, default='')
+    wecom_base_url = models.CharField(max_length=255, blank=True, default='')
 
     class Meta:
         db_table = 'lean_company'

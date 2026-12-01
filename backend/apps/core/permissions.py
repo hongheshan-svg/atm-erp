@@ -75,6 +75,9 @@ def can_read_stock_value(user):
 def projects_for(user, queryset, allowed=OPERATION_ROLES):
     require_role(user, allowed & OPERATION_ROLES)
     if not has_role(user, GLOBAL_PROJECT_ROLES & allowed):
+        # 公共安全库存备库项目允许采购审批人（项目经理）读写对应补库采购单，但不扩大其他客户项目范围。
+        if has_role(user, PURCHASE_APPROVERS & allowed):
+            return queryset.filter(Q(members=user) | Q(manager=user) | Q(is_stock_pool=True)).distinct()
         return queryset.filter(Q(members=user) | Q(manager=user)).distinct()
     return queryset
 
@@ -83,6 +86,7 @@ def project_allowed(user, project, allowed=OPERATION_ROLES):
     members = getattr(project, '_prefetched_objects_cache', {}).get('members')
     return has_role(user, allowed & OPERATION_ROLES) and (
         has_role(user, GLOBAL_PROJECT_ROLES & allowed)
+        or (getattr(project, 'is_stock_pool', False) and has_role(user, PURCHASE_APPROVERS & allowed))
         or project.manager_id == user.pk
         or (
             any(member.pk == user.pk for member in members)

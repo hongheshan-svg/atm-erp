@@ -373,6 +373,17 @@ def submit_claim(actor, key, claim_id, data):
         claim.status = ExpenseClaim.Status.SUBMITTED
         save(claim, user)
         audit(user, 'expenseclaim.submit', claim, code=claim.code)
+        from apps.core import wecom
+
+        targets = (
+            [claim.project.manager_id] if claim.project_id else wecom.users_with_roles(ADMIN, exclude_ids={user.pk})
+        )
+        wecom.notify_on_commit(
+            [uid for uid in targets if uid and uid != user.pk],
+            f'待审核员工报销：{claim.code}',
+            f'申请人：{claim.applicant.display_name or claim.applicant.username}\n事由：{claim.title}\n金额：¥{claim.amount:.2f}',
+            '/hr?section=expenses',
+        )
         return serialize_claim(claim, user)
 
     return perform(
@@ -411,6 +422,14 @@ def approve_claim(actor, key, claim_id, data):
         claim.approval_note = note
         save(claim, user)
         audit(user, 'expenseclaim.approve', claim, code=claim.code, self_approved=self_approve, reason=note)
+        from apps.core import wecom
+
+        wecom.notify_on_commit(
+            wecom.users_with_roles(FINANCE, exclude_ids={user.pk}),
+            f'报销已审核待核付：{claim.code}',
+            f'申请人：{claim.applicant.display_name or claim.applicant.username}\n事由：{claim.title}\n金额：¥{claim.amount:.2f}',
+            '/hr?section=expenses',
+        )
         return serialize_claim(claim, user)
 
     return perform(
@@ -572,6 +591,15 @@ def pay_claim(actor, key, claim_id, data):
             entry=claim.entry_id,
             company_expense=claim.company_expense_id,
         )
+        from apps.core import wecom
+
+        if claim.applicant_id and claim.applicant_id != user.pk:
+            wecom.notify_on_commit(
+                [claim.applicant_id],
+                f'报销单已核付打款：{claim.code}',
+                f'事由：{claim.title}\n核付金额：¥{claim.amount:.2f}\n打款日期：{pay_date}',
+                '/hr?section=expenses',
+            )
         return serialize_claim(claim, user)
 
     return perform(

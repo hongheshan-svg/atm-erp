@@ -174,6 +174,16 @@ def convert_purchases(user, change, lines):
     for purchase in touched.values():
         purchase.status = receiving_status(purchase.lines.all())
         save(purchase, user)
+    pending_codes = [row['code'] for row in result if row.get('pending')]
+    if pending_codes:
+        from apps.core import wecom
+
+        wecom.notify_on_commit(
+            wecom.users_with_roles(PURCHASERS),
+            f'BOM 换版改单待确认（{len(pending_codes)} 单）',
+            f'项目：{change.project.name}\n旧料 {change.old_item.code} -> 新料 {change.new_item.code}\n涉及采购单：{"、".join(pending_codes[:5])}\n请尽快向供应商确认新图及价格。',
+            '/purchases',
+        )
     return result
 
 

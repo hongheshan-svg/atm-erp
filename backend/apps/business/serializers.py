@@ -135,6 +135,7 @@ class ItemSerializer(serializers.ModelSerializer):
             'part_type',
             'unit',
             'purchase_url',
+            'safety_stock',
             'is_active',
             'updated_at',
             'newer_revision',
@@ -268,6 +269,7 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
             'task_total',
             'task_done',
             'task_overdue',
+            'is_stock_pool',
             'close_reason',
             'created_at',
             'updated_at',
@@ -365,6 +367,7 @@ class PurchaseLineSerializer(MoneyFilter, serializers.ModelSerializer):
             'received_quantity',
             'cancelled_quantity',
             'returned_quantity',
+            'replace_quantity',
             'revision_role',
             'revision_pending',
             'revision_from',
@@ -507,8 +510,9 @@ class PurchaseSerializer(serializers.ModelSerializer):
         dates = [
             line.due_date or obj.due_date
             for line in obj.lines.all()
-            # 已到货待检（隔离）的数量算已到货，与流程进度同一口径，不误报未交货逾期。
-            if line.quantity > line.received_quantity + line.cancelled_quantity + line.pending_quantity
+            # 已到货待检（隔离）的数量算已到货，与流程进度同一口径，不误报未交货逾期；退货待补发纳入剩余待交货。
+            if line.quantity + line.replace_quantity
+            > line.received_quantity + line.cancelled_quantity + line.pending_quantity
         ]
         return min(dates) if dates else None
 

@@ -25,8 +25,9 @@ from ..models import (
     Reconciliation,
 )
 from . import bank_identity, finance
-from .common import ZERO, audit, event_date, fields, lookup, number, project_action, save, text
+from .common import ZERO, audit, event_date, fields, identity, lookup, number, project_action, save, text
 from .reconciliation import signed_number
+from .reconciliation import used as reconciliation_used
 
 
 def remaining(bank):
@@ -392,6 +393,168 @@ def match_company_expense(actor, key, bank_id, data):
         return audit(user, 'bank.match', created, company_expense=exp.pk, amount=str(amount))
 
     return bank_action(actor, key, 'bank.match_company_expense', {'bank': bank_id, 'data': data}, execute)
+
+
+def batch_match(actor, key, bank_id, data):
+    """一笔汇总银行流水一次原子批量核销多笔已确认应付对账授权（自动生成付款并匹配）或多笔既有未匹配收付款。"""
+    from rest_framework.exceptions import ValidationError
+
+    def execute(user):
+        fields(data, {'items', 'reason'})
+        raw_items = data.get('items')
+        if not isinstance(raw_items, list) or not raw_items:
+            raise ValidationError({'items': '请至少选择一条待核销的应付对账单或收付款流水。'})
+        if len(raw_items) > 100:
+            raise ValidationError({'items': '单次批量核销最多支持 100 笔记录。'})
+        reason = text(data, 'reason', default='') or '批量核销银行流水'
+
+        has_rec = any(isinstance(row, dict) and row.get('reconciliation') is not None for row in raw_items)
+        has_pay = any(isinstance(row, dict) and row.get('payment') is not None for row in raw_items)
+        if has_rec and has_pay:
+            raise ValidationError({'items': '批量核销每次仅支持同一种模式（全部按已确认对账单，或全部按既有收付款）。'})
+        if not has_rec and not has_pay:
+            raise ValidationError({'items': '每条明细必须指定 reconciliation 或 payment。'})
+
+        bank_ref = lookup(BankRecord, bank_id, 'bank')
+        if has_rec:
+            parsed = []
+            seen = set()
+            for index, row in enumerate(raw_items):
+                if not isinstance(row, dict):
+                    raise ValidationError({'items': {index: '明细格式错误。'}})
+                fields(row, {'reconciliation', 'amount'})
+                rec_id = identity(row.get('reconciliation'), 'reconciliation')
+                if rec_id in seen:
+                    raise ValidationError({'items': {index: {'reconciliation': '对账单重复。'}}})
+                seen.add(rec_id)
+                raw_amt = row.get('amount')
+                amt = number(raw_amt, 'amount', positive=True) if raw_amt not in (None, '') else None
+                parsed.append((rec_id, amt))
+            recs = list(
+                Reconciliation.objects.filter(pk__in=[rid for rid, _ in parsed])
+                .select_related('entry__project')
+                .order_by('pk')
+            )
+            if len(recs) != len(parsed):
+                raise ValidationError({'items': '存在无效或已删除的对账单。'})
+            # 严格遵循全局锁序：Projects -> Entries -> BankAccount -> BankRecord
+            project_ids = sorted({rec.entry.project_id for rec in recs})
+            entry_ids = sorted({rec.entry_id for rec in recs})
+            list(Project.objects.select_for_update().filter(pk__in=project_ids).order_by('pk'))
+            list(Entry.objects.select_for_update().filter(pk__in=entry_ids).order_by('pk'))
+            rec_map = {
+                r.pk: r
+                for r in Reconciliation.objects.select_for_update(of=('self',))
+                .select_related('entry__project')
+                .filter(pk__in=seen)
+                .order_by('pk')
+            }
+            bank_identity.lock_accounts([bank_ref.account])
+            bank = BankRecord.objects.select_for_update().get(pk=bank_ref.pk)
+            check_review(bank)
+            if bank.void_reason or bank.amount >= ZERO:
+                raise Conflict('按已确认应付对账单批量核销必须使用有效的银行支出流水（负金额）。')
+            plan = []
+            total_amt = ZERO
+            for rec_id, explicit_amt in parsed:
+                rec = rec_map[rec_id]
+                if rec.status != 'confirmed':
+                    raise Conflict(f'对账单 {rec.code} 尚未确认，不能用于批量付款核销。')
+                if rec.entry.kind != 'payable':
+                    raise Conflict(f'对账单 {rec.code} 不是应付类对账单。')
+                if bank.project_id and bank.project_id != rec.entry.project_id:
+                    raise Conflict(f'此银行流水已指定其他项目，不能核销对账单 {rec.code}。')
+                avail = rec.approved_amount - reconciliation_used(rec)
+                if avail <= ZERO:
+                    raise Conflict(f'对账单 {rec.code} 可用核准金额已用完。')
+                amt = avail if explicit_amt is None else explicit_amt
+                if amt > avail:
+                    raise Conflict(f'对账单 {rec.code} 核销金额超过剩余可用核准金额（{avail:.2f} 元）。')
+                plan.append((rec, amt))
+                total_amt += amt
+            if total_amt > remaining(bank):
+                raise Conflict(f'本次批量核销总额 {total_amt:.2f} 元超过银行流水待匹配余额 {remaining(bank):.2f} 元。')
+            registered = (
+                bank_identity.unmatched(bank_identity.bank_payments(bank))
+                .select_related('entry')
+                .order_by('pk')
+                .first()
+            )
+            if registered:
+                raise Conflict(
+                    f'该银行流水已有手工登记但尚未匹配的收付款（{registered.entry.title}，流水ID {registered.pk}），'
+                    '请先使用「匹配已有收付款」或按收付款批量匹配。'
+                )
+            matched_ids = []
+            for rec, amt in plan:
+                sub_key = hashlib.sha256(f'{bank.pk}:{key}:rec:{rec.pk}'.encode()).hexdigest()
+                pay_res = finance.pay(
+                    user,
+                    f'bank-batch:{sub_key}',
+                    rec.entry_id,
+                    {
+                        'amount': str(amt),
+                        'date': bank.date.isoformat(),
+                        'reason': reason,
+                        'method': 'bank',
+                        'account': bank.account,
+                        'reference': bank.reference,
+                        'reconciliation': rec.pk,
+                    },
+                    bank_allocation=True,
+                )
+                payment = Payment.objects.get(pk=pay_res['id'])
+                res = match_record(user, bank, payment, reason)
+                matched_ids.append(res['id'])
+        else:
+            pay_ids = []
+            seen = set()
+            for index, row in enumerate(raw_items):
+                if not isinstance(row, dict):
+                    raise ValidationError({'items': {index: '明细格式错误。'}})
+                fields(row, {'payment'})
+                pid = identity(row.get('payment'), 'payment')
+                if pid in seen:
+                    raise ValidationError({'items': {index: {'payment': '收付款流水重复。'}}})
+                seen.add(pid)
+                pay_ids.append(pid)
+            payments = list(Payment.objects.filter(pk__in=pay_ids).select_related('entry__project').order_by('pk'))
+            if len(payments) != len(pay_ids):
+                raise ValidationError({'items': '存在无效的收付款流水。'})
+            project_ids = sorted({p.entry.project_id for p in payments})
+            entry_ids = sorted({p.entry_id for p in payments})
+            list(Project.objects.select_for_update().filter(pk__in=project_ids).order_by('pk'))
+            list(Entry.objects.select_for_update().filter(pk__in=entry_ids).order_by('pk'))
+            pay_map = {
+                p.pk: p
+                for p in Payment.objects.select_for_update(of=('self',))
+                .select_related('entry__project')
+                .filter(pk__in=pay_ids)
+                .order_by('pk')
+            }
+            bank_identity.lock_accounts([bank_ref.account])
+            bank = BankRecord.objects.select_for_update().get(pk=bank_ref.pk)
+            check_review(bank)
+            total_amt = sum((abs(cash_amount(pay_map[pid])) for pid in pay_ids), ZERO)
+            if total_amt > remaining(bank):
+                raise Conflict(f'本次批量匹配总额 {total_amt:.2f} 元超过银行流水待匹配余额 {remaining(bank):.2f} 元。')
+            matched_ids = []
+            for pid in pay_ids:
+                res = match_record(user, bank, pay_map[pid], reason)
+                matched_ids.append(res['id'])
+
+        audit(
+            user,
+            'bank.batch_match',
+            bank,
+            count=len(matched_ids),
+            matches=matched_ids,
+            total_amount=f'{total_amt:.2f}',
+            reason=reason,
+        )
+        return {'bank': bank.pk, 'count': len(matched_ids), 'total_amount': f'{total_amt:.2f}', 'matches': matched_ids}
+
+    return bank_action(actor, key, 'bank.batch_match', {'bank': bank_id, 'data': data}, execute)
 
 
 def unmatch(actor, key, match_id, data):

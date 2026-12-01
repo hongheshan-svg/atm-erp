@@ -1,8 +1,19 @@
-from apps.accounts.api import DirectoryView, LoginView, LogoutView, MeView, PasswordView, RefreshView, UserView
+from apps.accounts.api import (
+    DirectoryView,
+    LoginView,
+    LogoutView,
+    MeView,
+    PasswordView,
+    RefreshView,
+    UserView,
+    WeComCallbackView,
+    WeComConfigView,
+)
 from apps.core.feedback import FeedbackSettingsView, FeedbackView
 from apps.core.ota import AgentView, RestartView, UpgradeView
 from apps.core.setup import SetupView
 from apps.core.views import AuditView, CodeView, CompanyView, health
+from apps.core.wecom import WeComSettingsView, WeComTestView
 from django.urls import include, path
 from rest_framework.routers import SimpleRouter
 
@@ -23,8 +34,12 @@ urlpatterns = [
     path('api/core/upgrade/agent/', AgentView.as_view()),
     path('api/core/feedback/', FeedbackView.as_view()),
     path('api/core/feedback/settings/', FeedbackSettingsView.as_view()),
+    path('api/core/wecom/settings/', WeComSettingsView.as_view()),
+    path('api/core/wecom/test/', WeComTestView.as_view()),
     path('api/health/', health),
     path('api/auth/login/', LoginView.as_view()),
+    path('api/auth/wecom/config/', WeComConfigView.as_view()),
+    path('api/auth/wecom/callback/', WeComCallbackView.as_view()),
     path('api/auth/logout/', LogoutView.as_view()),
     path('api/auth/refresh/', RefreshView.as_view()),
     path('api/auth/me/', MeView.as_view()),

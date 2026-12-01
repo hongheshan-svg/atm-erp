@@ -23,6 +23,7 @@ from apps.core.permissions import (
     has_role,
     projects_for,
     reports_allowed,
+    require_role,
     sales_for,
 )
 
@@ -260,6 +261,7 @@ def summary(request):
         'hr_payroll_tasks',
         'expense_claims',
         'kitting_projects',
+        'low_stock',
     }
     if selected_bucket and selected_bucket not in allowed:
         raise ValidationError('未知待办分类。')
@@ -526,12 +528,19 @@ def summary(request):
                 | Q(lines__due_date__isnull=True, due_date__lt=timezone.localdate()),
                 lines__quantity__gt=F('lines__received_quantity')
                 + F('lines__cancelled_quantity')
-                + F('lines__pending_quantity'),
+                + F('lines__pending_quantity')
+                - F('lines__replace_quantity'),
             )
             .distinct()
         )
         if overdue.exists():
             result['overdue_purchases'] = bucket(overdue, PurchaseSerializer, 'overdue_purchases')
+    if has_role(user, PURCHASERS | WAREHOUSE) and wanted('low_stock'):
+        from .inventory import low_stocks
+
+        low_rows = low_stocks(user)['results']
+        if low_rows:
+            result['low_stock'] = bucket(low_rows, Plain, 'low_stock')
     if has_role(user, MONEY_READERS):
         amount = DecimalField(max_digits=18, decimal_places=2)
         entries = with_sources(
@@ -581,3 +590,118 @@ def summary(request):
             if wanted('bank_records') and banks.exists():
                 result['bank_records'] = bucket(banks, BankSerializer, 'bank_records')
     return {key: value for key, value in result.items() if value is not None}
+
+
+def push_reminders(actor, key):
+    """管理员/经理/财务一键推送当前逾期与临期预警卡片到企业微信责任岗位。"""
+    from datetime import timedelta
+
+    from apps.core import wecom
+    from apps.core.actions import perform
+    from apps.core.models import AuditLog
+
+    def execute(user):
+        today = timezone.localdate()
+        soon = today + timedelta(days=3)
+        groups = []
+        sent_cards = 0
+        total_recipients = 0
+
+        # 1. 待审批采购单
+        pending_pos = PurchaseOrder.objects.filter(status='submitted').count()
+        if pending_pos:
+            targets = wecom.users_with_roles(PURCHASE_APPROVERS)
+            res = wecom.send_card(
+                targets,
+                f'待审批采购提醒（{pending_pos} 单）',
+                f'截至 {today}，共有 {pending_pos} 张采购单等待审批，请及时登录 ERP 审核以免延误交期。',
+                '/purchases',
+            )
+            sent_cards += 1 if res.get('sent', 0) > 0 else 0
+            total_recipients += res.get('sent', 0)
+            groups.append({'kind': 'pending_po', 'count': pending_pos, **res})
+
+        # 2. 已逾期或 3 天内到期未收货采购
+        due_pos = (
+            PurchaseOrder.objects.filter(status__in=['approved', 'partial'])
+            .filter(
+                Q(lines__due_date__lte=soon) | Q(lines__due_date__isnull=True, due_date__lte=soon),
+                lines__quantity__gt=F('lines__received_quantity')
+                + F('lines__cancelled_quantity')
+                + F('lines__pending_quantity')
+                - F('lines__replace_quantity'),
+            )
+            .distinct()
+            .count()
+        )
+        if due_pos:
+            targets = wecom.users_with_roles(PURCHASERS)
+            res = wecom.send_card(
+                targets,
+                f'采购交期预警（{due_pos} 单逾期或3日内到期）',
+                f'截至 {today}，有 {due_pos} 张在途采购单已逾期或将在 3 天内到期，请及时催料。',
+                '/purchases',
+            )
+            sent_cards += 1 if res.get('sent', 0) > 0 else 0
+            total_recipients += res.get('sent', 0)
+            groups.append({'kind': 'due_po', 'count': due_pos, **res})
+
+        # 3. 逾期应收/应付
+        amount = DecimalField(max_digits=18, decimal_places=2)
+        overdue_entries = (
+            Entry.objects.filter(cancelled=False, due_date__lt=today)
+            .exclude(project__status='closed')
+            .annotate(net_paid=Coalesce(Sum('payments__amount'), Value(ZERO), output_field=amount))
+            .annotate(remaining=F('amount') - F('credit_amount') - F('net_paid'))
+            .filter(remaining__gt=0)
+            .count()
+        )
+        if overdue_entries:
+            targets = wecom.users_with_roles(FINANCE)
+            res = wecom.send_card(
+                targets,
+                f'逾期应收应付提醒（{overdue_entries} 笔）',
+                f'截至 {today}，共有 {overdue_entries} 笔应收/应付款项已逾期未结清，请及时催收或安排付款。',
+                '/finance',
+            )
+            sent_cards += 1 if res.get('sent', 0) > 0 else 0
+            total_recipients += res.get('sent', 0)
+            groups.append({'kind': 'overdue_entries', 'count': overdue_entries, **res})
+
+        # 4. 低安全库存预警
+        from .inventory import low_stocks
+
+        low_cnt = low_stocks(user)['count']
+        if low_cnt:
+            targets = wecom.users_with_roles(PURCHASERS)
+            res = wecom.send_card(
+                targets,
+                f'标准件安全库存低位预警（{low_cnt} 种物料）',
+                f'截至 {today}，有 {low_cnt} 种常备物料低于安全库存下限，请前往库存页查看并安排补库。',
+                '/inventory?section=low-stock',
+            )
+            sent_cards += 1 if res.get('sent', 0) > 0 else 0
+            total_recipients += res.get('sent', 0)
+            groups.append({'kind': 'low_stock', 'count': low_cnt, **res})
+
+        AuditLog.objects.create(
+            actor=user,
+            operation='workbench.push_reminders',
+            resource='company:1',
+            detail={'sent_cards': sent_cards, 'total_recipients': total_recipients, 'groups': len(groups)},
+        )
+        return {
+            'enabled': wecom.config_public()['enabled'],
+            'sent_cards': sent_cards,
+            'total_recipients': total_recipients,
+            'groups': groups,
+        }
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='workbench.push_reminders',
+        payload={'date': timezone.localdate().isoformat()},
+        authorize=lambda user: require_role(user, ADMIN | FINANCE | MANAGERS),
+        execute=execute,
+    )

@@ -74,6 +74,7 @@ MODULE_FILES = {
         'InventoryPage',
         'IssueSlipPage',
         'StaleStockPanel',
+        'LowStockPanel',
         'warehouse-lines',
         'WarehouseLines',
     ),
@@ -100,6 +101,8 @@ MODULE_FILES = {
     'accounts': (
         'settings',
         'SettingsPage',
+        'WeComSettingsPanel',
+        'wecom',
         'LoginPage',
         'SetupPage',
         'InitialPasswordInput',

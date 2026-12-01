@@ -71,6 +71,12 @@ export async function login(username: string, password: string) {
   resetSession(tokens.access, tokens.refresh)
   await loadUser()
 }
+export async function wecomLogin(code: string) {
+  resetSession()
+  const tokens = await write('/auth/wecom/callback/', { code }, requestKey())
+  resetSession(tokens.access, tokens.refresh)
+  await loadUser()
+}
 export function logout() {
   const access = localStore.get('access_token')
   const refresh = localStore.get('refresh_token')
