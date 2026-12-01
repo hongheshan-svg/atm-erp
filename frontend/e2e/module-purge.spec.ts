@@ -72,11 +72,11 @@ test('管理员强制清空模块数据支持级联预览、密码拦截、清�
   expect((await purged).status()).toBe(200)
   await expect(dialog).not.toBeVisible()
   await expect(section).toContainText('已完成强制清空')
-  await expect(purchaseCard).toContainText('0 条')
-  await expect(section.locator('.module-purge-card[data-module="inventory"]')).toContainText('0 条')
-  await expect(section.locator('.module-purge-card[data-module="finance"]')).toContainText('0 条')
+  await expect(purchaseCard.locator('.module-purge-count')).toHaveText('0 条')
+  await expect(section.locator('.module-purge-card[data-module="inventory"] .module-purge-count')).toHaveText('0 条')
+  await expect(section.locator('.module-purge-card[data-module="finance"] .module-purge-count')).toHaveText('0 条')
   // 上游项目与基础资料保持不变
-  await expect(section.locator('.module-purge-card[data-module="projects"]')).not.toContainText('0 条')
+  await expect(section.locator('.module-purge-card[data-module="projects"] .module-purge-count')).not.toHaveText('0 条')
 
   // 4) 核对操作审计日志永久留痕
   await section.getByRole('link', { name: '查看操作审计记录', exact: true }).click()

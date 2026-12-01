@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch, type Ref } from 'vue'
 import type { TabsInstance } from 'element-plus'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { user } from '../session'
@@ -16,6 +16,7 @@ const props = defineProps<{
 const route = useRoute()
 const router = useRouter()
 const tabsRef = ref<TabsInstance>()
+const focusedFlow = inject<Ref<boolean>>('moduleFocusedFlow', ref(false))
 const memoryKey = computed(() => `module-tab-${user.value?.id}-${props.storageKey}`)
 const valid = (value: unknown) => props.tabs.some(item => item.key === value)
 function selected() {
@@ -64,7 +65,7 @@ watch(() => [route.query.tab, route.query.section, route.query.resource, props.t
 </script>
 
 <template>
-  <el-tabs ref="tabsRef" class="module-tabs scrollable-tabs" :model-value="active" :before-leave="confirmFormNavigation" @tab-change="choose" @keydown="activateByKeyboard">
+  <el-tabs ref="tabsRef" class="module-tabs scrollable-tabs" :class="{ 'is-focused-flow': focusedFlow }" :model-value="active" :before-leave="confirmFormNavigation" @tab-change="choose" @keydown="activateByKeyboard">
     <el-tab-pane v-for="item in tabs" :key="item.key" :name="item.key" :label="item.label" lazy>
       <TabContent :active="active === item.key"><slot :name="item.key" /></TabContent>
     </el-tab-pane>
@@ -74,5 +75,6 @@ watch(() => [route.query.tab, route.query.section, route.query.resource, props.t
 <style scoped>
 .module-tabs { min-width: 0; }
 .module-tabs :deep(.el-tabs__header) { margin-bottom: 20px; }
+.module-tabs.is-focused-flow :deep(> .el-tabs__header) { display: none; }
 .module-tabs :deep(.el-tabs__item:focus-visible) { outline: 2px solid var(--brand); outline-offset: -3px; border-radius: 4px; }
 </style>

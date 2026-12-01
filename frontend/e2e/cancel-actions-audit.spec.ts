@@ -20,7 +20,7 @@ test('销售经理从工作台进入销售列表并取消草稿，保留原销�
   await page.evaluate(({ id }) => sessionStorage.setItem(`resource-search-${id}-sales-{}`, '旧搜索不应覆盖工作台入口'), { id: person.id })
   // 工作台不再逐条列出销售单，只保留「其他待办」入口；进入时必须清掉上次的搜索词，否则点进来是空列表。
   await page.getByRole('region', { name: '其他待办', exact: true }).getByRole('link', { name: '查看全部我的销售订单', exact: true }).click()
-  await expect(page).toHaveURL(/\/erp\/sales\?search=$/)
+  await expect(page).toHaveURL(/\/erp\/sales\?search=(?:&section=orders)?$/)
   await expect(page.getByRole('searchbox', { name: '搜索销售订单', exact: true })).toHaveValue('')
   await expect(row(page, sale.name)).toBeVisible()
   await openRowAction(page, row(page, sale.name), '取消销售')
