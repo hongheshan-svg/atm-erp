@@ -67,7 +67,7 @@ test('概念图全部页面与子模块在真实数据下可查看，侧边详�
     const width = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }))
     expect(width.document, `${name} 不应出现整页横向溢出`).toBeLessThanOrEqual(width.viewport + 1)
   }
-  await page.goto('/erp/sales')
+  await page.goto('/erp/sales?section=orders')
   const saleDetail = await (await page.request.get(`/api/business/sales/${sale.id}/`, { headers })).json()
   await page.getByRole('button', { name: saleDetail.code, exact: true }).click()
   const detail = page.getByRole('dialog', { name: '销售明细', exact: true })
