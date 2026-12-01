@@ -164,7 +164,7 @@ class FullCleanQueryTests(TestCase):
                     if exclude is None:
                         checks = [q for q in queries.captured_queries if '_check' in q['sql']]
                         self.assertEqual(len(checks), 1)
-                        self.assertEqual(len([q for q in stock_queries if '_check' in q['sql']]), 5)
+                        self.assertEqual(len([q for q in stock_queries if '_check' in q['sql']]), 6)
         # 超收同时违反「待检上限」和「不得超收」两条，按约束声明顺序给出。
         messages = [text for _, text in self.errors(self.line(received_quantity=11).validate_constraints)['__all__']]
         self.assertEqual(len(messages), 2)
