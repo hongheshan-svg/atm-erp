@@ -5,6 +5,16 @@ from .api.bom import BOMView, RevisionChangeView
 from .api.data_checks import DataCheckView
 from .api.deletions import DeletionView
 from .api.execution import DeliveryView, TaskView, TimeView
+from .api.expenses import (
+    CompanyExpenseCancelView,
+    CompanyExpenseView,
+    ExpenseClaimApproveView,
+    ExpenseClaimCancelView,
+    ExpenseClaimPayView,
+    ExpenseClaimRejectView,
+    ExpenseClaimSubmitView,
+    ExpenseClaimView,
+)
 from .api.finance import EntryView, PaymentView
 from .api.hr import HRRequestView
 from .api.hr_settlement import (
@@ -31,6 +41,7 @@ from .api.hr_settlement import (
     HRQuotaView,
 )
 from .api.inventory import IssueSlipView, MoveView, StockView
+from .api.invoices import InvoiceView, InvoiceVoidView
 from .api.masterdata import ItemView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView
 from .api.module_purge import ModulePurgeView
@@ -74,6 +85,16 @@ urlpatterns = [
     path('material-tracking/', MaterialTrackingView.as_view()),
     path('material-tracking/export/', MaterialTrackingExportView.as_view()),
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
+    path('invoices/', InvoiceView.as_view()),
+    path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),
+    path('company-expenses/', CompanyExpenseView.as_view()),
+    path('company-expenses/<int:expense_id>/cancel/', CompanyExpenseCancelView.as_view()),
+    path('expense-claims/', ExpenseClaimView.as_view()),
+    path('expense-claims/<int:claim_id>/submit/', ExpenseClaimSubmitView.as_view()),
+    path('expense-claims/<int:claim_id>/approve/', ExpenseClaimApproveView.as_view()),
+    path('expense-claims/<int:claim_id>/reject/', ExpenseClaimRejectView.as_view()),
+    path('expense-claims/<int:claim_id>/cancel/', ExpenseClaimCancelView.as_view()),
+    path('expense-claims/<int:claim_id>/pay/', ExpenseClaimPayView.as_view()),
     path('hr/my-overview/', HRMyOverviewView.as_view()),
     path('hr-quotas/', HRQuotaView.as_view()),
     path('hr-quotas/annual/', HRAnnualQuotaUpsertView.as_view()),

@@ -115,13 +115,16 @@ MODULES = (
     {
         'key': 'finance',
         'label': '收付款',
-        'description': '应收应付与费用、收付款流水、补录凭证、业务对账单及银行流水、匹配与退回登记',
+        'description': '应收应付与费用、收付款流水、补录凭证、业务对账单、发票台账、员工报销单及附件、公司费用及银行流水',
         'cascades': (),
-        'document_field': None,
+        'document_field': 'expense_claim_id',
         'tables': (
             ('bank_matches', '银行匹配', models.BankMatch),
             ('bank_offsets', '银行退回登记', models.BankOffset),
             ('bank_records', '银行流水', models.BankRecord),
+            ('expense_claims', '员工报销单', models.ExpenseClaim),
+            ('invoices', '发票台账', models.Invoice),
+            ('company_expenses', '公司日常费用', models.CompanyExpense),
             ('payment_evidences', '补录收付凭证', models.PaymentEvidence),
             ('payments', '收付款流水', models.Payment),
             ('reconciliations', '业务对账单', models.Reconciliation),
@@ -232,6 +235,13 @@ def _preview_warnings(expanded, locked_through):
         linked_rec = models.Reconciliation.all_objects.filter(document__in=sale_docs).count()
         if linked_rec:
             warnings.append(f'当前有 {linked_rec} 条业务对账单引用了销售附件；清空销售时将解除这些对账单的附件关联。')
+        linked_inv = models.Invoice.all_objects.filter(Q(sale_id__isnull=False) | Q(document__in=sale_docs)).count()
+        if linked_inv:
+            warnings.append(f'当前有 {linked_inv} 条发票记录关联了销售单或销售附件；清空销售时将解除这些关联。')
+    if 'hr' in expanded_set and 'finance' not in expanded_set:
+        linked_pay_bank = models.BankMatch.all_objects.filter(payroll_period_id__isnull=False).count()
+        if linked_pay_bank:
+            warnings.append(f'当前有 {linked_pay_bank} 条银行工资核销记录；清空人力行政时将同步移除这些工资匹配记录。')
     if 'projects' in expanded_set and 'hr' not in expanded_set:
         linked_hr = models.HRRequest.all_objects.filter(project_id__isnull=False).count()
         if linked_hr:
@@ -354,6 +364,8 @@ def purge(actor, key, data):
         doc_filter = Q()
         if 'hr' in cleared:
             doc_filter |= Q(hr_request_id__isnull=False)
+        if 'finance' in cleared:
+            doc_filter |= Q(expense_claim_id__isnull=False)
         if 'purchases' in cleared:
             doc_filter |= Q(purchase_id__isnull=False)
         if 'sales' in cleared:
@@ -379,10 +391,16 @@ def purge(actor, key, data):
 
         with connection.cursor() as cursor:
             if 'finance' in cleared:
+                docs = _delete_documents(cursor, 'expense_claim_id')
+                deleted_documents += docs
+                record_delete('finance', '报销单附件', docs)
                 for label, model in (
                     ('银行匹配', models.BankMatch),
                     ('银行退回登记', models.BankOffset),
                     ('银行流水', models.BankRecord),
+                    ('员工报销单', models.ExpenseClaim),
+                    ('发票台账', models.Invoice),
+                    ('公司日常费用', models.CompanyExpense),
                     ('补录收付凭证', models.PaymentEvidence),
                     ('收付款流水', models.Payment),
                     ('业务对账单', models.Reconciliation),
@@ -430,6 +448,7 @@ def purge(actor, key, data):
                 record_delete('sales', '补充协议', _delete_table(cursor, models.ContractAmendment))
                 if 'finance' not in cleared:
                     rec_table = connection.ops.quote_name(models.Reconciliation._meta.db_table)
+                    inv_table = connection.ops.quote_name(models.Invoice._meta.db_table)
                     doc_table = connection.ops.quote_name(models.Document._meta.db_table)
                     cursor.execute(
                         f'UPDATE {rec_table} SET document_id = NULL '
@@ -437,12 +456,31 @@ def purge(actor, key, data):
                     )
                     if cursor.rowcount > 0:
                         unlinked['reconciliation_documents'] = cursor.rowcount
+                    cursor.execute(f'UPDATE {inv_table} SET sale_id = NULL WHERE sale_id IS NOT NULL')
+                    inv_unlinked = max(cursor.rowcount, 0)
+                    cursor.execute(
+                        f'UPDATE {inv_table} SET document_id = NULL '
+                        f'WHERE document_id IN (SELECT id FROM {doc_table} WHERE sale_id IS NOT NULL)'
+                    )
+                    inv_unlinked += max(cursor.rowcount, 0)
+                    if inv_unlinked > 0:
+                        unlinked['invoice_sales'] = inv_unlinked
                 docs = _delete_documents(cursor, 'sale_id')
                 deleted_documents += docs
                 record_delete('sales', '销售附件', docs)
                 record_delete('sales', '销售单', _delete_table(cursor, models.SalesOrder))
 
             if 'hr' in cleared:
+                if 'finance' not in cleared:
+                    bm_table = connection.ops.quote_name(models.BankMatch._meta.db_table)
+                    cursor.execute(
+                        f'DELETE FROM {bm_table} WHERE payroll_period_id IS NOT NULL AND reversal_of_id IS NOT NULL'
+                    )
+                    bm_del = max(cursor.rowcount, 0)
+                    cursor.execute(f'DELETE FROM {bm_table} WHERE payroll_period_id IS NOT NULL')
+                    bm_del += max(cursor.rowcount, 0)
+                    if bm_del > 0:
+                        unlinked['payroll_bank_matches'] = bm_del
                 for label, model in (
                     ('月度工资明细', models.HRPayrollItem),
                     ('月度工资周期', models.HRPayrollPeriod),

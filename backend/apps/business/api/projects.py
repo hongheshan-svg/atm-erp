@@ -172,7 +172,14 @@ class ProjectView(ImportableMixin, ReadView):
 
         # 有换版记录时 BOM 页再读取「旧版待处理」，没有就不多发一次请求。
         changes = RevisionChange.objects.filter(project=project).count()
-        return Response({'revision': bom.revision(project), 'lines': lines, 'revision_changes': changes})
+        return Response(
+            {
+                'revision': bom.revision(project),
+                'lines': lines,
+                'revision_changes': changes,
+                'kitting': bom.unit_kitting(lines),
+            }
+        )
 
     @action(detail=True, methods=['get'], url_path='obsolete-parts')
     def obsolete_parts(self, request, pk=None):

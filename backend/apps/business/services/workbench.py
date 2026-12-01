@@ -26,9 +26,9 @@ from apps.core.permissions import (
     sales_for,
 )
 
-from ..models import BOMLine, Entry, Project, PurchaseOrder, Task
+from ..models import BOMLine, Entry, Project, PurchaseLine, PurchaseOrder, Task
 from ..serializers import EntrySerializer, PurchaseSerializer, TaskSerializer
-from .bom import allocations
+from .bom import allocations, line_supply, shortage
 from .common import ZERO
 from .execution import with_task_flags
 from .payment_terms import AWAITING_TRIGGER, due_entries, with_sources
@@ -131,6 +131,106 @@ def shortage_projects(user):
     return rows
 
 
+def kitting_projects(user):
+    """在执行项目的真实物理齐套率与交期冲突提醒：仅统计已领 + 仓库合格可用，不把在途和待检算成齐套。"""
+    projects = list(
+        projects_for(user, Project.objects.all(), PRODUCTION_MANAGERS)
+        .filter(status__in=['active', 'delivering'])
+        .filter(Exists(BOMLine.objects.filter(project=OuterRef('pk'))))
+        .order_by('pk')
+    )
+    if not projects:
+        return []
+    project_ids = [project.pk for project in projects]
+    planned = allocations(project_ids)
+    # 一次分组拉取所有涉及项目的待检隔离量和未到货采购交期。
+    pending_line, pending_item = {}, {}
+    promised_line, promised_item = {}, {}
+    for (
+        pid,
+        bom_line_id,
+        item_id,
+        qty,
+        received,
+        cancelled,
+        pending,
+        line_due,
+        po_due,
+    ) in (
+        PurchaseLine.objects.filter(purchase__project_id__in=project_ids, purchase__is_deleted=False)
+        .exclude(purchase__status='cancelled')
+        .values_list(
+            'purchase__project_id',
+            'bom_line_id',
+            'item_id',
+            'quantity',
+            'received_quantity',
+            'cancelled_quantity',
+            'pending_quantity',
+            'due_date',
+            'purchase__due_date',
+        )
+    ):
+        if pending and pending > ZERO:
+            if bom_line_id:
+                pending_line[(pid, bom_line_id)] = pending_line.get((pid, bom_line_id), ZERO) + pending
+            else:
+                pending_item[(pid, item_id)] = pending_item.get((pid, item_id), ZERO) + pending
+        open_qty = (qty or ZERO) - (received or ZERO) - (cancelled or ZERO) - (pending or ZERO)
+        due = line_due or po_due
+        if open_qty > ZERO and due is not None:
+            key_pair = (pid, bom_line_id) if bom_line_id else (pid, item_id)
+            target = promised_line if bom_line_id else promised_item
+            prev = target.get(key_pair)
+            if prev is None or due > prev:
+                target[key_pair] = due
+
+    rows = []
+    for project in projects:
+        lines, plan = planned.get(project.pk, ([], {}))
+        if not lines:
+            continue
+        total = len(lines)
+        ready = short_cnt = quarantine_cnt = mismatch_cnt = 0
+        for line in lines:
+            entry = plan[line.pk]
+            used, _ordered, _unapproved = line_supply(entry)
+            phys_ready = min(line.quantity, used + entry['available']) >= line.quantity
+            if phys_ready:
+                ready += 1
+            if shortage(line, entry) > ZERO:
+                short_cnt += 1
+            p_qty = pending_line.get((project.pk, line.pk), ZERO) or pending_item.get((project.pk, line.item_id), ZERO)
+            if p_qty > ZERO:
+                quarantine_cnt += 1
+            promised = promised_line.get((project.pk, line.pk)) or promised_item.get((project.pk, line.item_id))
+            if not phys_ready and line.required_date and promised and promised > line.required_date:
+                mismatch_cnt += 1
+        pct = round(ready / total * 100, 1)
+        if pct >= 100.0 and mismatch_cnt == 0 and quarantine_cnt == 0:
+            continue
+        rows.append(
+            {
+                'id': project.pk,
+                'project': project.pk,
+                'code': project.code,
+                'title': f'{project.code} {project.name}',
+                'project_name': project.name,
+                'due_date': project.due_date,
+                'total_lines': total,
+                'ready_lines': ready,
+                'kitting_pct': pct,
+                'shortage_lines': short_cnt,
+                'quarantine_lines': quarantine_cnt,
+                'mismatch_lines': mismatch_cnt,
+            }
+        )
+    rows.sort(
+        key=lambda row: (row['mismatch_lines'] == 0, row['kitting_pct'], row['due_date'] or date.max, row['code'])
+    )
+    return rows
+
+
 def summary(request):
     user = request.user
     selected_bucket = request.query_params.get('bucket')
@@ -158,6 +258,8 @@ def summary(request):
         'hr_approvals',
         'hr_attendance_pending',
         'hr_payroll_tasks',
+        'expense_claims',
+        'kitting_projects',
     }
     if selected_bucket and selected_bucket not in allowed:
         raise ValidationError('未知待办分类。')
@@ -302,6 +404,12 @@ def summary(request):
         ]
         if pay_rows:
             result['hr_payroll_tasks'] = bucket(pay_rows, Plain, 'hr_payroll_tasks')
+    from . import expenses
+
+    if has_role(user, expenses.CLAIM_APPROVERS) and (not selected_bucket or selected_bucket == 'expense_claims'):
+        claim_rows = expenses.list_claims(user, {'scope': 'pending', 'page_size': 200})['results']
+        if claim_rows:
+            result['expense_claims'] = bucket(claim_rows, Plain, 'expense_claims')
     if not has_role(user, OPERATION_ROLES):
         return {key: value for key, value in result.items() if value is not None}
     projects = projects_for(user, Project.objects.all())
@@ -333,6 +441,10 @@ def summary(request):
         )
     if has_role(user, MANAGERS) and (not selected_bucket or selected_bucket == 'handover_projects'):
         result['handover_projects'] = bucket(list(handover_projects(user)), Plain, 'handover_projects')
+    if has_role(user, PRODUCTION_MANAGERS) and (not selected_bucket or selected_bucket == 'kitting_projects'):
+        kitting_rows = kitting_projects(user)
+        if kitting_rows:
+            result['kitting_projects'] = bucket(kitting_rows, Plain, 'kitting_projects')
     if has_role(user, {'production_manager'}):
         production_tasks = with_task_flags(
             Task.objects.filter(

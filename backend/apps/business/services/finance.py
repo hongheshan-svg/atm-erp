@@ -296,12 +296,24 @@ def costs(project_ids):
     """Shared grouped projection for project detail, budgets and management reports."""
     from django.db.models import Q
 
-    result = {pk: dict(materials=ZERO, purchase_return_variance=ZERO, labor=ZERO, expenses=ZERO) for pk in project_ids}
+    result = {
+        pk: dict(
+            materials=ZERO,
+            purchase_return_variance=ZERO,
+            labor=ZERO,
+            expenses=ZERO,
+            service_materials=ZERO,
+            service_labor=ZERO,
+            service_expenses=ZERO,
+        )
+        for pk in project_ids
+    }
     moves = (
         StockMove.objects.filter(project_id__in=project_ids)
         .values('project_id')
         .annotate(
             materials=Sum('value', filter=Q(kind__in=MATERIAL_KINDS)),
+            service_materials=Sum('value', filter=Q(kind__in=MATERIAL_KINDS, task__kind='service')),
             # 采购退货、反审冲回都按平均成本出库、按原价冲减应付，两者之差计入项目价差。
             returned=Sum('value', filter=Q(kind__in=RECEIPT_CREDIT_KINDS)),
             credit=Sum('supplier_credit', filter=Q(kind__in=RECEIPT_CREDIT_KINDS)),
@@ -309,23 +321,48 @@ def costs(project_ids):
     )
     for row in moves:
         result[row['project_id']]['materials'] = -(row['materials'] or ZERO)
+        result[row['project_id']]['service_materials'] = -(row['service_materials'] or ZERO)
         result[row['project_id']]['purchase_return_variance'] = -(row['returned'] or ZERO) - (row['credit'] or ZERO)
     for row in (
         TimeEntry.objects.filter(task__project_id__in=project_ids)
         .values('task__project_id')
-        .annotate(total=Sum('cost'))
+        .annotate(
+            total=Sum('cost'),
+            service_total=Sum('cost', filter=Q(task__kind='service')),
+        )
     ):
         result[row['task__project_id']]['labor'] = row['total'] or ZERO
+        result[row['task__project_id']]['service_labor'] = row['service_total'] or ZERO
     for row in (
         Entry.objects.filter(project_id__in=project_ids, kind='expense', cancelled=False)
         .values('project_id')
-        .annotate(total=Sum('amount'))
+        .annotate(
+            total=Sum('amount'),
+            service_total=Sum(
+                'amount',
+                filter=Q(task__kind='service')
+                | Q(expense_claim__category='service')
+                | Q(expense_claim__task__kind='service'),
+            ),
+        )
     ):
         result[row['project_id']]['expenses'] = row['total'] or ZERO
-    return {
-        pk: {key: str(rounded(value)) for key, value in {**values, 'total': sum(values.values(), ZERO)}.items()}
-        for pk, values in result.items()
-    }
+        result[row['project_id']]['service_expenses'] = row['service_total'] or ZERO
+    output = {}
+    for pk, values in result.items():
+        total = values['materials'] + values['purchase_return_variance'] + values['labor'] + values['expenses']
+        service_total = values['service_materials'] + values['service_labor'] + values['service_expenses']
+        delivery_total = total - service_total
+        output[pk] = {
+            key: str(rounded(value))
+            for key, value in {
+                **values,
+                'total': total,
+                'service_total': service_total,
+                'delivery_total': delivery_total,
+            }.items()
+        }
+    return output
 
 
 def record_contract(user, project, milestones):

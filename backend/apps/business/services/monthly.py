@@ -4,6 +4,7 @@ import calendar
 import uuid
 from datetime import date
 
+from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -12,7 +13,7 @@ from apps.core.api import Conflict
 from apps.core.models import AuditLog
 from apps.core.permissions import FINANCE, PURCHASE_MONEY_READERS, projects_for, require_role
 
-from ..models import Entry, Partner, Payment, Project, PurchaseOrder, StockMove
+from ..models import Entry, Invoice, Partner, Payment, Project, PurchaseOrder, StockMove
 from . import tabular
 from .common import ZERO, fields, identity, text
 from .purchase_contract import fingerprint
@@ -137,19 +138,55 @@ def summary(user, supplier, month):
         )
     if len(rows) > 200:
         raise ValidationError('本月有余额或发生额的供应商应付超过200单，请分批在原应付页面核对。')
+    active_po_ids = [row['purchase'] for row in rows if row.get('purchase')]
+    invoiced_by_po = {
+        item['purchase_id']: item['total'] or ZERO
+        for item in Invoice.objects.filter(
+            direction=Invoice.Direction.INPUT, void_reason='', purchase_id__in=active_po_ids
+        )
+        .values('purchase_id')
+        .annotate(total=Sum('amount'))
+    }
+    cumulative_net_received = {}
+    if active_po_ids:
+        for pid, kind, value, supplier_credit in StockMove.objects.filter(
+            purchase_line__purchase_id__in=active_po_ids,
+            kind__in=['receipt', 'purchase_return', 'receipt_reversal'],
+        ).values_list('purchase_line__purchase_id', 'kind', 'value', 'supplier_credit'):
+            cumulative_net_received[pid] = cumulative_net_received.get(pid, ZERO) + (
+                value if kind == 'receipt' else -supplier_credit
+            )
+    for row in rows:
+        inv_amt = invoiced_by_po.get(row['purchase'], ZERO)
+        net_recv = max(ZERO, cumulative_net_received.get(row['purchase'], ZERO))
+        row['invoiced'] = format(inv_amt, '.2f')
+        row['uninvoiced'] = format(max(ZERO, net_recv - inv_amt), '.2f')
     totals = {
         key: str(sum((Decimal(row[key]) for row in rows), ZERO))
-        for key in ('opening', 'received', 'returned', 'paid', 'closing')
+        for key in ('opening', 'received', 'returned', 'paid', 'closing', 'invoiced', 'uninvoiced')
     }
     result = {'supplier': int(supplier), 'month': month, 'through': str(end), 'rows': rows, 'totals': totals}
     return {**result, 'snapshot_hash': fingerprint(result)}
 
 
 def export(user, supplier, month, file_format='xlsx'):
-    """导出供应商月度对账单（与界面查询同一口径与权限范围，附带期末合计行）。"""
+    """导出供应商月度对账单（与界面查询同一口径与权限范围，附带期末合计与进项收票进度）。"""
     report = summary(user, supplier, month)
     partner_name = Partner.all_objects.filter(pk=report['supplier']).values_list('name', flat=True).first() or ''
-    headers = ['供应商', '对账月份', '截至日期', '项目', '采购单', '期初', '收货', '退货', '净付款', '期末']
+    headers = [
+        '供应商',
+        '对账月份',
+        '截至日期',
+        '项目',
+        '采购单',
+        '期初',
+        '收货',
+        '退货',
+        '净付款',
+        '期末',
+        '累计已收票',
+        '已到货未收票',
+    ]
     rows = [
         [
             partner_name or f'供应商 #{report["supplier"]}',
@@ -162,6 +199,8 @@ def export(user, supplier, month, file_format='xlsx'):
             row['returned'],
             row['paid'],
             row['closing'],
+            row['invoiced'],
+            row['uninvoiced'],
         ]
         for row in report['rows']
     ]
@@ -178,6 +217,8 @@ def export(user, supplier, month, file_format='xlsx'):
             totals['returned'],
             totals['paid'],
             totals['closing'],
+            totals['invoiced'],
+            totals['uninvoiced'],
         ]
     )
     return tabular.document(
@@ -185,7 +226,7 @@ def export(user, supplier, month, file_format='xlsx'):
         headers,
         rows,
         file_format,
-        numeric={5, 6, 7, 8, 9},
+        numeric={5, 6, 7, 8, 9, 10, 11},
     )
 
 

@@ -1,0 +1,584 @@
+"""员工费用报销与公司级日常运营费用服务：补齐现场差旅/零采挂项目成本与公司级支出银行核销闭环。"""
+
+from django.db.models import Q, Sum
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from apps.core.actions import perform
+from apps.core.api import Conflict
+from apps.core.models import CodeRule
+from apps.core.permissions import (
+    ADMIN,
+    ALL_ROLES,
+    FINANCE,
+    HR_ADMINS,
+    MANAGERS,
+    has_role,
+    project_allowed,
+    projects_for,
+    reports_allowed,
+    require_role,
+)
+
+from ..models import CompanyExpense, Entry, ExpenseClaim, Payment, Project, Task
+from . import tabular
+from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, state, text
+
+CLAIM_CATEGORY_LABELS = dict(ExpenseClaim.Category.choices)
+CLAIM_STATUS_LABELS = dict(ExpenseClaim.Status.choices)
+COMPANY_CAT_LABELS = dict(CompanyExpense.Category.choices)
+CLAIM_APPROVERS = ADMIN | MANAGERS | FINANCE | HR_ADMINS
+
+
+# ---------------------------------------------------------------------------
+# 公司级非项目日常运营费用
+# ---------------------------------------------------------------------------
+
+
+def serialize_company_expense(exp):
+    matched = exp.bank_matches.aggregate(total=Sum('amount'))['total'] or ZERO
+    return {
+        'id': exp.pk,
+        'category': exp.category,
+        'category_label': COMPANY_CAT_LABELS.get(exp.category, exp.category),
+        'title': exp.title,
+        'amount': f'{exp.amount:.2f}',
+        'date': str(exp.date),
+        'payee': exp.payee,
+        'note': exp.note,
+        'cancelled': exp.cancelled,
+        'cancel_reason': exp.cancel_reason,
+        'bank_matched': f'{rounded(matched):.2f}',
+        'bank_unmatched': f'{rounded(max(ZERO, exp.amount - matched)):.2f}',
+        'created_by_name': (exp.created_by.display_name or exp.created_by.username) if exp.created_by_id else '',
+        'created_at': exp.created_at.isoformat() if exp.created_at else None,
+    }
+
+
+def list_company_expenses(user, params, *, export=False):
+    if not (has_role(user, FINANCE | ADMIN) or reports_allowed(user)):
+        raise PermissionDenied('仅财务、管理员或授权总经理可查看公司日常费用。')
+    qs = CompanyExpense.objects.select_related('created_by').order_by('-date', '-id')
+    if str(params.get('include_cancelled') or '').lower() not in {'true', '1', 'yes'}:
+        qs = qs.filter(cancelled=False)
+    category = str(params.get('category') or '').strip()
+    if category:
+        if category not in CompanyExpense.Category.values:
+            raise ValidationError({'category': '请选择有效的费用类别。'})
+        qs = qs.filter(category=category)
+    month = str(params.get('month') or '').strip()
+    if month:
+        if len(month) != 7 or month[4] != '-' or not month[:4].isdigit() or not month[5:].isdigit():
+            raise ValidationError({'month': '月份格式应为 YYYY-MM。'})
+        qs = qs.filter(date__year=int(month[:4]), date__month=int(month[5:]))
+    search = str(params.get('search') or '').strip()
+    if search:
+        qs = qs.filter(Q(title__icontains=search) | Q(payee__icontains=search) | Q(note__icontains=search))
+
+    rows = list(qs)
+    active_total = sum((r.amount for r in rows if not r.cancelled), ZERO)
+    if export:
+        tabular.check_export_size(len(rows))
+        headers = ['类别', '费用事项', '发生日期', '金额', '收款方', '银行已核销', '状态', '备注']
+        body = [
+            [
+                s['category_label'],
+                s['title'],
+                s['date'],
+                s['amount'],
+                s['payee'],
+                s['bank_matched'],
+                '已取消' if s['cancelled'] else '有效',
+                s['note'],
+            ]
+            for s in (serialize_company_expense(r) for r in rows)
+        ]
+        return tabular.document(
+            'company-expenses', headers, body, str(params.get('file_format') or 'xlsx'), numeric={3, 5}
+        )
+
+    try:
+        page = max(1, int(params.get('page', 1)))
+        page_size = max(1, min(200, int(params.get('page_size', 20))))
+    except (TypeError, ValueError):
+        raise ValidationError('页码与每页条数须为正整数。')
+    start = (page - 1) * page_size
+    return {
+        'count': len(rows),
+        'page': page,
+        'page_size': page_size,
+        'total_amount': f'{rounded(active_total):.2f}',
+        'results': [serialize_company_expense(r) for r in rows[start : start + page_size]],
+    }
+
+
+def create_company_expense(actor, key, data):
+    fields(data, {'category', 'title', 'amount', 'date', 'payee', 'note'})
+    category = text(data, 'category', default=CompanyExpense.Category.OTHER, maximum=20)
+    if category not in CompanyExpense.Category.values:
+        raise ValidationError({'category': '请选择有效的公司费用类别。'})
+    title = text(data, 'title', maximum=150)
+    amount = number(data.get('amount'), 'amount', places=2, positive=True)
+    exp_date = day(data, 'date')
+    payee = text(data, 'payee', default='', maximum=150)
+    note = text(data, 'note', default='', maximum=500)
+
+    def execute(user):
+        exp = save(
+            CompanyExpense(category=category, title=title, amount=amount, date=exp_date, payee=payee, note=note),
+            user,
+        )
+        audit(
+            user, 'companyexpense.create', exp, category=category, title=title, amount=str(amount), date=str(exp_date)
+        )
+        return serialize_company_expense(exp)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='companyexpense.create',
+        payload=data,
+        authorize=lambda user: require_role(user, FINANCE),
+        execute=execute,
+    )
+
+
+def cancel_company_expense(actor, key, expense_id, data):
+    fields(data, {'reason'})
+    reason = text(data, 'reason', maximum=500)
+    eid = identity(expense_id, 'company_expense')
+
+    def execute(user):
+        exp = get_object_or_404(CompanyExpense.objects.select_for_update(), pk=eid)
+        if exp.cancelled:
+            raise Conflict('该费用已取消。')
+        if exp.bank_matches.filter(reversal_of__isnull=True, reversal__isnull=True).exists():
+            raise Conflict('该费用已与银行流水核销，请先撤销银行匹配后再取消。')
+        exp.cancelled = True
+        exp.cancel_reason = reason
+        save(exp, user)
+        audit(user, 'companyexpense.cancel', exp, reason=reason)
+        return serialize_company_expense(exp)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='companyexpense.cancel',
+        payload={'id': eid, 'reason': reason},
+        authorize=lambda user: require_role(user, FINANCE),
+        execute=execute,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 员工费用报销（差旅 / 现场零采 / 运费 / 售后维保 / 办公）
+# ---------------------------------------------------------------------------
+
+
+def visible_claims(user, queryset=None):
+    require_role(user, ALL_ROLES)
+    qs = ExpenseClaim.objects.all() if queryset is None else queryset
+    if has_role(user, FINANCE | ADMIN) or reports_allowed(user):
+        return qs
+    cond = Q(applicant=user)
+    if has_role(user, MANAGERS):
+        cond |= Q(project__in=projects_for(user, Project.objects.all(), MANAGERS))
+    if has_role(user, HR_ADMINS):
+        cond |= Q(project__isnull=True)
+    return qs.filter(cond).distinct()
+
+
+def can_approve_claim(user, claim):
+    if claim.status != ExpenseClaim.Status.SUBMITTED:
+        return False
+    if has_role(user, ADMIN):
+        return True
+    if claim.applicant_id == user.pk:
+        return False
+    if claim.project_id:
+        return project_allowed(user, claim.project, MANAGERS)
+    return has_role(user, FINANCE | HR_ADMINS | MANAGERS)
+
+
+def serialize_claim(claim, user=None):
+    can_app = can_approve_claim(user, claim) if user else False
+    can_pay = bool(user and has_role(user, FINANCE) and claim.status == ExpenseClaim.Status.APPROVED)
+    return {
+        'id': claim.pk,
+        'code': claim.code,
+        'applicant': claim.applicant_id,
+        'applicant_name': claim.applicant.display_name or claim.applicant.username,
+        'category': claim.category,
+        'category_label': CLAIM_CATEGORY_LABELS.get(claim.category, claim.category),
+        'project': claim.project_id,
+        'project_code': claim.project.code if claim.project_id else '',
+        'project_name': claim.project.name if claim.project_id else '公司日常费用',
+        'task': claim.task_id,
+        'task_title': claim.task.title if claim.task_id else '',
+        'expense_date': str(claim.expense_date),
+        'amount': f'{claim.amount:.2f}',
+        'title': claim.title,
+        'detail': claim.detail,
+        'status': claim.status,
+        'status_label': CLAIM_STATUS_LABELS.get(claim.status, claim.status),
+        'approver_name': (claim.approver.display_name or claim.approver.username) if claim.approver_id else '',
+        'approved_at': claim.approved_at.isoformat() if claim.approved_at else None,
+        'approval_note': claim.approval_note,
+        'paid_by_name': (claim.paid_by.display_name or claim.paid_by.username) if claim.paid_by_id else '',
+        'pay_date': str(claim.pay_date) if claim.pay_date else '',
+        'finance_note': claim.finance_note,
+        'entry': claim.entry_id,
+        'company_expense': claim.company_expense_id,
+        'document_count': claim.documents.count(),
+        'can_submit': bool(user and claim.applicant_id == user.pk and claim.status in {'draft', 'rejected'}),
+        'can_cancel': bool(
+            user
+            and (claim.applicant_id == user.pk or has_role(user, ADMIN))
+            and claim.status in {'draft', 'submitted', 'rejected'}
+        ),
+        'can_approve': can_app,
+        'can_pay': can_pay,
+        'self_requested': bool(user and claim.applicant_id == user.pk),
+        'created_at': claim.created_at.isoformat() if claim.created_at else None,
+    }
+
+
+def list_claims(user, params):
+    qs = visible_claims(
+        user,
+        ExpenseClaim.objects.select_related('applicant', 'project', 'task', 'approver', 'paid_by').order_by(
+            '-expense_date', '-id'
+        ),
+    )
+    scope = str(params.get('scope') or '').strip()
+    if scope == 'mine':
+        qs = qs.filter(applicant=user)
+    elif scope == 'pending':
+        if has_role(user, FINANCE):
+            qs = qs.filter(status__in=[ExpenseClaim.Status.SUBMITTED, ExpenseClaim.Status.APPROVED])
+        else:
+            qs = qs.filter(status=ExpenseClaim.Status.SUBMITTED)
+    status = str(params.get('status') or '').strip()
+    if status:
+        if status not in ExpenseClaim.Status.values:
+            raise ValidationError({'status': '请选择有效的报销单状态。'})
+        qs = qs.filter(status=status)
+    project_raw = str(params.get('project') or '').strip()
+    if project_raw and project_raw != 'all':
+        qs = qs.filter(project_id=identity(project_raw, 'project'))
+    search = str(params.get('search') or '').strip()
+    if search:
+        qs = qs.filter(
+            Q(code__icontains=search)
+            | Q(title__icontains=search)
+            | Q(applicant__display_name__icontains=search)
+            | Q(applicant__username__icontains=search)
+            | Q(project__code__icontains=search)
+            | Q(project__name__icontains=search)
+        )
+    rows = list(qs)
+    if scope == 'pending' and not has_role(user, ADMIN):
+        rows = [
+            r
+            for r in rows
+            if can_approve_claim(user, r) or (has_role(user, FINANCE) and r.status == ExpenseClaim.Status.APPROVED)
+        ]
+    try:
+        page = max(1, int(params.get('page', 1)))
+        page_size = max(1, min(200, int(params.get('page_size', 20))))
+    except (TypeError, ValueError):
+        raise ValidationError('页码与每页条数须为正整数。')
+    start = (page - 1) * page_size
+    total_amount = sum((r.amount for r in rows if r.status != ExpenseClaim.Status.CANCELLED), ZERO)
+    return {
+        'count': len(rows),
+        'page': page,
+        'page_size': page_size,
+        'total_amount': f'{rounded(total_amount):.2f}',
+        'results': [serialize_claim(r, user) for r in rows[start : start + page_size]],
+    }
+
+
+def create_claim(actor, key, data):
+    fields(data, {'category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail', 'submit'})
+    category = text(data, 'category', default=ExpenseClaim.Category.TRAVEL, maximum=20)
+    if category not in ExpenseClaim.Category.values:
+        raise ValidationError({'category': '请选择有效的报销类别。'})
+    expense_date = day(data, 'expense_date')
+    amount = number(data.get('amount'), 'amount', places=2, positive=True)
+    title = text(data, 'title', maximum=150)
+    detail = text(data, 'detail', default='', maximum=2000)
+    auto_submit = bool(data.get('submit', True))
+
+    def execute(user):
+        project = None
+        if data.get('project') not in (None, ''):
+            project = lookup(Project, data['project'], 'project')
+            state(project, {'active', 'delivering', 'warranty'})
+            if not (has_role(user, ADMIN | FINANCE) or project_allowed(user, project)):
+                raise PermissionDenied('只能关联您参与或有权限访问的项目。')
+        task = None
+        if data.get('task') not in (None, ''):
+            if project is None:
+                raise ValidationError({'task': '关联任务时必须先选择所属项目。'})
+            task = lookup(Task, data['task'], 'task', project=project)
+        status = ExpenseClaim.Status.SUBMITTED if auto_submit else ExpenseClaim.Status.DRAFT
+        claim = save(
+            ExpenseClaim(
+                code=CodeRule.generate_code('expense_claim'),
+                applicant=user,
+                category=category,
+                project=project,
+                task=task,
+                expense_date=expense_date,
+                amount=amount,
+                title=title,
+                detail=detail,
+                status=status,
+            ),
+            user,
+        )
+        audit(
+            user,
+            'expenseclaim.create',
+            claim,
+            code=claim.code,
+            category=category,
+            amount=str(amount),
+            status=status,
+        )
+        return serialize_claim(claim, user)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='expenseclaim.create',
+        payload=data,
+        authorize=lambda user: require_role(user, ALL_ROLES),
+        execute=execute,
+    )
+
+
+def submit_claim(actor, key, claim_id, data):
+    fields(data or {}, {'note'})
+    cid = identity(claim_id, 'expense_claim')
+
+    def execute(user):
+        claim = get_object_or_404(ExpenseClaim.objects.select_for_update(), pk=cid)
+        if claim.applicant_id != user.pk and not has_role(user, ADMIN):
+            raise PermissionDenied('仅申请人本人可提交报销单。')
+        if claim.status not in {ExpenseClaim.Status.DRAFT, ExpenseClaim.Status.REJECTED}:
+            raise Conflict('仅草稿或被驳回的报销单可提交审核。')
+        claim.status = ExpenseClaim.Status.SUBMITTED
+        save(claim, user)
+        audit(user, 'expenseclaim.submit', claim, code=claim.code)
+        return serialize_claim(claim, user)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='expenseclaim.submit',
+        payload={'id': cid},
+        authorize=lambda user: require_role(user, ALL_ROLES),
+        execute=execute,
+    )
+
+
+def approve_claim(actor, key, claim_id, data):
+    fields(data or {}, {'reason', 'note'})
+    cid = identity(claim_id, 'expense_claim')
+    note = text(data or {}, 'reason', default='') or text(data or {}, 'note', default='', maximum=500)
+
+    def execute(user):
+        claim = get_object_or_404(
+            ExpenseClaim.objects.select_for_update(of=('self',)).select_related('project'), pk=cid
+        )
+        if claim.status != ExpenseClaim.Status.SUBMITTED:
+            raise Conflict('仅待审核状态的报销单可审核通过。')
+        self_approve = claim.applicant_id == user.pk
+        if not can_approve_claim(user, claim):
+            raise PermissionDenied(
+                '申请人不能自审本人报销单，请由项目经理或授权审批人审核。'
+                if self_approve
+                else '无权审核此报销单（项目报销由本项目经理或管理员审核）。'
+            )
+        if self_approve and not note:
+            raise ValidationError({'reason': '管理员自审本人报销单时必须填写例外原因。'})
+        claim.status = ExpenseClaim.Status.APPROVED
+        claim.approver = user
+        claim.approved_at = timezone.now()
+        claim.approval_note = note
+        save(claim, user)
+        audit(user, 'expenseclaim.approve', claim, code=claim.code, self_approved=self_approve, reason=note)
+        return serialize_claim(claim, user)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='expenseclaim.approve',
+        payload={'id': cid, 'note': note},
+        authorize=lambda user: require_role(user, CLAIM_APPROVERS),
+        execute=execute,
+    )
+
+
+def reject_claim(actor, key, claim_id, data):
+    fields(data, {'reason'})
+    reason = text(data, 'reason', maximum=500)
+    cid = identity(claim_id, 'expense_claim')
+
+    def execute(user):
+        claim = get_object_or_404(
+            ExpenseClaim.objects.select_for_update(of=('self',)).select_related('project'), pk=cid
+        )
+        if claim.status == ExpenseClaim.Status.SUBMITTED:
+            if not can_approve_claim(user, claim) and not has_role(user, FINANCE):
+                raise PermissionDenied('无权驳回此报销单。')
+        elif claim.status == ExpenseClaim.Status.APPROVED:
+            require_role(user, FINANCE)
+        else:
+            raise Conflict('当前状态的报销单不可驳回。')
+        claim.status = ExpenseClaim.Status.REJECTED
+        claim.approval_note = reason
+        save(claim, user)
+        audit(user, 'expenseclaim.reject', claim, code=claim.code, reason=reason)
+        return serialize_claim(claim, user)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='expenseclaim.reject',
+        payload={'id': cid, 'reason': reason},
+        authorize=lambda user: require_role(user, CLAIM_APPROVERS),
+        execute=execute,
+    )
+
+
+def cancel_claim(actor, key, claim_id, data):
+    fields(data or {}, {'reason'})
+    reason = text(data or {}, 'reason', default='', maximum=500) or '取消报销单'
+    cid = identity(claim_id, 'expense_claim')
+
+    def execute(user):
+        claim = get_object_or_404(ExpenseClaim.objects.select_for_update(), pk=cid)
+        if claim.applicant_id != user.pk and not has_role(user, ADMIN):
+            raise PermissionDenied('仅申请人本人或管理员可取消报销单。')
+        if claim.status not in {ExpenseClaim.Status.DRAFT, ExpenseClaim.Status.SUBMITTED, ExpenseClaim.Status.REJECTED}:
+            raise Conflict('已审核通过或已报销入账的单据不可取消。')
+        claim.status = ExpenseClaim.Status.CANCELLED
+        claim.approval_note = reason
+        save(claim, user)
+        audit(user, 'expenseclaim.cancel', claim, code=claim.code, reason=reason)
+        return serialize_claim(claim, user)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='expenseclaim.cancel',
+        payload={'id': cid, 'reason': reason},
+        authorize=lambda user: require_role(user, ALL_ROLES),
+        execute=execute,
+    )
+
+
+def pay_claim(actor, key, claim_id, data):
+    """财务核付报销单：有项目则原子生成项目费用 Entry + Payment 落入项目成本；无项目则原子生成 CompanyExpense。"""
+    fields(data or {}, {'pay_date', 'method', 'account', 'reference', 'note'})
+    cid = identity(claim_id, 'expense_claim')
+    pay_date = day(data or {}, 'pay_date') if (data or {}).get('pay_date') not in (None, '') else timezone.localdate()
+    method = text(data or {}, 'method', default='bank', maximum=20)
+    if method not in {'', 'bank', 'cash', 'other'}:
+        raise ValidationError({'method': '请选择银行转账、现金或其他。'})
+    account = text(data or {}, 'account', default='', maximum=100)
+    reference = text(data or {}, 'reference', default='', maximum=100)
+    note = text(data or {}, 'note', default='', maximum=500)
+
+    def execute(user):
+        # 遵循全局锁序：Project → ExpenseClaim → Entry
+        initial = get_object_or_404(ExpenseClaim.objects, pk=cid)
+        project = Project.objects.select_for_update().get(pk=initial.project_id) if initial.project_id else None
+        claim = get_object_or_404(
+            ExpenseClaim.objects.select_for_update(of=('self',)).select_related('applicant', 'project', 'task'), pk=cid
+        )
+        if claim.project_id != initial.project_id:
+            raise Conflict('报销单关联项目已变化，请刷新后重试。')
+        if claim.status != ExpenseClaim.Status.APPROVED:
+            raise Conflict('仅项目/审批通过（待财务核付）的报销单可办理核付入账。')
+        applicant_name = claim.applicant.display_name or claim.applicant.username
+        cat_label = CLAIM_CATEGORY_LABELS.get(claim.category, claim.category)
+        if project is not None:
+            state(project, {'active', 'delivering', 'warranty'})
+            # Note: Entry.task is OneToOne (used by charged service receivables); for expense claims linked to a service
+            # task, we preserve the task link on ExpenseClaim (`entry.expense_claim.task`) so multiple claims can link to
+            # the same service task without hitting OneToOne collisions!
+            entry = save(
+                Entry(
+                    project=project,
+                    kind='expense',
+                    title=f'[{cat_label}] {claim.title}（{applicant_name} · {claim.code}）'[:150],
+                    amount=claim.amount,
+                    due_date=pay_date,
+                ),
+                user,
+            )
+            save(
+                Payment(
+                    entry=entry,
+                    amount=claim.amount,
+                    date=pay_date,
+                    reason=f'报销核付 {claim.code}：{note}' if note else f'报销核付 {claim.code}',
+                    method=method,
+                    account=account,
+                    reference=reference,
+                ),
+                user,
+            )
+            claim.entry = entry
+        else:
+            comp_cat = (
+                CompanyExpense.Category.OFFICE
+                if claim.category == ExpenseClaim.Category.OFFICE
+                else CompanyExpense.Category.PRESALES
+                if claim.category == ExpenseClaim.Category.TRAVEL
+                else CompanyExpense.Category.OTHER
+            )
+            comp = save(
+                CompanyExpense(
+                    category=comp_cat,
+                    title=f'[{cat_label}] {claim.title}（{applicant_name} · {claim.code}）'[:150],
+                    amount=claim.amount,
+                    date=pay_date,
+                    payee=applicant_name,
+                    note=note or claim.detail[:500],
+                ),
+                user,
+            )
+            claim.company_expense = comp
+
+        claim.status = ExpenseClaim.Status.PAID
+        claim.paid_by = user
+        claim.paid_at = timezone.now()
+        claim.pay_date = pay_date
+        claim.finance_note = note
+        save(claim, user)
+        audit(
+            user,
+            'expenseclaim.pay',
+            claim,
+            code=claim.code,
+            amount=str(claim.amount),
+            pay_date=str(pay_date),
+            entry=claim.entry_id,
+            company_expense=claim.company_expense_id,
+        )
+        return serialize_claim(claim, user)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='expenseclaim.pay',
+        payload={'id': cid, 'data': data or {}},
+        authorize=lambda user: require_role(user, FINANCE),
+        execute=execute,
+    )

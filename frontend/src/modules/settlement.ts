@@ -50,7 +50,7 @@ export function actionNames(resource: string, r: Row): string[] {
   if (!finance()) return []
   return ['查看银行明细', ...(!r.void_reason ? [
     ...(r.needs_review ? ['核实对方户名'] : []),
-    ...(!r.needs_review && Number(r.remaining_amount) > 0 ? [...(Number(r.amount) > 0 ? ['认领到账', '关联未认领款退回'] : []), '匹配已有收付款'] : []),
+    ...(!r.needs_review && Number(r.remaining_amount) > 0 ? [...(Number(r.amount) > 0 ? ['认领到账', '关联未认领款退回'] : ['核销月度工资', '核销公司费用']), '匹配已有收付款'] : []),
     ...(Number(r.amount) > 0 && (r.returns || []).some((m: Row) => !m.reversal_of && !m.reversal__id) ? ['撤销退回关联'] : []),
     ...(r.matches.some((m: Row) => !m.reversal_of && !m.reversal__id) ? ['撤销银行匹配'] : []),
     ...(Number(r.remaining_amount) === Math.abs(Number(r.amount)) ? ['作废误录银行记录'] : []),
@@ -107,7 +107,37 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   if (name === '撤销退回关联') return { title: name, path: path + 'reverse-return/', fields: [{ key: 'offset', label: '原退回关联', type: 'select', options: r.returns.filter((m: Row) => !m.reversal_of && !m.reversal__id).map((m: Row) => ({ value: m.id, label: `${m.id} · 银行支出 ${m.returned_id} · ${money(m.amount)}` })) }, reason] }
   if (name === '查看银行明细') return { title: name, path: '', readonly: true, initial: { ...r, lines: r.matches }, fields: [t('reference', '银行流水号'), t('counterparty', '对方户名'), t('amount', '银行金额'), t('remaining_amount', '未匹配金额'), t('reason', '说明'), t('void_reason', '作废原因'), { key: 'lines', label: '匹配与撤销历史', type: 'rows', fields: [t('id', '记录ID'), t('payment_id', '收付流水ID'), t('payment__entry__title', '款项'), t('amount', '匹配金额'), t('reason', '原因'), t('reversal_of', '撤销原匹配')] }, { key: 'returns', label: '未认领款退回历史', type: 'rows', fields: [t('id', '记录ID'), t('source_id', '原收入ID'), t('returned_id', '退回支出ID'), t('amount', '退回金额'), t('reason', '原因'), t('reversal_of', '撤销原关联')] }] }
   if (name === '作废误录银行记录') return { title: name, path: path + 'void/', fields: [reason] }
-  if (name === '撤销银行匹配') return { title: name, path: path + 'unmatch/', fields: [{ key: 'match', label: '原匹配', type: 'select', options: r.matches.filter((m: Row) => !m.reversal_of && !m.reversal__id).map((m: Row) => ({ value: m.id, label: `流水 ${m.payment_id} · ${money(m.amount)}` })) }, reason], notice: { type: 'info', text: '仅撤销银行匹配并保留历史，不冲销原收付款。纠正认领错误时，撤销后还需在收付流水冲销原记录，再重新认领。' } }
+  if (name === '撤销银行匹配') return { title: name, path: path + 'unmatch/', fields: [{ key: 'match', label: '原匹配', type: 'select', options: r.matches.filter((m: Row) => !m.reversal_of && !m.reversal__id).map((m: Row) => ({ value: m.id, label: `${m.payment_id ? `流水 ${m.payment_id}` : (m.payment__entry__title || '非款项核销')} · ${money(m.amount)}` })) }, reason], notice: { type: 'info', text: '仅撤销银行匹配并保留历史，不冲销原收付款、工资或公司费用。' } }
+  if (name === '核销月度工资') {
+    const res = await read('/business/hr-payroll/', { scope: 'paid' })
+    const periods = ((res?.results || []) as Row[]).filter(p => Number(p.bank_unmatched) > 0)
+    return {
+      title: '核销月度工资代发',
+      path: path + 'match-payroll/',
+      fields: [
+        { key: 'payroll_period', label: '已发月度工资表', type: 'select', options: periods.map(p => ({ value: p.id, label: `${p.month}（实发 ¥${money(p.net_total)} · 待核销 ¥${money(p.bank_unmatched)}）` })) },
+        t('amount', '本次核销金额（元）'),
+        optionalReason(undefined, '选填；不填按「核销月度工资代发」记录'),
+      ],
+      initial: { amount: r.remaining_amount },
+      notice: { type: 'info', text: '仅可核销已批准发放的月度工资表；不重复生成项目收付款流水。' },
+    }
+  }
+  if (name === '核销公司费用') {
+    const res = await read('/business/company-expenses/', { page_size: 200 })
+    const list = ((res?.results || []) as Row[]).filter(e => !e.cancelled && Number(e.bank_unmatched) > 0)
+    return {
+      title: '核销公司日常费用',
+      path: path + 'match-company-expense/',
+      fields: [
+        { key: 'company_expense', label: '待核销公司费用', type: 'select', options: list.map(e => ({ value: e.id, label: `${e.date} · ${e.title}（待核销 ¥${money(e.bank_unmatched)}）` })) },
+        t('amount', '本次核销金额（元）'),
+        optionalReason(undefined, '选填；不填按「核销公司费用」记录'),
+      ],
+      initial: { amount: r.remaining_amount },
+      notice: { type: 'info', text: '用于房租、水电、软件订阅、日常报销等公司级非项目银行出账核销。' },
+    }
+  }
   if (name === '匹配已有收付款') {
     // 能匹配的一定是同账户的银行结算流水；未指定项目时若不下推就要拉全量收付流水。
     const payments = await all('/business/payments/', { method: 'bank', account: r.account, ...(r.project ? { entry__project: r.project } : {}) })

@@ -4,7 +4,7 @@ from rest_framework.views import APIView
 from apps.core.permissions import projects_for, require_reports
 
 from .api.common import ExportThrottle
-from .services.reports import summary
+from .services.reports import company_overview, summary
 from .services.tabular import export_rows
 
 
@@ -19,6 +19,8 @@ class ReportsView(APIView):
         if request.query_params.get('view'):
             from .services.attention import projection
 
+            if request.query_params.get('file_format'):
+                return projection(request.query_params, export=True)
             return Response(projection(request.query_params))
         if request.query_params.get('file_format'):
             data = summary(request.query_params, export=True)
@@ -54,6 +56,7 @@ class ReportsView(APIView):
         from .models import Project
 
         data = summary(request.query_params)
+        data['company'] = company_overview()
         permitted = set(
             projects_for(
                 request.user, Project.objects.filter(pk__in=[row['id'] for row in data['results']])

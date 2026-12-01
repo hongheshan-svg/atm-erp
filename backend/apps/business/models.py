@@ -132,12 +132,22 @@ class Partner(BaseModel):
         SUPPLIER = 'supplier', '供应商'
         BOTH = 'both', '客户及供应商'
 
+    class InvoiceType(models.TextChoices):
+        UNSPECIFIED = '', '未指定'
+        VAT_SPECIAL = 'vat_special', '增值税专票'
+        VAT_NORMAL = 'vat_normal', '增值税普票'
+        NONE = 'none', '无需开票'
+
     code = models.CharField(max_length=30, unique=True)
     name = models.CharField(max_length=150)
     kind = models.CharField(max_length=20, choices=Kind.choices)
     contact = models.CharField(max_length=80, blank=True)
     phone = models.CharField(max_length=50, blank=True)
     address = models.CharField(max_length=250, blank=True)
+    tax_id = models.CharField(max_length=50, blank=True, default='')
+    bank_name = models.CharField(max_length=150, blank=True, default='')
+    bank_account = models.CharField(max_length=80, blank=True, default='')
+    invoice_type = models.CharField(max_length=20, choices=InvoiceType.choices, blank=True, default='')
     payment_term = models.CharField(max_length=20, choices=PaymentTerm.choices, default=PaymentTerm.MANUAL)
     payment_days = models.PositiveSmallIntegerField(default=30)
     is_active = models.BooleanField(default=True)
@@ -713,7 +723,13 @@ class BankRecord(LedgerModel):
 
 class BankMatch(ImmutableLedger):
     bank = models.ForeignKey(BankRecord, models.PROTECT, related_name='matches')
-    payment = models.ForeignKey(Payment, models.PROTECT, related_name='bank_matches')
+    payment = models.ForeignKey(Payment, models.PROTECT, null=True, blank=True, related_name='bank_matches')
+    payroll_period = models.ForeignKey(
+        'HRPayrollPeriod', models.PROTECT, null=True, blank=True, related_name='bank_matches'
+    )
+    company_expense = models.ForeignKey(
+        'CompanyExpense', models.PROTECT, null=True, blank=True, related_name='bank_matches'
+    )
     amount = money()
     reason = models.CharField(max_length=500)
     reversal_of = models.OneToOneField('self', models.PROTECT, null=True, blank=True, related_name='reversal')
@@ -724,7 +740,15 @@ class BankMatch(ImmutableLedger):
             models.CheckConstraint(
                 condition=Q(amount__gt=0, reversal_of__isnull=True) | Q(amount__lt=0, reversal_of__isnull=False),
                 name='lean_bank_match_direction',
-            )
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(payment__isnull=False, payroll_period__isnull=True, company_expense__isnull=True)
+                    | Q(payment__isnull=True, payroll_period__isnull=False, company_expense__isnull=True)
+                    | Q(payment__isnull=True, payroll_period__isnull=True, company_expense__isnull=False)
+                ),
+                name='lean_bank_match_one_target',
+            ),
         ]
 
 
@@ -1014,6 +1038,8 @@ class HRCompensationProfile(BaseModel):
     missing_card_deduction_per_time = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
     social_security_personal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     housing_fund_personal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    social_security_company = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    housing_fund_company = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     other_fixed_deduction = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     effective_date = models.DateField()
     note = models.CharField(max_length=500, blank=True, default='')
@@ -1040,6 +1066,8 @@ class HRCompensationProfile(BaseModel):
                     & Q(missing_card_deduction_per_time__gte=0)
                     & Q(social_security_personal__gte=0)
                     & Q(housing_fund_personal__gte=0)
+                    & Q(social_security_company__gte=0)
+                    & Q(housing_fund_company__gte=0)
                     & Q(other_fixed_deduction__gte=0)
                 ),
                 name='lean_hr_comp_prof_nonneg',
@@ -1119,9 +1147,12 @@ class HRPayrollItem(BaseModel):
     gross_pay = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     social_security_personal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     housing_fund_personal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    social_security_company = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    housing_fund_company = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     income_tax = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     other_deduction = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     net_pay = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    employer_cost = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     adjustment_note = models.CharField(max_length=500, blank=True, default='')
 
     class Meta(BaseModel.Meta):
@@ -1145,13 +1176,141 @@ class HRPayrollItem(BaseModel):
                     & Q(gross_pay__gte=0)
                     & Q(social_security_personal__gte=0)
                     & Q(housing_fund_personal__gte=0)
+                    & Q(social_security_company__gte=0)
+                    & Q(housing_fund_company__gte=0)
                     & Q(income_tax__gte=0)
                     & Q(other_deduction__gte=0)
                     & Q(net_pay__gte=0)
+                    & Q(employer_cost__gte=0)
                 ),
                 name='lean_hr_pay_item_nonneg',
             ),
         ]
+
+
+class Invoice(LedgerModel):
+    """进项/销项发票台账：与合同应收、采购应付关联，补齐货—票—款闭环，支持作废留痕。"""
+
+    class Direction(models.TextChoices):
+        OUTPUT = 'output', '销项开票'
+        INPUT = 'input', '进项收票'
+
+    class InvoiceType(models.TextChoices):
+        VAT_SPECIAL = 'vat_special', '增值税专票'
+        VAT_NORMAL = 'vat_normal', '增值税普票'
+        OTHER = 'other', '其他票据'
+
+    direction = models.CharField(max_length=10, choices=Direction.choices)
+    invoice_type = models.CharField(max_length=20, choices=InvoiceType.choices, default=InvoiceType.VAT_SPECIAL)
+    invoice_number = models.CharField(max_length=64)
+    invoice_date = models.DateField()
+    tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('13.00'))
+    amount = money()
+    tax_amount = money()
+    partner = models.ForeignKey(Partner, models.PROTECT, related_name='invoices')
+    project = models.ForeignKey(Project, models.PROTECT, null=True, blank=True, related_name='invoices')
+    sale = models.ForeignKey(SalesOrder, models.PROTECT, null=True, blank=True, related_name='invoices')
+    purchase = models.ForeignKey(PurchaseOrder, models.PROTECT, null=True, blank=True, related_name='invoices')
+    entry = models.ForeignKey(Entry, models.PROTECT, null=True, blank=True, related_name='invoices')
+    document = models.ForeignKey('Document', models.PROTECT, null=True, blank=True, related_name='invoices')
+    note = models.CharField(max_length=500, blank=True, default='')
+    void_reason = models.CharField(max_length=500, blank=True, default='')
+    voided_at = models.DateTimeField(null=True, blank=True)
+    voided_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+
+    class Meta(LedgerModel.Meta):
+        db_table = 'lean_invoice'
+        indexes = [
+            models.Index(fields=['direction', 'invoice_date'], name='lean_inv_dir_date'),
+            models.Index(fields=['partner', 'direction'], name='lean_inv_partner_dir'),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['direction', 'partner', 'invoice_number'],
+                condition=Q(void_reason=''),
+                name='lean_invoice_unique_active_no',
+            ),
+            models.CheckConstraint(
+                condition=Q(amount__gt=0, tax_amount__gte=0, tax_rate__gte=0, tax_rate__lte=100),
+                name='lean_invoice_valid_amounts',
+            ),
+        ]
+
+
+class CompanyExpense(LedgerModel):
+    """公司级非项目运营费用（房租、水电、办公、税费社保、售前差旅等），可与银行流水匹配核销并计入经营驾驶舱。"""
+
+    class Category(models.TextChoices):
+        RENT = 'rent', '房租物业'
+        UTILITIES = 'utilities', '水电网络'
+        OFFICE = 'office', '办公行政'
+        TAX_SOCIAL = 'tax_social', '税费社保'
+        PRESALES = 'presales', '售前差旅'
+        OTHER = 'other', '其他公司费用'
+
+    category = models.CharField(max_length=20, choices=Category.choices, default=Category.OTHER)
+    title = models.CharField(max_length=150)
+    amount = money()
+    date = models.DateField()
+    payee = models.CharField(max_length=150, blank=True, default='')
+    note = models.CharField(max_length=500, blank=True, default='')
+    cancelled = models.BooleanField(default=False)
+    cancel_reason = models.CharField(max_length=500, blank=True, default='')
+
+    class Meta(LedgerModel.Meta):
+        db_table = 'lean_company_expense'
+        indexes = [models.Index(fields=['date', 'cancelled'], name='lean_comp_exp_date')]
+        constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name='lean_comp_exp_positive')]
+
+
+class ExpenseClaim(BaseModel):
+    """轻量员工费用报销单（差旅/现场零采/运费/售后维保/日常办公）：核付时自动落入项目费用 Entry 或公司费用 CompanyExpense。"""
+
+    class Category(models.TextChoices):
+        TRAVEL = 'travel', '差旅住宿'
+        SITE_PURCHASE = 'site_purchase', '现场零采'
+        FREIGHT = 'freight', '加急运费'
+        SERVICE = 'service', '售后维保费用'
+        OFFICE = 'office', '办公日常'
+        OTHER = 'other', '其他'
+
+    class Status(models.TextChoices):
+        DRAFT = 'draft', '草稿'
+        SUBMITTED = 'submitted', '待审核'
+        APPROVED = 'approved', '待财务核付'
+        PAID = 'paid', '已报销入账'
+        REJECTED = 'rejected', '已驳回'
+        CANCELLED = 'cancelled', '已取消'
+
+    code = models.CharField(max_length=30, unique=True)
+    applicant = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='expense_claims')
+    category = models.CharField(max_length=20, choices=Category.choices, default=Category.TRAVEL)
+    project = models.ForeignKey(Project, models.PROTECT, null=True, blank=True, related_name='expense_claims')
+    task = models.ForeignKey(Task, models.PROTECT, null=True, blank=True, related_name='expense_claims')
+    expense_date = models.DateField()
+    amount = money()
+    title = models.CharField(max_length=150)
+    detail = models.TextField(blank=True, default='')
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
+    approver = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approval_note = models.CharField(max_length=500, blank=True, default='')
+    paid_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    paid_at = models.DateTimeField(null=True, blank=True)
+    pay_date = models.DateField(null=True, blank=True)
+    finance_note = models.CharField(max_length=500, blank=True, default='')
+    entry = models.OneToOneField(Entry, models.PROTECT, null=True, blank=True, related_name='expense_claim')
+    company_expense = models.OneToOneField(
+        CompanyExpense, models.PROTECT, null=True, blank=True, related_name='expense_claim'
+    )
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_expense_claim'
+        indexes = [
+            models.Index(fields=['applicant', 'status'], name='lean_exp_claim_app_st'),
+            models.Index(fields=['project', 'status'], name='lean_exp_claim_prj_st'),
+        ]
+        constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name='lean_exp_claim_positive')]
 
 
 class Document(BaseModel):
@@ -1166,6 +1325,7 @@ class Document(BaseModel):
     sale = models.ForeignKey(SalesOrder, models.PROTECT, related_name='documents', null=True, blank=True)
     purchase = models.ForeignKey(PurchaseOrder, models.PROTECT, related_name='documents', null=True, blank=True)
     hr_request = models.ForeignKey(HRRequest, models.PROTECT, related_name='documents', null=True, blank=True)
+    expense_claim = models.ForeignKey(ExpenseClaim, models.PROTECT, related_name='documents', null=True, blank=True)
     category = models.CharField(max_length=20, choices=Category.choices)
     file = models.FileField(upload_to='protected/%Y/%m/')
     original_name = models.CharField(max_length=250)
@@ -1177,10 +1337,41 @@ class Document(BaseModel):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    Q(project__isnull=False, sale__isnull=True, purchase__isnull=True, hr_request__isnull=True)
-                    | Q(project__isnull=True, sale__isnull=False, purchase__isnull=True, hr_request__isnull=True)
-                    | Q(project__isnull=True, sale__isnull=True, purchase__isnull=False, hr_request__isnull=True)
-                    | Q(project__isnull=True, sale__isnull=True, purchase__isnull=True, hr_request__isnull=False)
+                    Q(
+                        project__isnull=False,
+                        sale__isnull=True,
+                        purchase__isnull=True,
+                        hr_request__isnull=True,
+                        expense_claim__isnull=True,
+                    )
+                    | Q(
+                        project__isnull=True,
+                        sale__isnull=False,
+                        purchase__isnull=True,
+                        hr_request__isnull=True,
+                        expense_claim__isnull=True,
+                    )
+                    | Q(
+                        project__isnull=True,
+                        sale__isnull=True,
+                        purchase__isnull=False,
+                        hr_request__isnull=True,
+                        expense_claim__isnull=True,
+                    )
+                    | Q(
+                        project__isnull=True,
+                        sale__isnull=True,
+                        purchase__isnull=True,
+                        hr_request__isnull=False,
+                        expense_claim__isnull=True,
+                    )
+                    | Q(
+                        project__isnull=True,
+                        sale__isnull=True,
+                        purchase__isnull=True,
+                        hr_request__isnull=True,
+                        expense_claim__isnull=False,
+                    )
                 ),
                 name='lean_document_one_owner',
             )

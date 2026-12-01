@@ -51,9 +51,10 @@ describe('固定岗位与权限并集', () => {
     expect(bomEditor({ can_edit_bom: true })).toBe(false)
   })
 
-  for (const role of ['mechanical_engineer', 'electrical_engineer']) it(`${role} 仅参与项目技术操作与本人任务`, () => {
+  const stockNavigation = ['workbench', 'projects', 'bom', 'tracking', 'inventory', 'hr', 'masterdata', 'feedback', 'settings']
+  for (const role of ['mechanical_engineer', 'electrical_engineer']) it(`${role} 仅参与项目技术操作与本人任务（含只读库存与呆滞料查询）`, () => {
     user.value = { id: 5, roles: [role] }
-    expect(navigation().map(page => page.key)).toEqual(oldNavigation.member)
+    expect(navigation().map(page => page.key)).toEqual(stockNavigation)
     expect(createLabel('items')).toBe('新增物料')
     expect(createLabel('partners')).toBe('')
     expect(createLabel('tasks')).toBe('')
@@ -85,7 +86,7 @@ describe('固定岗位与权限并集', () => {
 
   it('生产经理仅管理参与项目生产任务，兼采购不扩展生产写入范围', () => {
     user.value = { id: 8, roles: ['production_manager'], management_reports: true }
-    expect(navigation().map(page => page.key)).toEqual(oldNavigation.member)
+    expect(navigation().map(page => page.key)).toEqual(stockNavigation)
     expect(createLabel('tasks')).toBe('新建任务')
     for (const resource of ['projects', 'purchases', 'sales', 'items', 'partners']) expect(createLabel(resource)).toBe('')
     expect(bomEditor({ can_edit_bom: true })).toBe(false)

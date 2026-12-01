@@ -4,8 +4,11 @@ import { useRoute, useRouter } from 'vue-router'
 import ModulePage from '../components/ModulePage.vue'
 import ResourcePanel from '../components/ResourcePanel.vue'
 import ModuleTabs from '../components/ModuleTabs.vue'
-import { can } from '../session'
+import { can, reports } from '../session'
 import FinanceTotals from '../components/FinanceTotals.vue'
+import InvoicePanel from '../components/InvoicePanel.vue'
+import ExpenseClaimPanel from '../components/ExpenseClaimPanel.vue'
+import CompanyExpensePanel from '../components/CompanyExpensePanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -26,6 +29,8 @@ const tabs = computed(() => [
   { key: 'entries', label: '应收应付与费用', resources: ['entries'] },
   { key: 'reconciliations', label: '付款与退款对账', resources: ['reconciliations'] },
   { key: 'payments', label: '收付款流水', resources: ['payments'] },
+  { key: 'invoices', label: '发票台账' },
+  { key: 'expenses', label: '报销与公司费用' },
   ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行到账与认领', resources: ['bank-records'] }] : []),
 ])
 </script>
@@ -73,6 +78,13 @@ const tabs = computed(() => [
           :revision="revision"
           @changed="refresh"
         />
+      </template>
+      <template #invoices>
+        <InvoicePanel :project-id="projectId" :revision="revision" @changed="refresh" />
+      </template>
+      <template #expenses>
+        <ExpenseClaimPanel mode="manage" :project-id="projectId" :revision="revision" @changed="refresh" />
+        <CompanyExpensePanel v-if="can(['admin', 'finance']) || reports()" :revision="revision" @changed="refresh" />
       </template>
       <template #bank>
         <ResourcePanel

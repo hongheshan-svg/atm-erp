@@ -10,13 +10,14 @@ import { batchRemoveCommand, batchReviseCommand, impactText, unitNames } from '.
 import { newerText } from '../catalog'
 import { warehouse } from '../modules/shared'
 import { decimalDifference, today } from '../forms'
-import { bomEditor, engineer, purchaseReader } from '../session'
+import { bomEditor, engineer, purchaseReader, stockReader } from '../session'
 import type { Row, Command } from '../types'
 import { message, requestKey } from '../utils/request'
 import ActionDialog from './ActionDialog.vue'
 import ListPagination from './ListPagination.vue'
 import BOMPurchasePicker from './BOMPurchasePicker.vue'
 import BOMRevisionPanel from './BOMRevisionPanel.vue'
+import StaleStockPanel from './StaleStockPanel.vue'
 import { pageSize } from '../pagination'
 import { partTypes, partTypeLabel, productCategories } from '../product-categories'
 import ImportFeedback from './ImportFeedback.vue'
@@ -178,17 +179,23 @@ const filtered = computed(() => demand.value.lines.filter((line: Row) =>
 ).sort((a: Row, b: Row) => (sortAsc.value ? 1 : -1) * sorters[sortKey.value](a, b)))
 // 单元齐套概览：每个单元多少行、缺几行、逾期几行，点一下就按该单元筛选。
 const unitSummary = computed(() => {
-  const groups = new Map<string, { unit: string; rows: number; short: number; overdue: number }>()
+  const groups = new Map<string, { unit: string; rows: number; ready: number; hasKitting: boolean; short: number; overdue: number; mismatch: number }>()
   for (const line of demand.value.lines as Row[]) {
     const key = line.assembly_unit || UNASSIGNED
-    const group = groups.get(key) || { unit: key, rows: 0, short: 0, overdue: 0 }
+    const group = groups.get(key) || { unit: key, rows: 0, ready: 0, hasKitting: false, short: 0, overdue: 0, mismatch: 0 }
     group.rows++
+    if (typeof line.physical_ready === 'boolean') {
+      group.hasKitting = true
+      if (line.physical_ready) group.ready++
+    }
     if (Number(line.shortage) > 0) group.short++
     if (overdue(line)) group.overdue++
+    if (line.date_mismatch) group.mismatch++
     groups.set(key, group)
   }
   return [...groups.values()].sort((a, b) => (a.unit === UNASSIGNED ? 1 : 0) - (b.unit === UNASSIGNED ? 1 : 0) || collator.compare(a.unit, b.unit))
 })
+const staleDrawer = ref(false)
 // 批量修订同为破坏性勾选：与批量删除同一组清空条件，另在批量修订入口隐藏时清空。
 watch([...filterContext, maintainVisible], () => { maintainSelection.value = [] })
 const inactiveCount = computed(() => demand.value.lines.filter(inactive).length)
@@ -453,6 +460,7 @@ function saved() {
       <div class="toolbar">
         <el-button v-if="canMaintain && view === 'prepare'" type="primary" :disabled="busy" @click="start">维护 BOM</el-button>
         <el-button v-if="canMaintain" :disabled="busy" @click="openImport">导入 BOM</el-button>
+        <el-button v-if="stockReader()" :disabled="busy" @click="staleDrawer = true">查呆滞料</el-button>
         <router-link v-if="canIssue" class="el-button bom-issue-link" :to="{ path: '/inventory', query: { project: String(projectId), issue: 'bom' } }">按 BOM 领料</router-link>
         <el-dropdown :disabled="busy || deletionLoading || exporting || (!filtered.length && !exportSelection.length)" @command="exportRows">
           <el-button aria-label="导出BOM" :loading="exporting" :disabled="busy || deletionLoading || (!filtered.length && !exportSelection.length)">导出<span class="export-scope-label">（{{ exportSelection.length ? `已选 ${exportSelection.length} 项` : `筛选结果 ${filtered.length} 项` }}）</span> ▾</el-button>
@@ -480,8 +488,13 @@ function saved() {
         </el-dropdown>
       </div>
     </header>
+    <div v-if="demand.kitting && demand.kitting.total_lines > 0" class="bom-kitting-bar" role="status" aria-label="物理齐套概览">
+      <span>真实物理齐套率 <strong>{{ demand.kitting.kitting_pct }}%</strong>（{{ demand.kitting.ready_lines }}/{{ demand.kitting.total_lines }} 行已领或合格在库，不含在途与待检）</span>
+      <span v-if="demand.kitting.quarantine_lines > 0" class="unapproved-inline">待检隔离 {{ demand.kitting.quarantine_lines }} 行</span>
+      <span v-if="demand.kitting.mismatch_lines > 0" class="overdue-count">采购交期晚于需求 {{ demand.kitting.mismatch_lines }} 行</span>
+    </div>
     <div v-if="unitSummary.length > 1" class="bom-unit-summary" role="group" aria-label="单元齐套概览">
-      <button v-for="group in unitSummary" :key="group.unit" type="button" class="bom-unit-chip" :class="{ active: unit === group.unit }" :aria-pressed="unit === group.unit" @click="unit = unit === group.unit ? '' : group.unit"><strong>{{ unitLabel(group.unit) }}</strong><small><span class="bom-unit-rows">{{ group.rows }} 行 · </span><span :class="{ 'shortage-number': group.short }">缺 {{ group.short }}</span><template v-if="group.overdue"> · <span class="overdue-count">逾期 {{ group.overdue }}</span></template></small></button>
+      <button v-for="group in unitSummary" :key="group.unit" type="button" class="bom-unit-chip" :class="{ active: unit === group.unit }" :aria-pressed="unit === group.unit" @click="unit = unit === group.unit ? '' : group.unit"><strong>{{ unitLabel(group.unit) }}</strong><small><span class="bom-unit-rows">{{ group.rows }} 行 · </span><template v-if="group.hasKitting">齐套 {{ Math.round(group.ready / group.rows * 100) }}% · </template><span :class="{ 'shortage-number': group.short }">缺 {{ group.short }}</span><template v-if="group.mismatch"> · <span class="overdue-count">交期冲突 {{ group.mismatch }}</span></template><template v-else-if="group.overdue"> · <span class="overdue-count">逾期 {{ group.overdue }}</span></template></small></button>
     </div>
     <p v-if="inactiveCount" class="bom-inactive-note" role="status"><el-tag size="small" type="info">已停用</el-tag><span>{{ view === 'purchase' ? `${inactiveCount} 行物料已停用，不能采购；请联系工程师在 BOM 里替换为在用物料。` : `${inactiveCount} 行物料已停用，不能修改数量或采购；请在行尾「操作」用「替换物料」换成在用物料，或移除。` }}</span><button type="button" class="bom-link-button" :aria-pressed="inactiveOnly" @click="inactiveOnly = !inactiveOnly">{{ inactiveOnly ? '显示全部' : '只看这些行' }}</button></p>
     <BOMRevisionPanel v-if="demand.revision_changes" :project-id="projectId" :refresh="(revision ?? 0) + partsVersion" :can-edit-bom="canEditBom" :can-edit-purchase="canEditPurchase" :status="status" @command="value => { command = value }" />
@@ -541,12 +554,12 @@ function saved() {
       <el-table-column prop="unit" label="单位" width="44" />
       <template v-if="view === 'purchase'">
         <el-table-column prop="issued" label="已领" width="64" align="right" :formatter="qtyCell" />
-        <el-table-column label="在途" width="72" align="right"><template #default="{ row }">{{ qty(approvedIncoming(row)) }}<small v-if="unapproved(row) > 0" class="unapproved-number" :title="'草稿或待批准的采购 ' + qty(row.unapproved) + '，缺料已扣除，批准后转为在途'">待批 {{ qty(row.unapproved) }}</small></template></el-table-column>
+        <el-table-column label="在途" width="76" align="right"><template #default="{ row }">{{ qty(approvedIncoming(row)) }}<small v-if="unapproved(row) > 0" class="unapproved-number" :title="'草稿或待批准的采购 ' + qty(row.unapproved) + '，缺料已扣除，批准后转为在途'">待批 {{ qty(row.unapproved) }}</small><small v-if="Number(row.pending_quantity) > 0" class="unapproved-number" :title="'仓库隔离待检 ' + qty(row.pending_quantity) + '，质检合格后才计入物理齐套'">待检 {{ qty(row.pending_quantity) }}</small></template></el-table-column>
         <el-table-column prop="available" label="可用库存" width="72" align="right" :formatter="qtyCell" />
         <el-table-column label="缺料" width="62" align="right"><template #header><button type="button" class="sort-header" title="缺料多的排前" @click="sortBy('shortage')">缺料{{ sortMark('shortage') }}</button></template><template #default="{ row }"><strong :class="Number(row.shortage) > 0 ? 'shortage-number' : 'muted'">{{ qty(row.shortage) }}</strong></template></el-table-column>
       </template>
       <el-table-column v-if="(view === 'purchase' && showOtherDemand) || fullColumns" label="其他项目待领" min-width="100" align="right" class-name="bom-nowrap-cell"><template #default="{ row }"><span v-if="Number(row.other_demand) > 0" :class="Number(row.available) > 0 ? 'contested-number' : 'muted'">{{ qty(row.other_demand) }}<small> · {{ row.other_projects }} 个项目</small></span><span v-else class="muted">—</span></template></el-table-column>
-      <el-table-column label="需求日期" min-width="136"><template #header><button type="button" class="sort-header" title="需求日期早的排前" @click="sortBy('required_date')">需求日期{{ sortMark('required_date') }}</button></template><template #default="{ row }"><span v-if="overdue(row)" class="overdue-cell">{{ row.required_date }}<strong :class="Number(row.shortage) > 0 ? 'overdue-flag' : 'overdue-flag pending'">{{ overdue(row) }}</strong></span><span v-else>{{ row.required_date }}</span></template></el-table-column>
+      <el-table-column label="需求日期" min-width="145"><template #header><button type="button" class="sort-header" title="需求日期早的排前" @click="sortBy('required_date')">需求日期{{ sortMark('required_date') }}</button></template><template #default="{ row }"><span v-if="overdue(row)" class="overdue-cell">{{ row.required_date }}<strong :class="Number(row.shortage) > 0 ? 'overdue-flag' : 'overdue-flag pending'">{{ overdue(row) }}</strong></span><span v-else>{{ row.required_date }}</span><small v-if="row.date_mismatch" class="overdue-flag" :title="`采购承诺交期 ${row.promised_due_date} 晚于需求日期 ${row.required_date}`">采 {{ row.promised_due_date }} 晚于需求</small></template></el-table-column>
       <template v-if="fullColumns">
         <el-table-column v-if="view === 'purchase'" prop="specification" label="规格" min-width="140" />
         <el-table-column prop="drawing_number" label="图号" min-width="150" /><el-table-column prop="drawing_revision" label="图档版本" min-width="90" />
@@ -567,6 +580,10 @@ function saved() {
         <el-button v-if="batchVisible" type="danger" text size="small" :disabled="busy || deletionLoading" @click="openDeletion([row])">删除</el-button>
       </div></template></el-table-column>
     </BusinessTable>
+    <el-dialog v-if="staleDrawer" :model-value="true" title="呆滞料与共享余料查询（设计/备料优先复用）" width="min(920px, 94vw)" @close="staleDrawer = false">
+      <StaleStockPanel compact />
+      <template #footer><el-button @click="staleDrawer = false">关闭</el-button></template>
+    </el-dialog>
     <el-dialog v-if="changesOpen" :model-value="true" title="BOM 变更记录" class="bom-change-dialog bom-mobile-dialog" width="min(1100px, 94vw)" top="6vh" @update:model-value="changesOpen = false">
       <form class="bom-demand-filters" aria-label="筛选变更记录" @submit.prevent="loadChanges(1)">
         <label>物料或单元<input v-model="changeSearch" aria-label="搜索变更记录" placeholder="编码、名称或单元" /></label>
@@ -754,6 +771,8 @@ function saved() {
 /* 视图说明悬停提示挂在 body 下：限宽折行，长说明不拉成一条。 */
 .bom-help-popper { max-width: 420px; line-height: 1.6; }
 /* 窄屏对话框：标题和底部按钮固定，只让正文滚动（对话框挂在 body 下，scoped 样式够不到）。 */
+.bom-kitting-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--surface-border); border-radius: 6px; background: var(--surface); font-size: 13px; }
+.bom-kitting-bar strong { color: var(--brand-ink); font-variant-numeric: tabular-nums; }
 @media (max-width: 600px) {
   .el-dialog.bom-mobile-dialog, .el-dialog.bom-import-dialog { display: flex; flex-direction: column; max-height: calc(100dvh - 24px); margin: 12px auto; }
   .el-dialog.bom-mobile-dialog .el-dialog__body, .el-dialog.bom-import-dialog .el-dialog__body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }

@@ -6,6 +6,8 @@ from rest_framework.response import Response
 
 from apps.core.models import Company
 from apps.core.permissions import (
+    ENGINEERS,
+    PRODUCTION_MANAGERS,
     PURCHASE_READERS,
     WAREHOUSE,
     require_project,
@@ -37,7 +39,8 @@ LAST_RECEIPT = (
 
 
 class StockView(ImportableMixin, ReadView):
-    read_roles = PURCHASE_READERS
+    # 开放给机械/电气工程师与生产主管只读查现存与呆滞料，避免画图/装配重复下单；库存成本金额仍由 StockSerializer 按 can_read_stock_value 屏蔽。
+    read_roles = PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS
     queryset = Stock.objects.select_related('item').annotate(last_received_date=Subquery(LAST_RECEIPT))
     serializer_class = StockSerializer
     # 库位和品牌按关键词匹配；精确匹配要求把完整值输对，实际用起来只会得到空列表。
@@ -78,6 +81,16 @@ class StockView(ImportableMixin, ReadView):
         project = get_object_or_404(Project.objects, pk=identity(request.query_params.get('project'), 'project'))
         require_project(request.user, project, WAREHOUSE)
         return Response(inventory.bom_issue_lines(project))
+
+    @action(detail=False, methods=['get'])
+    def stale(self, request):
+        """呆滞料复用池（默认 90 天无出入库记录，金额按库存金额权限自动屏蔽）。"""
+        return Response(inventory.stale_stocks(request.user, request.query_params))
+
+    @action(detail=False, methods=['post'], url_path='return-batch')
+    def return_batch(self, request):
+        """同一项目多条领料余料一次原子退料，可选退回目标库位。"""
+        return Response(inventory.return_batch(request.user, key(request), request.data))
 
     @action(detail=True, methods=['post'])
     def count(self, request, pk=None):

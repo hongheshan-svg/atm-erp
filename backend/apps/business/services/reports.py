@@ -1,15 +1,29 @@
-"""Read-only operating report; all costs and commitments reuse their source projections."""
+"""Read-only operating report & executive cockpit; all metrics reuse source projections."""
 
+from datetime import timedelta
 from decimal import Decimal
 
-from django.db.models import Q
+from dateutil.relativedelta import relativedelta
+from django.db.models import Max, Q, Sum
+from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 from rest_framework import serializers
 
-from ..models import Entry, Project
+from ..models import (
+    CompanyExpense,
+    Entry,
+    HRPayrollItem,
+    HRPayrollPeriod,
+    Payment,
+    Project,
+    SalesOrder,
+    Stock,
+)
 from . import budgets, finance
 from .common import ZERO, rounded
 from .payment_terms import with_balances
+
+HUNDRED = Decimal('100')
 
 
 class ReportFilters(serializers.Serializer):
@@ -18,6 +32,145 @@ class ReportFilters(serializers.Serializer):
     risk = serializers.ChoiceField(choices=['', 'over_budget', 'overdue', 'unbudgeted'], required=False, default='')
     page = serializers.IntegerField(min_value=1, max_value=1000000, required=False, default=1)
     page_size = serializers.IntegerField(min_value=1, max_value=200, required=False, default=20)
+
+
+def _margin_pct(contract, cost_val):
+    if contract <= ZERO:
+        return None
+    return str(rounded((contract - cost_val) * HUNDRED / contract))
+
+
+def company_overview(today=None):
+    """老板经营驾驶舱：全公司级只读汇总（在手订单积压、商机报价、库存与呆滞资金、全口径人工成本、公司费用与近 6 个月现金收支趋势）。"""
+    today = today or timezone.localdate()
+    backlog_qs = Project.objects.filter(status__in=['active', 'delivering']).select_related('sale')
+    backlog_amount = ZERO
+    backlog_count = 0
+    for prj in backlog_qs:
+        backlog_count += 1
+        sale = getattr(prj, 'sale', None)
+        if sale and not sale.is_deleted and sale.status == 'signed':
+            backlog_amount += sale.contract_amount
+
+    quoted_qs = SalesOrder.objects.filter(status='quoted')
+    quoted_count = quoted_qs.count()
+    quoted_amount = quoted_qs.aggregate(total=Sum('quote_amount'))['total'] or ZERO
+
+    stock_total_value = Stock.objects.filter(quantity__gt=0).aggregate(total=Sum('value'))['total'] or ZERO
+    stale_cutoff = today - timedelta(days=90)
+    stale_stock_value = (
+        Stock.objects.filter(quantity__gt=0)
+        .annotate(last_move=Max('moves__created_at'))
+        .alias(last_day=TruncDate(Coalesce('last_move', 'created_at')))
+        .filter(last_day__lte=stale_cutoff)
+        .aggregate(total=Sum('value'))['total']
+        or ZERO
+    )
+
+    latest_paid = HRPayrollPeriod.objects.filter(status=HRPayrollPeriod.Status.PAID).order_by('-month').first()
+    latest_payroll = None
+    if latest_paid:
+        agg = HRPayrollItem.objects.filter(period=latest_paid).aggregate(
+            gross=Sum('gross_pay'),
+            net=Sum('net_pay'),
+            employer=Sum('employer_cost'),
+        )
+        latest_payroll = {
+            'month': latest_paid.month,
+            'pay_date': str(latest_paid.pay_date) if latest_paid.pay_date else '',
+            'employee_count': HRPayrollItem.objects.filter(period=latest_paid).count(),
+            'gross_total': str(rounded(agg['gross'] or ZERO)),
+            'net_total': str(rounded(agg['net'] or ZERO)),
+            'employer_cost_total': str(rounded(agg['employer'] or ZERO)),
+        }
+
+    year_prefix = f'{today.year}-'
+    ytd_payroll_employer = (
+        HRPayrollItem.objects.filter(
+            period__status=HRPayrollPeriod.Status.PAID, period__month__startswith=year_prefix
+        ).aggregate(total=Sum('employer_cost'))['total']
+        or ZERO
+    )
+    ytd_company_expense = (
+        CompanyExpense.objects.filter(cancelled=False, date__year=today.year).aggregate(total=Sum('amount'))['total']
+        or ZERO
+    )
+
+    # 近 6 个月趋势：新签合同、客户回款、采购/费用付款、已发工资实发/全口径、公司运营费用
+    months = []
+    first_of_this_month = today.replace(day=1)
+    for offset in range(5, -1, -1):
+        m_start = first_of_this_month - relativedelta(months=offset)
+        months.append((m_start.strftime('%Y-%m'), m_start, (m_start + relativedelta(months=1)) - timedelta(days=1)))
+    range_start = months[0][1]
+
+    signed_by_m = {}
+    for s_date, amt in SalesOrder.objects.filter(status='signed', contract_date__gte=range_start).values_list(
+        'contract_date', 'contract_amount'
+    ):
+        if s_date:
+            key = s_date.strftime('%Y-%m')
+            signed_by_m[key] = signed_by_m.get(key, ZERO) + amt
+
+    receipts_by_m = {}
+    payments_by_m = {}
+    for p_date, kind, amt in Payment.objects.filter(date__gte=range_start).values_list('date', 'entry__kind', 'amount'):
+        key = p_date.strftime('%Y-%m')
+        if kind == 'receivable':
+            receipts_by_m[key] = receipts_by_m.get(key, ZERO) + amt
+        else:
+            payments_by_m[key] = payments_by_m.get(key, ZERO) + amt
+
+    payroll_net_by_m = {}
+    payroll_emp_by_m = {}
+    for row in (
+        HRPayrollItem.objects.filter(
+            period__status=HRPayrollPeriod.Status.PAID, period__month__in=[m[0] for m in months]
+        )
+        .values('period__month')
+        .annotate(net=Sum('net_pay'), employer=Sum('employer_cost'))
+    ):
+        payroll_net_by_m[row['period__month']] = row['net'] or ZERO
+        payroll_emp_by_m[row['period__month']] = row['employer'] or ZERO
+
+    comp_exp_by_m = {}
+    for e_date, amt in CompanyExpense.objects.filter(cancelled=False, date__gte=range_start).values_list(
+        'date', 'amount'
+    ):
+        key = e_date.strftime('%Y-%m')
+        comp_exp_by_m[key] = comp_exp_by_m.get(key, ZERO) + amt
+
+    trend = []
+    for m_key, _, _ in months:
+        inflow = receipts_by_m.get(m_key, ZERO)
+        out_biz = payments_by_m.get(m_key, ZERO)
+        out_pay = payroll_net_by_m.get(m_key, ZERO)
+        out_comp = comp_exp_by_m.get(m_key, ZERO)
+        trend.append(
+            {
+                'month': m_key,
+                'signed': str(rounded(signed_by_m.get(m_key, ZERO))),
+                'receipts': str(rounded(inflow)),
+                'payments': str(rounded(out_biz)),
+                'payroll_net': str(rounded(out_pay)),
+                'payroll_employer': str(rounded(payroll_emp_by_m.get(m_key, ZERO))),
+                'company_expenses': str(rounded(out_comp)),
+                'net_cashflow': str(rounded(inflow - out_biz - out_pay - out_comp)),
+            }
+        )
+
+    return {
+        'backlog_count': backlog_count,
+        'backlog_amount': str(rounded(backlog_amount)),
+        'quoted_pipeline_count': quoted_count,
+        'quoted_pipeline_amount': str(rounded(quoted_amount)),
+        'stock_total_value': str(rounded(stock_total_value)),
+        'stale_stock_value': str(rounded(stale_stock_value)),
+        'latest_payroll': latest_payroll,
+        'ytd_payroll_employer_cost': str(rounded(ytd_payroll_employer)),
+        'ytd_company_expense': str(rounded(ytd_company_expense)),
+        'monthly_trend': trend,
+    }
 
 
 def summary(params, *, export=False):
@@ -51,6 +204,27 @@ def summary(params, *, export=False):
         flags = {'over_budget': budget['over_budget'], 'overdue': overdue, 'unbudgeted': not budget['configured']}
         if values['risk'] and not flags[values['risk']]:
             continue
+        actual_val = Decimal(budget['actual_total'])
+        occupied_val = Decimal(budget['occupied_total'])
+        forecast_val = Decimal(budget['forecast_total']) if budget['forecast_total'] is not None else occupied_val
+        gross_profit = contract - actual_val if contract > ZERO else ZERO
+        gross_margin = _margin_pct(contract, actual_val)
+        projected_margin = _margin_pct(contract, forecast_val)
+        service_val = Decimal(actuals[project.pk].get('service_total', '0.00'))
+        delivery_val = Decimal(actuals[project.pk].get('delivery_total', budget['actual_total']))
+        budget_total_dec = Decimal(budget['budget_total']) if budget['budget_total'] is not None else None
+        if (
+            flags['over_budget']
+            or flags['overdue']
+            or (projected_margin is not None and Decimal(projected_margin) < Decimal('10'))
+        ):
+            risk_level = 'red'
+        elif flags['unbudgeted'] or (
+            budget_total_dec and budget_total_dec > ZERO and occupied_val / budget_total_dec >= Decimal('0.85')
+        ):
+            risk_level = 'yellow'
+        else:
+            risk_level = 'green'
         rows.append(
             {
                 'id': project.pk,
@@ -62,10 +236,17 @@ def summary(params, *, export=False):
                 'contract_number': sale.contract_number if sale else None,
                 'contract_amount': str(rounded(contract)),
                 'actual_cost': budget['actual_total'],
+                'delivery_cost': str(rounded(delivery_val)),
+                'service_cost': str(rounded(service_val)),
                 'committed_cost': budget['committed_total'],
                 'budget': budget['budget_total'],
                 'estimated_cost': budget['quote_estimate']['total'] if budget['quote_estimate'] else None,
                 'occupied_cost': budget['occupied_total'],
+                'forecast_cost': str(rounded(forecast_val)),
+                'gross_profit': str(rounded(gross_profit)),
+                'gross_margin_pct': gross_margin,
+                'projected_margin_pct': projected_margin,
+                'risk_level': risk_level,
                 'warnings': budget['warnings'],
                 **flags,
                 **{key: str(rounded(value)) for key, value in balances[project.pk].items()},
@@ -73,9 +254,20 @@ def summary(params, *, export=False):
         )
     totals = {
         key: str(rounded(sum((Decimal(row[key]) for row in rows), ZERO)))
-        for key in ['contract_amount', 'actual_cost', 'committed_cost', *finance.BALANCE_KEYS]
+        for key in [
+            'contract_amount',
+            'actual_cost',
+            'delivery_cost',
+            'service_cost',
+            'committed_cost',
+            'gross_profit',
+            *finance.BALANCE_KEYS,
+        ]
     }
+    total_contract = Decimal(totals['contract_amount'])
+    total_actual = Decimal(totals['actual_cost'])
     totals.update(
+        gross_margin_pct=_margin_pct(total_contract, total_actual),
         projects=len(rows),
         active_projects=sum(row['status'] in ['active', 'delivering', 'warranty'] for row in rows),
         over_budget=sum(row['over_budget'] for row in rows),

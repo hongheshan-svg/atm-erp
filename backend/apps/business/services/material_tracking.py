@@ -150,6 +150,7 @@ def tracked(user, params):
             'ordered_value': ZERO,
             'unapproved_value': ZERO,
             'incoming_value': ZERO,
+            'pending_value': ZERO,
             'received_value': ZERO,
             'issued_value': ZERO,
             'amount_value': ZERO,
@@ -159,6 +160,7 @@ def tracked(user, params):
             'buyers': [],
             'prices': [],
             'due_dates': [],
+            'open_due_dates': [],
             'receipt_dates': [],
             'delivery_notes': [],
             'issue_dates': [],
@@ -202,13 +204,23 @@ def tracked(user, params):
                 ZERO, purchase_line.quantity - purchase_line.received_quantity - purchase_line.cancelled_quantity
             )
         row['received_value'] += purchase_line.received_quantity - purchase_line.returned_quantity
+        row['pending_value'] += purchase_line.pending_quantity or ZERO
         row['amount_value'] += net * purchase_line.unit_price
         row['purchases'][purchase.code] = (purchase.pk, PURCHASE_STATUS.get(purchase.status, purchase.status))
         row['supplier_ids'].add(purchase.supplier_id)
         row['suppliers'].append(purchase.supplier.name)
         row['buyers'].append(person_name(purchase.created_by, ambiguous) if purchase.created_by_id else '')
         row['prices'].append(f'{purchase_line.unit_price:.2f}')
-        row['due_dates'].append((purchase_line.due_date or purchase.due_date).isoformat())
+        effective_due = purchase_line.due_date or purchase.due_date
+        row['due_dates'].append(effective_due.isoformat())
+        open_qty = (
+            purchase_line.quantity
+            - purchase_line.received_quantity
+            - purchase_line.cancelled_quantity
+            - (purchase_line.pending_quantity or ZERO)
+        )
+        if open_qty > ZERO:
+            row['open_due_dates'].append(effective_due)
     for project_id, item_id, received_date, created_at, reason in live_receipts(
         StockMove.objects.filter(project_id__in=project_ids, stock__item_id__in=item_ids)
     ).values_list('project_id', 'stock__item_id', 'received_date', 'created_at', 'reason'):
@@ -248,13 +260,17 @@ def tracked(user, params):
             row['issue_notes'].append(slip_reason)
     result = []
     outside = params.get('outside_bom') == 'true'
+    only_mismatch = params.get('date_mismatch') == 'true'
     for row in rows.values():
         state = status_of(row)
         if (status and state != status) or (outside and row['lines']):
             continue
         if supplier is not None and supplier not in row['supplier_ids']:
             continue
-        result.append(output(row, state))
+        built = output(row, state)
+        if only_mismatch and not built['date_mismatch']:
+            continue
+        result.append(built)
     result.sort(key=lambda row: (row['item_code'], row['item']))
     result.sort(key=lambda row: (row['project_code'], row['project']), reverse=True)
     return result
@@ -264,6 +280,14 @@ def output(row, state):
     lines, project, item = row['lines'], row['project'], row['item']
     required = [line.required_date for line in lines if line.required_date]
     applied = [line.application_date for line in lines if line.application_date]
+    earliest_required = min(required) if required else None
+    latest_open_due = max(row['open_due_dates']) if row['open_due_dates'] else None
+    date_mismatch = bool(
+        state not in {'ready', 'issued'}
+        and earliest_required is not None
+        and latest_open_due is not None
+        and latest_open_due > earliest_required
+    )
     return {
         'id': f'{project.pk}-{item.pk}',
         'project': project.pk,
@@ -284,7 +308,7 @@ def output(row, state):
         'in_bom': bool(lines),
         'assembly_units': joined(line.assembly_unit for line in lines),
         'quantity': quantity_text(row['need']) if lines else None,
-        'required_date': min(required).isoformat() if required else None,
+        'required_date': earliest_required.isoformat() if earliest_required else None,
         'application_date': min(applied).isoformat() if applied else None,
         'applicants': joined(line.applicant for line in lines),
         'notes': joined((line.change_note for line in lines), '；'),
@@ -294,6 +318,8 @@ def output(row, state):
         'ordered': quantity_text(row['ordered_value']),
         'unapproved': quantity_text(row['unapproved_value']),
         'incoming': quantity_text(row['incoming_value']),
+        'pending_quantity': quantity_text(row['pending_value']),
+        'date_mismatch': date_mismatch,
         'received': quantity_text(row['received_value']),
         'last_received_date': max(row['receipt_dates']).isoformat() if row['receipt_dates'] else None,
         'issued': quantity_text(row['issued_value']),
@@ -366,6 +392,8 @@ EXPORT_COLUMNS = [
     ('领料人', 'recipients', None),
     ('领料单号', 'issue_slips', None),
     ('领料说明', 'issue_notes', None),
+    ('待检(隔离)', 'pending_quantity', 'number'),
+    ('交期冲突', 'date_mismatch', None),
 ]
 
 
@@ -382,6 +410,7 @@ def export(user, params, file_format):
     shown = {
         'part_type': lambda value: part_types.get(value, ''),
         'in_bom': lambda value: '是' if value else '不在 BOM',
+        'date_mismatch': lambda value: '交期晚于需求' if value else '',
     }
     body = [[shown[key](row[key]) if key in shown else row[key] for _, key, _ in columns] for row in rows]
     numeric = {index for index, column in enumerate(columns) if column[2] == 'number' or column[1] == 'amount'}

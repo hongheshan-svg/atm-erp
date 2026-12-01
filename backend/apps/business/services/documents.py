@@ -27,7 +27,7 @@ from apps.core.permissions import (
     require_sale,
 )
 
-from ..models import Document, HRRequest, Project, PurchaseOrder, SalesOrder
+from ..models import Document, ExpenseClaim, HRRequest, Project, PurchaseOrder, SalesOrder
 from .common import audit, fields, identity, project_action, save, text
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -58,9 +58,10 @@ def visible_documents(user, queryset):
                 project__in=projects_for(user, Project.objects.all(), PURCHASERS | FINANCE)
             )
         )
-    from . import hr
+    from . import expenses, hr
 
     allowed |= Q(hr_request__in=hr.visible_requests(user, HRRequest.objects.all()))
+    allowed |= Q(expense_claim__in=expenses.visible_claims(user, ExpenseClaim.objects.all()))
     return queryset.filter(allowed)
 
 
@@ -70,9 +71,11 @@ def for_project(queryset, project_id):
     )
 
 
-def upload(actor, key, project_id, category, file, *, sale_id=None, purchase_id=None, hr_request_id=None):
-    if sum(value is not None for value in (project_id, sale_id, purchase_id, hr_request_id)) != 1:
-        raise ValidationError('附件必须且只能关联一个项目、销售单、采购单或人力行政申请。')
+def upload(
+    actor, key, project_id, category, file, *, sale_id=None, purchase_id=None, hr_request_id=None, expense_claim_id=None
+):
+    if sum(value is not None for value in (project_id, sale_id, purchase_id, hr_request_id, expense_claim_id)) != 1:
+        raise ValidationError('附件必须且只能关联一个项目、销售单、采购单、人力行政申请或报销单。')
     if category not in Document.Category.values:
         raise ValidationError({'category': '请选择有效的附件分类。'})
     owner = (
@@ -82,6 +85,8 @@ def upload(actor, key, project_id, category, file, *, sale_id=None, purchase_id=
         if purchase_id is not None
         else 'hr_request'
         if hr_request_id is not None
+        else 'expense_claim'
+        if expense_claim_id is not None
         else 'project'
     )
     roles = (
@@ -90,7 +95,7 @@ def upload(actor, key, project_id, category, file, *, sale_id=None, purchase_id=
         else PURCHASERS
         if owner == 'purchase'
         else ALL_ROLES
-        if owner == 'hr_request'
+        if owner in {'hr_request', 'expense_claim'}
         else MANAGERS
         if category == 'contract'
         else FINANCE
@@ -101,6 +106,8 @@ def upload(actor, key, project_id, category, file, *, sale_id=None, purchase_id=
         raise ValidationError({'category': '单据附件请选择合同或其他（报价及技术资料）。结算凭证请沿用项目凭证。'})
     if owner == 'hr_request' and category not in {'other', 'receipt'}:
         raise ValidationError({'category': '人力行政附件请选择其他（请假/行程证明）或结算凭证（车票/票据）。'})
+    if owner == 'expense_claim' and category not in {'other', 'receipt'}:
+        raise ValidationError({'category': '报销单附件请选择结算凭证（发票/车票照片）或其他说明。'})
     require_role(actor, roles)
     if file is None or not hasattr(file, 'read'):
         raise ValidationError({'file': '请选择文件。'})
@@ -158,6 +165,43 @@ def upload(actor, key, project_id, category, file, *, sale_id=None, purchase_id=
                 authorize=authorize_hr,
                 execute=lambda user: execute(user, **context),
             )
+        if owner == 'expense_claim':
+            from . import expenses
+
+            owner_id = identity(expense_claim_id, 'expense_claim')
+            context = {}
+
+            def authorize_claim(user):
+                require_role(user, ALL_ROLES)
+                source = get_object_or_404(
+                    ExpenseClaim.objects.select_for_update(of=('self',)).select_related('project'), pk=owner_id
+                )
+                user.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
+                require_role(user, ALL_ROLES)
+                if source.status == ExpenseClaim.Status.CANCELLED:
+                    raise Conflict('已取消的报销单不能新增附件。')
+                if not (
+                    source.applicant_id == user.pk
+                    or has_role(user, FINANCE)
+                    or expenses.can_approve_claim(user, source)
+                ):
+                    raise PermissionDenied('仅申请人、审批人、财务或管理员可上传此报销单的票据附件。')
+                context.update(project=None, source=source)
+
+            return perform(
+                actor=actor,
+                key=key,
+                operation='document.upload',
+                payload={
+                    'expense_claim': owner_id,
+                    'category': category,
+                    'name': name,
+                    'size': len(content),
+                    'sha256': digest,
+                },
+                authorize=authorize_claim,
+                execute=lambda user: execute(user, **context),
+            )
         if owner != 'project':
             model = SalesOrder if owner == 'sale' else PurchaseOrder
             owner_id = identity(sale_id if owner == 'sale' else purchase_id, owner)
@@ -208,13 +252,14 @@ def upload(actor, key, project_id, category, file, *, sale_id=None, purchase_id=
 
 
 def referenced(document):
-    """附件一旦被资金、对账或合同事实引用，就是这些记录的依据，不能再撤走。"""
-    from ..models import ContractAmendment, Payment, PaymentEvidence, PurchaseContractVersion, Reconciliation
+    """附件一旦被资金、对账、发票或合同事实引用，就是这些记录的依据，不能再撤走。"""
+    from ..models import ContractAmendment, Invoice, Payment, PaymentEvidence, PurchaseContractVersion, Reconciliation
 
     for model, label in (
         (Payment, '收付款流水'),
         (PaymentEvidence, '补录的收付凭证'),
         (Reconciliation, '对账单'),
+        (Invoice, '发票台账'),
         (ContractAmendment, '补充协议'),
         (PurchaseContractVersion, '归档的采购合同'),
     ):
@@ -263,6 +308,16 @@ def removal_allowed(user, document, owner=None, project=None):
         if has_role(user, HR_ADMINS):
             return True
         return document.created_by_id == user.pk and hr_req.status != HRRequest.Status.CANCELLED
+    if document.expense_claim_id:
+        claim = owner or document.expense_claim
+        if not claim:
+            return False
+        if has_role(user, FINANCE):
+            return True
+        return document.created_by_id == user.pk and claim.status not in {
+            ExpenseClaim.Status.PAID,
+            ExpenseClaim.Status.CANCELLED,
+        }
     project = project if project is not None else document.project
     if project is None:
         return False
@@ -291,12 +346,29 @@ def _lock_for_removal(user, document_ids):
     def label(document, message):
         return f'「{document.original_name}」：{message}' if labelled else message
 
-    owner_models = {'purchase': PurchaseOrder, 'sale': SalesOrder, 'hr_request': HRRequest}
+    owner_models = {
+        'purchase': PurchaseOrder,
+        'sale': SalesOrder,
+        'hr_request': HRRequest,
+        'expense_claim': ExpenseClaim,
+    }
     owner_keys = {}
     project_of = {}
     for pk, doc in initial.items():
-        kind = 'purchase' if doc.purchase_id else 'sale' if doc.sale_id else 'hr_request' if doc.hr_request_id else None
-        owner_keys[pk] = (kind, doc.purchase_id or doc.sale_id or doc.hr_request_id) if kind else None
+        kind = (
+            'purchase'
+            if doc.purchase_id
+            else 'sale'
+            if doc.sale_id
+            else 'hr_request'
+            if doc.hr_request_id
+            else 'expense_claim'
+            if doc.expense_claim_id
+            else None
+        )
+        owner_keys[pk] = (
+            (kind, doc.purchase_id or doc.sale_id or doc.hr_request_id or doc.expense_claim_id) if kind else None
+        )
         if kind in {'purchase', 'sale'}:
             project_of[pk] = get_object_or_404(owner_models[kind].objects, pk=owner_keys[pk][1]).project_id
         else:
@@ -317,10 +389,14 @@ def _lock_for_removal(user, document_ids):
         document, before = locked[pk], initial[pk]
         owner = owners.get(owner_keys[pk])
         project = projects.get(project_of[pk])
-        expected_project = owner.project_id if (owner and not document.hr_request_id) else document.project_id
+        expected_project = (
+            owner.project_id
+            if (owner and not document.hr_request_id and not document.expense_claim_id)
+            else document.project_id
+        )
         if expected_project != project_of[pk] or any(
             getattr(document, field) != getattr(before, field)
-            for field in ('project_id', 'purchase_id', 'sale_id', 'hr_request_id')
+            for field in ('project_id', 'purchase_id', 'sale_id', 'hr_request_id', 'expense_claim_id')
         ):
             raise Conflict(label(document, '附件所属的项目或单据已变化，请刷新后重试。'))
         try:
@@ -329,6 +405,12 @@ def _lock_for_removal(user, document_ids):
                     document.created_by_id != user.pk or owner.status == HRRequest.Status.CANCELLED
                 ):
                     raise PermissionDenied('只能删除本人上传的未取消申请附件；其他附件请由人事行政或管理员处理。')
+            elif document.expense_claim_id:
+                if not has_role(user, FINANCE) and (
+                    document.created_by_id != user.pk
+                    or owner.status in {ExpenseClaim.Status.PAID, ExpenseClaim.Status.CANCELLED}
+                ):
+                    raise PermissionDenied('只能删除本人上传的未核付报销单附件；已核付附件请由财务或管理员处理。')
             elif document.sale_id:
                 require_sale(user, owner)
                 if project is not None and owner.manager_id != user.pk:
@@ -337,7 +419,7 @@ def _lock_for_removal(user, document_ids):
                 require_project(user, project, PURCHASERS)
             elif project is not None and not project_allowed(user, project, MANAGERS):
                 require_project(user, project, removal_roles(document))
-            if not document.hr_request_id:
+            if not document.hr_request_id and not document.expense_claim_id:
                 manager_override = (
                     has_role(user, MANAGERS)
                     if document.sale_id and project is None

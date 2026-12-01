@@ -189,7 +189,18 @@ def masterdata(actor, key, model, data, object_id=None):
             'purchase_url',
         }
         if model is Item
-        else {'kind', 'contact', 'phone', 'address', 'payment_term', 'payment_days'}
+        else {
+            'kind',
+            'contact',
+            'phone',
+            'address',
+            'tax_id',
+            'bank_name',
+            'bank_account',
+            'invoice_type',
+            'payment_term',
+            'payment_days',
+        }
     )
     if not object_id:
         allowed.add('code')
@@ -266,6 +277,10 @@ def masterdata(actor, key, model, data, object_id=None):
                 custom=text(data, 'code', default='', maximum=30),
             )
         if model is Partner:
+            if 'invoice_type' in data and (
+                not isinstance(data['invoice_type'], str) or data['invoice_type'] not in Partner.InvoiceType.values
+            ):
+                raise ValidationError({'invoice_type': '请选择有效的默认发票类型。'})
             from .payment_terms import terms
 
             values = terms(data, obj)

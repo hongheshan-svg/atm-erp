@@ -80,6 +80,8 @@ def _serialize_profile(emp, profile):
         'missing_card_deduction_per_time': f'{profile.missing_card_deduction_per_time:.2f}' if profile else '0.00',
         'social_security_personal': f'{profile.social_security_personal:.2f}' if profile else '0.00',
         'housing_fund_personal': f'{profile.housing_fund_personal:.2f}' if profile else '0.00',
+        'social_security_company': f'{profile.social_security_company:.2f}' if profile else '0.00',
+        'housing_fund_company': f'{profile.housing_fund_company:.2f}' if profile else '0.00',
         'other_fixed_deduction': f'{profile.other_fixed_deduction:.2f}' if profile else '0.00',
         'effective_date': str(profile.effective_date) if profile else '',
         'note': profile.note if profile else '',
@@ -122,6 +124,8 @@ def upsert_profile(actor, key, data):
         'missing_card_deduction_per_time',
         'social_security_personal',
         'housing_fund_personal',
+        'social_security_company',
+        'housing_fund_company',
         'other_fixed_deduction',
         'effective_date',
         'note',
@@ -153,6 +157,8 @@ def upsert_profile(actor, key, data):
         )
         social_sec = number(data.get('social_security_personal', 0), 'social_security_personal', places=2)
         housing_fund = number(data.get('housing_fund_personal', 0), 'housing_fund_personal', places=2)
+        social_sec_co = number(data.get('social_security_company', 0), 'social_security_company', places=2)
+        housing_fund_co = number(data.get('housing_fund_company', 0), 'housing_fund_company', places=2)
         other_fixed = number(data.get('other_fixed_deduction', 0), 'other_fixed_deduction', places=2)
         eff_date = day(data, 'effective_date') if data.get('effective_date') not in (None, '') else timezone.localdate()
         note = text(data, 'note', default='', maximum=500)
@@ -181,6 +187,8 @@ def upsert_profile(actor, key, data):
         profile.missing_card_deduction_per_time = missing_per
         profile.social_security_personal = social_sec
         profile.housing_fund_personal = housing_fund
+        profile.social_security_company = social_sec_co
+        profile.housing_fund_company = housing_fund_co
         profile.other_fixed_deduction = other_fixed
         profile.effective_date = eff_date
         profile.note = note
@@ -230,6 +238,7 @@ def _recompute_item_totals(item):
     item.gross_pay = max(ZERO_2, _money(earnings - item.attendance_deduction))
     deductions = item.social_security_personal + item.housing_fund_personal + item.income_tax + item.other_deduction
     item.net_pay = max(ZERO_2, _money(item.gross_pay - deductions))
+    item.employer_cost = _money(item.gross_pay + item.social_security_company + item.housing_fund_company)
 
 
 def _apply_attendance_and_profile(item, rec, profile, *, preserve_manual=False):
@@ -274,6 +283,8 @@ def _apply_attendance_and_profile(item, rec, profile, *, preserve_manual=False):
         item.attendance_adjustment = ZERO_2
         item.social_security_personal = profile.social_security_personal
         item.housing_fund_personal = profile.housing_fund_personal
+        item.social_security_company = profile.social_security_company
+        item.housing_fund_company = profile.housing_fund_company
         item.income_tax = ZERO_2
         item.other_deduction = profile.other_fixed_deduction
         item.adjustment_note = ''
@@ -385,6 +396,8 @@ def update_payroll_item(actor, key, item_id, data):
         'income_tax',
         'social_security_personal',
         'housing_fund_personal',
+        'social_security_company',
+        'housing_fund_company',
         'other_deduction',
         'adjustment_note',
     }
@@ -430,7 +443,14 @@ def update_payroll_item(actor, key, item_id, data):
                     ) from exc
                 item.attendance_adjustment = _money(val)
         else:
-            for field_name in ('income_tax', 'social_security_personal', 'housing_fund_personal', 'other_deduction'):
+            for field_name in (
+                'income_tax',
+                'social_security_personal',
+                'housing_fund_personal',
+                'social_security_company',
+                'housing_fund_company',
+                'other_deduction',
+            ):
                 if field_name in data and data[field_name] not in (None, ''):
                     setattr(item, field_name, number(data[field_name], field_name, places=2))
 
@@ -799,9 +819,12 @@ def _serialize_payroll_item(item):
         'gross_pay': f'{item.gross_pay:.2f}',
         'social_security_personal': f'{item.social_security_personal:.2f}',
         'housing_fund_personal': f'{item.housing_fund_personal:.2f}',
+        'social_security_company': f'{item.social_security_company:.2f}',
+        'housing_fund_company': f'{item.housing_fund_company:.2f}',
         'income_tax': f'{item.income_tax:.2f}',
         'other_deduction': f'{item.other_deduction:.2f}',
         'net_pay': f'{item.net_pay:.2f}',
+        'employer_cost': f'{item.employer_cost:.2f}',
         'adjustment_note': item.adjustment_note,
     }
 
@@ -809,6 +832,34 @@ def _serialize_payroll_item(item):
 def payroll_report(user, params):
     """查询指定月份工资表与审批状态（限管理员、人事行政、财务或授权总经理）。"""
     _require_payroll_reader(user)
+    if str(params.get('scope') or '').strip() == 'paid':
+        from django.db.models import Sum
+
+        periods = list(HRPayrollPeriod.objects.filter(status=HRPayrollPeriod.Status.PAID).order_by('-month'))
+        net_by = dict(
+            HRPayrollItem.objects.filter(period__in=periods)
+            .values('period_id')
+            .annotate(total=Sum('net_pay'))
+            .values_list('period_id', 'total')
+        )
+        matched_by = dict(
+            HRPayrollPeriod.objects.filter(pk__in=[p.pk for p in periods])
+            .annotate(matched=Sum('bank_matches__amount'))
+            .values_list('pk', 'matched')
+        )
+        return {
+            'results': [
+                {
+                    'id': p.pk,
+                    'month': p.month,
+                    'pay_date': str(p.pay_date) if p.pay_date else '',
+                    'net_total': f'{(net_by.get(p.pk) or ZERO_2):.2f}',
+                    'bank_matched': f'{(matched_by.get(p.pk) or ZERO_2):.2f}',
+                    'bank_unmatched': f'{max(ZERO_2, (net_by.get(p.pk) or ZERO_2) - (matched_by.get(p.pk) or ZERO_2)):.2f}',
+                }
+                for p in periods
+            ]
+        }
     month_str, _, _ = hr_attendance.parse_month(params.get('month'))
     att_period = HRAttendancePeriod.objects.filter(month=month_str).first()
     period = (
@@ -841,8 +892,11 @@ def payroll_report(user, params):
         'gross_pay_total': sum_field('gross_pay'),
         'social_security_total': sum_field('social_security_personal'),
         'housing_fund_total': sum_field('housing_fund_personal'),
+        'social_security_company_total': sum_field('social_security_company'),
+        'housing_fund_company_total': sum_field('housing_fund_company'),
         'income_tax_total': sum_field('income_tax'),
         'net_pay_total': sum_field('net_pay'),
+        'employer_cost_total': sum_field('employer_cost'),
     }
 
     is_hr = has_role(user, HR_ADMINS)

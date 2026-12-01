@@ -28,6 +28,7 @@ class Command(BaseCommand):
                 ('reconciliation', 'DZ'),
                 ('issue_slip', 'LL'),
                 ('hr_request', 'HR'),
+                ('expense_claim', 'BX'),
             ]:
                 defaults = {'prefix': prefix}
                 if key == 'project':

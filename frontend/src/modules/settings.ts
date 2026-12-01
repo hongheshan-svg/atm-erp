@@ -29,6 +29,7 @@ const auditObjects: Record<string, string> = {
   hrrequest: '人力行政申请', hrattendance: '企微月度考勤', hrattendanceperiod: '企微考勤期间', hrattendancerecord: '考勤核对记录',
   hrquota: '年假额度', hrleavequota: '年假额度', hrcompoff: '调休调账', hrcompoffadjustment: '调休调账',
   hrcompensation: '员工薪资方案', hrcompensationprofile: '员工薪资方案', hrpayroll: '月度工资表', hrpayrollperiod: '月度工资表', hrpayrollitem: '工资单明细',
+  invoice: '发票台账', companyexpense: '公司费用', expenseclaim: '报销单',
   feedback: '问题反馈', system: '系统', upgradejob: '系统升级',
 }
 const auditActions: Record<string, string> = {
@@ -36,7 +37,7 @@ const auditActions: Record<string, string> = {
   submit: '提交', approve: '批准', reject: '退回', withdraw: '撤回', return_early: '销假（提前返岗）', receive: '收货', quality_accept: '质量验收', quality_return: '质量退货', warranty: '质保登记', cancel: '取消', cancel_remainder: '取消未收余量',
   complete: '完成', start: '开始', 'start-date': '补录或更正开始日期', 'completion-date': '补录或更正完成日期', revise: '变更', milestones: '调整里程碑', supervisors: '调整负责人',
   close: '结项', reopen: '重开', budget: '调整预算', delivery_plan: '交付计划', notice_read: '已读提醒', 'notice-read': '已读提醒', ship: '发货', accept: '验收', pay: '登记收付款', reverse: '冲销',
-  evidence: '上传付款凭证', match: '匹配', unmatch: '取消匹配', void: '作废', review: '复核', issue: '领料', return_material: '项目退料', return_purchase: '采购退货', opening: '期初入库', count: '盘点',
+  evidence: '上传付款凭证', match: '匹配', match_payroll: '核销工资代发', match_company_expense: '核销公司费用', unmatch: '取消匹配', void: '作废', review: '复核', issue: '领料', return_material: '项目退料', return_batch: '批量退料', return_purchase: '采购退货', opening: '期初入库', count: '盘点',
   upload: '上传', download: '下载', remove: '移除', confirm: '确认', monthly_confirm: '月度对账确认', configure: '修改规则', lock: '锁账', unlock: '解锁', partners: '往来单位导入', entries: '款项导入',
   'import-evidence': '导入凭证', 'return-unclaimed.reverse': '退回未认领款项冲销', 'return-unclaimed': '退回未认领款项',
   import_confirm: '企微考勤导入', resolve: '核销差异', upsert: '设置额度', batch_init: '批量初始化', adjust: '登记调账',
@@ -48,8 +49,9 @@ const auditFields: Record<string, string> = {
   before: '修改前', after: '修改后', from: '原', to: '新', kind: '类型', title: '标题', operation: '操作', month: '月份', year: '年度',
   selected_modules: '勾选模块', cleared_modules: '实际清空模块', cascaded_modules: '级联模块', total_deleted: '共删除记录', deleted_documents: '删除附件', deleted_counts: '各模块删除条数', table_counts: '各表删除条数', unlinked: '解除关联',
   category: '类型', duration_days: '申请天数', duration_hours: '申请小时', before_days: '原天数', after_days: '实际天数', actual_end_date: '实际结束日期',
-  over_bom: '超BOM领料', over_bom_excess: '超BOM数量', over_bom_reason: '超BOM原因', pay_date: '发放日期', gross_pay: '税前应发', income_tax: '个税', net_pay: '实发工资',
-  has_advances: '含预付负余额', advance_count: '预付负余额单数',
+  over_bom: '超BOM领料', over_bom_excess: '超BOM数量', over_bom_reason: '超BOM原因', pay_date: '发放日期', gross_pay: '税前应发', income_tax: '个税', net_pay: '实发工资', employer_cost: '企业全口径人工',
+  has_advances: '含预付负余额', advance_count: '预付负余额单数', direction: '发票方向', invoice_number: '发票号码', tax_amount: '税额', partner: '往来单位',
+  payroll_period: '工资表周期', company_expense: '公司费用', entry: '项目费用款项', self_approved: '管理员例外自审', count: '条数', moves: '流水ID',
 }
 const auditHidden = new Set(['expected_revision', 'revision', 'period_revision', 'fingerprint'])
 export function auditOperation(operation: string) {
@@ -77,7 +79,7 @@ export function auditDetail(detail: unknown) {
   }).join('；')
 }
 // 编号规则的用途、日期格式与重置周期名称，设置页与初次安装向导共用。
-export const codeRuleNames: Record<string, string> = { project: '项目', sale: '销售单', purchase: '采购单', delivery: '交付单', item: '物料', partner: '往来单位', reconciliation: '对账单', issue_slip: '领料单', hr_request: '人力行政申请' }
+export const codeRuleNames: Record<string, string> = { project: '项目', sale: '销售单', purchase: '采购单', delivery: '交付单', item: '物料', partner: '往来单位', reconciliation: '对账单', issue_slip: '领料单', hr_request: '人力行政申请', expense_claim: '报销单' }
 export const codeDateFormats: Record<string, string> = { YY: '两位年', YYYY: '年', YYYYMM: '年月', YYYYMMDD: '年月日' }
 export const codeResetCycles: Record<string, string> = { never: '不重置', year: '每年', month: '每月', day: '每天' }
 export const columns: Record<string, Column[]> = {
@@ -89,7 +91,15 @@ export const columns: Record<string, Column[]> = {
     C('management_reports', '总经理报表权限'),
     C('is_active', '启用'),
   ],
-  company: [C('name', '公司名称'), C('address', '地址'), C('phone', '电话'), { key: 'locked_through', label: '业务锁账至', format: r => r.locked_through || '未锁账' }],
+  company: [
+    C('name', '公司名称'),
+    C('tax_id', '纳税人识别号'),
+    C('bank_name', '开户银行'),
+    C('bank_account', '银行账号'),
+    C('address', '地址'),
+    C('phone', '电话'),
+    { key: 'locked_through', label: '业务锁账至', format: r => r.locked_through || '未锁账' },
+  ],
   codes: [
     { key: 'key', label: '用途', format: r => codeRuleNames[String(r.key)] || r.key },
     C('prefix', '前缀'), { key: 'date_format', label: '日期格式', format: r => r.date_format || '无日期' }, C('padding', '流水位数'),
@@ -149,9 +159,16 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   }
   if (name !== '编辑' || !['users', 'company'].includes(resource)) throw new Error('不支持的设置操作。')
   const fields = resource === 'company'
-    ? [t('name', '公司名称'), t('address', '地址', true), t('phone', '电话', true)]
+    ? [
+      t('name', '公司名称'),
+      t('tax_id', '纳税人识别号（税号）', true),
+      t('bank_name', '开户银行', true),
+      t('bank_account', '银行账号', true),
+      t('address', '地址', true),
+      t('phone', '电话', true),
+    ]
     : userFields.map(f => f.key === 'password' ? { ...f, optional: true } : f)
   return { title: name, path: endpoint(resource) + r.id + '/', fields, initial: r, method: 'patch',
-    // 公司地址、电话清空后也提交空串，否则 PATCH 不带该字段会保留原值。
-    ...(resource === 'company' ? { prepare: (data: Row) => ({ ...data, address: data.address ?? '', phone: data.phone ?? '' }) } : {}) }
+    // 公司选填资料清空后也提交空串，否则 PATCH 不带该字段会保留原值。
+    ...(resource === 'company' ? { prepare: (data: Row) => ({ ...data, address: data.address ?? '', phone: data.phone ?? '', tax_id: data.tax_id ?? '', bank_name: data.bank_name ?? '', bank_account: data.bank_account ?? '' }) } : {}) }
 }
