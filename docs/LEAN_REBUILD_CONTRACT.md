@@ -340,7 +340,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟；有
   - 销售页分为「销售订单」「客户对账」两页签：`GET /api/business/sales/customer-reconciliation/`（`SALES_READERS` 权限，销售经理只看本人销售单，项目经理仅看本人销售及负责/参与项目，支持 `customer`/`project`/`search`/`only_unsettled`/`overdue`/`page`/`page_size` 与 `?file_format=csv|xlsx` 导出）只读投影已签约合同的交付进度、客户应收、已回款、待收/逾期与对账状态，不新建台账；财务与管理员可在客户对账中发起或确认客户应收对账。
   - 采购页分为「采购订单」「供应商月度对账」（仅 `PURCHASE_MONEY_READERS`：`admin`/`finance`/`manager`/`purchaser`/`purchase_manager` 可见，仓管不可见）：`GET /api/business/reconciliations/supplier-monthly/` 开放 `PURCHASE_MONEY_READERS` 查询与 `?file_format=csv|xlsx` 导出（仅项目经理角色及兼任仓管仍限于参与项目），`POST` 确认月度对账并生成付款授权仍严格限于 `FINANCE`（`admin`/`finance`）。
   - 收付款页分为「应收应付与费用」「付款与退款对账」（保留 `section=reconciliations` 参数）、「收付款流水」「银行到账与认领」（仅管理员/财务），不再重复放置供应商月度对账页签；旧链接 `/finance?section=monthly` 自动跳转至 `/purchases?section=monthly`。
-- `GET/POST /api/business/module-purge/`（仅 `admin`）：管理员初始化页的**强制清空模块数据**入口，覆盖 9 个核心业务模块（`hr`/`sales`/`projects`/`bom`/`purchases`/`inventory`/`finance`/`items`/`partners`）及其归属附件。GET 支持 `?modules=...` 返回各模块实时全量记录数（含软删除历史）、按外键传递闭包展开的级联下游模块、风险提示及确认口令；POST 需 `Idempotency-Key`，严格校验 `modules`、`confirmed_modules`（必须等于服务端级联展开集合，否则 409）、`reason`、`confirm_text`（须等于“确认清空”）与当前管理员 `password`（回执使用加盐 HMAC，不保存明文），在 `core.actions.perform` 独占写锁内按子表先于父表顺序物理清空所选模块与级联模块（含必要的可空跨模块外键解绑，如单独清空项目时解除人力行政申请的项目关联），提交后删除磁盘附件，并永久写入 `module.purge` 审计记录；保留公司资料、员工账号、编号规则与计数器、问题反馈及全部审计日志。
+- `GET/POST /api/business/module-purge/`（仅 `admin`）：管理员初始化页的**强制清空模块数据**入口，覆盖 9 个核心业务模块（`hr`/`sales`/`projects`/`bom`/`purchases`/`inventory`/`finance`/`items`/`partners`）及其归属附件。GET 支持 `?modules=...` 返回各模块实时全量记录数（含软删除历史）、按外键传递闭包展开的级联下游模块、风险提示及确认口令；POST 需 `Idempotency-Key`，严格校验 `modules`、`confirmed_modules`（必须等于服务端级联展开集合，否则 409）、`reason`、`confirm_text`（须等于“确认清空”）与当前管理员 `password`（回执使用加盐 HMAC，不保存明文），在 `core.actions.perform` 独占写锁内按子表先于父表顺序物理清空所选模块与级联模块（含必要的可空跨模块外键解绑，如单独清空项目时解除人力行政申请的项目关联），提交后删除磁盘附件，并永久写入 `module.purge` 审计记录；保留公司资料、员工账号、编号规则与计数器及全部审计日志。
 - 人力行政页（`/erp/hr`）分为「我的假期与工资条」（全员 12 角色）、「企微考勤核对」、「假期额度」与「薪资核算」（后三项仅 `admin`/`hr_admin`/`finance`/授权总经理可见，非授权角色返回 `403`）：
   - 日常打卡、排班与请假/出差/外出/加班审批留在企业微信；历史 `HRRequest` 表与 `/api/business/hr-requests/` 保留前向兼容，不删表。
   - `GET /api/business/hr/my-overview/?year=YYYY`（全员）：返回本人年度年假总额/已休/剩余、调休期初+企微转入-已休=当前可用余额、本人近期企微考勤明细与本人**仅已发放 (`paid`)** 的月度工资条明细。
@@ -370,13 +370,9 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟；有
 - container 状态依次为 queued/downloading/ready/restarting/backing_up/installing/verifying/succeeded；兼容 host 不经过 ready/restarting，异常均为 failed。ready 仍是活动任务，不能并发准备其他版本，不停止当前业务或迁移。先校验发布包，管理员确认重启后停机备份，再前向迁移及检查目标版本健康；保留任务、审计和升级日志。迁移后失败不自动降级数据库。
 - Docker 默认容器内更新：程序、独立 venv、备份和任务日志持久化到 runtime 卷；Supervisor 只控制容器内业务进程，无 docker.sock。包须声明 container_runtime=1 并携带匹配架构的离线 wheelhouse；先预备依赖，再停机备份、迁移、切换目录并验证运行版本。迁移阶段中断阻止重启旧代码。原生及显式 host 模式保留宿主机脚本；首次配置及恢复边界见 README 在线升级章节。
 
-## 问题反馈接口（2026-11-13）
+## 问题反馈模块已下线（2026-12-02）
 
-- `GET /api/core/feedback/` 所有在职账号可读：`enabled`（已配置令牌）、`limits`（files/file_mb/total_mb）、`issues_url`（私有反馈仓库 `hongheshan-svg/atm-erp-feedback` 的 Issues 页）、`results`（最近 100 条：id、category、title、issue_number、issue_url、state=open/completed/not_planned、attachments[{name,url,image}]、submitter、mine、created_at）。读取时全安装每 120 秒最多向 GitHub 同步一次状态，失败保留上次状态。
-- `POST /api/core/feedback/` 需 Idempotency-Key；JSON 或 multipart。文字字段 category（bug/feature/question）、title（≤80）、description（≤5000），可选 steps（≤3000）、expected（≤2000）、impact（blocked/workaround/minor）、frequency（always/sometimes/once）、page、request_id、client，未知字段拒绝。multipart 的 `files` 最多 6 个、单个 ≤10 MB、合计 ≤20 MB，扩展名白名单并核对文件头。
-- GitHub 调用在事务外：先按内容摘要把附件写入反馈仓库的 `files/<sha256><ext>`（已存在则复用），再在同一仓库建 issue，成功后在 perform 内落 Feedback 与审计 `feedback.submit`（含附件数）。回执指纹包含附件摘要；同一标识重放不再访问 GitHub，并发同标识在上传前互斥。未配置令牌返回 409；GitHub 不可用 503 且不留记录或回执。每账号 20 次/小时（scope `feedback`）。
-- issue 正文不含提交人；page 只保留路径与 resource/section 参数；用户文字放入代码围栏；图片以 `?raw=true` 文件链接内嵌，其他附件为文件页链接。标签 `from-erp` 加类型标签（bug/enhancement/question）。
-- `GET/POST /api/core/feedback/settings/` 仅管理员：GET 返回 `configured`、`repository`；POST `{token}` 需 Idempotency-Key，非空时校验 `github_pat_`/`ghp_` 格式并访问反馈仓库验证，空字符串停用。令牌只需反馈仓库的 Issues 与 Contents 读写，以 `SECRET_KEY` 派生密钥加密存 `Company.feedback_token`（兼容读取升级前明文；更换 `SECRET_KEY` 后需重新配置），任何响应、审计和回执都不含原值。
+- 原 `/api/core/feedback/` 与 `/api/core/feedback/settings/` 接口、顶栏“反馈问题”入口与“问题反馈”页面已删除，私有反馈仓库同时停用。迁移 `core.0014_remove_feedback` 删除 `lean_feedback` 表与 `Company.feedback_token`；历史审计中的 `feedback.*` 记录保留。
 
 ## 审计整改补充（2026-09-25，优先于上述旧描述）
 

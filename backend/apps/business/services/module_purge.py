@@ -4,7 +4,7 @@ Normal business operations still follow BaseModel / LedgerModel / ImmutableLedge
 protections (soft delete, reversals, audit trail). This module is the single
 audited exception for administrators who explicitly need to wipe test, pilot,
 or mis-imported module data so balances, stock, reports, codes, and drawings
-return to a clean slate while preserving Company, User, CodeRule, Feedback,
+return to a clean slate while preserving Company, User, CodeRule,
 UpgradeJob, and AuditLog.
 """
 
@@ -35,7 +35,6 @@ PRESERVED = (
     '公司资料与锁账设置',
     '员工账号与角色权限',
     '编号规则与当前序号',
-    '问题反馈记录',
     '系统升级任务与操作审计日志',
 )
 

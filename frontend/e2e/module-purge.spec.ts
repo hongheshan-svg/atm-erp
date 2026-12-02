@@ -47,7 +47,8 @@ test('管理员强制清空模块数据支持级联预览、密码拦截、清�
   const section = page.getByRole('region', { name: '强制清空模块数据', exact: true })
   await expect(section).toBeVisible()
   const purchaseCard = section.locator('.module-purge-card[data-module="purchases"]')
-  await expect(purchaseCard).not.toContainText('0 条')
+  // 计数是「10 条」时也含「0 条」，按计数元素整段比对，确认有待清空的数据。
+  await expect(purchaseCard.locator('.module-purge-count')).not.toHaveText('0 条')
   await purchaseCard.locator('input[type="checkbox"]').check()
   const preview = section.locator('.module-purge-preview')
   await expect(preview).toContainText('自动级联下游模块：库存、收付款')

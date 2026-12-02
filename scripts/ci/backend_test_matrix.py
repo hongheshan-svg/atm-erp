@@ -9,7 +9,6 @@ TARGETS = {
         'apps.core.tests.test_ota',
         'apps.accounts.tests.test_auth',
         'apps.core.tests.test_setup',
-        'apps.core.tests.test_feedback',
     ),
     'business': (
         'apps.business.tests.test_models',
@@ -250,7 +249,6 @@ MODULE_TESTS = {
         'audit_remediation',
         'concurrency',
         'hardening',
-        'feedback',
         'p1a_wecom_supply',
         'p2_search_gantt_warehouse_ops',
     ),
