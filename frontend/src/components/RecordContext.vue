@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Document, Download } from '@element-plus/icons-vue'
 import { read, download } from '../api'
 import { display } from '../business'
+import { auditDetail, auditOperation } from '../modules/settings'
+import { dateTimeText } from '../utils/datetime'
 import { message } from '../utils/request'
 import { money } from '../utils/money'
 import { quantityText } from '../utils/quantity'
@@ -11,10 +13,39 @@ import { openDocumentPreview } from '../document-preview'
 const props = defineProps<{ resource: string; record: Row }>()
 const emit = defineEmits<{ attachments: [] }>()
 const rows = ref<Row[]>([]), error = ref(''), loading = ref(false)
+const MODEL_MAP: Record<string, string> = { sales: 'salesorder', purchases: 'purchaseorder', stocks: 'stock', entries: 'entry' }
+const timelineResource = computed(() => {
+  const model = MODEL_MAP[props.resource]
+  return model && props.record?.id ? `${model}:${props.record.id}` : ''
+})
+const timelineOpen = ref(false)
+const timelineRows = ref<Row[]>([])
+const timelineLoading = ref(false)
+const timelineError = ref('')
 let generation = 0
+let timelineGen = 0
+async function loadTimeline() {
+  if (!timelineResource.value) return
+  const current = ++timelineGen
+  timelineLoading.value = true
+  timelineError.value = ''
+  try {
+    const res = await read('/core/audit/timeline/', { resource: timelineResource.value })
+    if (current === timelineGen) timelineRows.value = res?.results || []
+  } catch (e) {
+    if (current === timelineGen) timelineError.value = message(e)
+  } finally {
+    if (current === timelineGen) timelineLoading.value = false
+  }
+}
+function toggleTimeline() {
+  timelineOpen.value = !timelineOpen.value
+  if (timelineOpen.value && !timelineRows.value.length && !timelineLoading.value) void loadTimeline()
+}
 async function load() {
   const current = ++generation
   rows.value = []; error.value = ''; loading.value = true
+  timelineOpen.value = false; timelineRows.value = []; timelineError.value = ''
   try {
     const result = await read(props.resource === 'stocks' ? '/business/moves/' : props.resource === 'entries' ? '/business/reconciliations/' : '/business/documents/', {
       ...(props.resource === 'stocks' ? { stock: props.record.id } : props.resource === 'entries' ? { entry: props.record.id, status: 'confirmed' } : { [props.resource === 'sales' ? 'sale' : 'purchase']: props.record.id }),
@@ -29,7 +60,7 @@ async function downloadFile(row: Row) {
   catch (e) { error.value = message(e) }
 }
 watch(() => [props.resource, props.record.id], load, { immediate: true })
-onBeforeUnmount(() => { generation++ })
+onBeforeUnmount(() => { generation++; timelineGen++ })
 </script>
 <template>
   <section class="record-context" :aria-label="resource === 'stocks' ? '最近库存流水' : resource === 'entries' ? '对账信息' : '合同与技术附件'" :aria-busy="loading">
@@ -41,6 +72,26 @@ onBeforeUnmount(() => { generation++ })
       <div v-else-if="resource === 'entries'" class="stock-history-row"><span><router-link :to="{ path: '/finance', query: { section: 'reconciliations', resource: 'reconciliations', focus: row.id } }">{{ row.code }}</router-link><small>{{ row.valid ? `剩余核准额度 ${money(row.remaining_amount, { currency: true })}` : '原业务已变化，请重新核对' }}</small></span></div>
       <div v-else class="file-summary"><el-icon><Document /></el-icon><span><button class="preview-link" :aria-label="`预览 ${row.original_name}`" @click="openDocumentPreview(row.id, row.original_name)">{{ row.original_name }}</button><small>{{ Math.max(1, Math.ceil(row.size / 1024)) }} KB · {{ row.created_at?.slice(0, 10) }}</small></span><el-button text type="primary" @click="openDocumentPreview(row.id, row.original_name)">预览</el-button><el-button :icon="Download" text :aria-label="`下载 ${row.original_name}`" @click="downloadFile(row)" /></div>
     </template>
+    <div v-if="timelineResource" class="timeline-box">
+      <header class="timeline-head">
+        <h4>审批与操作时间线</h4>
+        <el-button link type="primary" @click="toggleTimeline">{{ timelineOpen ? '收起时间线' : '查看操作记录' }}</el-button>
+      </header>
+      <template v-if="timelineOpen">
+        <el-alert v-if="timelineError" :title="timelineError" type="error" :closable="false" />
+        <p v-else-if="timelineLoading" class="muted">正在加载时间线…</p>
+        <p v-else-if="!timelineRows.length" class="muted">暂无审计记录。</p>
+        <ul v-else class="timeline-list">
+          <li v-for="entry in timelineRows" :key="entry.id">
+            <div class="timeline-row-top">
+              <strong>{{ auditOperation(String(entry.operation || '')) }}</strong>
+              <small>{{ entry.actor_name }} · {{ dateTimeText(entry.created_at) }}</small>
+            </div>
+            <small v-if="auditDetail(entry.detail) !== '—'" class="record-secondary">{{ auditDetail(entry.detail) }}</small>
+          </li>
+        </ul>
+      </template>
+    </div>
   </section>
 </template>
 <style scoped>
@@ -53,4 +104,11 @@ onBeforeUnmount(() => { generation++ })
 .file-summary > .el-icon { color: var(--brand); font-size: 20px; flex-shrink: 0; }
 small { display: block; font-size: 12px; margin-top: 6px; }
 .preview-link { border: 0; background: none; padding: 0; color: var(--el-color-primary); cursor: pointer; text-align: left; overflow-wrap: anywhere; font: inherit; }
+.timeline-box { border-top: 1px dashed var(--line); margin-top: 16px; padding-top: 12px; }
+.timeline-head { margin-bottom: 8px !important; }
+.timeline-head h4 { margin: 0; flex: 1; font-size: 14px; }
+.timeline-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.timeline-list li { border-left: 2px solid var(--brand-line); padding: 4px 0 4px 10px; font-size: 12px; }
+.timeline-row-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.timeline-row-top small { margin-top: 0; color: var(--ink-4); }
 </style>

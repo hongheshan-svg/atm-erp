@@ -8,6 +8,10 @@ export const userFields: Field[] = [
     options: choices(roleLabels),
   },
   { key: 'hourly_cost', label: '小时成本（元）', initial: '0.00' },
+  { key: 'department', label: '所属部门', optional: true, placeholder: '如：机械部、电气部、装配车间、采购部' },
+  { key: 'hire_date', label: '入职日期', type: 'date', optional: true },
+  { key: 'probation_end_date', label: '试用期到期日', type: 'date', optional: true },
+  { key: 'contract_end_date', label: '劳动合同到期日', type: 'date', optional: true },
   { key: 'wecom_userid', label: '企业微信 UserId', optional: true, placeholder: '选填，绑定后支持企微扫码登录与审批卡片推送' },
   { key: 'management_reports', label: '总经理报表权限（仅项目经理角色）', type: 'boolean', initial: false },
   { key: 'password', label: '密码', type: 'password', randomPassword: true, hint: '可随机生成或自行设置，不限制长度和字符组合。请通知用户登录后在“设置 → 我的账户”修改密码；编辑时留空则不修改。' },
@@ -31,6 +35,7 @@ const auditObjects: Record<string, string> = {
   hrquota: '年假额度', hrleavequota: '年假额度', hrcompoff: '调休调账', hrcompoffadjustment: '调休调账',
   hrcompensation: '员工薪资方案', hrcompensationprofile: '员工薪资方案', hrpayroll: '月度工资表', hrpayrollperiod: '月度工资表', hrpayrollitem: '工资单明细',
   invoice: '发票台账', companyexpense: '公司费用', expenseclaim: '报销单',
+  timedraft: '工时草稿', time_draft: '工时草稿', stocktakebatch: '批量盘点单', stocktake: '批量盘点',
   feedback: '问题反馈', system: '系统', upgradejob: '系统升级',
 }
 const auditActions: Record<string, string> = {
@@ -88,9 +93,12 @@ export const columns: Record<string, Column[]> = {
   users: [
     C('username', '用户名'),
     C('display_name', '姓名'),
+    C('department', '部门'),
     { key: 'roles', label: '角色', format: r => (r.roles ?? [r.role]).map((role: string) => roleLabels[role] || role).join('、') },
     C('wecom_userid', '企微账号'),
     C('hourly_cost', '小时成本'),
+    C('hire_date', '入职日期'),
+    C('contract_end_date', '合同到期'),
     C('management_reports', '总经理报表权限'),
     C('is_active', '启用'),
   ],

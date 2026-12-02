@@ -1,9 +1,10 @@
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.core.permissions import ADMIN, FINANCE, MANAGERS, PermissionMixin
+from apps.core.permissions import ADMIN, ALL_ROLES, FINANCE, MANAGERS, PermissionMixin
 
 from .api.common import key
+from .services import global_search
 from .services.workbench import push_reminders, summary
 
 
@@ -17,3 +18,10 @@ class WorkbenchPushRemindersView(PermissionMixin, APIView):
 
     def post(self, request):
         return Response(push_reminders(request.user, key(request)))
+
+
+class GlobalSearchView(PermissionMixin, APIView):
+    read_roles = write_roles = ALL_ROLES
+
+    def get(self, request):
+        return Response(global_search.search(request.user, request.query_params.get('q', '')))

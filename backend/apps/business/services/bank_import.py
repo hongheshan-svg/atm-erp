@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
@@ -57,6 +57,56 @@ HXB = [
     '明细标注',
     '记账日期',
 ]
+CMB = [
+    '交易日',
+    '交易时间',
+    '借方金额',
+    '贷方金额',
+    '余额',
+    '摘要',
+    '流水号',
+    '收(付)方名称',
+    '收(付)方账号',
+    '用途',
+]
+CCB = [
+    '交易时间',
+    '借方发生额',
+    '贷方发生额',
+    '余额',
+    '对方户名',
+    '对方账号',
+    '摘要',
+    '账户明细编号-交易流水号',
+    '备注',
+]
+ABC = [
+    '交易日期',
+    '交易时间',
+    '收入金额',
+    '支出金额',
+    '本次余额',
+    '对方户名',
+    '对方账号',
+    '交易流水号',
+    '摘要',
+    '用途',
+]
+NBCB = [
+    '交易时间',
+    '收入',
+    '支出',
+    '账户余额',
+    '对方户名',
+    '对方账号',
+    '银行流水号',
+    '用途',
+    '摘要',
+]
+SUPPORTED_BANKS = {'ICBC', 'HXB', 'CMB', 'CCB', 'ABC', 'NBCB'}
+BANKS_WITH_REF = {'HXB', 'CMB', 'CCB', 'ABC', 'NBCB'}
+MAX_COLS = 22
+FOOTER_PREFIXES = ('合计', '汇总', '总计', '共', '打印时间', '制表时间', '查询时间')
 UNKNOWN = '原流水未提供户名（待核实）'
 LOCKED_SKIP = '已登记（锁账期内保留原记录，跳过）'
 DELETED_SKIP = '原记录已删除（跳过）'
@@ -79,22 +129,22 @@ def amount(value):
 
 def read(upload):
     if upload is None or not hasattr(upload, 'read'):
-        raise ValidationError('请选择工行 XLSX 或华夏 XLS 原始流水。')
+        raise ValidationError('请选择银行导出的 XLSX 或 XLS 原始流水（支持工行、华夏、招行、建行、农行、宁波银行）。')
     content = upload.read(MAX_BYTES + 1)
     if not content or len(content) > MAX_BYTES:
         raise ValidationError('文件不能为空且不能超过 5 MB。')
     try:
         suffix = Path(upload.name).suffix.lower()
         if suffix == '.xlsx':
-            rows = read_xlsx(content, 15)
+            rows = read_xlsx(content, MAX_COLS)
         elif suffix == '.xls':
             book = xlrd.open_workbook(file_contents=content, on_demand=True)
             try:
                 if book.nsheets != 1:
                     raise ValidationError('请保留一个工作表。')
                 sheet = book.sheet_by_index(0)
-                if sheet.nrows > 1000 or sheet.ncols > 15:
-                    raise ValidationError('表格最多 1000 行、15 列。')
+                if sheet.nrows > 1000 or sheet.ncols > MAX_COLS:
+                    raise ValidationError(f'表格最多 1000 行、{MAX_COLS} 列。')
                 rows = [sheet.row_values(i) for i in range(sheet.nrows)]
             finally:
                 book.release_resources()
@@ -104,13 +154,13 @@ def read(upload):
         raise
     except Exception as exc:
         raise ValidationError('表格损坏、加密或格式不支持，请重新导出。') from exc
-    rows = [(row + [''] * 15)[:15] for row in rows]
+    rows = [(row + [''] * MAX_COLS)[:MAX_COLS] for row in rows]
     return content, rows
 
 
 def fingerprint(account, value, source):
     # Keep identifiers (including leading zeroes) intact; normalize only parsed time and money.
-    if source['bank'] not in {'ICBC', 'HXB'}:
+    if source['bank'] not in SUPPORTED_BANKS:
         raise ValueError('unsupported bank')
     stamp = datetime.strptime(source['timestamp'], '%Y-%m-%d %H:%M:%S').isoformat(sep=' ')
     identity = [
@@ -137,9 +187,9 @@ def normalized(record):
 
 
 def bank_reference(record):
-    """The bank's own transaction number, when this row's identity is built from it (Huaxia core reference)."""
+    """The bank's own transaction number, when this row's identity is built from it."""
     source = record['source']
-    return source['original_reference'] if source['bank'] == 'HXB' else ''
+    return source['original_reference'] if source['bank'] in BANKS_WITH_REF and source['original_reference'] else ''
 
 
 def manual_suspect(record, queryset):
@@ -265,42 +315,194 @@ def deleted_matches(matched):
     return notices
 
 
+def _extract_metadata_account(meta_rows):
+    """从银行流水表头上方元信息行提取本方人民币账号。"""
+    for row in meta_rows:
+        cells = [string(v) for v in row]
+        for idx, cell in enumerate(cells):
+            if '币种' in cell:
+                val = re.sub(r'^.*币种[:：]?\s*', '', cell) or (cells[idx + 1] if idx + 1 < len(cells) else '')
+                if val and val not in {'人民币', 'CNY', 'RMB'}:
+                    raise ValidationError(f'暂不支持外币流水（{val}）；仅支持人民币。')
+    for row in meta_rows:
+        cells = [string(v) for v in row]
+        for idx, cell in enumerate(cells):
+            if any(k in cell for k in ('账号', '账户', '卡号')) and '对方' not in cell:
+                hit = re.search(r'(\d{6,40})', cell)
+                if hit:
+                    return hit.group(1)
+                if idx + 1 < len(cells):
+                    hit = re.search(r'(\d{6,40})', cells[idx + 1])
+                    if hit:
+                        return hit.group(1)
+    raise ValidationError('无法在表头元信息中识别本方账号（6至40位数字），请保留银行原始抬头。')
+
+
+def _parse_stamp(raw_date, raw_time=''):
+    if isinstance(raw_date, datetime):
+        return raw_date.strftime('%Y-%m-%d %H:%M:%S')
+    if isinstance(raw_date, date):
+        t = string(raw_time) or '00:00:00'
+        return datetime.strptime(f'{raw_date.isoformat()} {t}', '%Y-%m-%d %H:%M:%S').strftime('%Y-%m-%d %H:%M:%S')
+    d = string(raw_date).replace('/', '-')
+    t = string(raw_time)
+    if t and re.fullmatch(r'\d{6}', t):
+        t = f'{t[:2]}:{t[2:4]}:{t[4:6]}'
+    if re.fullmatch(r'\d{8}', d):
+        d = f'{d[:4]}-{d[4:6]}-{d[6:8]}'
+    combined = f'{d} {t}'.strip() if t else d
+    if re.fullmatch(r'\d{4}-\d{1,2}-\d{1,2}', combined):
+        combined = f'{combined} 00:00:00'
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
+        try:
+            return datetime.strptime(combined, fmt).strftime('%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            continue
+    raise ValueError(f'bad timestamp: {combined}')
+
+
+def _detect_extra_bank(rows, headers):
+    """识别招商、建行、农行、宁波银行企业网银标准表头并返回 (bank, start_row, col_map)。"""
+    for idx, header in enumerate(headers[:15]):
+        cols = {name: i for i, name in enumerate(header) if name}
+        if {'交易日', '借方金额', '贷方金额', '余额', '流水号'}.issubset(cols) and (
+            '收(付)方名称' in cols or '对方户名' in cols
+        ):
+            return (
+                'CMB',
+                idx + 1,
+                {
+                    'date': cols['交易日'],
+                    'time': cols.get('交易时间'),
+                    'incoming': cols['贷方金额'],
+                    'outgoing': cols['借方金额'],
+                    'balance': cols['余额'],
+                    'ref': cols['流水号'],
+                    'name': cols.get('收(付)方名称', cols.get('对方户名')),
+                    'cp_acct': cols.get('收(付)方账号', cols.get('对方账号')),
+                    'details': [cols[k] for k in ('摘要', '用途', '业务摘要') if k in cols],
+                },
+            )
+        if {'交易时间', '借方发生额', '贷方发生额', '余额'}.issubset(cols) and (
+            '账户明细编号-交易流水号' in cols or '交易流水号' in cols
+        ):
+            return (
+                'CCB',
+                idx + 1,
+                {
+                    'date': cols['交易时间'],
+                    'time': None,
+                    'incoming': cols['贷方发生额'],
+                    'outgoing': cols['借方发生额'],
+                    'balance': cols['余额'],
+                    'ref': cols.get('账户明细编号-交易流水号', cols.get('交易流水号')),
+                    'name': cols.get('对方户名'),
+                    'cp_acct': cols.get('对方账号'),
+                    'details': [cols[k] for k in ('摘要', '备注', '用途') if k in cols],
+                },
+            )
+        if {'交易日期', '收入金额', '支出金额', '本次余额'}.issubset(cols):
+            return (
+                'ABC',
+                idx + 1,
+                {
+                    'date': cols['交易日期'],
+                    'time': cols.get('交易时间'),
+                    'incoming': cols['收入金额'],
+                    'outgoing': cols['支出金额'],
+                    'balance': cols['本次余额'],
+                    'ref': cols.get('交易流水号', cols.get('日志号')),
+                    'name': cols.get('对方户名'),
+                    'cp_acct': cols.get('对方账号'),
+                    'details': [cols[k] for k in ('摘要', '用途', '附言') if k in cols],
+                },
+            )
+        if {'交易时间', '收入', '支出', '账户余额'}.issubset(cols) and ('银行流水号' in cols or '流水号' in cols):
+            return (
+                'NBCB',
+                idx + 1,
+                {
+                    'date': cols['交易时间'],
+                    'time': None,
+                    'incoming': cols['收入'],
+                    'outgoing': cols['支出'],
+                    'balance': cols['账户余额'],
+                    'ref': cols.get('银行流水号', cols.get('流水号')),
+                    'name': cols.get('对方户名'),
+                    'cp_acct': cols.get('对方账号'),
+                    'details': [cols[k] for k in ('用途', '摘要', '附言') if k in cols],
+                },
+            )
+    return None, None, None
+
+
 def parse(upload):
     content, rows = read(upload)
     sha = hashlib.sha256(content).hexdigest()
     headers = [[string(v) for v in row] for row in rows]
+    col_map = None
     if len(rows) > 2 and headers[1][:14] == ICBC:
         bank, start = 'ICBC', 2
         accounts = {a for row in rows[start:] for a in re.findall(r'业务发生账号[:：]\s*(\d+)', string(row[9]))}
         if len(accounts) != 1:
             raise ValidationError('无法唯一识别工行本方账号，请使用含业务发生账号的完整原始流水。')
         account = accounts.pop()
-    elif len(rows) > 8 and headers[7] == HXB:
+    elif len(rows) > 8 and headers[7][:15] == HXB:
         bank, start = 'HXB', 8
         account = string(rows[0][1])
         if not re.fullmatch(r'\d{6,40}', account) or rows[1][1] != '人民币':
             raise ValidationError('华夏账号或币种不支持；仅支持人民币。')
     else:
-        raise ValidationError('未识别工行或华夏原始表头，请勿删除标题、汇总或调整列顺序。')
+        bank, start, col_map = _detect_extra_bank(rows, headers)
+        if not bank:
+            raise ValidationError(
+                '未识别支持的银行原始表头（支持工行、华夏、招行、建行、农行、宁波银行），请勿删除标题、汇总或调整列顺序。'
+            )
+        account = _extract_metadata_account(rows[: start - 1])
     records, errors, fingerprints, matched = [], [], set(), []
     income = expense = Decimal('0.00')
     income_count = expense_count = 0
     for index, row in enumerate(rows[start:], start + 1):
         if not any(string(v) for v in row):
             continue
+        if col_map is not None:
+            first_non_empty = next((string(v) for v in row if string(v)), '')
+            if first_non_empty.startswith(FOOTER_PREFIXES):
+                continue
         try:
-            incoming, outgoing = (
-                (amount(row[10]), amount(row[11])) if bank == 'ICBC' else (amount(row[4]), amount(row[3]))
-            )
+            if bank == 'ICBC':
+                incoming, outgoing = amount(row[10]), amount(row[11])
+                stamp = string(row[2])
+                parsed_date = datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
+                name = string(row[4])
+                original = string(row[0])
+                raw_bal = string(row[13])
+                cp_acct = string(row[1])
+                detail_cols = [6, 7, 8]
+            elif bank == 'HXB':
+                incoming, outgoing = amount(row[4]), amount(row[3])
+                stamp = f'{string(row[1])} {string(row[2])}'
+                parsed_date = datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
+                name = string(row[7])
+                original = string(row[9])
+                raw_bal = string(row[5])
+                cp_acct = string(row[6])
+                detail_cols = [10, 11]
+            else:
+                incoming = amount(row[col_map['incoming']])
+                outgoing = amount(row[col_map['outgoing']])
+                stamp = _parse_stamp(row[col_map['date']], row[col_map['time']] if col_map['time'] is not None else '')
+                parsed_date = datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
+                name = string(row[col_map['name']]) if col_map['name'] is not None else ''
+                original = string(row[col_map['ref']]) if col_map['ref'] is not None else ''
+                raw_bal = string(row[col_map['balance']])
+                cp_acct = string(row[col_map['cp_acct']]) if col_map['cp_acct'] is not None else ''
+                detail_cols = col_map['details']
             if min(incoming, outgoing) < 0 or bool(incoming) == bool(outgoing):
                 raise ValidationError('收入和支出必须恰有一项为正数。')
             value = incoming - outgoing
-            stamp = string(row[2]) if bank == 'ICBC' else f'{string(row[1])} {string(row[2])}'
-            parsed_date = datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
-            name = string(row[4] if bank == 'ICBC' else row[7])
-            original = string(row[0] if bank == 'ICBC' else row[9])
-            balance = amount(row[13] if bank == 'ICBC' else row[5])
-            if not string(row[13] if bank == 'ICBC' else row[5]):
+            balance = amount(raw_bal)
+            if not raw_bal:
                 raise ValidationError('缺少银行余额，无法可靠识别重复流水。')
             source = dict(
                 bank=bank,
@@ -310,9 +512,9 @@ def parse(upload):
                 timestamp=stamp,
                 original_reference=original,
                 counterparty=name,
-                counterparty_account=string(row[1] if bank == 'ICBC' else row[6]),
+                counterparty_account=cp_acct,
                 balance=str(balance),
-                raw=[string(v) for v in row],
+                raw=[string(v) for v in row[:15]] if bank in {'ICBC', 'HXB'} else [string(v) for v in row],
             )
             canonical = fingerprint(account, value, source)
             if canonical in fingerprints:
@@ -320,7 +522,9 @@ def parse(upload):
             fingerprints.add(canonical)
             if bank == 'ICBC' and string(row[3]) != ('贷' if value > 0 else '借'):
                 raise ValidationError('借贷标志与收入/支出金额不一致。')
-            detail = '；'.join(string(row[i]) for i in ([6, 7, 8] if bank == 'ICBC' else [10, 11]))
+            detail = '；'.join(string(row[i]) for i in detail_cols if string(row[i]))
+            if bank in {'ICBC', 'HXB'}:
+                detail = '；'.join(string(row[i]) for i in detail_cols)
             reference = (
                 f'IMPORT-{bank}-{canonical[:40]}'
                 if bank == 'ICBC' or not original

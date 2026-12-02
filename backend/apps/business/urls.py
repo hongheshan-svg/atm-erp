@@ -40,7 +40,16 @@ from .api.hr_settlement import (
     HRPayrollView,
     HRQuotaView,
 )
-from .api.inventory import IssueSlipView, MoveView, StockView
+from .api.inventory import (
+    IssueSlipView,
+    MoveView,
+    StocktakeApproveView,
+    StocktakeCancelView,
+    StocktakeDetailView,
+    StocktakeListView,
+    StocktakeSubmitView,
+    StockView,
+)
 from .api.invoices import InvoiceView, InvoiceVoidView
 from .api.masterdata import ItemView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView
@@ -52,7 +61,7 @@ from .api.task_notices import TaskNoticeView
 from .attachments import DocumentView
 from .reports import ReportsView
 from .sales import SalesView
-from .workbench import WorkbenchPushRemindersView, WorkbenchView
+from .workbench import GlobalSearchView, WorkbenchPushRemindersView, WorkbenchView
 
 router = SimpleRouter()
 router.register('record-deletions', DeletionView, basename='record-deletions')
@@ -80,6 +89,12 @@ router.register('documents', DocumentView)
 urlpatterns = [
     path('workbench/', WorkbenchView.as_view()),
     path('workbench/push-reminders/', WorkbenchPushRemindersView.as_view()),
+    path('search/', GlobalSearchView.as_view()),
+    path('stocks/stocktakes/', StocktakeListView.as_view()),
+    path('stocks/stocktakes/<int:batch_id>/', StocktakeDetailView.as_view()),
+    path('stocks/stocktakes/<int:batch_id>/submit/', StocktakeSubmitView.as_view()),
+    path('stocks/stocktakes/<int:batch_id>/approve/', StocktakeApproveView.as_view()),
+    path('stocks/stocktakes/<int:batch_id>/cancel/', StocktakeCancelView.as_view()),
     path('reports/', ReportsView.as_view()),
     path('data-checks/', DataCheckView.as_view()),
     path('module-purge/', ModulePurgeView.as_view()),

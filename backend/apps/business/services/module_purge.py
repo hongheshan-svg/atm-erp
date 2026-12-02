@@ -8,8 +8,15 @@ return to a clean slate while preserving Company, User, CodeRule, Feedback,
 UpgradeJob, and AuditLog.
 """
 
+import json
+import logging
+from pathlib import Path
+from uuid import uuid4
+
+from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import Q
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.actions import perform, receipt_data
@@ -19,6 +26,8 @@ from apps.core.permissions import ADMIN, require_role
 
 from .. import models
 from .common import fields, text
+
+logger = logging.getLogger(__name__)
 
 OPERATION = 'module.purge'
 CONFIRM_PHRASE = '确认清空'
@@ -69,6 +78,7 @@ MODULES = (
         'document_field': 'project_id',
         'tables': (
             ('task_notices', '任务提醒', models.TaskNotice),
+            ('time_drafts', '员工工时草稿', models.TimeDraft),
             ('time_entries', '工时记录', models.TimeEntry),
             ('tasks', '项目任务', models.Task),
             ('delivery_punch_items', '交付验收整改清单', models.DeliveryPunchItem),
@@ -108,6 +118,8 @@ MODULES = (
         'document_field': None,
         'tables': (
             ('purchase_warranties', '采购质保记录', models.PurchaseWarranty),
+            ('stocktake_lines', '盘点明细', models.StocktakeLine),
+            ('stocktake_batches', '批量盘点单', models.StocktakeBatch),
             ('stock_moves', '库存流水', models.StockMove),
             ('issue_slips', '领料单', models.IssueSlip),
             ('stocks', '库存余额', models.Stock),
@@ -386,6 +398,27 @@ def purge(actor, key, data):
         table_counts = {}
         deleted_documents = 0
         unlinked = {}
+        snapshot_file = ''
+        try:
+            backup_dir = Path(settings.MEDIA_ROOT) / 'backups'
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            stamp = timezone.now().strftime('%Y%m%d-%H%M%S')
+            snap_name = f'pre-purge-{stamp}-{uuid4().hex[:8]}.json'
+            counts_before = {m: _module_counts(MODULE_MAP[m])[0] for m in expanded}
+            payload_snap = {
+                'created_at': timezone.now().isoformat(),
+                'actor': user.username,
+                'reason': reason,
+                'selected_modules': selected,
+                'expanded_modules': expanded,
+                'counts_before': counts_before,
+            }
+            (backup_dir / snap_name).write_text(
+                json.dumps(payload_snap, ensure_ascii=False, indent=2), encoding='utf-8'
+            )
+            snapshot_file = snap_name
+        except OSError:
+            logger.warning('清空前自动快照写入失败，继续执行清空操作。', exc_info=True)
 
         def record_delete(module_key, label, count):
             deleted_counts[module_key] += count
@@ -429,6 +462,8 @@ def purge(actor, key, data):
 
             if 'inventory' in cleared:
                 for label, model in (
+                    ('盘点明细', models.StocktakeLine),
+                    ('批量盘点单', models.StocktakeBatch),
                     ('库存流水', models.StockMove),
                     ('领料单', models.IssueSlip),
                     ('库存余额', models.Stock),
@@ -506,6 +541,7 @@ def purge(actor, key, data):
 
             if 'projects' in cleared:
                 record_delete('projects', '任务提醒', _delete_table(cursor, models.TaskNotice))
+                record_delete('projects', '员工工时草稿', _delete_table(cursor, models.TimeDraft))
                 record_delete('projects', '工时记录', _delete_table(cursor, models.TimeEntry))
                 _delete_table(cursor, models.Task.co_assignees.through)
                 record_delete('projects', '项目任务', _delete_table(cursor, models.Task))
@@ -543,6 +579,7 @@ def purge(actor, key, data):
                 'table_counts': table_counts,
                 **({'unlinked': unlinked} if unlinked else {}),
                 **({'locked_through': str(locked_through)} if locked_through else {}),
+                **({'snapshot_file': snapshot_file} if snapshot_file else {}),
             },
         )
         if file_names:
@@ -556,6 +593,7 @@ def purge(actor, key, data):
             'deleted_counts': deleted_counts,
             'table_counts': table_counts,
             'unlinked': unlinked,
+            'snapshot_file': snapshot_file,
             'audit_id': audit_entry.pk,
         }
 

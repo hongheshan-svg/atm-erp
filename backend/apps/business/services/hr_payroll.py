@@ -42,8 +42,17 @@ HUNDRED = Decimal('100')
 HOURS_PER_DAY = Decimal('8')
 ROLE_LABELS = dict(User.Role.choices)
 PAYROLL_STATUS_LABELS = dict(HRPayrollPeriod.Status.choices)
+RUN_TYPE_LABELS = dict(HRPayrollPeriod.RunType.choices)
 PAYROLL_READERS = HR_SUMMARY_READERS
 PROFILE_WRITERS = HR_ADMINS | FINANCE
+
+
+def _parse_run_type(raw):
+    value = str(raw or HRPayrollPeriod.RunType.MONTHLY).strip()
+    if value not in HRPayrollPeriod.RunType.values:
+        raise ValidationError({'run_type': '发薪类型须为月度工资（monthly）或年终/专项奖金（bonus）。'})
+    return value
+
 
 TAX_ACCOUNT_HEADERS = {'系统账号', '账号', '帐号', '用户名', 'username'}
 TAX_NAME_HEADERS = {'员工姓名', '姓名', '员工', 'name'}
@@ -308,27 +317,105 @@ def _apply_attendance_and_profile(item, rec, profile, *, preserve_manual=False):
     _recompute_item_totals(item)
 
 
+def _apply_bonus_item(item, *, preserve_manual=False):
+    item.attendance_record = None
+    item.scheduled_days = Decimal('0.0')
+    item.actual_days = Decimal('0.0')
+    item.daily_wage = ZERO_2
+    item.overtime_hourly_wage = ZERO_2
+    item.base_salary = ZERO_2
+    item.position_allowance = ZERO_2
+    item.fixed_allowance = ZERO_2
+    item.overtime_pay = ZERO_2
+    item.travel_allowance = ZERO_2
+    item.personal_leave_deduction = ZERO_2
+    item.sick_leave_deduction = ZERO_2
+    item.absent_deduction = ZERO_2
+    item.violation_deduction = ZERO_2
+    if not preserve_manual:
+        item.performance_pay = ZERO_2
+        item.other_addition = ZERO_2
+        item.attendance_adjustment = ZERO_2
+        item.social_security_personal = ZERO_2
+        item.housing_fund_personal = ZERO_2
+        item.social_security_company = ZERO_2
+        item.housing_fund_company = ZERO_2
+        item.income_tax = ZERO_2
+        item.other_deduction = ZERO_2
+        item.adjustment_note = ''
+    _recompute_item_totals(item)
+
+
 def generate_payroll(actor, key, data):
-    """基于已锁定月度考勤底表与员工薪资档案一键生成/重算当月工资草稿（限人事行政或管理员）。"""
-    fields(data, {'month', 'reset_adjustments', 'note'})
+    """基于已锁定月度考勤底表与员工薪资档案一键生成/重算当月工资草稿，或发起独立年终/专项奖金发放批次（限人事行政或管理员）。"""
+    fields(data, {'month', 'run_type', 'reset_adjustments', 'note'})
     month_str, _, _ = hr_attendance.parse_month(data.get('month'))
+    run_type = _parse_run_type(data.get('run_type'))
     reset_adjustments = bool(data.get('reset_adjustments', False))
     context = {}
 
     def authorize(user):
         require_role(user, HR_ADMINS)
-        att_period = HRAttendancePeriod.objects.select_for_update().filter(month=month_str).first()
-        if not att_period or att_period.status != HRAttendancePeriod.Status.LOCKED:
-            raise Conflict(f'{month_str} 月度考勤尚未锁定，请先完成企微考勤导入、异常核销并锁定考勤后再生成工资表。')
-        pay_period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str).first()
+        att_period = None
+        if run_type == HRPayrollPeriod.RunType.MONTHLY:
+            att_period = HRAttendancePeriod.objects.select_for_update().filter(month=month_str).first()
+            if not att_period or att_period.status != HRAttendancePeriod.Status.LOCKED:
+                raise Conflict(
+                    f'{month_str} 月度考勤尚未锁定，请先完成企微考勤导入、异常核销并锁定考勤后再生成工资表。'
+                )
+        pay_period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if pay_period and pay_period.status != HRPayrollPeriod.Status.DRAFT:
-            raise Conflict(f'{month_str} 工资表当前状态为「{pay_period.get_status_display()}」，不可重新生成。')
+            raise Conflict(
+                f'{month_str} {RUN_TYPE_LABELS[run_type]}当前状态为「{pay_period.get_status_display()}」，不可重新生成。'
+            )
         context['att_period'] = att_period
         context['pay_period'] = pay_period
 
     def execute(user):
         att_period = context['att_period']
         pay_period = context['pay_period']
+
+        if run_type == HRPayrollPeriod.RunType.BONUS:
+            employees = list(User.objects.filter(is_active=True).order_by('id'))
+            if not employees:
+                raise ValidationError({'month': '当前无在职员工，无法生成奖金表。'})
+            if pay_period is None:
+                pay_period = HRPayrollPeriod(
+                    month=month_str,
+                    run_type=run_type,
+                    attendance_period=None,
+                    status=HRPayrollPeriod.Status.DRAFT,
+                )
+            if data.get('note') not in (None, ''):
+                pay_period.note = text(data, 'note', default='', maximum=500)
+            save(pay_period, user)
+
+            existing_items = {
+                item.employee_id: item for item in HRPayrollItem.objects.select_for_update().filter(period=pay_period)
+            }
+            incoming_ids = set()
+            for emp in employees:
+                incoming_ids.add(emp.pk)
+                existing = existing_items.get(emp.pk)
+                preserve = existing is not None and not reset_adjustments
+                item = existing or HRPayrollItem(period=pay_period, employee=emp)
+                _apply_bonus_item(item, preserve_manual=preserve)
+                save(item, user)
+            for stale_emp_id, stale_item in existing_items.items():
+                if stale_emp_id not in incoming_ids:
+                    stale_item.soft_delete(user)
+
+            audit(
+                user,
+                'hrpayroll.generate',
+                pay_period,
+                month=month_str,
+                run_type=run_type,
+                employee_count=len(employees),
+                reset_adjustments=reset_adjustments,
+            )
+            return payroll_report(user, {'month': month_str, 'run_type': run_type})
+
         records = list(
             HRAttendanceRecord.objects.filter(period=att_period).select_related('employee').order_by('employee_id')
         )
@@ -344,6 +431,7 @@ def generate_payroll(actor, key, data):
         if pay_period is None:
             pay_period = HRPayrollPeriod(
                 month=month_str,
+                run_type=run_type,
                 attendance_period=att_period,
                 status=HRPayrollPeriod.Status.DRAFT,
             )
@@ -374,16 +462,17 @@ def generate_payroll(actor, key, data):
             'hrpayroll.generate',
             pay_period,
             month=month_str,
+            run_type=run_type,
             employee_count=len(records),
             reset_adjustments=reset_adjustments,
         )
-        return payroll_report(user, {'month': month_str})
+        return payroll_report(user, {'month': month_str, 'run_type': run_type})
 
     return perform(
         actor=actor,
         key=key,
         operation='hrpayroll.generate',
-        payload={'month': month_str, 'reset_adjustments': reset_adjustments},
+        payload={'month': month_str, 'run_type': run_type, 'reset_adjustments': reset_adjustments},
         authorize=authorize,
         execute=execute,
     )
@@ -484,9 +573,10 @@ def update_payroll_item(actor, key, item_id, data):
     )
 
 
-def import_income_tax(actor, key, month_raw, upload):
+def import_income_tax(actor, key, month_raw, upload, run_type_raw=None):
     """财务在「待财务复核」阶段批量导入当月个税 Excel/CSV（如从自然人电子税务局回填）。"""
     month_str, _, _ = hr_attendance.parse_month(month_raw)
+    run_type = _parse_run_type(run_type_raw)
     if upload is None or not hasattr(upload, 'read'):
         raise ValidationError({'file': '请选择包含员工账号/姓名与当月个税的 CSV 或 XLSX 文件。'})
     content = upload.read(MAX_BYTES + 1)
@@ -541,9 +631,9 @@ def import_income_tax(actor, key, month_raw, upload):
 
     def authorize(user):
         require_role(user, FINANCE)
-        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str).first()
+        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if not period:
-            raise ValidationError({'month': f'{month_str} 工资表尚未生成。'})
+            raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}尚未生成。'})
         if period.status != HRPayrollPeriod.Status.FINANCE_REVIEW:
             raise Conflict('仅在「待财务复核」阶段支持批量导入当月个税。')
         context['period'] = period
@@ -576,30 +666,31 @@ def import_income_tax(actor, key, month_raw, upload):
             raise ValidationError(
                 {'file': f'以下员工不在 {month_str} 工资表内或姓名重名，整批未导入：{"、".join(unmatched)}。'}
             )
-        audit(user, 'hrpayroll.import_tax', period, month=month_str, updated_count=updated)
-        return payroll_report(user, {'month': month_str})
+        audit(user, 'hrpayroll.import_tax', period, month=month_str, run_type=run_type, updated_count=updated)
+        return payroll_report(user, {'month': month_str, 'run_type': run_type})
 
     return perform(
         actor=actor,
         key=key,
         operation='hrpayroll.import_tax',
-        payload={'month': month_str, 'count': len(parsed)},
+        payload={'month': month_str, 'run_type': run_type, 'count': len(parsed)},
         authorize=authorize,
         execute=execute,
     )
 
 
 def submit_payroll(actor, key, data):
-    """人事行政或管理员将月度工资草稿提交给财务复核。"""
-    fields(data, {'month', 'note'})
+    """人事行政或管理员将月度工资/奖金草稿提交给财务复核。"""
+    fields(data, {'month', 'run_type', 'note'})
     month_str, _, _ = hr_attendance.parse_month(data.get('month'))
+    run_type = _parse_run_type(data.get('run_type'))
     context = {}
 
     def authorize(user):
         require_role(user, HR_ADMINS)
-        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str).first()
+        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if not period:
-            raise ValidationError({'month': f'{month_str} 工资表尚未生成。'})
+            raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}尚未生成。'})
         if period.status != HRPayrollPeriod.Status.DRAFT:
             raise Conflict('仅人事核算草稿状态的工资表可以提交财务复核。')
         context['period'] = period
@@ -615,30 +706,31 @@ def submit_payroll(actor, key, data):
         if note:
             period.note = note
         save(period, user)
-        audit(user, 'hrpayroll.submit', period, month=month_str, note=note)
-        return payroll_report(user, {'month': month_str})
+        audit(user, 'hrpayroll.submit', period, month=month_str, run_type=run_type, note=note)
+        return payroll_report(user, {'month': month_str, 'run_type': run_type})
 
     return perform(
         actor=actor,
         key=key,
         operation='hrpayroll.submit',
-        payload={'month': month_str, 'data': data},
+        payload={'month': month_str, 'run_type': run_type, 'data': data},
         authorize=authorize,
         execute=execute,
     )
 
 
 def finance_confirm_payroll(actor, key, data):
-    """财务复核确认月度工资表与个税，提交管理员/授权总经理批准发放（防自审）。"""
-    fields(data, {'month', 'note', 'reason'})
+    """财务复核确认月度工资/奖金表与个税，提交管理员/授权总经理批准发放（防自审）。"""
+    fields(data, {'month', 'run_type', 'note', 'reason'})
     month_str, _, _ = hr_attendance.parse_month(data.get('month'))
+    run_type = _parse_run_type(data.get('run_type'))
     context = {}
 
     def authorize(user):
         require_role(user, FINANCE)
-        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str).first()
+        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if not period:
-            raise ValidationError({'month': f'{month_str} 工资表不存在。'})
+            raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}不存在。'})
         if period.status != HRPayrollPeriod.Status.FINANCE_REVIEW:
             raise Conflict('当前工资表不处于「待财务复核」状态。')
         self_confirm = period.submitted_by_id == user.pk
@@ -663,33 +755,35 @@ def finance_confirm_payroll(actor, key, data):
             'hrpayroll.finance_confirm',
             period,
             month=month_str,
+            run_type=run_type,
             self_confirmed=context['self_confirm'],
             note=period.finance_note,
         )
-        return payroll_report(user, {'month': month_str})
+        return payroll_report(user, {'month': month_str, 'run_type': run_type})
 
     return perform(
         actor=actor,
         key=key,
         operation='hrpayroll.finance_confirm',
-        payload={'month': month_str, 'data': data},
+        payload={'month': month_str, 'run_type': run_type, 'data': data},
         authorize=authorize,
         execute=execute,
     )
 
 
 def approve_and_pay_payroll(actor, key, data):
-    """管理员或授权总经理终审批准并发放月度工资（防自批；发放后员工可见本人工资条）。"""
-    fields(data, {'month', 'pay_date', 'note', 'reason'})
+    """管理员或授权总经理终审批准并发放月度工资或奖金（防自批；发放后员工可见本人工资条）。"""
+    fields(data, {'month', 'run_type', 'pay_date', 'note', 'reason'})
     month_str, _, _ = hr_attendance.parse_month(data.get('month'))
+    run_type = _parse_run_type(data.get('run_type'))
     context = {}
 
     def authorize(user):
         if not (has_role(user, ADMIN) or reports_allowed(user)):
             raise PermissionDenied('仅管理员或已授权经营报表的总经理可批准发放月度工资。')
-        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str).first()
+        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if not period:
-            raise ValidationError({'month': f'{month_str} 工资表不存在。'})
+            raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}不存在。'})
         if period.status != HRPayrollPeriod.Status.PENDING_APPROVAL:
             raise Conflict('仅财务复核确认后的工资表可以批准发放。')
         self_approve = period.submitted_by_id == user.pk or period.finance_confirmed_by_id == user.pk
@@ -716,6 +810,7 @@ def approve_and_pay_payroll(actor, key, data):
             'hrpayroll.approve_pay',
             period,
             month=month_str,
+            run_type=run_type,
             pay_date=str(pay_date),
             self_approved=context['self_approve'],
             note=period.approval_note,
@@ -723,34 +818,36 @@ def approve_and_pay_payroll(actor, key, data):
         from apps.core import wecom
 
         employee_ids = list(HRPayrollItem.objects.filter(period=period).values_list('employee_id', flat=True))
+        title_label = '月度工资条' if run_type == HRPayrollPeriod.RunType.MONTHLY else f'{RUN_TYPE_LABELS[run_type]}条'
         wecom.notify_on_commit(
             employee_ids,
-            f'{month_str} 月度工资条已发放',
-            f'发放日期：{pay_date}\n您本月的工资条明细已在 ERP 中公布，请前往「人事行政 → 我的考勤与工资」查看。',
+            f'{month_str} {title_label}已发放',
+            f'发放日期：{pay_date}\n您本期的{title_label}明细已在 ERP 中公布，请前往「人事行政 → 我的考勤与工资」查看。',
             '/hr?section=my',
         )
-        return payroll_report(user, {'month': month_str})
+        return payroll_report(user, {'month': month_str, 'run_type': run_type})
 
     return perform(
         actor=actor,
         key=key,
         operation='hrpayroll.approve_pay',
-        payload={'month': month_str, 'data': data},
+        payload={'month': month_str, 'run_type': run_type, 'data': data},
         authorize=authorize,
         execute=execute,
     )
 
 
 def reject_payroll(actor, key, data):
-    """退回月度工资表至人事核算草稿（须填原因）。"""
-    fields(data, {'month', 'reason'})
+    """退回月度工资/奖金表至人事核算草稿（须填原因）。"""
+    fields(data, {'month', 'run_type', 'reason'})
     month_str, _, _ = hr_attendance.parse_month(data.get('month'))
+    run_type = _parse_run_type(data.get('run_type'))
     context = {}
 
     def authorize(user):
-        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str).first()
+        period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if not period:
-            raise ValidationError({'month': f'{month_str} 工资表不存在。'})
+            raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}不存在。'})
         if period.status == HRPayrollPeriod.Status.FINANCE_REVIEW:
             require_role(user, FINANCE)
         elif period.status == HRPayrollPeriod.Status.PENDING_APPROVAL:
@@ -769,14 +866,14 @@ def reject_payroll(actor, key, data):
         period.rejected_at = timezone.now()
         period.reject_reason = reason
         save(period, user)
-        audit(user, 'hrpayroll.reject', period, month=month_str, from_status=previous, reason=reason)
-        return payroll_report(user, {'month': month_str})
+        audit(user, 'hrpayroll.reject', period, month=month_str, run_type=run_type, from_status=previous, reason=reason)
+        return payroll_report(user, {'month': month_str, 'run_type': run_type})
 
     return perform(
         actor=actor,
         key=key,
         operation='hrpayroll.reject',
-        payload={'month': month_str, 'data': data},
+        payload={'month': month_str, 'run_type': run_type, 'data': data},
         authorize=authorize,
         execute=execute,
     )
@@ -786,12 +883,15 @@ def _serialize_payroll_item(item):
     return {
         'id': item.pk,
         'month': item.period.month,
+        'run_type': item.period.run_type,
+        'run_type_label': RUN_TYPE_LABELS.get(item.period.run_type, item.period.run_type),
         'period_status': item.period.status,
         'period_status_label': PAYROLL_STATUS_LABELS.get(item.period.status, item.period.status),
         'pay_date': str(item.period.pay_date) if item.period.pay_date else '',
         'employee': item.employee_id,
         'username': item.employee.username,
         'employee_name': person_label(item.employee),
+        'department': item.employee.department or '',
         'role_labels': '、'.join(ROLE_LABELS.get(r, r) for r in sorted(roles(item.employee))),
         'scheduled_days': f'{item.scheduled_days:.1f}',
         'actual_days': f'{item.actual_days:.1f}',
@@ -844,7 +944,9 @@ def payroll_report(user, params):
     if str(params.get('scope') or '').strip() == 'paid':
         from django.db.models import Sum
 
-        periods = list(HRPayrollPeriod.objects.filter(status=HRPayrollPeriod.Status.PAID).order_by('-month'))
+        periods = list(
+            HRPayrollPeriod.objects.filter(status=HRPayrollPeriod.Status.PAID).order_by('-month', 'run_type')
+        )
         net_by = dict(
             HRPayrollItem.objects.filter(period__in=periods)
             .values('period_id')
@@ -861,6 +963,8 @@ def payroll_report(user, params):
                 {
                     'id': p.pk,
                     'month': p.month,
+                    'run_type': p.run_type,
+                    'run_type_label': RUN_TYPE_LABELS.get(p.run_type, p.run_type),
                     'pay_date': str(p.pay_date) if p.pay_date else '',
                     'net_total': f'{(net_by.get(p.pk) or ZERO_2):.2f}',
                     'bank_matched': f'{(matched_by.get(p.pk) or ZERO_2):.2f}',
@@ -870,12 +974,13 @@ def payroll_report(user, params):
             ]
         }
     month_str, _, _ = hr_attendance.parse_month(params.get('month'))
+    run_type = _parse_run_type(params.get('run_type'))
     att_period = HRAttendancePeriod.objects.filter(month=month_str).first()
     period = (
         HRPayrollPeriod.objects.select_related(
             'attendance_period', 'submitted_by', 'finance_confirmed_by', 'approved_by', 'rejected_by'
         )
-        .filter(month=month_str)
+        .filter(month=month_str, run_type=run_type)
         .first()
     )
     items = (
@@ -932,6 +1037,8 @@ def payroll_report(user, params):
         {
             'id': period.pk,
             'month': period.month,
+            'run_type': period.run_type,
+            'run_type_label': RUN_TYPE_LABELS.get(period.run_type, period.run_type),
             'status': period.status,
             'status_label': PAYROLL_STATUS_LABELS.get(period.status, period.status),
             'submitted_by': period.submitted_by_id,
@@ -954,8 +1061,10 @@ def payroll_report(user, params):
         else {
             'id': None,
             'month': month_str,
+            'run_type': run_type,
+            'run_type_label': RUN_TYPE_LABELS.get(run_type, run_type),
             'status': 'uncreated',
-            'status_label': '尚未生成工资表',
+            'status_label': '尚未生成工资表' if run_type == HRPayrollPeriod.RunType.MONTHLY else '尚未生成奖金表',
             'submitted_by': None,
             'submitted_by_name': '',
             'submitted_at': '',
@@ -976,13 +1085,19 @@ def payroll_report(user, params):
 
     return {
         'month': month_str,
+        'run_type': run_type,
+        'run_type_label': RUN_TYPE_LABELS.get(run_type, run_type),
         'attendance_locked': att_locked,
         'attendance_status': att_period.status if att_period else 'unimported',
         'period': period_info,
         'totals': totals,
         'rows': rows,
         'permissions': {
-            'can_generate': bool(is_hr and att_locked and status in {'uncreated', HRPayrollPeriod.Status.DRAFT}),
+            'can_generate': bool(
+                is_hr
+                and (att_locked or run_type == HRPayrollPeriod.RunType.BONUS)
+                and status in {'uncreated', HRPayrollPeriod.Status.DRAFT}
+            ),
             'can_edit_hr': bool(is_hr and status == HRPayrollPeriod.Status.DRAFT),
             'can_submit': bool(is_hr and status == HRPayrollPeriod.Status.DRAFT and len(items) > 0),
             'can_edit_finance': bool(is_fin and status == HRPayrollPeriod.Status.FINANCE_REVIEW),
@@ -1007,6 +1122,25 @@ def payroll_report(user, params):
 
 def export_payroll(user, params, file_format, *, mode='summary'):
     report = payroll_report(user, params)
+    suffix = '-bonus' if report['run_type'] == HRPayrollPeriod.RunType.BONUS else ''
+    if mode == 'bank':
+        headers = ['发薪月份', '发薪类型', '员工姓名', '系统账号', '部门', '实发金额（元）', '发放日期', '备注']
+        positive_rows = [r for r in report['rows'] if Decimal(r['net_pay']) > ZERO_2]
+        selected = positive_rows or report['rows']
+        rows = [
+            [
+                r['month'],
+                r['run_type_label'],
+                r['employee_name'],
+                r['username'],
+                r['department'],
+                r['net_pay'],
+                r['pay_date'] or report['period']['pay_date'],
+                r['adjustment_note'],
+            ]
+            for r in selected
+        ]
+        return tabular.document(f'hr-bank-disburse-{report["month"]}{suffix}', headers, rows, file_format)
     if mode == 'pretax':
         headers = ['系统账号', '员工姓名', '税前应发工资', '个人社保', '个人公积金', '当月个税']
         rows = [
@@ -1020,7 +1154,7 @@ def export_payroll(user, params, file_format, *, mode='summary'):
             ]
             for r in report['rows']
         ]
-        return tabular.document(f'hr-pretax-{report["month"]}', headers, rows, file_format)
+        return tabular.document(f'hr-pretax-{report["month"]}{suffix}', headers, rows, file_format)
 
     headers = [
         '月份',
@@ -1071,7 +1205,7 @@ def export_payroll(user, params, file_format, *, mode='summary'):
         ]
         for r in report['rows']
     ]
-    return tabular.document(f'hr-payroll-{report["month"]}', headers, rows, file_format)
+    return tabular.document(f'hr-payroll-{report["month"]}{suffix}', headers, rows, file_format)
 
 
 def my_overview(user, params):
