@@ -84,7 +84,9 @@ def payment_filter(bank):
 
 
 def unmatched(payments):
-    matched = BankMatch.objects.filter(reversal_of__isnull=True, reversal__isnull=True).values('payment')
+    matched = BankMatch.objects.filter(payment__isnull=False, reversal_of__isnull=True, reversal__isnull=True).values(
+        'payment'
+    )
     return payments.exclude(pk__in=matched)
 
 

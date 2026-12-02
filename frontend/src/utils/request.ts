@@ -233,7 +233,7 @@ export function message(error: unknown): string {
     if (Array.isArray(value)) return value.map(flatten).filter(Boolean).join('；')
     if (typeof value === 'object') {
       const text = Object.entries(value).filter(([key, detail]) =>
-        !['row', 'token_class', 'token_type', 'actions', 'request_id'].includes(key) &&
+        !['row', 'token_class', 'token_type', 'actions', 'request_id', 'account_required', 'detected_bank'].includes(key) &&
         !(key === 'code' && typeof detail === 'string' && /^[a-z_]+$/.test(detail)),
       ).map(([, detail]) => flatten(detail)).filter(Boolean).join('；')
       return value.row != null ? `第 ${value.row} 行：${text || '填写内容不符合要求，请检查后重试。'}` : text

@@ -17,6 +17,10 @@ const preview = ref<Row | null>(null)
 const result = ref('')
 const resultData = ref<Row | null>(null)
 const allowDuplicate = ref(false)
+const bankAccount = ref('')
+const accountRequired = ref(false)
+const knownAccounts = ref<string[]>([])
+const lastFile = ref<File | null>(null)
 const feedbackStart = ref<HTMLElement>()
 let confirmationKey = ''
 const resultDestination = computed(() => resultData.value ? importResultDestination(props.resource, resultData.value) : null)
@@ -49,8 +53,8 @@ watch([() => props.resource, scopedProject, () => user.value?.id], async (_, __,
 }, { immediate: true })
 const importable = computed(() => props.allowImport && canImportResource(props.resource) && (props.resource !== 'time' || manager() || canImportTime.value))
 const bankImport = computed(() => props.resource === 'bank-records')
-watch([() => props.resource, scopedProject], () => { generation++; layout.value = null; preview.value = null; project.value = null; opened.value = false; busy.value = false; error.value = ''; result.value = ''; resultData.value = null; allowDuplicate.value = false; mismatch.value = null })
-watch(opened, value => { if (!value) { generation++; preview.value = null; mismatch.value = null; busy.value = false } })
+watch([() => props.resource, scopedProject], () => { generation++; layout.value = null; preview.value = null; project.value = null; opened.value = false; busy.value = false; error.value = ''; result.value = ''; resultData.value = null; allowDuplicate.value = false; mismatch.value = null; bankAccount.value = ''; accountRequired.value = false; lastFile.value = null })
+watch(opened, value => { if (!value) { generation++; preview.value = null; mismatch.value = null; busy.value = false; bankAccount.value = ''; accountRequired.value = false; lastFile.value = null } })
 watch(importable, value => { if (!value) opened.value = false })
 watch([preview, error, result], async () => {
   if (!opened.value || (!preview.value && !error.value && !result.value)) return
@@ -66,8 +70,17 @@ async function openImport() {
   result.value = ''
   resultData.value = null
   allowDuplicate.value = false
+  bankAccount.value = ''
+  accountRequired.value = false
+  lastFile.value = null
   layout.value = null
-  if (bankImport.value) return
+  if (bankImport.value) {
+    try {
+      const data = await read(`${props.path}accounts/`)
+      if (Array.isArray(data?.accounts)) knownAccounts.value = data.accounts.map(String)
+    } catch { /* 账号联想读取失败不影响正常导入。 */ }
+    return
+  }
   busy.value = true
   const id = ++generation
   try {
@@ -95,27 +108,50 @@ async function guide() {
     await download(`${props.path}import-template/`, `${layout.value?.title || props.resource}导入填写说明.html`, { file_format: 'html' })
   } catch (e) { error.value = message(e) } finally { busy.value = false }
 }
-async function upload(event: Event) {
-  const input = event.target as HTMLInputElement
-  const selected = input.files?.[0]
-  if (!selected) return
+function isAccountRequiredError(err: unknown): boolean {
+  const raw = (err as { response?: { data?: Row } })?.response?.data?.account_required
+  if (raw === true || String(raw ?? '').toLowerCase() === 'true') return true
+  return Array.isArray(raw) && raw.length > 0 && String(raw[0]).toLowerCase() === 'true'
+}
+async function submitFile(selected: File) {
   busy.value = true
   error.value = ''
   preview.value = null
   result.value = ''
   resultData.value = null
   allowDuplicate.value = false
+  accountRequired.value = false
+  lastFile.value = selected
   confirmationKey = requestKey()
   const id = ++generation
   mismatch.value = null
   try {
     const data = new FormData()
     data.append('file', selected)
+    if (bankImport.value && bankAccount.value.trim()) data.append('account', bankAccount.value.trim())
     const response = await write(`${props.path}import-file/`, data, requestKey())
     if (id === generation) preview.value = response
   } catch (e) {
-    if (id === generation) { mismatch.value = templateMismatch(e); error.value = mismatch.value?.message || message(e) }
-  } finally { if (id === generation) busy.value = false; input.value = '' }
+    if (id === generation) {
+      accountRequired.value = bankImport.value && isAccountRequiredError(e)
+      mismatch.value = templateMismatch(e)
+      error.value = mismatch.value?.message || message(e)
+    }
+  } finally { if (id === generation) busy.value = false }
+}
+async function upload(event: Event) {
+  const input = event.target as HTMLInputElement
+  const selected = input.files?.[0]
+  if (!selected) return
+  try {
+    await submitFile(selected)
+  } finally {
+    input.value = ''
+  }
+}
+async function retryWithAccount() {
+  if (!lastFile.value || !bankAccount.value.trim() || busy.value) return
+  await submitFile(lastFile.value)
 }
 async function confirm() {
   if (busy.value || !preview.value?.can_import || !importable.value || (preview.value.duplicate_import && !allowDuplicate.value)) return
@@ -171,7 +207,18 @@ async function confirm() {
     <span v-if="error && !opened" role="alert">{{ error }}</span>
     <el-dialog v-model="opened" class="transfer-dialog" :title="title" width="min(1100px, 94vw)" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" destroy-on-close>
       <p v-if="scopedProject" class="import-context"><strong>当前项目：{{ project ? `${project.name}（${project.code}）` : '当前页面所选项目' }}</strong>。文件中的项目编号仍会逐行校验，请核对是否与本次用途一致。</p>
-      <p v-if="bankImport">上传工行 XLSX 或华夏 XLS 原始流水（含表头及汇总），单文件最多 1000 行、5 MB。完整保留个人往来和手续费，不自动核销或指定项目；缺失户名进入待核实，相同交易重复上传会跳过。没有唯一银行编号时生成导入标识，原始编号保留在明细中。预览按银行流水页面列展示；项目和未匹配金额由后续认领、匹配操作维护。</p>
+      <p v-if="bankImport">上传企业网银导出的 XLSX 或 XLS 原始流水（支持工商、华夏、招商、建设、农业、宁波银行，含表头及汇总），单文件最多 3000 行、5 MB。完整保留个人往来和手续费，不自动核销或指定项目；缺失户名进入待核实，相同交易重复上传会跳过。若导出文件未包含本方账号，可在下方补充填写本方银行账号；原文件已带账号时以原文件为准。</p>
+      <div v-if="bankImport" class="bank-account-box" :class="{ 'bank-account-required': accountRequired }">
+        <label class="bank-account-label">
+          <span>本方银行账号（仅原文件不含账号时填写）：</span>
+          <input v-model.trim="bankAccount" class="bank-account-input" type="text" placeholder="选填，6 至 40 位数字，如 10873000000431255" :disabled="busy" />
+        </label>
+        <div v-if="knownAccounts.length" class="bank-account-chips">
+          <span class="muted">已导入账号：</span>
+          <el-button v-for="acc in knownAccounts" :key="acc" size="small" plain :disabled="busy" @click="bankAccount = acc">{{ acc }}</el-button>
+        </div>
+        <el-button v-if="lastFile && bankAccount" type="primary" size="small" :loading="busy" @click="retryWithAccount">使用该账号重新预览</el-button>
+      </div>
       <p v-else>下载模板后填写，支持 CSV / XLSX，最多 1000 行、5 MB。人员可填姓名或账号，重名请填姓名（用户名）；其他引用使用编号，标明 ID 的列可从对应列表导出获取。日期填写 YYYY-MM-DD。</p>
       <template v-if="layout">
         <p><strong>{{ layout.title }}导入</strong> · {{ layout.entry }}</p>
@@ -215,6 +262,11 @@ async function confirm() {
 .import-duplicate input { margin-right: 8px; }
 .import-notices { max-height: 160px; overflow: auto; padding: 4px 12px; margin-bottom: 12px; border: 1px solid #c6dbf5; border-radius: 8px; background: #f2f7ff; }
 .import-notices p { margin: 4px 0; }
+.bank-account-box { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; margin-bottom: 12px; border: 1px solid #d9e2ec; border-radius: 8px; background: #f8fafc; }
+.bank-account-box.bank-account-required { border-color: #e6a23c; background: #fdf6ec; }
+.bank-account-label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.bank-account-input { min-width: 260px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; }
+.bank-account-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 /* 手机端：导入、批量删除等对话框内的操作按钮达到 40px 触控区。 */
 @media (max-width: 600px) {
   .transfer-dialog .el-button { min-height: 40px; }

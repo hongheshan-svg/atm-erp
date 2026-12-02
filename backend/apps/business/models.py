@@ -784,6 +784,14 @@ class BankRecord(LedgerModel):
 
 
 class BankMatch(ImmutableLedger):
+    class NonOperatingKind(models.TextChoices):
+        INTEREST = 'interest', '银行结息 / 利息收入'
+        LOAN = 'loan', '银行贷款本息 / 融资往来'
+        PETTY_CASH = 'petty_cash', '现金备用金存取'
+        STAFF_ADVANCE = 'staff_advance', '员工借款 / 还款 / 代扣往来'
+        BANK_FEE = 'bank_fee', '银行手续费 / 工本费'
+        OTHER_MISC = 'other_misc', '其他非经营往来（认证/押金等）'
+
     bank = models.ForeignKey(BankRecord, models.PROTECT, related_name='matches')
     payment = models.ForeignKey(Payment, models.PROTECT, null=True, blank=True, related_name='bank_matches')
     payroll_period = models.ForeignKey(
@@ -792,6 +800,7 @@ class BankMatch(ImmutableLedger):
     company_expense = models.ForeignKey(
         'CompanyExpense', models.PROTECT, null=True, blank=True, related_name='bank_matches'
     )
+    non_operating_kind = models.CharField(max_length=30, choices=NonOperatingKind.choices, blank=True, default='')
     amount = money()
     reason = models.CharField(max_length=500)
     reversal_of = models.OneToOneField('self', models.PROTECT, null=True, blank=True, related_name='reversal')
@@ -805,9 +814,28 @@ class BankMatch(ImmutableLedger):
             ),
             models.CheckConstraint(
                 condition=(
-                    Q(payment__isnull=False, payroll_period__isnull=True, company_expense__isnull=True)
-                    | Q(payment__isnull=True, payroll_period__isnull=False, company_expense__isnull=True)
-                    | Q(payment__isnull=True, payroll_period__isnull=True, company_expense__isnull=False)
+                    Q(
+                        payment__isnull=False,
+                        payroll_period__isnull=True,
+                        company_expense__isnull=True,
+                        non_operating_kind='',
+                    )
+                    | Q(
+                        payment__isnull=True,
+                        payroll_period__isnull=False,
+                        company_expense__isnull=True,
+                        non_operating_kind='',
+                    )
+                    | Q(
+                        payment__isnull=True,
+                        payroll_period__isnull=True,
+                        company_expense__isnull=False,
+                        non_operating_kind='',
+                    )
+                    | (
+                        Q(payment__isnull=True, payroll_period__isnull=True, company_expense__isnull=True)
+                        & ~Q(non_operating_kind='')
+                    )
                 ),
                 name='lean_bank_match_one_target',
             ),
@@ -815,8 +843,13 @@ class BankMatch(ImmutableLedger):
 
 
 class BankOffset(ImmutableLedger):
+    class Kind(models.TextChoices):
+        RETURN = 'return', '未认领款退回 / 冲正'
+        TRANSFER = 'transfer', '内部账户互转'
+
     source = models.ForeignKey(BankRecord, models.PROTECT, related_name='returned_funds')
     returned = models.ForeignKey(BankRecord, models.PROTECT, related_name='return_sources')
+    kind = models.CharField(max_length=20, choices=Kind.choices, default=Kind.RETURN)
     amount = money()
     reason = models.CharField(max_length=500)
     reversal_of = models.OneToOneField('self', models.PROTECT, null=True, blank=True, related_name='reversal')

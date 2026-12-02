@@ -142,9 +142,10 @@ def _read_zip_member_bounded(archive, info, remaining, *, keep=True):
     return (b''.join(chunks) if keep else b''), read_bytes
 
 
-def read_xlsx(content, columns=3):
+def read_xlsx(content, columns=3, *, max_rows=1001):
     # Bound actual decompression bytes and reject entity declarations before openpyxl sees XML.
     allowed = {get_column_letter(i) for i in range(1, columns + 1)}
+    row_limit_label = 1000 if max_rows == 1001 else max_rows
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         infos = archive.infolist()
         if len(infos) > 200 or sum(info.file_size for info in infos) > MAX_XLSX_EXPANDED:
@@ -158,8 +159,10 @@ def read_xlsx(content, columns=3):
                 root = ElementTree.fromstring(raw, forbid_dtd=True, forbid_entities=True, forbid_external=True)
                 if info.filename.startswith('xl/worksheets/'):
                     for row in root.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}row'):
-                        if int(row.get('r', '0')) > 1001:
-                            raise ValidationError({'file': '一次最多导入 1000 行，请移除表格末尾多余行。'})
+                        if int(row.get('r', '0')) > max_rows:
+                            raise ValidationError(
+                                {'file': f'一次最多导入 {row_limit_label} 行，请移除表格末尾多余行。'}
+                            )
                     for cell in root.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}c'):
                         column = re.match(r'[A-Z]+', cell.get('r', ''))
                         if (
@@ -178,7 +181,7 @@ def read_xlsx(content, columns=3):
             raise ValidationError({'file': '请只保留一个数据工作表；可附带系统模板自带的“填写说明”页。'})
         sheet.reset_dimensions()
         result = []
-        for cells in sheet.iter_rows(max_row=1002, max_col=columns + 1):
+        for cells in sheet.iter_rows(max_row=max_rows + 1, max_col=columns + 1):
             if any(cell.data_type == 'f' for cell in cells):
                 raise ValidationError({'file': '导入不接受公式，请粘贴为值后再导入。'})
             result.append([cell.value for cell in cells])

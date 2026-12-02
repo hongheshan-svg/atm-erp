@@ -117,6 +117,7 @@ MODULE_FILES = {
         'banking',
         'bank_identity',
         'bank_import',
+        'BankBatchReviewBar',
         'reconciliation',
         'settlement',
         'FinancePage',

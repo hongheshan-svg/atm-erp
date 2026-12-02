@@ -7,6 +7,8 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
 from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Abs, Coalesce
+from django.shortcuts import get_object_or_404
+from rest_framework.exceptions import ValidationError
 
 from apps.core.actions import perform
 from apps.core.api import Conflict
@@ -81,6 +83,58 @@ def review(actor, key, bank_id, data):
         return audit(user, 'bank.review', bank, counterparty=name, reason=reason)
 
     return bank_action(actor, key, 'bank.review', {'id': bank_id, 'data': data}, execute)
+
+
+def batch_review(actor, key, data):
+    """财务一次原子批量核实多条缺失户名银行流水的对方户名（如月度手续费、银行结息等）。"""
+    from .bank_import import UNKNOWN
+
+    def execute(user):
+        fields(data, {'ids', 'counterparty', 'reason'})
+        raw_ids = data.get('ids')
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise ValidationError({'ids': '请至少选择一条待核实户名的银行流水。'})
+        if len(raw_ids) > 100:
+            raise ValidationError({'ids': '单次批量核实最多支持 100 条银行流水。'})
+        ids = []
+        seen = set()
+        for idx, raw_id in enumerate(raw_ids):
+            bid = identity(raw_id, f'ids.{idx}')
+            if bid in seen:
+                raise ValidationError({'ids': '存在重复的银行流水 ID。'})
+            seen.add(bid)
+            ids.append(bid)
+        name = text(data, 'counterparty', maximum=150)
+        if name == UNKNOWN:
+            raise Conflict('请填写核实后的实际户名。')
+        reason = text(data, 'reason', default='') or '批量核实户名'
+        accounts = list(BankRecord.objects.filter(pk__in=ids).values_list('account', flat=True))
+        if len(accounts) != len(ids):
+            raise ValidationError({'ids': '存在无效或已删除的银行流水。'})
+        bank_identity.lock_accounts(accounts)
+        banks = list(BankRecord.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+        if len(banks) != len(ids):
+            raise ValidationError({'ids': '存在无效或已删除的银行流水。'})
+        for bank in banks:
+            if not bank.needs_review or bank.void_reason:
+                raise Conflict(f'银行流水（ID {bank.pk}）已作废或不属于待核实户名状态，请刷新后重试。')
+        for bank in banks:
+            bank.counterparty = name
+            bank.needs_review = False
+            save(bank, user)
+            audit(user, 'bank.review', bank, counterparty=name, reason=reason)
+        audit(
+            user,
+            'bank.batch_review',
+            banks[0],
+            count=len(banks),
+            ids=[b.pk for b in banks],
+            counterparty=name,
+            reason=reason,
+        )
+        return {'count': len(banks), 'ids': [b.pk for b in banks], 'counterparty': name}
+
+    return bank_action(actor, key, 'bank.batch_review', {'data': data}, execute)
 
 
 def bank_action(actor, key, operation, payload, execute):
@@ -182,7 +236,11 @@ def closed_project(bank):
 def return_unclaimed(actor, key, bank_id, data, *, reverse=False):
     def execute(user):
         fields(data, {'offset', 'reason'} if reverse else {'returned', 'amount', 'reason'})
-        original = lookup(BankOffset, data.get('offset'), 'offset', source_id=bank_id) if reverse else None
+        original = (
+            lookup(BankOffset, data.get('offset'), 'offset', source_id=bank_id, kind=BankOffset.Kind.RETURN)
+            if reverse
+            else None
+        )
         returned_id = original.returned_id if original else lookup(BankRecord, data.get('returned'), 'returned').pk
         bank_identity.lock_accounts(
             BankRecord.objects.filter(pk__in=[bank_id, returned_id]).values_list('account', flat=True)
@@ -193,6 +251,7 @@ def return_unclaimed(actor, key, bank_id, data, *, reverse=False):
         source, returned = records[bank_id], records[returned_id]
         reason = text(data, 'reason')
         if reverse:
+            original = BankOffset.objects.select_for_update().get(pk=original.pk)
             if original.reversal_of_id or BankOffset.objects.filter(reversal_of=original).exists():
                 raise Conflict('该退回关联已撤销。')
             if closed_project(source) or closed_project(returned):
@@ -220,7 +279,15 @@ def return_unclaimed(actor, key, bank_id, data, *, reverse=False):
                         '请先匹配已有收付款，原登记有误请先冲销，仅未使用的余款可关联退回。'
                     )
         offset = save(
-            BankOffset(source=source, returned=returned, amount=amount, reason=reason, reversal_of=original), user
+            BankOffset(
+                source=source,
+                returned=returned,
+                kind=BankOffset.Kind.RETURN,
+                amount=amount,
+                reason=reason,
+                reversal_of=original,
+            ),
+            user,
         )
         return audit(user, 'bank.return-unclaimed.reverse' if reverse else 'bank.return-unclaimed', offset)
 
@@ -228,6 +295,97 @@ def return_unclaimed(actor, key, bank_id, data, *, reverse=False):
         actor,
         key,
         'bank.return-unclaimed.reverse' if reverse else 'bank.return-unclaimed',
+        {'bank': bank_id, 'data': data},
+        execute,
+    )
+
+
+def internal_transfer(actor, key, bank_id, data, *, reverse=False):
+    """不同公司银行账户之间的内部资金互转（一出一入成对抵消），不虚增收入与费用。"""
+
+    def execute(user):
+        fields(data, {'offset', 'reason'} if reverse else {'counterpart', 'amount', 'reason'})
+        if reverse:
+            offset_id = identity(data.get('offset'), 'offset')
+            original = get_object_or_404(
+                BankOffset.objects.filter(Q(source_id=bank_id) | Q(returned_id=bank_id)),
+                pk=offset_id,
+                kind=BankOffset.Kind.TRANSFER,
+            )
+            pair_ids = [original.source_id, original.returned_id]
+            bank_identity.lock_accounts(BankRecord.objects.filter(pk__in=pair_ids).values_list('account', flat=True))
+            records = {b.pk: b for b in BankRecord.objects.select_for_update().filter(pk__in=pair_ids).order_by('pk')}
+            source, returned = records[original.source_id], records[original.returned_id]
+            original = BankOffset.objects.select_for_update().get(pk=original.pk)
+            if original.reversal_of_id or BankOffset.objects.filter(reversal_of=original).exists():
+                raise Conflict('该内部互转关联已撤销。')
+            if closed_project(source) or closed_project(returned):
+                raise Conflict('相关项目已结项，请先重新打开。')
+            offset = save(
+                BankOffset(
+                    source=source,
+                    returned=returned,
+                    kind=BankOffset.Kind.TRANSFER,
+                    amount=-original.amount,
+                    reason=text(data, 'reason'),
+                    reversal_of=original,
+                ),
+                user,
+            )
+            return audit(user, 'bank.internal-transfer.reverse', offset)
+
+        other_id = lookup(BankRecord, data.get('counterpart'), 'counterpart').pk
+        if other_id == bank_id:
+            raise Conflict('请选择另一笔不同账户的银行流水进行内部互转核销。')
+        pair_ids = [bank_id, other_id]
+        bank_identity.lock_accounts(BankRecord.objects.filter(pk__in=pair_ids).values_list('account', flat=True))
+        records = {b.pk: b for b in BankRecord.objects.select_for_update().filter(pk__in=pair_ids).order_by('pk')}
+        first, second = records[bank_id], records[other_id]
+        check_review(first)
+        check_review(second)
+        if first.void_reason or second.void_reason:
+            raise Conflict('已作废的银行流水不能进行内部互转核销。')
+        if first.amount * second.amount >= ZERO:
+            raise Conflict('内部账户互转必须为一笔银行收入与一笔银行支出配对。')
+        incoming, outgoing = (first, second) if first.amount > ZERO else (second, first)
+        if incoming.account == outgoing.account:
+            raise Conflict('内部账户互转必须为不同银行账户之间的一出一入；同账户退回请使用「关联未认领款退回」。')
+        if incoming.project_id or outgoing.project_id:
+            raise Conflict('已指定项目的银行流水不能按内部账户互转核销。')
+        amount = number(data.get('amount'), 'amount', positive=True)
+        if amount > min(remaining(incoming), remaining(outgoing)):
+            raise Conflict('互转金额超过收款或付款流水的待匹配余额。')
+        for bank in (incoming, outgoing):
+            reserved = sum((abs(p.amount) for p in bank_identity.unmatched(bank_identity.bank_payments(bank))), ZERO)
+            if amount > remaining(bank) - reserved:
+                raise Conflict(
+                    '该银行流水已有手工登记但尚未匹配的收付款，本次互转核销会占用已登记金额；'
+                    '请先匹配已有收付款，原登记有误请先冲销。'
+                )
+        reason = text(data, 'reason', default='') or '内部账户互转核销'
+        offset = save(
+            BankOffset(
+                source=incoming,
+                returned=outgoing,
+                kind=BankOffset.Kind.TRANSFER,
+                amount=amount,
+                reason=reason,
+            ),
+            user,
+        )
+        return audit(
+            user,
+            'bank.internal-transfer',
+            offset,
+            source=incoming.pk,
+            returned=outgoing.pk,
+            amount=str(amount),
+        )
+
+    return bank_action(
+        actor,
+        key,
+        'bank.internal-transfer.reverse' if reverse else 'bank.internal-transfer',
         {'bank': bank_id, 'data': data},
         execute,
     )
@@ -395,9 +553,38 @@ def match_company_expense(actor, key, bank_id, data):
     return bank_action(actor, key, 'bank.match_company_expense', {'bank': bank_id, 'data': data}, execute)
 
 
+def match_non_operating(actor, key, bank_id, data):
+    """核销非项目、非经营费用类银行往来（银行结息、贷款本息、备用金存取、员工借还、手续费、认证/押金等）。"""
+    fields(data, {'kind', 'amount', 'reason'})
+    kind = text(data, 'kind', maximum=30)
+    if kind not in BankMatch.NonOperatingKind.values:
+        raise ValidationError({'kind': '请选择有效的非经营往来分类。'})
+
+    def execute(user):
+        bank_ref = lookup(BankRecord, bank_id, 'bank')
+        bank_identity.lock_accounts([bank_ref.account])
+        bank = BankRecord.objects.select_for_update().get(pk=bank_ref.pk)
+        check_review(bank)
+        if bank.void_reason:
+            raise Conflict('已作废的银行流水不能核销。')
+        if bank.project_id:
+            raise Conflict('已指定项目的银行流水请通过项目收付款匹配或认领，不能按非经营往来核销。')
+        amount = number(data.get('amount'), 'amount', positive=True)
+        if amount > remaining(bank):
+            raise Conflict('核销金额超过该银行流水的待匹配余额。')
+        reserved = sum((abs(p.amount) for p in bank_identity.unmatched(bank_identity.bank_payments(bank))), ZERO)
+        if amount > remaining(bank) - reserved:
+            raise Conflict('该银行流水已有手工登记但尚未匹配的收付款，请先匹配或冲销原登记。')
+        label = BankMatch.NonOperatingKind(kind).label
+        reason = text(data, 'reason', default='') or f'非经营往来核销：{label}'
+        created = save(BankMatch(bank=bank, non_operating_kind=kind, amount=amount, reason=reason), user)
+        return audit(user, 'bank.match_non_operating', created, kind=kind, amount=str(amount))
+
+    return bank_action(actor, key, 'bank.match_non_operating', {'bank': bank_id, 'data': data}, execute)
+
+
 def batch_match(actor, key, bank_id, data):
     """一笔汇总银行流水一次原子批量核销多笔已确认应付对账授权（自动生成付款并匹配）或多笔既有未匹配收付款。"""
-    from rest_framework.exceptions import ValidationError
 
     def execute(user):
         fields(data, {'items', 'reason'})
@@ -574,6 +761,7 @@ def unmatch(actor, key, match_id, data):
                     bank=source.bank,
                     payroll_period=source.payroll_period,
                     company_expense=source.company_expense,
+                    non_operating_kind=source.non_operating_kind,
                     amount=-source.amount,
                     reversal_of=source,
                     reason=text(data, 'reason'),

@@ -134,25 +134,27 @@ class BankSerializer(serializers.ModelSerializer):
 
     def get_returns(self, obj):
         cached = getattr(obj, 'list_returns' if obj.amount > 0 else 'list_return_sources', None)
-        if cached is not None:
-            return [
-                {
-                    'id': r.pk,
-                    'source_id': r.source_id,
-                    'returned_id': r.returned_id,
-                    'amount': r.amount,
-                    'reason': r.reason,
-                    'reversal_of': r.reversal_of_id,
-                    'reversal__id': getattr(getattr(r, 'reversal', None), 'pk', None),
-                }
-                for r in cached
-            ]
-        records = obj.returned_funds if obj.amount > 0 else obj.return_sources
-        return list(
-            records.order_by('pk').values(
-                'id', 'source_id', 'returned_id', 'amount', 'reason', 'reversal_of', 'reversal__id'
+        rows = (
+            cached
+            if cached is not None
+            else (
+                (obj.returned_funds if obj.amount > 0 else obj.return_sources).select_related('reversal').order_by('pk')
             )
         )
+        return [
+            {
+                'id': r.pk,
+                'source_id': r.source_id,
+                'returned_id': r.returned_id,
+                'kind': r.kind,
+                'kind_label': r.get_kind_display(),
+                'amount': r.amount,
+                'reason': r.reason,
+                'reversal_of': r.reversal_of_id,
+                'reversal__id': getattr(getattr(r, 'reversal', None), 'pk', None),
+            }
+            for r in rows
+        ]
 
     def get_remaining_amount(self, obj):
         return str(banking.remaining(obj))
@@ -165,6 +167,8 @@ class BankSerializer(serializers.ModelSerializer):
                 return f'月度工资 · {rec.payroll_period.month}'
             if rec.company_expense_id:
                 return f'公司费用 · {rec.company_expense.title}'
+            if rec.non_operating_kind:
+                return f'非经营往来 · {rec.get_non_operating_kind_display()}'
             return ''
 
         rows = (
@@ -180,6 +184,7 @@ class BankSerializer(serializers.ModelSerializer):
                 'payment_id': r.payment_id,
                 'payroll_period_id': r.payroll_period_id,
                 'company_expense_id': r.company_expense_id,
+                'non_operating_kind': r.non_operating_kind,
                 'payment__entry__title': _target_label(r),
                 'amount': r.amount,
                 'reason': r.reason,
@@ -237,17 +242,38 @@ class BankView(ReadView):
     def create(self, request):
         return Response(banking.create(request.user, key(request), request.data), status=201)
 
+    @action(detail=False, methods=['get'], url_path='accounts')
+    def accounts(self, request):
+        values = list(
+            BankRecord.objects.filter(void_reason='')
+            .exclude(account='')
+            .values_list('account', flat=True)
+            .distinct()
+            .order_by('account')
+        )
+        return Response({'accounts': values})
+
     @action(detail=False, methods=['post'], url_path='import-file', parser_classes=[MultiPartParser])
     def import_file(self, request):
-        if set(request.data) != {'file'} or len(request.FILES.getlist('file')) != 1:
+        if (
+            'file' not in request.FILES
+            or not set(request.data).issubset({'file', 'account'})
+            or len(request.FILES.getlist('file')) != 1
+        ):
             raise ValidationError('请上传一个银行流水文件。')
-        return Response(bank_import.preview(request.user, request.FILES['file']))
+        return Response(
+            bank_import.preview(request.user, request.FILES['file'], manual_account=request.data.get('account', ''))
+        )
 
     @action(detail=False, methods=['post'], url_path='import-confirm')
     def import_confirm(self, request):
         if set(request.data) != {'token'}:
             raise ValidationError('请提交预览凭据。')
         return Response(bank_import.confirm(request.user, request.data['token']))
+
+    @action(detail=False, methods=['post'], url_path='batch-review')
+    def batch_review(self, request):
+        return Response(banking.batch_review(request.user, key(request), request.data))
 
     @action(detail=True, methods=['post'])
     def review(self, request, pk=None):
@@ -273,6 +299,10 @@ class BankView(ReadView):
     def match_company_expense(self, request, pk=None):
         return Response(banking.match_company_expense(request.user, key(request), self.get_object().pk, request.data))
 
+    @action(detail=True, methods=['post'], url_path='match-non-operating')
+    def match_non_operating(self, request, pk=None):
+        return Response(banking.match_non_operating(request.user, key(request), self.get_object().pk, request.data))
+
     @action(detail=True, methods=['post'])
     def unmatch(self, request, pk=None):
         from ..services.common import fields, lookup
@@ -295,11 +325,31 @@ class BankView(ReadView):
             banking.return_unclaimed(request.user, key(request), self.get_object().pk, request.data, reverse=True)
         )
 
+    @action(detail=True, methods=['post'], url_path='internal-transfer')
+    def internal_transfer(self, request, pk=None):
+        return Response(banking.internal_transfer(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path='reverse-transfer')
+    def reverse_transfer(self, request, pk=None):
+        return Response(
+            banking.internal_transfer(request.user, key(request), self.get_object().pk, request.data, reverse=True)
+        )
+
 
 class BankMatchSerializer(serializers.ModelSerializer):
     class Meta:
         model = BankMatch
-        fields = ['id', 'bank', 'payment', 'payroll_period', 'company_expense', 'amount', 'reversal_of', 'reason']
+        fields = [
+            'id',
+            'bank',
+            'payment',
+            'payroll_period',
+            'company_expense',
+            'non_operating_kind',
+            'amount',
+            'reversal_of',
+            'reason',
+        ]
 
 
 class BankMatchView(ReadView):

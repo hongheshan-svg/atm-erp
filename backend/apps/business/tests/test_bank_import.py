@@ -695,6 +695,324 @@ class BankImportTests(BusinessFixtures, TestCase):
         self.assertEqual(BankRecord.objects.count(), 1)
         self.assertEqual(AuditLog.objects.filter(operation='bank.import-evidence').count(), 1)
 
+    def test_huaxia_shifted_header_and_manual_account_fallback(self):
+        rows = [
+            [],
+            [],
+            [],
+            [],
+            [],
+            ['币种：', '人民币', '户名：', '测试设备有限公司'],
+            ['查询日期：', '2026-01-01至2026-05-31'],
+            ['交易方向：', '全部'],
+            ['排序方向：', '由近及远'],
+            ['收入总金额：', '100.00', '收入总笔数：', '1'],
+            ['支出总金额：', '25.5', '支出总笔数：', 1.0],
+            bank_import.HXB,
+            [
+                '1',
+                '2026-01-16',
+                '18:07:36',
+                '',
+                '100.00',
+                '200.00',
+                '4000091109100670379',
+                '客户甲',
+                '工行',
+                '104298',
+                '人行跨行收款',
+                '货款',
+            ],
+            [
+                '2',
+                '2026-01-17',
+                '09:10:00',
+                '25.5',
+                '',
+                '174.50',
+                '20897000003330133',
+                '银行贷款户',
+                '华夏',
+                '104299',
+                '柜台贷款还款',
+                '',
+            ],
+        ]
+        # 文件不含本方账号时，提示 account_required=true 并不直接放行
+        missing = self.clients['finance'].post(
+            '/api/business/bank-records/import-file/',
+            {'file': file(rows, name='华夏缺账号.xlsx')},
+            format='multipart',
+        )
+        self.assertEqual(missing.status_code, 400)
+        self.assertEqual(str(missing.data.get('account_required')), 'true')
+        self.assertEqual(str(missing.data.get('detected_bank')), 'HXB')
+
+        # 非法手工账号被拒绝
+        bad_acc = self.clients['finance'].post(
+            '/api/business/bank-records/import-file/',
+            {'file': file(rows, name='华夏缺账号.xlsx'), 'account': 'not-digits'},
+            format='multipart',
+        )
+        self.assertEqual(bad_acc.status_code, 400)
+
+        # 补充有效本方账号后可预览并原子导入，且账号接口返回已导入账号
+        ok = self.clients['finance'].post(
+            '/api/business/bank-records/import-file/',
+            {'file': file(rows, name='华夏缺账号.xlsx'), 'account': '10873000000431255'},
+            format='multipart',
+        )
+        self.assertEqual(ok.status_code, 200, ok.data)
+        self.assertTrue(ok.data['can_import'])
+        self.assertEqual(ok.data['summary']['check'], '收入、支出总额和笔数与银行表头汇总一致。')
+        self.assertEqual(self.confirm(ok.data['token']), {'count': 2, 'skipped': 0})
+        self.assertEqual(
+            self.clients['finance'].get('/api/business/bank-records/accounts/').data,
+            {'accounts': ['10873000000431255']},
+        )
+
+        # 原文件已自带账号时，手工填写不一致账号必须被拦截（以原文件为准）
+        conflict = self.clients['finance'].post(
+            '/api/business/bank-records/import-file/',
+            {'file': huaxia(), 'account': '999999999999'},
+            format='multipart',
+        )
+        self.assertEqual(conflict.status_code, 400)
+        self.assertIn('不一致', str(conflict.data))
+
+    def test_icbc_fallback_account_patterns_and_manual_account_for_partial_export(self):
+        # 区间内无“业务发生账号”，但贷方行含“收款人帐号”时可自动识别本方账号
+        rows_with_payee = [
+            ['[HISTORYDETAIL]'],
+            bank_import.ICBC,
+            [
+                '000000000',
+                '001234567890',
+                '2026-05-07 10:58:04',
+                '贷',
+                '海外客户',
+                '',
+                '货款',
+                '跨境汇入',
+                '',
+                '收款人帐号:4000091109100670379 备注:回款',
+                '684,385.00',
+                '',
+                '',
+                '726,392.58',
+            ],
+        ]
+        preview = self.preview(file(rows_with_payee, name='工行月中.xlsx'))
+        self.assertTrue(preview['can_import'])
+        self.assertEqual(preview['rows'][0]['data']['account'], '4000091109100670379')
+
+        # 借方行中的“收款人帐号”属于对方而非本方，绝不能误识别为本方账号
+        rows_outgoing_only = [
+            ['[HISTORYDETAIL]'],
+            bank_import.ICBC,
+            [
+                '000000000',
+                '9558851001028164453',
+                '2026-05-29 16:11:23',
+                '借',
+                '差旅平台',
+                '',
+                '差旅费',
+                '差旅费',
+                '充值款',
+                '收款人帐号:9558851001028164453 指令编号:HQP123',
+                '',
+                '10,000.00',
+                '',
+                '225,954.49',
+            ],
+        ]
+        missing = self.clients['finance'].post(
+            '/api/business/bank-records/import-file/',
+            {'file': file(rows_outgoing_only, name='工行仅支出.xlsx')},
+            format='multipart',
+        )
+        self.assertEqual(missing.status_code, 400)
+        self.assertEqual(str(missing.data.get('account_required')), 'true')
+        with_manual = self.clients['finance'].post(
+            '/api/business/bank-records/import-file/',
+            {'file': file(rows_outgoing_only, name='工行仅支出.xlsx'), 'account': '4000091109100670379'},
+            format='multipart',
+        )
+        self.assertEqual(with_manual.status_code, 200, with_manual.data)
+        self.assertEqual(with_manual.data['rows'][0]['data']['account'], '4000091109100670379')
+
+    def test_batch_review_internal_transfer_and_non_operating_settlement(self):
+        # 1. 批量核实缺失户名（手续费 + 结息）
+        missing_rows = [
+            ['[HISTORYDETAIL]'],
+            bank_import.ICBC,
+            [
+                '000000000',
+                '',
+                '2026-05-01 22:20:47',
+                '借',
+                '',
+                '',
+                '',
+                '余额变动提醒手续费',
+                '',
+                '业务发生账号:4000091109100670379',
+                '',
+                '10.00',
+                '',
+                '42,566.68',
+            ],
+            [
+                '000000000',
+                '',
+                '2026-05-01 22:20:45',
+                '借',
+                '',
+                '',
+                '',
+                '跨行汇款手续费',
+                '',
+                '业务发生账号:4000091109100670379',
+                '',
+                '13.50',
+                '',
+                '42,576.68',
+            ],
+            [
+                '000000000',
+                '',
+                '2026-03-21 00:54:28',
+                '贷',
+                '',
+                '',
+                '',
+                '利息',
+                '',
+                '业务发生账号:4000091109100670379',
+                '77.81',
+                '',
+                '',
+                '542,941.90',
+            ],
+        ]
+        self.assertEqual(self.confirm(self.preview(file(missing_rows))['token']), {'count': 3, 'skipped': 0})
+        ids = list(BankRecord.objects.filter(needs_review=True).order_by('pk').values_list('pk', flat=True))
+        self.assertEqual(len(ids), 3)
+        # 非财务无权批量核实
+        self.post('member', 'bank-records/batch-review/', {'ids': ids, 'counterparty': '中国工商银行'}, status=403)
+        batch_res = self.post(
+            'finance',
+            'bank-records/batch-review/',
+            {'ids': ids, 'counterparty': '中国工商银行', 'reason': '工行回单批量核实'},
+        )
+        self.assertEqual(batch_res['count'], 3)
+        self.assertEqual(BankRecord.objects.filter(needs_review=True).count(), 0)
+        # 重复批量核实已核实记录被拒绝
+        self.post('finance', 'bank-records/batch-review/', {'ids': ids[:1], 'counterparty': '中国工商银行'}, status=409)
+
+        # 2. 非经营 / 往来核销（收入结息 + 支出手续费），并支持撤销匹配恢复余额
+        interest_bank = BankRecord.objects.get(amount='77.81')
+        fee_bank = BankRecord.objects.get(amount='-10.00')
+        m1 = self.post(
+            'finance',
+            f'bank-records/{interest_bank.pk}/match-non-operating/',
+            {'kind': 'interest', 'amount': '77.81', 'reason': '一季度存款结息'},
+        )
+        self.post(
+            'finance',
+            f'bank-records/{fee_bank.pk}/match-non-operating/',
+            {'kind': 'bank_fee', 'amount': '10.00', 'reason': '短信费'},
+        )
+        detail = self.clients['finance'].get(f'/api/business/bank-records/{interest_bank.pk}/').data
+        self.assertEqual(detail['remaining_amount'], '0.00')
+        self.assertEqual(detail['matches'][0]['non_operating_kind'], 'interest')
+        self.assertIn('银行结息', detail['matches'][0]['payment__entry__title'])
+        self.assertEqual(Payment.objects.count(), 0)
+        # 撤销非经营匹配
+        self.post('finance', f'bank-records/{interest_bank.pk}/unmatch/', {'match': m1['id'], 'reason': '误操作撤销'})
+        after_unmatch = self.clients['finance'].get(f'/api/business/bank-records/{interest_bank.pk}/').data
+        self.assertEqual(after_unmatch['remaining_amount'], '77.81')
+
+        # 3. 不同银行账户内部互转核销（工行出 -100000 ↔ 华夏入 +100000）及撤销
+        icbc_out = self.post(
+            'finance',
+            'bank-records/',
+            {
+                'amount': '-100000.00',
+                'date': '2026-01-16',
+                'account': '4000091109100670379',
+                'reference': 'ICBC-XFER-1',
+                'counterparty': '本公司',
+                'reason': '往来款转华夏',
+            },
+            status=201,
+        )['id']
+        hxb_in = self.post(
+            'finance',
+            'bank-records/',
+            {
+                'amount': '100000.00',
+                'date': '2026-01-16',
+                'account': '10873000000431255',
+                'reference': '2026-01-16:104298',
+                'counterparty': '本公司',
+                'reason': '工行转入',
+            },
+            status=201,
+        )['id']
+        # 同账户互转被拒绝
+        same_acct_in = self.post(
+            'finance',
+            'bank-records/',
+            {
+                'amount': '100000.00',
+                'date': '2026-01-16',
+                'account': '4000091109100670379',
+                'reference': 'ICBC-IN-1',
+                'counterparty': '本公司',
+                'reason': '同账户',
+            },
+            status=201,
+        )['id']
+        self.post(
+            'finance',
+            f'bank-records/{icbc_out}/internal-transfer/',
+            {'counterpart': same_acct_in, 'amount': '100000.00', 'reason': '同账户应失败'},
+            status=409,
+        )
+        # 跨账户互转成功（从支出侧发起）
+        xfer = self.post(
+            'finance',
+            f'bank-records/{icbc_out}/internal-transfer/',
+            {'counterpart': hxb_in, 'amount': '100000.00', 'reason': '工行调拨至华夏'},
+        )
+        out_data = self.clients['finance'].get(f'/api/business/bank-records/{icbc_out}/').data
+        in_data = self.clients['finance'].get(f'/api/business/bank-records/{hxb_in}/').data
+        self.assertEqual(out_data['remaining_amount'], '0.00')
+        self.assertEqual(in_data['remaining_amount'], '0.00')
+        self.assertEqual(out_data['returns'][0]['kind'], 'transfer')
+        self.assertEqual(in_data['returns'][0]['kind'], 'transfer')
+        # 普通 reverse-return 不能撤销内部互转
+        self.post(
+            'finance', f'bank-records/{hxb_in}/reverse-return/', {'offset': xfer['id'], 'reason': '错入口'}, status=404
+        )
+        # 从收入侧撤销内部互转，两边余额同步恢复
+        self.post('finance', f'bank-records/{hxb_in}/reverse-transfer/', {'offset': xfer['id'], 'reason': '重配互转'})
+        self.assertEqual(
+            self.clients['finance'].get(f'/api/business/bank-records/{icbc_out}/').data['remaining_amount'], '100000.00'
+        )
+        self.assertEqual(
+            self.clients['finance'].get(f'/api/business/bank-records/{hxb_in}/').data['remaining_amount'], '100000.00'
+        )
+        # 重复撤销被拒绝
+        self.post(
+            'finance',
+            f'bank-records/{hxb_in}/reverse-transfer/',
+            {'offset': xfer['id'], 'reason': '重复撤销'},
+            status=409,
+        )
+
 
 class BankImportConcurrencyTests(BusinessFixtures, TransactionTestCase):
     def setUp(self):
