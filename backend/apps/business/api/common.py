@@ -141,7 +141,7 @@ class ImportableMixin:
 
     @action(detail=False, methods=['post'], url_path='import-confirm', throttle_classes=[ImportThrottle])
     def import_confirm(self, request):
-        if 'token' not in request.data or set(request.data) - {'token', 'allow_duplicate'}:
+        if 'token' not in request.data or set(request.data) - {'token', 'allow_duplicate', 'confirm_rows'}:
             raise ValidationError('请提交预览凭据。')
         return Response(
             transfers.confirm(
@@ -149,6 +149,7 @@ class ImportableMixin:
                 request.path.split('/')[-3],
                 request.data['token'],
                 allow_duplicate=request.data.get('allow_duplicate', False),
+                confirm_rows=request.data.get('confirm_rows', []),
                 key=request.headers.get('Idempotency-Key'),
             )
         )

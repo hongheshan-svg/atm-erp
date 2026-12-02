@@ -143,7 +143,7 @@ it('银行原始文件先预览汇总，确认时提交凭据并显示去重结�
   await wrapper.findAll('button').find(button => button.text() === '确认导入')!.trigger('click')
   await flushPromises()
   expect(vi.mocked(write).mock.calls[1]?.slice(0, 2)).toEqual(['/business/bank-records/import-confirm/', { token: 'signed-preview' }])
-  expect(wrapper.text()).toContain('成功导入 1 条记录，跳过已导入 1 条')
+  expect(wrapper.html()).toContain('成功导入 1 条记录，跳过已导入 1 条')
   expect(wrapper.emitted('changed')).toHaveLength(1)
 })
 
@@ -296,6 +296,29 @@ describe('项目上下文与确认失败回填', () => {
     await input.trigger('change'); await flushPromises()
     expect(wrapper.get('input[type=checkbox]').element).toHaveProperty('checked', false)
     expect(confirm().attributes('disabled')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('逐笔查重：已登记行自动跳过，疑似重复行勾选后随确认提交行号', async () => {
+    const wrapper = await openImport('payments', { project: 7 })
+    const data = {
+      token: 'row-token', can_import: true, count: 2, columns: [], errors: [], duplicate_import: null,
+      rows: [{ row: 2, data: {}, status: '已登记（跳过）' }, { row: 3, data: {}, status: '疑似重复（默认跳过，勾选后仍导入）' }],
+      duplicate_rows: [{ row: 2, kind: 'skip', message: '第 2 行：与已登记收付款流水 ID 5 为同一笔' }, { row: 3, kind: 'suspect', message: '第 3 行：与已登记收付款流水 ID 6 同款项、同日期、同金额' }],
+    }
+    vi.mocked(write).mockResolvedValueOnce(data)
+    const input = wrapper.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'pay.csv')] })
+    await input.trigger('change'); await flushPromises()
+    expect(wrapper.text()).toContain('第 2 行：与已登记收付款流水 ID 5 为同一笔，跳过')
+    const confirm = () => wrapper.findAll('el-button-stub').find(b => b.text() === '确认导入')!
+    expect(confirm().attributes('disabled')).toBe('true')
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    expect(confirm().attributes('disabled')).not.toBe('true')
+    vi.mocked(write).mockResolvedValueOnce({ count: 1, skipped: 1, resource: 'payments', results: [{ id: 9 }] })
+    await confirm().trigger('click'); await flushPromises()
+    expect(vi.mocked(write).mock.calls[1]?.[1]).toEqual({ token: 'row-token', confirm_rows: [3] })
+    expect(wrapper.html()).toContain('成功导入 1 条记录，跳过已导入 1 条')
     wrapper.unmount()
   })
 
