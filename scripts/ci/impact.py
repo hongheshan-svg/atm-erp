@@ -138,8 +138,6 @@ MODULE_FILES = {
         'InitialPasswordInput',
         'session',
         'CodingRules',
-        'feedback',
-        'FeedbackPage',
     ),
     'reports': ('reports', 'workbench', 'attention', 'ReportsPage', 'WorkbenchPage', 'ReportAttention', 'CostSources'),
     'hr': (
@@ -244,7 +242,6 @@ BROWSERS = {
         'specialist-roles',
         'coding-rules',
         'navigation-dialog',
-        'feedback',
         'module-purge',
     ),
     'reports': ('reports', 'hardening-ui', 'transfers'),
