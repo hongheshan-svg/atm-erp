@@ -25,6 +25,7 @@ import ListPagination from './ListPagination.vue'
 import TransferTools from './TransferTools.vue'
 import BOMPurchasePicker from './BOMPurchasePicker.vue'
 import AttachmentDialog from './AttachmentDialog.vue'
+import DeliveryPunchDialog from './DeliveryPunchDialog.vue'
 import { pageSize as globalPageSize } from '../pagination'
 import { Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -214,6 +215,7 @@ let commandGeneration = 0
 let dirty = true
 onBeforeUnmount(() => { generation++; commandGeneration++ })
 const attachmentRow = ref<Row | null>(null)
+const punchRow = ref<Row | null>(null)
 let generation = 0
 let focused = ''
 // Columns merged as "main value + secondary line": the secondary column is dropped from the
@@ -514,11 +516,32 @@ async function action(row: Row, name: string) {
       await router.push(`/purchases/${row.id}/contract`)
       return
     }
+    if (props.resource === 'purchases' && name === '下载图纸包') {
+      await download(`/business/purchases/${row.id}/drawing-bundle/`, `${row.code || row.id}-drawings.zip`)
+      return
+    }
+    if (props.resource === 'purchases' && name === '打印入库单') {
+      await router.push(`/purchases/${row.id}/receipt-print`)
+      return
+    }
+    if (props.resource === 'sales' && name === '打印报价单') {
+      await router.push(`/sales/${row.id}/quote-print`)
+      return
+    }
+    if (props.resource === 'deliveries' && name === '打印发货/验收单') {
+      await router.push(`/projects/deliveries/${row.id}/print`)
+      return
+    }
+    if (props.resource === 'deliveries' && name === 'FAT/SAT 整改清单') {
+      command.value = null
+      punchRow.value = row
+      return
+    }
     if (props.resource === 'issue-slips' && name === '查看 / 打印') {
       await router.push(slipRoute(row.id))
       return
     }
-    if (name === '附件' && ['sales', 'purchases'].includes(props.resource)) {
+    if ((name === '附件' && ['sales', 'purchases'].includes(props.resource)) || (name === '图纸附件' && props.resource === 'items')) {
       command.value = null
       attachmentRow.value = row
       return
@@ -772,7 +795,8 @@ async function inspect(row: Row) {
       >
     </BusinessTable>
     <ListPagination :page="page" :total="count" :min-size="pageFloor" @change="page = $event; load(true)" />
-    <AttachmentDialog v-if="attachmentRow" :owner="resource === 'sales' ? 'sale' : 'purchase'" :record="attachmentRow" @close="attachmentRow = null" />
+    <AttachmentDialog v-if="attachmentRow" :owner="resource === 'sales' ? 'sale' : resource === 'items' ? 'item' : 'purchase'" :record="attachmentRow" @close="attachmentRow = null" />
+    <DeliveryPunchDialog v-if="punchRow" :delivery="punchRow" :editable="punchRow.can_edit_metadata !== false" @close="punchRow = null" @changed="load(); emit('changed')" />
     <RecordDeletionDialog v-if="deletionAllowed && (deleting || deletionHistory)" :resource="resource" :title="title" :rows="deleting || undefined" :project-id="scopedImportProject(params, projectId)" @close="deleting = null; deletionHistory = false" @saved="deleted" @open="openRemoved" />
   </section>
   <TaskTimeRecords v-if="timeTask" :task-id="timeTask" @close="timeTask = null" />

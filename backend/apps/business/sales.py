@@ -5,6 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from apps.core.permissions import MANAGERS, SALES, SALES_READERS, has_role, project_read_allowed, sales_for
+from apps.core.views import company_header
 
 from .api.common import ImportableMixin, ReadView, key
 from .models import Project, SalesOrder
@@ -130,6 +131,27 @@ class SalesView(ImportableMixin, ReadView):
         if file_format:
             return customer_reconciliation.export(request.user, request.query_params, file_format)
         return Response(customer_reconciliation.listing(request.user, request.query_params))
+
+    @action(detail=True, methods=['get'], url_path='quote-print')
+    def quote_print(self, request, pk=None):
+        """A4 客户正式报价单打印数据：含公司抬头/Logo、客户信息、需求与报价口径。"""
+        sale = self.get_object()
+        data = SalesSerializer(sale, context=self.get_serializer_context()).data
+        return Response(
+            {
+                'company': company_header(),
+                'sale': data,
+                'customer': {
+                    'id': sale.customer_id,
+                    'code': sale.customer.code,
+                    'name': sale.customer.name,
+                    'contact': sale.customer.contact,
+                    'phone': sale.customer.phone,
+                    'address': sale.customer.address,
+                    'tax_id': sale.customer.tax_id,
+                },
+            }
+        )
 
     @action(detail=True, methods=['get'])
     def progress(self, request, pk=None):

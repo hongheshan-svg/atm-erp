@@ -107,13 +107,19 @@ def entry_action(actor, key, operation, entry_id, data, execute):
     return project_action(actor, key, operation, entry.project_id, {'entry': entry.pk, 'data': data}, FINANCE, perform)
 
 
+def _closed_service_receivable(entry):
+    """已结项项目仅允许对过保收费售后产生的应收单登记收款或冲销，其他款项仍须先重新打开项目。"""
+    return entry.kind == 'receivable' and entry.task_id is not None and entry.task.kind == 'service'
+
+
 def pay(actor, key, entry_id, data, *, refund=False, bank_allocation=False):
     operation = 'entry.refund' if refund else 'entry.pay'
 
     def execute(user, entry):
         fields(data, {'amount', 'date', 'reason', 'method', 'account', 'reference', 'document', 'reconciliation'})
-        # Cancelled projects must remain able to settle refunds; closed projects must reopen first.
-        if entry.project.status == 'closed':
+        # Cancelled projects must remain able to settle refunds; closed projects must reopen first
+        # except for paid out-of-warranty service receivables created directly after closure.
+        if entry.project.status == 'closed' and not _closed_service_receivable(entry):
             raise Conflict('项目已结项，请先重新打开。')
         amount = number(data.get('amount'), 'amount', positive=True)
         account = text(data, 'account', default='', maximum=100)
@@ -195,7 +201,7 @@ def reverse(actor, key, payment_id, data):
 
     def execute(user, entry):
         fields(data, {'date', 'reason'})
-        if entry.project.status == 'closed':
+        if entry.project.status == 'closed' and not _closed_service_receivable(entry):
             raise Conflict('项目已结项，请先重新打开。')
         if original.reference or original.method == 'bank':
             bank_identity.lock_accounts([original.account])

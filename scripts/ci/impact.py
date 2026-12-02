@@ -9,10 +9,23 @@ from scripts.ci.backend_test_matrix import MODULE_TESTS, TARGETS, module_targets
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_FILES = {
-    'sales': ('sales', 'amendments', 'SalesPage', 'business-date', 'progress', 'ProjectProgress'),
+    'sales': (
+        'sales',
+        'amendments',
+        'SalesPage',
+        'QuotePrintPage',
+        'StatementPrintPage',
+        'business-date',
+        'progress',
+        'ProjectProgress',
+    ),
     'projects': (
         'projects',
         'execution',
+        'delivery_ledger',
+        'DeliveryPunchDialog',
+        'EquipmentLedgerPanel',
+        'DeliveryPrintPage',
         'milestones',
         'task_milestones',
         'task_supervision',
@@ -32,6 +45,7 @@ MODULE_FILES = {
     ),
     'bom': (
         'bom',
+        'engineering',
         'bom_export',
         'bom-export',
         'bom_import',
@@ -52,6 +66,7 @@ MODULE_FILES = {
         'progress',
         'ProjectProgress',
         'supply',
+        'engineering',
         'approval',
         'purchases',
         'warehouse-lines',
@@ -66,10 +81,14 @@ MODULE_FILES = {
         'payment-terms',
         'PurchasesPage',
         'PurchaseContractPage',
+        'PurchaseReceiptPrintPage',
+        'StatementPrintPage',
         'business-date',
     ),
     'inventory': (
         'inventory',
+        'outsourcing',
+        'OutsourcePanel',
         'corrections',
         'InventoryPage',
         'IssueSlipPage',
@@ -101,6 +120,8 @@ MODULE_FILES = {
     'accounts': (
         'settings',
         'SettingsPage',
+        'CompanyLogoPanel',
+        'logo',
         'WeComSettingsPanel',
         'wecom',
         'LoginPage',

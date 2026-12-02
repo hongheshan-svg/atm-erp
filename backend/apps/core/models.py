@@ -214,6 +214,7 @@ class Company(models.Model):
     tax_id = models.CharField(max_length=50, blank=True, default='')
     bank_name = models.CharField(max_length=150, blank=True, default='')
     bank_account = models.CharField(max_length=80, blank=True, default='')
+    logo = models.FileField(upload_to='company_logos/', blank=True, default='')
     locked_through = models.DateField(null=True, blank=True)
     period_revision = models.PositiveIntegerField(default=0)
     # 问题反馈的 GitHub 令牌，只授予私有反馈仓库的 Issues 与 Contents 读写；只由管理员写入，任何接口都不回显。

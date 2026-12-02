@@ -85,9 +85,9 @@ describe('销售列表与签约对话框', () => {
 
   it('销售经理兼财务查看自己负责的已签约销售单仍保留补充协议记录入口', () => {
     user.value = { id: 8, roles: ['sales_manager', 'finance'] }
-    expect(actionNames('sales', { id: 5, status: 'signed', manager: 8 })).toEqual(['查看明细', '交付与回款', '补充协议记录', '附件'])
-    expect(actionNames('sales', { id: 6, status: 'signed', manager: 9 })).toEqual(['查看明细', '交付与回款', '补充协议记录', '附件'])
+    expect(actionNames('sales', { id: 5, status: 'signed', manager: 8 })).toEqual(['查看明细', '打印报价单', '交付与回款', '补充协议记录', '附件'])
+    expect(actionNames('sales', { id: 6, status: 'signed', manager: 9 })).toEqual(['查看明细', '打印报价单', '交付与回款', '补充协议记录', '附件'])
     user.value = { id: 8, roles: ['sales_manager'] }
-    expect(actionNames('sales', { id: 5, status: 'signed', manager: 8 })).toEqual(['查看明细', '交付与回款', '附件'])
+    expect(actionNames('sales', { id: 5, status: 'signed', manager: 8 })).toEqual(['查看明细', '打印报价单', '交付与回款', '附件'])
   })
 })

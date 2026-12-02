@@ -71,6 +71,7 @@ MODULES = (
             ('task_notices', '任务提醒', models.TaskNotice),
             ('time_entries', '工时记录', models.TimeEntry),
             ('tasks', '项目任务', models.Task),
+            ('delivery_punch_items', '交付验收整改清单', models.DeliveryPunchItem),
             ('deliveries', '交付记录', models.Delivery),
             ('projects', '项目', models.Project),
         ),
@@ -134,9 +135,9 @@ MODULES = (
     {
         'key': 'items',
         'label': '基础资料 · 物料',
-        'description': '物料主数据（含已停用和软删除历史，清空后编码与图号可重新使用）',
+        'description': '物料主数据与物料图纸附件（含已停用和软删除历史，清空后编码与图号可重新使用）',
         'cascades': ('bom', 'purchases', 'inventory'),
-        'document_field': None,
+        'document_field': 'item_id',
         'tables': (('items', '物料', models.Item),),
     },
     {
@@ -372,6 +373,8 @@ def purge(actor, key, data):
             doc_filter |= Q(sale_id__isnull=False)
         if 'projects' in cleared:
             doc_filter |= Q(project_id__isnull=False)
+        if 'items' in cleared:
+            doc_filter |= Q(item_id__isnull=False)
         file_names = (
             list(models.Document.all_objects.filter(doc_filter).exclude(file='').values_list('file', flat=True))
             if doc_filter
@@ -506,6 +509,7 @@ def purge(actor, key, data):
                 record_delete('projects', '工时记录', _delete_table(cursor, models.TimeEntry))
                 _delete_table(cursor, models.Task.co_assignees.through)
                 record_delete('projects', '项目任务', _delete_table(cursor, models.Task))
+                record_delete('projects', '交付验收整改清单', _delete_table(cursor, models.DeliveryPunchItem))
                 record_delete('projects', '交付记录', _delete_table(cursor, models.Delivery))
                 docs = _delete_documents(cursor, 'project_id')
                 deleted_documents += docs
@@ -514,6 +518,9 @@ def purge(actor, key, data):
                 record_delete('projects', '项目', _delete_table(cursor, models.Project))
 
             if 'items' in cleared:
+                docs = _delete_documents(cursor, 'item_id')
+                deleted_documents += docs
+                record_delete('items', '物料图纸附件', docs)
                 record_delete('items', '物料', _delete_table(cursor, models.Item))
 
             if 'partners' in cleared:

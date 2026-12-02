@@ -39,6 +39,7 @@ function salesBusinessActions(row: Row): string[] {
   if (row.status === 'signed') {
     return [
       '查看明细',
+      '打印报价单',
       '交付与回款',
       ...(canReadAll ? ['补充协议记录'] : []),
       ...(manager() && !amountsHidden(row) ? ['签订补充协议'] : []),
@@ -46,8 +47,8 @@ function salesBusinessActions(row: Row): string[] {
     ]
   }
   const canOperate = manager() || (can(['sales_manager']) && isOwn)
-  if (!canOperate || !['draft', 'quoted'].includes(row.status)) return ['查看明细']
-  return row.status === 'quoted' ? ['查看明细', '编辑销售', '报价', '签约', '取消销售'] : ['查看明细', '编辑销售', '报价', '取消销售']
+  if (!canOperate || !['draft', 'quoted'].includes(row.status)) return row.status === 'quoted' ? ['查看明细', '打印报价单'] : ['查看明细']
+  return row.status === 'quoted' ? ['查看明细', '打印报价单', '编辑销售', '报价', '签约', '取消销售'] : ['查看明细', '编辑销售', '报价', '取消销售']
 }
 // 金额以「分」整数核对，避免浮点；无法解析的输入（含负数）按 0 计，由逐字段校验另行提示。
 const cents = (value: unknown) => toScaled(value, MONEY_SCALE, { signed: false }) ?? 0n

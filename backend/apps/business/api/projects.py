@@ -89,7 +89,7 @@ class ProjectView(ImportableMixin, ReadView):
     def get_permissions(self):
         if self.action == 'progress':
             self.read_roles = OPERATION_ROLES | {'sales_manager'}
-        if self.action in {'bom_change_preview', 'revise_bom', 'import_preview', 'bom_import_confirm'}:
+        if self.action in {'bom_change_preview', 'revise_bom', 'clone_bom', 'import_preview', 'bom_import_confirm'}:
             self.write_roles = BOM_WRITERS
         elif self.action == 'service':
             self.write_roles = PRODUCTION_MANAGERS
@@ -204,6 +204,12 @@ class ProjectView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'], url_path='revise-bom')
     def revise_bom(self, request, pk=None):
         return Response(bom.revise_bom(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path='clone-bom')
+    def clone_bom(self, request, pk=None):
+        from ..services import engineering
+
+        return Response(engineering.clone_bom(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['get'])
     def cost(self, request, pk=None):

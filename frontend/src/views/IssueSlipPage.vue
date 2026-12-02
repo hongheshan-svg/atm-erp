@@ -6,10 +6,12 @@ import { message } from '../utils/request'
 import { quantityText } from '../utils/quantity'
 import { dateTimeText } from '../utils/datetime'
 import { printFileName } from '../utils/print'
+import { useCompanyLogo } from '../utils/logo'
 import type { Row } from '../types'
 // 领料单：领料成功后、领料单列表和库存流水都链到这里；数据全部来自服务端领料单与其领料流水，可随时重新打开打印。
 const route = useRoute()
 const slip = ref<Row | null>(null), error = ref(''), loading = ref(false)
+const { logoSrc, loadLogo } = useCompanyLogo()
 let generation = 0
 onBeforeUnmount(() => { generation++ })
 async function load() {
@@ -17,7 +19,10 @@ async function load() {
   loading.value = true; slip.value = null; error.value = ''
   try {
     const result = await read(`/business/issue-slips/${route.params.id}/`)
-    if (current === generation) slip.value = result
+    if (current === generation) {
+      slip.value = result
+      await loadLogo(Boolean(result?.company?.has_logo))
+    }
   } catch (e) { if (current === generation) error.value = message(e) }
   finally { if (current === generation) loading.value = false }
 }
@@ -39,6 +44,7 @@ watch(() => slip.value && printFileName('领料单', slip.value.code, slip.value
     <p v-if="slip" class="slip-print-tip">点「打印 / 另存为 PDF」后，在打印窗口的「打印机」里选「另存为 PDF」再保存，得到的就是 PDF 文件。浏览器菜单里的「另存为」存下的是网页，不是 PDF。</p>
     <el-alert v-if="error" type="error" :title="error" :closable="false" show-icon role="alert" />
     <article v-if="slip" class="slip-paper" aria-label="领料单">
+      <div v-if="logoSrc" style="text-align: center; margin-bottom: 6px"><img :src="logoSrc" alt="公司 Logo" style="max-height: 44px; max-width: 160px; object-fit: contain" /></div>
       <p v-if="slip.company_name" class="slip-company">{{ slip.company_name }}</p>
       <h1>领料单</h1>
       <dl class="slip-meta">

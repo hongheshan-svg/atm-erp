@@ -176,6 +176,7 @@ void load()
         </p>
       </div>
       <div class="toolbar">
+        <router-link class="el-button" :to="{ path: '/sales/statement-print', query: { kind: 'customer', ...queryParams(false) } }">打印对账函</router-link>
         <el-button :loading="exporting" @click="exportStatement('xlsx')">导出 Excel</el-button>
         <el-button :loading="exporting" @click="exportStatement('csv')">导出 CSV</el-button>
         <el-button :loading="busy" @click="load">刷新</el-button>
