@@ -172,7 +172,10 @@ class OtaSuiteSelectionTests(unittest.TestCase):
     def test_whole_word_matching_drops_only_reviewed_substring_hits(self):
         # 与原子串匹配相比，只允许去掉经审阅、确认与模块无关的命中；新增文件若因此少选，须先审阅再登记。
         # 整词匹配多选（如 bom-purchase 命中 BOMPurchasePicker）只会多跑用例，不受限制。
-        reviewed = {('ota', 'src/components/FinanceTotals.spec.ts')}
+        reviewed = {
+            ('ota', 'src/components/FinanceTotals.spec.ts'),
+            ('hr', 'src/components/BankBatchReviewBar.spec.ts'),
+        }
         for module in MODULE_FILES:
             dropped = unit_spec_matches(module, True) - unit_spec_matches(module, False)
             self.assertEqual({(module, spec) for spec in dropped} - reviewed, set(), module)

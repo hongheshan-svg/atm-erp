@@ -177,6 +177,40 @@ it('银行预览说明与已删除记录为同一笔的行，照常允许确认�
   expect(wrapper.find('.import-notices').exists()).toBe(false)
 })
 
+it('银行原文件缺失本方账号时提示补充账号并支持直接重新预览', async () => {
+  vi.clearAllMocks()
+  user.value = { roles: ['finance'] }
+  const wrapper = shallowMount(TransferTools, {
+    props: { resource: 'bank-records', path: '/business/bank-records/' },
+    global: { stubs: {
+      RouterLink: RouterLinkStub,
+      ElDialog: { template: '<section><slot /><slot name="footer" /></section>' },
+      ElButton: { props: ['disabled'], template: '<button :disabled="disabled"><slot /></button>' },
+      ElAlert: { props: ['title'], template: '<p>{{ title }}</p>' },
+    } },
+  })
+  const err = Object.assign(new Error('Request failed'), {
+    isAxiosError: true,
+    response: { status: 400, data: { detail: '已识别为华夏银行流水，但原文件未包含本方账号。', account_required: 'true', detected_bank: 'HXB' } },
+  })
+  vi.mocked(write).mockRejectedValueOnce(err)
+  const file = new File(['sample'], '华夏.xls')
+  const input = wrapper.find('input[type=file]')
+  Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+  await input.trigger('change')
+  await flushPromises()
+  expect(wrapper.find('.bank-account-required').exists()).toBe(true)
+  expect(wrapper.text()).toContain('未包含本方账号')
+
+  await wrapper.find('.bank-account-input').setValue('10873000000431255')
+  vi.mocked(write).mockResolvedValueOnce({ token: 'hxb-token', count: 286, can_import: true, errors: [], rows: [] })
+  await wrapper.findAll('button').find(b => b.text() === '使用该账号重新预览')!.trigger('click')
+  await flushPromises()
+  const secondForm = vi.mocked(write).mock.calls[1]?.[1] as FormData
+  expect(secondForm.get('account')).toBe('10873000000431255')
+  expect(wrapper.text()).toContain('共 286 条')
+})
+
 
 it('allowImport默认开启，库存日常关闭后仅提供导出并阻止打开导入', async () => {
   user.value = { roles: ['admin'] }

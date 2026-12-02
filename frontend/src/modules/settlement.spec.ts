@@ -97,8 +97,41 @@ it('缺失户名必须核实后才能认领、匹配或关联退回', () => {
   const row = { amount: '500', remaining_amount: '500', needs_review: true, matches: [], returns: [] }
   const names = actionNames('bank-records', row)
   expect(names).toContain('核实对方户名')
-  for (const action of ['认领到账', '匹配已有收付款', '关联未认领款退回']) expect(names).not.toContain(action)
+  for (const action of ['认领到账', '匹配已有收付款', '关联未认领款退回', '内部账户互转', '非经营 / 往来核销']) expect(names).not.toContain(action)
   expect(actionNames('bank-records', { ...row, needs_review: false })).toContain('认领到账')
+})
+
+it('银行流水支持内部账户互转、非经营往来智能分类与公司费用全量分页加载', async () => {
+  const row = { id: 10, account: '4000091109100670379', date: '2026-01-16', amount: '-100000.00', remaining_amount: '100000.00', counterparty: '本公司', reason: '银行导入；往来款', needs_review: false, matches: [], returns: [] }
+  expect(actionNames('bank-records', row)).toEqual(expect.arrayContaining(['内部账户互转', '非经营 / 往来核销']))
+  expect(actionNames('bank-records', { ...row, project: 5 })).not.toContain('内部账户互转')
+  expect(actionNames('bank-records', { ...row, project: 5 })).not.toContain('非经营 / 往来核销')
+
+  vi.mocked(all).mockResolvedValueOnce([
+    { id: 11, account: '10873000000431255', date: '2026-01-20', amount: '50000.00', remaining_amount: '50000.00', counterparty: '本公司', needs_review: false },
+    { id: 12, account: '10873000000431255', date: '2026-01-16', amount: '100000.00', remaining_amount: '100000.00', counterparty: '本公司', needs_review: false },
+    { id: 13, account: '4000091109100670379', date: '2026-01-16', amount: '100000.00', remaining_amount: '100000.00', counterparty: '本公司', needs_review: false },
+  ])
+  const xfer = await settlementCommand('bank-records', row, '内部账户互转')
+  expect(xfer.path).toBe('/business/bank-records/10/internal-transfer/')
+  // 同金额且同日期的跨行流水优先排在第一项，同账户记录被过滤
+  expect(xfer.fields[0]?.options?.map(o => o.value)).toEqual([12, 11])
+
+  const interestCmd = await settlementCommand('bank-records', { ...row, amount: '77.81', remaining_amount: '77.81', reason: '银行导入；存款批量结息' }, '非经营 / 往来核销')
+  expect(interestCmd.path).toBe('/business/bank-records/10/match-non-operating/')
+  expect(interestCmd.initial?.kind).toBe('interest')
+
+  const loanCmd = await settlementCommand('bank-records', { ...row, reason: '银行导入；柜台贷款还款' }, '非经营 / 往来核销')
+  expect(loanCmd.initial?.kind).toBe('loan')
+
+  vi.mocked(all).mockResolvedValueOnce([{ id: 301, date: '2026-05-01', title: '房租', bank_unmatched: '10000.00', cancelled: false }])
+  const expCmd = await settlementCommand('bank-records', row, '核销公司费用')
+  expect(vi.mocked(all)).toHaveBeenLastCalledWith('/business/company-expenses/')
+  expect(expCmd.fields[0]?.options?.map(o => o.value)).toEqual([301])
+
+  const withTransfer = { ...row, returns: [{ id: 88, kind: 'transfer', source_id: 12, returned_id: 10, amount: '100000.00' }] }
+  expect(actionNames('bank-records', withTransfer)).toContain('撤销内部互转')
+  expect(actionNames('bank-records', withTransfer)).not.toContain('撤销退回关联')
 })
 
 it('采购付款缺少核准时先给可执行的处理入口，客户到账保持可直接登记', async () => {

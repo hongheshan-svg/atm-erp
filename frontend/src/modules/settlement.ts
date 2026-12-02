@@ -10,6 +10,23 @@ import { dateTimeText } from '../utils/datetime'
 
 const kinds: Record<string, string> = { settlement: '业务对账', prepayment: '预付款核准', refund: '退款对账' }
 const states: Record<string, string> = { draft: '待确认', confirmed: '已确认', void: '已作废' }
+const nonOperatingOptions = [
+  { value: 'interest', label: '银行结息 / 利息收入' },
+  { value: 'loan', label: '银行贷款本息 / 融资往来' },
+  { value: 'petty_cash', label: '现金备用金存取' },
+  { value: 'staff_advance', label: '员工借款 / 还款 / 代扣往来' },
+  { value: 'bank_fee', label: '银行手续费 / 工本费' },
+  { value: 'other_misc', label: '其他非经营往来（认证/押金等）' },
+]
+function guessNonOperatingKind(r: Row): string {
+  const hint = `${r.reason || ''} ${r.counterparty || ''}`
+  if (/结息|利息/.test(hint)) return 'interest'
+  if (/贷款|融资/.test(hint)) return 'loan'
+  if (/备用金/.test(hint)) return 'petty_cash'
+  if (/手续费|工本费/.test(hint)) return 'bank_fee'
+  if (/借款|还款|社保补缴/.test(hint)) return 'staff_advance'
+  return 'other_misc'
+}
 export const columns: Record<string, Column[]> = {
   reconciliations: [C('code', '对账单号'), C('project_name', '项目'), C('entry_title', '款项'),
     { key: 'kind', label: '类型', format: r => kinds[String(r.kind)] || String(r.kind) },
@@ -50,8 +67,13 @@ export function actionNames(resource: string, r: Row): string[] {
   if (!finance()) return []
   return ['查看银行明细', ...(!r.void_reason ? [
     ...(r.needs_review ? ['核实对方户名'] : []),
-    ...(!r.needs_review && Number(r.remaining_amount) > 0 ? [...(Number(r.amount) > 0 ? ['认领到账', '关联未认领款退回'] : ['批量核销多笔应付', '核销月度工资', '核销公司费用']), '匹配已有收付款'] : []),
-    ...(Number(r.amount) > 0 && (r.returns || []).some((m: Row) => !m.reversal_of && !m.reversal__id) ? ['撤销退回关联'] : []),
+    ...(!r.needs_review && Number(r.remaining_amount) > 0 ? [
+      ...(Number(r.amount) > 0 ? ['认领到账', '关联未认领款退回'] : ['批量核销多笔应付', '核销月度工资', '核销公司费用']),
+      ...(!r.project ? ['内部账户互转', '非经营 / 往来核销'] : []),
+      '匹配已有收付款',
+    ] : []),
+    ...(Number(r.amount) > 0 && (r.returns || []).some((m: Row) => (!m.kind || m.kind === 'return') && !m.reversal_of && !m.reversal__id) ? ['撤销退回关联'] : []),
+    ...((r.returns || []).some((m: Row) => m.kind === 'transfer' && !m.reversal_of && !m.reversal__id) ? ['撤销内部互转'] : []),
     ...(r.matches.some((m: Row) => !m.reversal_of && !m.reversal__id) ? ['撤销银行匹配'] : []),
     ...(Number(r.remaining_amount) === Math.abs(Number(r.amount)) ? ['作废误录银行记录'] : []),
   ] : [])]
@@ -104,8 +126,51 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const banks = await all('/business/bank-records/', { account: r.account, counterparty: r.counterparty })
     return { title: name, path: path + 'return-unclaimed/', fields: [{ key: 'returned', label: '实际退回的银行支出', type: 'select', options: banks.filter(b => !b.void_reason && Number(b.amount) < 0 && Number(b.remaining_amount) > 0).map(b => ({ value: b.id, label: `${b.reference} · ${b.date} · 可匹配 ${money(b.remaining_amount)}` })) }, t('amount', '退回金额（元）'), reason], initial: { amount: r.remaining_amount }, notice: { type: 'info', text: '用于错汇、多汇的未认领部分。先登记真实银行支出，再关联原收入；不会虚增合同、费用或项目收付款。' } }
   }
-  if (name === '撤销退回关联') return { title: name, path: path + 'reverse-return/', fields: [{ key: 'offset', label: '原退回关联', type: 'select', options: r.returns.filter((m: Row) => !m.reversal_of && !m.reversal__id).map((m: Row) => ({ value: m.id, label: `${m.id} · 银行支出 ${m.returned_id} · ${money(m.amount)}` })) }, reason] }
-  if (name === '查看银行明细') return { title: name, path: '', readonly: true, initial: { ...r, lines: r.matches }, fields: [t('reference', '银行流水号'), t('counterparty', '对方户名'), t('amount', '银行金额'), t('remaining_amount', '未匹配金额'), t('reason', '说明'), t('void_reason', '作废原因'), { key: 'lines', label: '匹配与撤销历史', type: 'rows', fields: [t('id', '记录ID'), t('payment_id', '收付流水ID'), t('payment__entry__title', '款项'), t('amount', '匹配金额'), t('reason', '原因'), t('reversal_of', '撤销原匹配')] }, { key: 'returns', label: '未认领款退回历史', type: 'rows', fields: [t('id', '记录ID'), t('source_id', '原收入ID'), t('returned_id', '退回支出ID'), t('amount', '退回金额'), t('reason', '原因'), t('reversal_of', '撤销原关联')] }] }
+  if (name === '撤销退回关联') return { title: name, path: path + 'reverse-return/', fields: [{ key: 'offset', label: '原退回关联', type: 'select', options: (r.returns || []).filter((m: Row) => (!m.kind || m.kind === 'return') && !m.reversal_of && !m.reversal__id).map((m: Row) => ({ value: m.id, label: `${m.id} · 银行支出 ${m.returned_id} · ${money(m.amount)}` })) }, reason] }
+  if (name === '内部账户互转') {
+    const banks = await all('/business/bank-records/')
+    const targetAmt = Number(r.remaining_amount)
+    const targetDay = Date.parse(String(r.date || '')) || 0
+    const candidates = banks
+      .filter(b => !b.void_reason && !b.needs_review && !b.project && b.account !== r.account && Number(b.remaining_amount) > 0 && Number(b.amount) * Number(r.amount) < 0)
+      .sort((a, b) => {
+        const aExact = Number(a.remaining_amount) === targetAmt ? 0 : 1
+        const bExact = Number(b.remaining_amount) === targetAmt ? 0 : 1
+        if (aExact !== bExact) return aExact - bExact
+        const aDiff = Math.abs((Date.parse(String(a.date || '')) || 0) - targetDay)
+        const bDiff = Math.abs((Date.parse(String(b.date || '')) || 0) - targetDay)
+        return aDiff - bDiff
+      })
+    return {
+      title: '内部账户互转核销',
+      subject: `${r.account} · ${r.date} · 待匹配 ¥${money(r.remaining_amount)}`,
+      path: path + 'internal-transfer/',
+      blocked: candidates.length ? undefined : '当前没有可配对的其他账户反向待匹配银行流水；请先导入或登记另一银行的对应流水。',
+      fields: [
+        { key: 'counterpart', label: '对应另一账户银行流水（按金额与日期优先排序）', type: 'select', options: candidates.map(b => ({ value: b.id, label: `${b.date} · ${b.account} · ${Number(b.amount) > 0 ? '收入' : '支出'} ¥${money(String(b.amount).replace(/^-/, ''))}（待匹配 ¥${money(b.remaining_amount)}）· ${b.counterparty}` })) },
+        t('amount', '互转金额（元）'),
+        optionalReason(undefined, '选填；不填按「内部账户互转核销」记录'),
+      ],
+      initial: { amount: r.remaining_amount },
+      notice: { type: 'info', text: '用于公司不同银行账户之间的一出一入资金调拨成对抵消，不计入项目收入或公司费用；提交后两笔流水同步扣减待匹配余额。' },
+    }
+  }
+  if (name === '撤销内部互转') return { title: name, path: path + 'reverse-transfer/', fields: [{ key: 'offset', label: '原内部互转关联', type: 'select', options: (r.returns || []).filter((m: Row) => m.kind === 'transfer' && !m.reversal_of && !m.reversal__id).map((m: Row) => ({ value: m.id, label: `${m.id} · 收入 #${m.source_id} ↔ 支出 #${m.returned_id} · ¥${money(m.amount)}` })) }, reason], notice: { type: 'info', text: '撤销后将恢复两笔银行流水的待匹配余额，原互转记录保留在审计历史中。' } }
+  if (name === '非经营 / 往来核销') {
+    return {
+      title: '非经营 / 往来款核销',
+      subject: `${r.counterparty || ''} · ${Number(r.amount) > 0 ? '收入' : '支出'} · 待匹配 ¥${money(r.remaining_amount)}`,
+      path: path + 'match-non-operating/',
+      fields: [
+        { key: 'kind', label: '往来分类', type: 'select', options: nonOperatingOptions },
+        t('amount', '本次核销金额（元）'),
+        optionalReason(undefined, '选填；如银行回单说明或往来事由'),
+      ],
+      initial: { kind: guessNonOperatingKind(r), amount: r.remaining_amount },
+      notice: { type: 'info', text: '用于银行结息、贷款本息、现金备用金存取、员工个人借还/社保代扣、银行小额手续费、网银认证等非项目款项，不虚增项目营收或公司运营费用；后续可通过「撤销银行匹配」撤销。' },
+    }
+  }
+  if (name === '查看银行明细') return { title: name, path: '', readonly: true, initial: { ...r, lines: r.matches }, fields: [t('reference', '银行流水号'), t('counterparty', '对方户名'), t('amount', '银行金额'), t('remaining_amount', '未匹配金额'), t('reason', '说明'), t('void_reason', '作废原因'), { key: 'lines', label: '匹配与撤销历史', type: 'rows', fields: [t('id', '记录ID'), t('payment_id', '收付流水ID'), t('payment__entry__title', '核销去向'), t('amount', '匹配金额'), t('reason', '原因'), t('reversal_of', '撤销原匹配')] }, { key: 'returns', label: '退回与内部互转历史', type: 'rows', fields: [t('id', '记录ID'), t('kind_label', '类型'), t('source_id', '收入流水ID'), t('returned_id', '支出流水ID'), t('amount', '抵消金额'), t('reason', '原因'), t('reversal_of', '撤销原关联')] }] }
   if (name === '作废误录银行记录') return { title: name, path: path + 'void/', fields: [reason] }
   if (name === '撤销银行匹配') return { title: name, path: path + 'unmatch/', fields: [{ key: 'match', label: '原匹配', type: 'select', options: r.matches.filter((m: Row) => !m.reversal_of && !m.reversal__id).map((m: Row) => ({ value: m.id, label: `${m.payment_id ? `流水 ${m.payment_id}` : (m.payment__entry__title || '非款项核销')} · ${money(m.amount)}` })) }, reason], notice: { type: 'info', text: '仅撤销银行匹配并保留历史，不冲销原收付款、工资或公司费用。' } }
   if (name === '批量核销多笔应付') {
@@ -174,8 +239,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     }
   }
   if (name === '核销公司费用') {
-    const res = await read('/business/company-expenses/', { page_size: 200 })
-    const list = ((res?.results || []) as Row[]).filter(e => !e.cancelled && Number(e.bank_unmatched) > 0)
+    const list = (await all('/business/company-expenses/')).filter(e => !e.cancelled && Number(e.bank_unmatched) > 0)
     return {
       title: '核销公司日常费用',
       path: path + 'match-company-expense/',

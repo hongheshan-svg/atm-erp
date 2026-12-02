@@ -9,6 +9,7 @@ import FinanceTotals from '../components/FinanceTotals.vue'
 import InvoicePanel from '../components/InvoicePanel.vue'
 import ExpenseClaimPanel from '../components/ExpenseClaimPanel.vue'
 import CompanyExpensePanel from '../components/CompanyExpensePanel.vue'
+import BankBatchReviewBar from '../components/BankBatchReviewBar.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -87,6 +88,7 @@ const tabs = computed(() => [
         <CompanyExpensePanel v-if="can(['admin', 'finance']) || reports()" :revision="revision" @changed="refresh" />
       </template>
       <template #bank>
+        <BankBatchReviewBar :project-id="projectId" :revision="revision" @changed="refresh" />
         <ResourcePanel
           resource="bank-records"
           title="银行到账与认领"

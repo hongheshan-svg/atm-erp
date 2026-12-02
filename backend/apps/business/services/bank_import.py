@@ -105,7 +105,16 @@ NBCB = [
 ]
 SUPPORTED_BANKS = {'ICBC', 'HXB', 'CMB', 'CCB', 'ABC', 'NBCB'}
 BANKS_WITH_REF = {'HXB', 'CMB', 'CCB', 'ABC', 'NBCB'}
+BANK_LABELS = {
+    'ICBC': '工商银行',
+    'HXB': '华夏银行',
+    'CMB': '招商银行',
+    'CCB': '建设银行',
+    'ABC': '农业银行',
+    'NBCB': '宁波银行',
+}
 MAX_COLS = 22
+BANK_MAX_ROWS = 3000
 FOOTER_PREFIXES = ('合计', '汇总', '总计', '共', '打印时间', '制表时间', '查询时间')
 UNKNOWN = '原流水未提供户名（待核实）'
 LOCKED_SKIP = '已登记（锁账期内保留原记录，跳过）'
@@ -136,15 +145,15 @@ def read(upload):
     try:
         suffix = Path(upload.name).suffix.lower()
         if suffix == '.xlsx':
-            rows = read_xlsx(content, MAX_COLS)
+            rows = read_xlsx(content, MAX_COLS, max_rows=BANK_MAX_ROWS)
         elif suffix == '.xls':
             book = xlrd.open_workbook(file_contents=content, on_demand=True)
             try:
                 if book.nsheets != 1:
                     raise ValidationError('请保留一个工作表。')
                 sheet = book.sheet_by_index(0)
-                if sheet.nrows > 1000 or sheet.ncols > MAX_COLS:
-                    raise ValidationError(f'表格最多 1000 行、{MAX_COLS} 列。')
+                if sheet.nrows > BANK_MAX_ROWS or sheet.ncols > MAX_COLS:
+                    raise ValidationError(f'表格最多 {BANK_MAX_ROWS} 行、{MAX_COLS} 列。')
                 rows = [sheet.row_values(i) for i in range(sheet.nrows)]
             finally:
                 book.release_resources()
@@ -315,8 +324,116 @@ def deleted_matches(matched):
     return notices
 
 
+def _normalize_manual_account(manual_account):
+    cleaned = string(manual_account)
+    if not cleaned:
+        return ''
+    if not re.fullmatch(r'\d{6,40}', cleaned):
+        raise ValidationError('本方银行账号须为 6 至 40 位数字。')
+    return cleaned
+
+
+def _resolve_account(detected, manual_account, bank):
+    if detected:
+        if manual_account and manual_account != detected:
+            raise ValidationError(
+                f'填写的本方账号（{manual_account}）与银行原文件账号（{detected}）不一致，系统以原文件为准，请核对。'
+            )
+        return detected
+    if manual_account:
+        return manual_account
+    label = BANK_LABELS.get(bank, bank)
+    raise ValidationError(
+        {
+            'detail': (
+                f'已识别为{label}流水，但原文件未包含本方账号。'
+                '请填写本方银行账号（6 至 40 位数字）后重新预览，或重新导出含本方账号的原始流水。'
+            ),
+            'account_required': 'true',
+            'detected_bank': bank,
+        }
+    )
+
+
+def _detect_icbc(headers):
+    for idx, header in enumerate(headers[:10]):
+        if header[:14] == ICBC:
+            return idx
+    return None
+
+
+def _extract_icbc_account(tx_rows):
+    primary = {a for row in tx_rows for a in re.findall(r'业务发生账号[:：]\s*(\d{6,40})', string(row[9]))}
+    if len(primary) > 1:
+        raise ValidationError('无法唯一识别工行本方账号，请使用单一账户的原始流水。')
+    if len(primary) == 1:
+        return primary.pop()
+    fallback = set()
+    for row in tx_rows:
+        info = string(row[9])
+        if not info:
+            continue
+        fallback.update(re.findall(r'(?:计息账户账号|缴费卡账号)[:：]\s*(\d{6,40})', info))
+        flag = string(row[3])
+        if flag == '贷':
+            fallback.update(re.findall(r'收款人[账帐]号[:：]\s*(\d{6,40})', info))
+        elif flag == '借':
+            fallback.update(re.findall(r'付款人[账帐]号[:：]\s*(\d{6,40})', info))
+    if len(fallback) > 1:
+        raise ValidationError('无法唯一识别工行本方账号，请使用单一账户的原始流水。')
+    return fallback.pop() if fallback else ''
+
+
+def _detect_hxb(headers):
+    for idx, header in enumerate(headers[:25]):
+        if header[:15] == HXB:
+            return idx
+    return None
+
+
+def _extract_hxb_meta(meta_rows):
+    currency = None
+    account = ''
+    summary_vals = {}
+    summary_row = None
+    for r_idx, row in enumerate(meta_rows):
+        cells = [string(v) for v in row]
+        for idx, cell in enumerate(cells):
+            if not cell:
+                continue
+            label = cell.rstrip('：:')
+            nxt = cells[idx + 1] if idx + 1 < len(cells) else ''
+            if '币种' in cell:
+                val = re.sub(r'^.*币种[:：]?\s*', '', cell) or nxt
+                if val:
+                    currency = val
+            elif any(k in cell for k in ('账号', '账户')) and '对方' not in cell:
+                val = re.sub(r'^.*(?:账号|账户)[:：]?\s*', '', cell) or nxt
+                if val:
+                    if not re.fullmatch(r'\d{6,40}', val):
+                        raise ValidationError('华夏账号或币种不支持；仅支持人民币。')
+                    account = val
+            elif label in {'收入总金额', '收入总笔数', '支出总金额', '支出总笔数'}:
+                summary_vals[label] = row[idx + 1] if idx + 1 < len(row) else ''
+                if summary_row is None:
+                    summary_row = r_idx + 1
+    if currency not in {'人民币', 'CNY', 'RMB'}:
+        raise ValidationError('华夏账号或币种不支持；仅支持人民币。')
+    return account, summary_vals, summary_row or max(len(meta_rows), 1)
+
+
+def _parse_count(value):
+    raw = string(value).replace(',', '')
+    if not raw:
+        raise ValueError('empty count')
+    parsed = Decimal(raw)
+    if not parsed.is_finite() or parsed < 0 or parsed != int(parsed):
+        raise ValueError(f'bad count: {value!r}')
+    return int(parsed)
+
+
 def _extract_metadata_account(meta_rows):
-    """从银行流水表头上方元信息行提取本方人民币账号。"""
+    """从银行流水表头上方元信息行提取本方人民币账号（未提供时返回空串交由人工账号兜底校验）。"""
     for row in meta_rows:
         cells = [string(v) for v in row]
         for idx, cell in enumerate(cells):
@@ -335,7 +452,7 @@ def _extract_metadata_account(meta_rows):
                     hit = re.search(r'(\d{6,40})', cells[idx + 1])
                     if hit:
                         return hit.group(1)
-    raise ValidationError('无法在表头元信息中识别本方账号（6至40位数字），请保留银行原始抬头。')
+    return ''
 
 
 def _parse_stamp(raw_date, raw_time=''):
@@ -436,29 +553,32 @@ def _detect_extra_bank(rows, headers):
     return None, None, None
 
 
-def parse(upload):
+def parse(upload, *, manual_account=''):
     content, rows = read(upload)
     sha = hashlib.sha256(content).hexdigest()
     headers = [[string(v) for v in row] for row in rows]
+    cleaned_manual = _normalize_manual_account(manual_account)
     col_map = None
-    if len(rows) > 2 and headers[1][:14] == ICBC:
-        bank, start = 'ICBC', 2
-        accounts = {a for row in rows[start:] for a in re.findall(r'业务发生账号[:：]\s*(\d+)', string(row[9]))}
-        if len(accounts) != 1:
-            raise ValidationError('无法唯一识别工行本方账号，请使用含业务发生账号的完整原始流水。')
-        account = accounts.pop()
-    elif len(rows) > 8 and headers[7][:15] == HXB:
-        bank, start = 'HXB', 8
-        account = string(rows[0][1])
-        if not re.fullmatch(r'\d{6,40}', account) or rows[1][1] != '人民币':
-            raise ValidationError('华夏账号或币种不支持；仅支持人民币。')
+    hxb_summary = None
+    hxb_summary_row = 6
+    icbc_idx = _detect_icbc(headers)
+    hxb_idx = _detect_hxb(headers) if icbc_idx is None else None
+    if icbc_idx is not None:
+        bank, start = 'ICBC', icbc_idx + 1
+        detected_account = _extract_icbc_account(rows[start:])
+        account = _resolve_account(detected_account, cleaned_manual, bank)
+    elif hxb_idx is not None:
+        bank, start = 'HXB', hxb_idx + 1
+        detected_account, hxb_summary, hxb_summary_row = _extract_hxb_meta(rows[:hxb_idx])
+        account = _resolve_account(detected_account, cleaned_manual, bank)
     else:
         bank, start, col_map = _detect_extra_bank(rows, headers)
         if not bank:
             raise ValidationError(
                 '未识别支持的银行原始表头（支持工行、华夏、招行、建行、农行、宁波银行），请勿删除标题、汇总或调整列顺序。'
             )
-        account = _extract_metadata_account(rows[: start - 1])
+        detected_account = _extract_metadata_account(rows[: start - 1])
+        account = _resolve_account(detected_account, cleaned_manual, bank)
     records, errors, fingerprints, matched = [], [], set(), []
     income = expense = Decimal('0.00')
     income_count = expense_count = 0
@@ -585,7 +705,14 @@ def parse(upload):
     )
     if bank == 'HXB':
         try:
-            if (amount(rows[5][1]), amount(rows[6][1]), int(rows[5][3]), int(rows[6][3])) != (
+            if not hxb_summary or not {'收入总金额', '支出总金额', '收入总笔数', '支出总笔数'}.issubset(hxb_summary):
+                raise ValueError
+            if (
+                amount(hxb_summary['收入总金额']),
+                amount(hxb_summary['支出总金额']),
+                _parse_count(hxb_summary['收入总笔数']),
+                _parse_count(hxb_summary['支出总笔数']),
+            ) != (
                 income,
                 expense,
                 income_count,
@@ -594,13 +721,13 @@ def parse(upload):
                 raise ValueError
             summary['check'] = '收入、支出总额和笔数与银行表头汇总一致。'
         except (ValidationError, ValueError, TypeError):
-            errors.append({'row': 6, 'message': '明细与银行表头汇总不一致，整批禁止导入。'})
+            errors.append({'row': hxb_summary_row, 'message': '明细与银行表头汇总不一致，整批禁止导入。'})
     return records, errors, summary, deleted_matches(matched)
 
 
-def preview(actor, upload):
+def preview(actor, upload, *, manual_account=''):
     require_role(actor, FINANCE)
-    records, errors, summary, notices = parse(upload)
+    records, errors, summary, notices = parse(upload, manual_account=manual_account)
     token = (
         signing.dumps({'actor': actor.pk, 'records': records, 'nonce': str(uuid4())}, salt='bank-import', compress=True)
         if not errors

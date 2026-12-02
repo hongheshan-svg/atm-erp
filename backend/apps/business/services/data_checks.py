@@ -379,7 +379,9 @@ def deleted_open():
                 )
             )
 
-    matches = list(hidden(BankMatch).select_related('payment__entry').order_by('pk'))
+    matches = list(
+        hidden(BankMatch).select_related('payment__entry', 'payroll_period', 'company_expense').order_by('pk')
+    )
     # Removed bank records and the banks of removed matches, in one query with the remaining amount.
     banks = (
         with_remaining(BankRecord.objects.annotate(removed=deletions.removed(BankRecord)))
@@ -407,12 +409,20 @@ def deleted_open():
         match.bank = banks[match.bank_id]
         problem = explain(match)
         if problem:
+            if match.payment_id:
+                target_label = match.payment.entry.title
+            elif match.payroll_period_id:
+                target_label = f'月度工资 · {match.payroll_period.month}'
+            elif match.company_expense_id:
+                target_label = f'公司费用 · {match.company_expense.title}'
+            else:
+                target_label = f'非经营往来 · {match.get_non_operating_kind_display()}'
             rows.append(
                 row(
                     'deleted-open',
                     'bank-matches',
                     match.pk,
-                    f'{match.bank.account} · 流水号 {match.bank.reference} → {match.payment.entry.title}',
+                    f'{match.bank.account} · 流水号 {match.bank.reference} → {target_label}',
                     match.bank.project,
                     match.amount,
                     problem,
