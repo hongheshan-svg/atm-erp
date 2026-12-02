@@ -1575,6 +1575,18 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
         self.assertEqual(xlsx_resp.status_code, 200)
         wb = load_workbook(io.BytesIO(xlsx_resp.content))
         self.assertGreaterEqual(wb.active.max_row, 4)
+        # 同一合同的两个节点：合同级列纵向合并，节点列不合并；合计行保留
+        ws = wb.active
+        merged = {str(r) for r in ws.merged_cells.ranges}
+        first_row = next(r for r in range(2, ws.max_row + 1) if ws.cell(r, 8).value == '首付款')
+        for col in ('A', 'B', 'C', 'D', 'E', 'F', 'G', 'Q', 'R'):
+            self.assertIn(f'{col}{first_row}:{col}{first_row + 1}', merged)
+        self.assertFalse(any(rng.startswith(('H', 'M', 'O')) for rng in merged))
+        self.assertEqual(len(merged), 9)
+        self.assertEqual(ws.cell(first_row, 1).value, self.customer.name)
+        self.assertEqual(ws.cell(first_row + 1, 8).value, '发货款')
+        self.assertEqual(ws.cell(ws.max_row, 1).value, '合计')
+        self.assertEqual(ws.cell(first_row, 6).value, 10000)
 
         # 6) 无权限角色拒绝
         for role in ('purchaser', 'warehouse', 'member'):
