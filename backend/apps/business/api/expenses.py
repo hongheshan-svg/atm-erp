@@ -53,6 +53,14 @@ class ExpenseClaimSubmitView(PermissionMixin, APIView):
         return Response(expenses.submit_claim(request.user, key(request), claim_id, request.data))
 
 
+class ExpenseClaimEditView(PermissionMixin, APIView):
+    read_roles = ALL_ROLES
+    write_roles = ALL_ROLES
+
+    def post(self, request, claim_id):
+        return Response(expenses.edit_claim(request.user, key(request), claim_id, request.data))
+
+
 class ExpenseClaimApproveView(PermissionMixin, APIView):
     read_roles = expenses.CLAIM_APPROVERS
     write_roles = expenses.CLAIM_APPROVERS

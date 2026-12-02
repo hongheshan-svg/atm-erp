@@ -44,6 +44,7 @@ function salesBusinessActions(row: Row): string[] {
       ...(canReadAll ? ['补充协议记录'] : []),
       ...(manager() && !amountsHidden(row) ? ['签订补充协议'] : []),
       ...(manager() && row.can_transfer ? ['转交负责人'] : []),
+      ...(manager() && row.can_unsign ? ['撤销签约'] : []),
     ]
   }
   const canOperate = manager() || (can(['sales_manager']) && isOwn)
@@ -188,6 +189,15 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     }
   if (action === '取消销售')
     return { title: action, path: `${path}${row.id}/cancel/`, fields: [reason] }
+  // 销售填错已签约合同：退回「已报价」，签约生成的应收作废，项目回到已报价；销售负责人修改后重新报价、签约，沿用原项目。
+  if (action === '撤销签约')
+    return {
+      title: action,
+      path: `${path}${row.id}/unsign/`,
+      subject: `${row.code} · ${row.name}`,
+      fields: [{ ...reason, label: '撤销原因', placeholder: '必填；如：合同金额填错，应为 120 万' }],
+      notice: { type: 'warning', text: '撤销后签约生成的应收作废，项目暂停为「已报价」，销售负责人修改后重新报价、签约（沿用原项目编号、成员、BOM 与采购）。已收款、已开票、已对账、已发货或已签补充协议的合同不能撤销，系统会逐条提示先处理什么。' },
+    }
   if (action !== '签约') throw new Error('不支持的销售操作。')
   const users = row.project ? [] : await all('/auth/directory/')
   const projectManagers = users.filter(u => hasRoles(u, ['admin', 'manager']))
@@ -233,7 +243,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
       },
       earlyMilestoneReminder(),
     ],
-    initial: { milestones: [{ title: '合同款', amount: row.quote_amount, trigger: '', trigger_days: '', due_date: '' }] },
+    initial: { contract_number: row.contract_number ?? '', milestones: [{ title: '合同款', amount: row.quote_amount, trigger: '', trigger_days: '', due_date: '' }] },
     // 节点合计必须等于报价金额：提交前在前端按分核对并给出差额，服务端仍是最终校验。
     prepare: data => {
       const quote = cents(row.quote_amount), sum = milestoneCents(data.milestones)

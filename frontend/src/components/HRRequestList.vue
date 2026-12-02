@@ -403,6 +403,17 @@ function openCancel(row: Row) {
   }
 }
 
+// 已批准申请填错时，人事行政或管理员退回申请人修改；改完重新提交审批。考勤或薪资已锁定的月份由服务端拦截并说明。
+function openSendBack(row: Row) {
+  command.value = {
+    title: `退回修改 · ${row.code}`,
+    path: `/business/hr-requests/${row.id}/send-back/`,
+    subject: `${row.applicant_name} · ${row.category_label} · ${timeRangeText(row)}`,
+    fields: [{ key: 'reason', label: '退回原因', type: 'textarea', placeholder: '必填；如：请假日期填错，请改为 7 月 3 日' }],
+    notice: { type: 'info', text: '退回后申请回到草稿，原审批和销假结果清除并保留审计；申请人修改后需重新提交审批，期间不计入考勤。' },
+  }
+}
+
 function openLogExpense(row: Row) {
   command.value = {
     title: `登记差旅费用 · ${row.code}`,
@@ -543,6 +554,7 @@ void load()
             <el-button v-if="row.can_return_early" size="small" plain @click="openReturnEarly(row)">销假</el-button>
             <el-button v-if="row.can_log_expense" size="small" type="success" plain @click="openLogExpense(row)">登记差旅费</el-button>
             <el-button size="small" plain @click="attachmentRow = row">附件{{ row.document_count ? `（${row.document_count}）` : '' }}</el-button>
+            <el-button v-if="row.can_send_back" size="small" plain @click="openSendBack(row)">退回修改</el-button>
             <el-button v-if="row.can_cancel" size="small" text type="danger" @click="openCancel(row)">{{ row.status === 'approved' ? '整单取消' : '取消' }}</el-button>
             <el-button v-if="canDelete && ['draft', 'rejected', 'cancelled'].includes(row.status)" size="small" text type="danger" @click="deletingRows = [row]">删除</el-button>
           </div>
@@ -574,6 +586,7 @@ void load()
           <el-button v-if="row.can_return_early" size="small" plain @click="openReturnEarly(row)">销假</el-button>
           <el-button v-if="row.can_log_expense" size="small" type="success" plain @click="openLogExpense(row)">登记差旅费</el-button>
           <el-button size="small" plain @click="attachmentRow = row">附件{{ row.document_count ? `（${row.document_count}）` : '' }}</el-button>
+          <el-button v-if="row.can_send_back" size="small" plain @click="openSendBack(row)">退回修改</el-button>
           <el-button v-if="row.can_cancel" size="small" text type="danger" @click="openCancel(row)">{{ row.status === 'approved' ? '整单取消' : '取消' }}</el-button>
         </div>
       </li>

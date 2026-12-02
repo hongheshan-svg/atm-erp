@@ -115,3 +115,24 @@ it('人力行政列表支持差旅费用联动与月度考勤导出', async () =
   )
   summary.unmount()
 })
+
+it('人事行政可把已批准申请退回申请人修改，原因必填', async () => {
+  user.value = { id: 3, roles: ['hr_admin'] }
+  const row = { ...sampleList.results[0]!, can_send_back: true }
+  vi.mocked(read).mockResolvedValue({ count: 1, results: [row] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/hr', component: { template: '<div />' } }] })
+  await router.push('/hr')
+  const list = mount(HRRequestList, {
+    props: { scope: 'all' },
+    global: { plugins: [ElementPlus, router], stubs: { RouterLink: RouterLinkStub, RemoteSelect: true, AttachmentDialog: true, RecordDeletionDialog: true, ActionDialog: true } },
+  })
+  await flushPromises()
+  const button = list.findAll('button').find(b => b.text() === '退回修改')
+  expect(button).toBeTruthy()
+  await button!.trigger('click')
+  const dialog = list.findComponent({ name: 'ActionDialog' })
+  const command = dialog.props('command') as { path: string, fields: { key: string, optional?: boolean }[] }
+  expect(command.path).toBe('/business/hr-requests/10/send-back/')
+  expect(command.fields.find(f => f.key === 'reason')?.optional).toBeFalsy()
+  list.unmount()
+})

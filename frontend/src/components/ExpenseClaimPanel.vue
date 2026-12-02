@@ -9,7 +9,7 @@ import { can, operations } from '../session'
 import { useNarrow } from '../utils/media'
 import { money } from '../utils/money'
 import { message } from '../utils/request'
-import type { Command, Row } from '../types'
+import type { Command, Field, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
 import AttachmentDialog from './AttachmentDialog.vue'
 import BusinessTable from './BusinessTable.vue'
@@ -66,11 +66,8 @@ function submitFilter() {
   void load()
 }
 
-function openCreate() {
-  command.value = {
-    title: '发起费用报销',
-    path: '/business/expense-claims/',
-    fields: [
+function claimFields(): Field[] {
+  return [
       {
         key: 'category',
         label: '报销类别',
@@ -95,13 +92,34 @@ function openCreate() {
           ]
         : []),
       { key: 'detail', label: '费用明细说明（选填）', type: 'textarea', optional: true },
-    ],
+  ]
+}
+
+const filled = (data: Row) => Object.fromEntries(Object.entries(data).filter(([, v]) => v !== '' && v != null))
+
+function openCreate() {
+  command.value = {
+    title: '发起费用报销',
+    path: '/business/expense-claims/',
+    fields: claimFields(),
     initial: { ...(props.projectId ? { project: props.projectId } : {}) },
-    prepare: data => ({
-      ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== '' && v != null)),
-      submit: true,
-    }),
+    prepare: data => ({ ...filled(data), submit: true }),
     notice: { type: 'info', text: '提交后可立即点「票据附件」上传发票 PDF 或手机拍票照片；审批通过并经财务核付后自动计入项目或公司成本。' },
+  }
+}
+
+// 草稿、被驳回或财务退回修改的报销单，申请人改好后再「重新提交」审核。
+function openEdit(row: Row) {
+  command.value = {
+    title: `修改报销 · ${row.code}`,
+    path: `/business/expense-claims/${row.id}/edit/`,
+    fields: claimFields(),
+    initial: {
+      category: row.category, expense_date: row.expense_date, amount: row.amount, title: row.title, detail: row.detail,
+      project: row.project ?? '', task: row.task ?? '',
+    },
+    prepare: filled,
+    notice: { type: 'info', text: row.approval_note ? `退回 / 驳回原因：${row.approval_note}。保存后请点「重新提交」送审。` : '保存后请点「重新提交」送审。' },
   }
 }
 
@@ -136,11 +154,14 @@ function openApprove(row: Row) {
 }
 
 function openReject(row: Row) {
+  // 已审核待核付的报销由财务退回：申请人修改后重新提交审核。
+  const back = row.status === 'approved'
   command.value = {
-    title: `驳回报销 · ${row.code}`,
+    title: `${back ? '退回修改' : '驳回报销'} · ${row.code}`,
     path: `/business/expense-claims/${row.id}/reject/`,
     subject: `${row.applicant_name} · ${row.title} · ¥ ${money(row.amount)}`,
-    fields: [{ key: 'reason', label: '驳回原因（必填）', type: 'textarea', placeholder: '如：缺发票附件或归属项目有误' }],
+    fields: [{ key: 'reason', label: back ? '退回原因（必填）' : '驳回原因（必填）', type: 'textarea', placeholder: '如：缺发票附件或归属项目有误' }],
+    ...(back ? { notice: { type: 'info' as const, text: '退回后报销单回到申请人，可修改金额、事由等后重新提交审核。' } } : {}),
   }
 }
 
@@ -277,7 +298,8 @@ void load()
           <div class="claim-actions">
             <el-button v-if="row.can_approve" size="small" type="primary" @click="openApprove(row)">审批通过</el-button>
             <el-button v-if="row.can_pay" size="small" type="success" @click="openPay(row)">核付入账</el-button>
-            <el-button v-if="row.can_approve || row.can_pay" size="small" type="danger" text @click="openReject(row)">驳回</el-button>
+            <el-button v-if="row.can_approve || row.can_pay" size="small" type="danger" text @click="openReject(row)">{{ row.status === 'approved' ? '退回修改' : '驳回' }}</el-button>
+            <el-button v-if="row.can_edit" size="small" plain @click="openEdit(row)">修改</el-button>
             <el-button v-if="row.can_submit" size="small" type="primary" plain @click="openSubmit(row)">提交</el-button>
             <el-button v-if="row.can_cancel" size="small" text @click="openCancel(row)">撤销</el-button>
           </div>
@@ -297,7 +319,8 @@ void load()
           <el-button size="small" plain @click="attachmentRow = row">票据附件 ({{ row.document_count || 0 }})</el-button>
           <el-button v-if="row.can_approve" size="small" type="primary" @click="openApprove(row)">审批通过</el-button>
           <el-button v-if="row.can_pay" size="small" type="success" @click="openPay(row)">核付入账</el-button>
-          <el-button v-if="row.can_approve || row.can_pay" size="small" type="danger" plain @click="openReject(row)">驳回</el-button>
+          <el-button v-if="row.can_approve || row.can_pay" size="small" type="danger" plain @click="openReject(row)">{{ row.status === 'approved' ? '退回修改' : '驳回' }}</el-button>
+          <el-button v-if="row.can_edit" size="small" plain @click="openEdit(row)">修改</el-button>
           <el-button v-if="row.can_submit" size="small" type="primary" plain @click="openSubmit(row)">重新提交</el-button>
           <el-button v-if="row.can_cancel" size="small" plain @click="openCancel(row)">撤销</el-button>
         </div>

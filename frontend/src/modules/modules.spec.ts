@@ -241,4 +241,16 @@ describe('模块边界', () => {
     expect(actionNames('sales', { status: 'signed', can_transfer: true })).toEqual(['查看明细', '打印报价单', '交付与回款', '补充协议记录', '附件'])
     expect(actionNames('sales', { status: 'quoted' })).toEqual(['查看明细', '打印报价单', '附件'])
   })
+
+  it('经理可撤销填错的已签约合同，销售负责人和财务看不到；撤销须填原因', async () => {
+    expect(actionNames('sales', { status: 'signed', can_unsign: true })).toContain('撤销签约')
+    expect(actionNames('sales', { status: 'signed', can_unsign: false })).not.toContain('撤销签约')
+    const command = await actionCommand('sales', { id: 3, code: 'SO-3', name: '填错合同', status: 'signed', can_unsign: true }, '撤销签约')
+    expect(command.path).toBe('/business/sales/3/unsign/')
+    expect(command.fields.find(f => f.key === 'reason')?.optional).toBeFalsy()
+    user.value = { id: 7, role: 'sales_manager' }
+    expect(actionNames('sales', { status: 'signed', manager: 7, can_unsign: true })).not.toContain('撤销签约')
+    user.value = { role: 'finance' }
+    expect(actionNames('sales', { status: 'signed', can_unsign: true })).not.toContain('撤销签约')
+  })
 })

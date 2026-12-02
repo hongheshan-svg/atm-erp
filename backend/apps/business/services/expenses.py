@@ -232,6 +232,9 @@ def serialize_claim(claim, user=None):
         'company_expense': claim.company_expense_id,
         'document_count': claim.documents.count(),
         'can_submit': bool(user and claim.applicant_id == user.pk and claim.status in {'draft', 'rejected'}),
+        'can_edit': bool(user and claim.applicant_id == user.pk and claim.status in {'draft', 'rejected'}),
+        # 已审核待核付的报销填错时，财务（含管理员）可退回申请人修改，改完重新提交审核。
+        'can_send_back': bool(user and has_role(user, FINANCE) and claim.status == ExpenseClaim.Status.APPROVED),
         'can_cancel': bool(
             user
             and (claim.applicant_id == user.pk or has_role(user, ADMIN))
@@ -300,42 +303,50 @@ def list_claims(user, params):
     }
 
 
-def create_claim(actor, key, data):
-    fields(data, {'category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail', 'submit'})
+def _claim_values(data):
     category = text(data, 'category', default=ExpenseClaim.Category.TRAVEL, maximum=20)
     if category not in ExpenseClaim.Category.values:
         raise ValidationError({'category': '请选择有效的报销类别。'})
-    expense_date = day(data, 'expense_date')
-    amount = number(data.get('amount'), 'amount', places=2, positive=True)
-    title = text(data, 'title', maximum=150)
-    detail = text(data, 'detail', default='', maximum=2000)
+    return {
+        'category': category,
+        'expense_date': day(data, 'expense_date'),
+        'amount': number(data.get('amount'), 'amount', places=2, positive=True),
+        'title': text(data, 'title', maximum=150),
+        'detail': text(data, 'detail', default='', maximum=2000),
+    }
+
+
+def _claim_scope(user, data):
+    project = None
+    if data.get('project') not in (None, ''):
+        project = lookup(Project, data['project'], 'project')
+        state(project, {'active', 'delivering', 'warranty'})
+        if not (has_role(user, ADMIN | FINANCE) or project_allowed(user, project)):
+            raise PermissionDenied('只能关联您参与或有权限访问的项目。')
+    task = None
+    if data.get('task') not in (None, ''):
+        if project is None:
+            raise ValidationError({'task': '关联任务时必须先选择所属项目。'})
+        task = lookup(Task, data['task'], 'task', project=project)
+    return project, task
+
+
+def create_claim(actor, key, data):
+    fields(data, {'category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail', 'submit'})
+    values = _claim_values(data)
     auto_submit = bool(data.get('submit', True))
 
     def execute(user):
-        project = None
-        if data.get('project') not in (None, ''):
-            project = lookup(Project, data['project'], 'project')
-            state(project, {'active', 'delivering', 'warranty'})
-            if not (has_role(user, ADMIN | FINANCE) or project_allowed(user, project)):
-                raise PermissionDenied('只能关联您参与或有权限访问的项目。')
-        task = None
-        if data.get('task') not in (None, ''):
-            if project is None:
-                raise ValidationError({'task': '关联任务时必须先选择所属项目。'})
-            task = lookup(Task, data['task'], 'task', project=project)
+        project, task = _claim_scope(user, data)
         status = ExpenseClaim.Status.SUBMITTED if auto_submit else ExpenseClaim.Status.DRAFT
         claim = save(
             ExpenseClaim(
                 code=CodeRule.generate_code('expense_claim'),
                 applicant=user,
-                category=category,
                 project=project,
                 task=task,
-                expense_date=expense_date,
-                amount=amount,
-                title=title,
-                detail=detail,
                 status=status,
+                **values,
             ),
             user,
         )
@@ -344,8 +355,8 @@ def create_claim(actor, key, data):
             'expenseclaim.create',
             claim,
             code=claim.code,
-            category=category,
-            amount=str(amount),
+            category=values['category'],
+            amount=str(values['amount']),
             status=status,
         )
         return serialize_claim(claim, user)
@@ -355,6 +366,55 @@ def create_claim(actor, key, data):
         key=key,
         operation='expenseclaim.create',
         payload=data,
+        authorize=lambda user: require_role(user, ALL_ROLES),
+        execute=execute,
+    )
+
+
+CLAIM_EDIT_FIELDS = ('category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail')
+
+
+def _claim_snapshot(claim):
+    return {
+        'category': claim.category,
+        'project': claim.project_id,
+        'task': claim.task_id,
+        'expense_date': str(claim.expense_date),
+        'amount': str(claim.amount),
+        'title': claim.title,
+        'detail': claim.detail,
+    }
+
+
+def edit_claim(actor, key, claim_id, data):
+    """申请人修改本人草稿或被驳回（含财务退回修改）的报销单；改完仍是原状态，需重新提交审核。"""
+    fields(data, set(CLAIM_EDIT_FIELDS))
+    values = _claim_values(data)
+    cid = identity(claim_id, 'expense_claim')
+
+    def execute(user):
+        claim = get_object_or_404(ExpenseClaim.objects.select_for_update(), pk=cid)
+        if claim.applicant_id != user.pk:
+            raise PermissionDenied('只能修改本人的报销单。')
+        if claim.status not in {ExpenseClaim.Status.DRAFT, ExpenseClaim.Status.REJECTED}:
+            raise Conflict('仅草稿或被驳回、退回修改的报销单可修改；待审核的请先撤回。')
+        project, task = _claim_scope(user, data)
+        before = _claim_snapshot(claim)
+        for field, value in values.items():
+            setattr(claim, field, value)
+        claim.project, claim.task = project, task
+        after = _claim_snapshot(claim)
+        if before == after:
+            raise ValidationError('没有需要保存的修改。')
+        save(claim, user)
+        audit(user, 'expenseclaim.edit', claim, code=claim.code, before=before, after=after)
+        return serialize_claim(claim, user)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='expenseclaim.edit',
+        payload={'id': cid, 'data': data},
         authorize=lambda user: require_role(user, ALL_ROLES),
         execute=execute,
     )

@@ -30,7 +30,7 @@ from apps.core.permissions import (
     roles,
 )
 
-from ..models import HRRequest, Project
+from ..models import HRAttendancePeriod, HRPayrollPeriod, HRRequest, Project
 from . import tabular
 from .common import ZERO, audit, day, fields, identity, number, save, state, text
 
@@ -739,6 +739,105 @@ def cancel_request(actor, key, request_id, data):
         actor=actor,
         key=key,
         operation='hrrequest.cancel',
+        payload={'id': rid, 'data': data},
+        authorize=authorize,
+        execute=execute,
+    )
+
+
+def can_send_back(user, obj):
+    """已批准申请填错时，人事行政或管理员可退回申请人修改；与整单取消不同，退回后申请人改完重新提交审批。"""
+    return obj.status == HRRequest.Status.APPROVED and has_role(user, HR_ADMINS)
+
+
+def _months(start, end):
+    result = []
+    year, month = start.year, start.month
+    while (year, month) <= (end.year, end.month):
+        result.append(f'{year:04d}-{month:02d}')
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return result
+
+
+def send_back_problems(obj):
+    months = _months(obj.start_date, max(obj.end_date, obj.actual_end_date or obj.end_date))
+    result = []
+    locked = list(
+        HRAttendancePeriod.objects.filter(month__in=months, status=HRAttendancePeriod.Status.LOCKED)
+        .order_by('month')
+        .values_list('month', flat=True)
+    )
+    if locked:
+        result.append(f'{"、".join(locked)} 考勤已锁定，不能退回修改；请先解锁考勤或改用销假调整。')
+    payroll = sorted(
+        set(
+            HRPayrollPeriod.objects.filter(month__in=months)
+            .exclude(status=HRPayrollPeriod.Status.DRAFT)
+            .values_list('month', flat=True)
+        )
+    )
+    if payroll:
+        result.append(f'{"、".join(payroll)} 薪资已提交核算，不能退回修改；请先退回薪资核算。')
+    return result
+
+
+def send_back_request(actor, key, request_id, data):
+    """退回修改：已批准申请回到草稿，清除审批和销假结果，申请人修改后重新提交审批。考勤或薪资已锁定的月份不允许。"""
+    if data is None:
+        data = {}
+    fields(data, {'reason'})
+    rid = identity(request_id, 'hr_request')
+    context = {}
+
+    def authorize(user):
+        require_role(user, HR_ADMINS)
+        obj = get_object_or_404(HRRequest.objects.select_for_update(), pk=rid)
+        user.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
+        require_role(user, HR_ADMINS)
+        state(obj, {HRRequest.Status.APPROVED})
+        context['obj'] = obj
+
+    def execute(user):
+        obj = context['obj']
+        reason = text(data, 'reason', maximum=480)
+        blocked = send_back_problems(obj)
+        if blocked:
+            raise Conflict('不能退回修改：' + '；'.join(blocked))
+        before = {
+            'decided_by': obj.decided_by_id,
+            'decision_note': obj.decision_note,
+            'returned_early': obj.returned_early,
+            'actual_end_date': obj.actual_end_date.isoformat() if obj.actual_end_date else None,
+        }
+        obj.status = HRRequest.Status.DRAFT
+        obj.submitted_at = None
+        obj.decided_by = user
+        obj.decided_at = timezone.now()
+        obj.decision_note = f'退回修改：{reason}'
+        obj.returned_early = False
+        obj.actual_end_date = None
+        obj.actual_end_half = ''
+        obj.actual_days = None
+        obj.actual_hours = None
+        obj.return_note = ''
+        obj.returned_by = None
+        obj.returned_at = None
+        save(obj, user)
+        if obj.applicant_id != user.pk:
+            from apps.core import wecom
+
+            wecom.notify_on_commit(
+                [obj.applicant_id],
+                f'申请已退回修改：{obj.code}',
+                f'原因：{reason}\n请修改后重新提交审批。',
+                '/hr',
+            )
+        return audit(user, 'hrrequest.send_back', obj, reason=reason, before=before)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='hrrequest.send_back',
         payload={'id': rid, 'data': data},
         authorize=authorize,
         execute=execute,
