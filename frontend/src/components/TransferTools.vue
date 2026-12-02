@@ -17,6 +17,8 @@ const preview = ref<Row | null>(null)
 const result = ref('')
 const resultData = ref<Row | null>(null)
 const allowDuplicate = ref(false)
+// 逐笔查重中「疑似重复」的行默认跳过，勾选的行号随确认提交后仍导入。
+const confirmRows = ref<number[]>([])
 const bankAccount = ref('')
 const accountRequired = ref(false)
 const knownAccounts = ref<string[]>([])
@@ -53,7 +55,13 @@ watch([() => props.resource, scopedProject, () => user.value?.id], async (_, __,
 }, { immediate: true })
 const importable = computed(() => props.allowImport && canImportResource(props.resource) && (props.resource !== 'time' || manager() || canImportTime.value))
 const bankImport = computed(() => props.resource === 'bank-records')
-watch([() => props.resource, scopedProject], () => { generation++; layout.value = null; preview.value = null; project.value = null; opened.value = false; busy.value = false; error.value = ''; result.value = ''; resultData.value = null; allowDuplicate.value = false; mismatch.value = null; bankAccount.value = ''; accountRequired.value = false; lastFile.value = null })
+const duplicateRows = computed<Row[]>(() => preview.value?.duplicate_rows || [])
+// 全部行都会被跳过（已登记或疑似重复未勾选）时没有可导入的记录。
+const nothingNew = computed(() => !!duplicateRows.value.length && duplicateRows.value.length >= Number(preview.value?.count || 0) && duplicateRows.value.every((item: Row) => item.kind === 'skip' || !confirmRows.value.includes(item.row)))
+const hasStatus = computed(() => bankImport.value || (preview.value?.rows || []).some((row: Row) => row.status))
+// 收付款类模板字段多，财务常误拿网银流水来套；在这些入口提示银行流水的正确入口。
+const bankStatementHint = computed(() => ['payments', 'entries', 'reconciliations'].includes(props.resource))
+watch([() => props.resource, scopedProject], () => { generation++; layout.value = null; preview.value = null; project.value = null; opened.value = false; busy.value = false; error.value = ''; result.value = ''; resultData.value = null; allowDuplicate.value = false; confirmRows.value = []; mismatch.value = null; bankAccount.value = ''; accountRequired.value = false; lastFile.value = null })
 watch(opened, value => { if (!value) { generation++; preview.value = null; mismatch.value = null; busy.value = false; bankAccount.value = ''; accountRequired.value = false; lastFile.value = null } })
 watch(importable, value => { if (!value) opened.value = false })
 watch([preview, error, result], async () => {
@@ -70,6 +78,7 @@ async function openImport() {
   result.value = ''
   resultData.value = null
   allowDuplicate.value = false
+  confirmRows.value = []
   bankAccount.value = ''
   accountRequired.value = false
   lastFile.value = null
@@ -120,6 +129,7 @@ async function submitFile(selected: File) {
   result.value = ''
   resultData.value = null
   allowDuplicate.value = false
+  confirmRows.value = []
   accountRequired.value = false
   lastFile.value = selected
   confirmationKey = requestKey()
@@ -154,14 +164,14 @@ async function retryWithAccount() {
   await submitFile(lastFile.value)
 }
 async function confirm() {
-  if (busy.value || !preview.value?.can_import || !importable.value || (preview.value.duplicate_import && !allowDuplicate.value)) return
+  if (busy.value || !preview.value?.can_import || nothingNew.value || !importable.value || (preview.value.duplicate_import && !allowDuplicate.value)) return
   const id = ++generation
   busy.value = true
   error.value = ''
   try {
-    const data = await write(`${props.path}import-confirm/`, { token: preview.value.token, ...(allowDuplicate.value && !bankImport.value ? { allow_duplicate: true } : {}) }, confirmationKey)
+    const data = await write(`${props.path}import-confirm/`, { token: preview.value.token, ...(allowDuplicate.value && !bankImport.value ? { allow_duplicate: true } : {}), ...(confirmRows.value.length ? { confirm_rows: confirmRows.value } : {}) }, confirmationKey)
     if (id !== generation) return
-    result.value = `成功导入 ${data.count} 条记录${bankImport.value ? `，跳过已导入 ${data.skipped} 条` : ''}`
+    result.value = `成功导入 ${data.count} 条记录${bankImport.value || data.skipped != null ? `，跳过已导入 ${data.skipped ?? 0} 条` : ''}`
     resultData.value = data
     preview.value = null
     emit('changed')
@@ -172,6 +182,7 @@ async function confirm() {
     if (detail?.duplicate_import && preview.value) {
       preview.value = { ...preview.value, duplicate_import: detail.duplicate_import }
       allowDuplicate.value = false
+  confirmRows.value = []
       error.value = '预览后已有相同内容导入成功。本批尚未新增，请先核对记录；确需再次新增时请勾选确认。'
       return
     }
@@ -207,6 +218,7 @@ async function confirm() {
     <span v-if="error && !opened" role="alert">{{ error }}</span>
     <el-dialog v-model="opened" class="transfer-dialog" :title="title" width="min(1100px, 94vw)" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" destroy-on-close>
       <p v-if="scopedProject" class="import-context"><strong>当前项目：{{ project ? `${project.name}（${project.code}）` : '当前页面所选项目' }}</strong>。文件中的项目编号仍会逐行校验，请核对是否与本次用途一致。</p>
+      <p v-if="bankStatementHint" class="import-bank-hint">导入网银导出的银行流水？请到「收付款 → 银行流水与认领 → 导入导出 → 导入」直接上传原始文件，无需套用本模板；本模板用于按合同款项登记收付款。</p>
       <p v-if="bankImport">上传企业网银导出的 XLSX 或 XLS 原始流水（支持工商、华夏、招商、建设、农业、宁波银行，含表头及汇总），单文件最多 3000 行、5 MB。完整保留个人往来和手续费，不自动核销或指定项目；缺失户名进入待核实，相同交易重复上传会跳过。若导出文件未包含本方账号，可在下方补充填写本方银行账号；原文件已带账号时以原文件为准。</p>
       <div v-if="bankImport" class="bank-account-box" :class="{ 'bank-account-required': accountRequired }">
         <label class="bank-account-label">
@@ -246,13 +258,20 @@ async function confirm() {
           <p>{{ preview.duplicate_import.message }}</p>
           <label><input v-model="allowDuplicate" type="checkbox" :disabled="busy" />我已核对现有记录，确认再次导入并新增相同内容</label>
         </div>
+        <div v-if="duplicateRows.length" class="import-duplicate import-duplicate-rows">
+          <p>以下行与已登记记录重复：「已登记」的行确认时自动跳过；「疑似重复」的行默认跳过，确认不是同一笔的请勾选，勾选后仍会导入。</p>
+          <template v-for="item in duplicateRows" :key="item.row">
+            <label v-if="item.kind === 'suspect'"><input v-model="confirmRows" type="checkbox" :value="item.row" :disabled="busy" />{{ item.message }}，仍要导入</label>
+            <p v-else>{{ item.message }}，跳过</p>
+          </template>
+        </div>
         <p>共 {{ preview.count }} 条，确认时再次校验；任一行失败，整批不保存。预览有效期 30 分钟。<span v-if="resource === 'purchases'">文件 {{ preview.row_count }} 行明细合并为 {{ preview.count }} 张采购草稿，下方按原文件逐行显示。</span></p>
         <p v-if="preview.summary">收入 {{ preview.summary.income_count }} 笔 / {{ preview.summary.income }} 元；支出 {{ preview.summary.expense_count }} 笔 / {{ preview.summary.expense }} 元。{{ preview.summary.check }}</p>
         <!-- 银行导入：与已删除记录为同一笔的行照常跳过，这里说明原记录去向。 -->
         <div v-if="preview.notices?.length" class="import-notices"><p v-for="notice in preview.notices" :key="notice.row">{{ notice.message }}</p></div>
-        <ImportFeedback :rows="(preview.rows || []).map((row: Row) => ({ ...row, data: { ...row.data, status: row.status } }))" :columns="bankImport ? [{ key: 'status', label: '导入状态' }, ...(preview.columns || [])] : (preview.columns || [])" :errors="preview.errors || []" :error-file="preview.error_file" :busy="busy" />
+        <ImportFeedback :rows="(preview.rows || []).map((row: Row) => ({ ...row, data: { ...row.data, status: row.status } }))" :columns="hasStatus ? [{ key: 'status', label: '导入状态' }, ...(preview.columns || [])] : (preview.columns || [])" :errors="preview.errors || []" :error-file="preview.error_file" :busy="busy" />
       </template>
-      <template #footer><el-button :disabled="busy" @click="opened = false">关闭</el-button><router-link v-if="result && resultDestination" class="el-button el-button--primary" :to="resultDestination" @click="opened = false">{{ hasResultRecord ? (Number(resultData?.count) > 1 ? '查看首条导入记录' : '查看导入记录') : '关闭并查看列表' }}</router-link><el-button v-else-if="result" type="primary" @click="opened = false">关闭并查看列表</el-button><el-button v-else type="primary" :disabled="busy || !preview?.can_import || (!!preview?.duplicate_import && !allowDuplicate)" :loading="busy" @click="confirm">确认导入</el-button></template>
+      <template #footer><el-button :disabled="busy" @click="opened = false">关闭</el-button><router-link v-if="result && resultDestination" class="el-button el-button--primary" :to="resultDestination" @click="opened = false">{{ hasResultRecord ? (Number(resultData?.count) > 1 ? '查看首条导入记录' : '查看导入记录') : '关闭并查看列表' }}</router-link><el-button v-else-if="result" type="primary" @click="opened = false">关闭并查看列表</el-button><el-button v-else type="primary" :disabled="busy || !preview?.can_import || (!!preview?.duplicate_import && !allowDuplicate) || nothingNew" :loading="busy" @click="confirm">确认导入</el-button></template>
     </el-dialog>
   </div>
 </template>

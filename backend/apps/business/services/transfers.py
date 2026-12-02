@@ -50,7 +50,17 @@ from ..models import (
 from . import execution, finance, inventory, invoices, masterdata, projects, reconciliation, sales, supply
 from .bom_import import message, read_file
 from .common import identity
-from .import_dedup import DUPLICATE_MESSAGE, content_digest, imported, normalized_record, receipt_payload
+from .import_dedup import (
+    DUPLICATE_MESSAGE,
+    ROW_DEDUP,
+    SKIPPED,
+    SUSPECT,
+    content_digest,
+    imported,
+    normalized_record,
+    receipt_payload,
+    row_duplicates,
+)
 from .import_feedback import feedback, locate
 from .import_guides import RESOURCES, guide, template_document
 from .import_locks import lock_batch, lock_content
@@ -691,7 +701,18 @@ def expand_errors(resource, errors, display_records):
 def preview(actor, resource, upload):
     display_records, headers, source_rows, source_columns = parse(actor, resource, upload, with_source=True)
     records = executable_records(resource, display_records)
-    _, errors = run(actor, resource, records, preview=True)
+    rows = {}
+    if resource in ROW_DEDUP:
+        # 先按导入前的数据逐行判重，确认是同一笔的行不再试跑：重复流水号在登记时会被拒绝，
+        # 否则部分重叠的文件会因旧行报错而整批无法导入。这几类资源没有人员字段，可直接规范化。
+        for record in records:
+            try:
+                record['normalized'] = normalized_record(actor, resource, record['data'], None)
+            except (APIException, ModelValidationError, Http404, ArithmeticError, ValueError):
+                continue
+        rows = row_duplicates(resource, records)
+    skipped_rows = {row for row, (verdict, _) in rows.items() if verdict == 'skip'}
+    _, errors = run(actor, resource, [record for record in records if record['row'] not in skipped_rows], preview=True)
     errors = expand_errors(resource, errors, display_records)
     invalid_rows = {error['row'] for error in errors}
     people_by_row = {record['row']: record.get('people', {}) for record in records if record['row'] not in invalid_rows}
@@ -713,7 +734,16 @@ def preview(actor, resource, upload):
             for field, value in people_by_row.get(record['row'], {}).items()
         }
     digest = content_digest(resource, records) if not errors else None
-    duplicate = imported(resource, digest) if digest else False
+    # 金额类导入逐行查重，取代整批“相同内容已导入”的提示。
+    if errors:
+        rows = {}
+    duplicate = imported(resource, digest) if digest and resource not in ROW_DEDUP else False
+    for record in display_records:
+        if record['row'] in rows:
+            record['status'] = SKIPPED if rows[record['row']][0] == 'skip' else SUSPECT
+        elif resource in ROW_DEDUP and not errors:
+            record['status'] = '新增'
+    fresh = len(records) - sum(1 for verdict, _ in rows.values() if verdict == 'skip')
     token = (
         signing.dumps(
             {
@@ -744,8 +774,11 @@ def preview(actor, resource, upload):
             'row_count': len(display_records),
             'columns': layout(actor, resource)['columns'],
             'errors': errors,
-            'can_import': not errors,
+            'can_import': not errors and fresh > 0,
             'token': token,
+            'duplicate_rows': [
+                {'row': row, 'kind': verdict, 'message': reason} for row, (verdict, reason) in sorted(rows.items())
+            ],
             'note': NOTES[resource],
             'duplicate_import': {'message': DUPLICATE_MESSAGE} if duplicate else None,
         },
@@ -756,10 +789,15 @@ def preview(actor, resource, upload):
     )
 
 
-def confirm(actor, resource, token, *, allow_duplicate=False, key=None):
+def confirm(actor, resource, token, *, allow_duplicate=False, confirm_rows=(), key=None):
     schema(actor, resource)
     if not isinstance(allow_duplicate, bool):
         raise ValidationError({'allow_duplicate': '必须明确选择是否再次导入。'})
+    if not isinstance(confirm_rows, list | tuple) or not all(
+        isinstance(row, int) and not isinstance(row, bool) for row in confirm_rows
+    ):
+        raise ValidationError({'confirm_rows': '请提交要仍然导入的疑似重复行号列表。'})
+    confirmed = set(confirm_rows)
     if not isinstance(token, str) or len(token) > 10 * 1024 * 1024:
         raise ValidationError('请重新预览文件。')
     try:
@@ -815,10 +853,23 @@ def confirm(actor, resource, token, *, allow_duplicate=False, key=None):
 
     def execute(user):
         lock_content(digest)
-        if imported(resource, digest) and not allow_duplicate:
+        records, skipped = batch['records'], []
+        if resource in ROW_DEDUP:
+            # 在批次锁内按当前数据重新判重：确认前别人刚登记的同一笔同样跳过；疑似重复只导入用户勾选的行。
+            rows = row_duplicates(resource, records)
+            skipped = [
+                {'row': row, 'message': reason}
+                for row, (verdict, reason) in sorted(rows.items())
+                if verdict == 'skip' or row not in confirmed
+            ]
+            dropped = {item['row'] for item in skipped}
+            records = [record for record in records if record['row'] not in dropped]
+            if not records:
+                raise Conflict('文件中的记录都已登记，没有需要导入的新记录。')
+        elif imported(resource, digest) and not allow_duplicate:
             raise Conflict({'duplicate_import': {'message': DUPLICATE_MESSAGE}})
         try:
-            results, _ = run(user, resource, batch['records'], locked=True)
+            results, _ = run(user, resource, records, locked=True)
         except ValidationError as exc:
             if not isinstance(exc.detail, dict) or 'rows' not in exc.detail:
                 raise
@@ -837,7 +888,12 @@ def confirm(actor, resource, token, *, allow_duplicate=False, key=None):
                 {**result, 'project': record['normalized']['project']}
                 for result, record in zip(results, batch['records'], strict=True)
             ]
-        return {'count': len(results), 'results': results, 'resource': 'moves' if resource == 'stocks' else resource}
+        return {
+            'count': len(results),
+            'results': results,
+            'resource': 'moves' if resource == 'stocks' else resource,
+            **({'skipped': len(skipped), 'skipped_rows': skipped} if resource in ROW_DEDUP else {}),
+        }
 
     def confirm_token(user):
         return perform(

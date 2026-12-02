@@ -45,39 +45,55 @@ class ImportDedupTests(BusinessFixtures, TestCase):
         self.assertTrue(preview['can_import'], preview)
         return transfers.confirm(actor or self.users['admin'], resource, preview['token'], **kwargs)
 
+    def work(self, **overrides):
+        # 整批内容查重用工时验证：费用、收付款、对账已改为逐笔查重。
+        if not hasattr(self, 'task'):
+            self.task = Task.objects.create(
+                project=self.project, title='设计', kind='design', assignee=self.users['manager']
+            )
+        return {
+            'task': str(self.task.pk),
+            'user': 'manager',
+            'date': TODAY,
+            'hours': '1',
+            'reason': '设计',
+            **overrides,
+        }
+
     def test_success_only_and_same_token_or_request_key_are_idempotent(self):
+        from apps.business.models import TimeEntry
+
         before = ActionReceipt.objects.count()
-        first = self.preview('entries', [self.expense()])
+        first = self.preview('time', [self.work()])
         self.assertIsNone(first['duplicate_import'])
         self.assertEqual(ActionReceipt.objects.count(), before)
-        self.assertIsNone(self.preview('entries', [self.expense()])['duplicate_import'])
-        result = self.confirm(first, key='request-one')
-        self.assertEqual(self.confirm(first, key='request-two', allow_duplicate=True), result)
-        second = self.preview('entries', [self.expense()])
+        self.assertIsNone(self.preview('time', [self.work()])['duplicate_import'])
+        result = self.confirm(first, resource='time', key='request-one')
+        self.assertEqual(self.confirm(first, resource='time', key='request-two', allow_duplicate=True), result)
+        second = self.preview('time', [self.work()])
         self.assertTrue(second['duplicate_import'])
-        self.assertEqual(self.confirm(second, key='request-one'), result)
+        self.assertEqual(self.confirm(second, resource='time', key='request-one'), result)
         with self.assertRaises(Conflict):
-            self.confirm(second, key='request-three')
-        self.assertEqual(Entry.objects.filter(kind='expense').count(), 1)
-        repeated = self.confirm(second, key='request-three', allow_duplicate=True)
+            self.confirm(second, resource='time', key='request-three')
+        self.assertEqual(TimeEntry.objects.count(), 1)
+        repeated = self.confirm(second, resource='time', key='request-three', allow_duplicate=True)
         self.assertNotEqual(repeated['results'], result['results'])
-        self.assertEqual(self.confirm(second, key='another-retry'), repeated)
-        self.assertEqual(Entry.objects.filter(kind='expense').count(), 2)
+        self.assertEqual(self.confirm(second, resource='time', key='another-retry'), repeated)
+        self.assertEqual(TimeEntry.objects.count(), 2)
 
     def test_equivalent_formats_headers_order_blanks_whitespace_and_numbers_match(self):
-        original = self.preview('entries', [self.expense(title='住宿'), self.expense(title='差旅')])
-        self.confirm(original)
+        original = self.preview('time', [self.work(reason='住宿'), self.work(reason='差旅')])
+        self.confirm(original, resource='time')
         equivalent = self.preview(
-            'entries',
-            [self.expense(title=' 差旅 ', amount=10.0), {}, self.expense(title='住宿', amount='10.00')],
+            'time',
+            [self.work(reason=' 差旅 ', hours=1.0), {}, self.work(reason='住宿', hours='1.00')],
             xlsx=True,
-            legacy=True,
         )
         self.assertTrue(equivalent['can_import'], equivalent)
         self.assertTrue(equivalent['duplicate_import'])
         with self.assertRaises(Conflict):
-            self.confirm(equivalent)
-        changed = self.preview('entries', [self.expense(title='住宿', amount='11'), self.expense(title='差旅')])
+            self.confirm(equivalent, resource='time')
+        changed = self.preview('time', [self.work(reason='住宿', hours='2'), self.work(reason='差旅')])
         self.assertIsNone(changed['duplicate_import'])
 
     def test_business_ownership_and_resource_are_part_of_content(self):
@@ -140,7 +156,10 @@ class ImportDedupTests(BusinessFixtures, TestCase):
         self.confirm(first)
         other = User.objects.create_user(username='private-operator', display_name='另一财务', role='finance')
         preview = self.preview('entries', [self.expense()], actor=other)
-        self.assertEqual(preview['duplicate_import'], {'message': transfers.DUPLICATE_MESSAGE})
+        self.assertIsNone(preview['duplicate_import'])
+        [row] = preview['duplicate_rows']
+        self.assertEqual(row['kind'], 'suspect')
+        self.assertNotIn('admin', row['message'])
         self.assertNotIn('results', preview)
         with self.assertRaises(ValidationError):
             self.confirm(first, actor=other)
@@ -187,3 +206,76 @@ class ImportDedupTests(BusinessFixtures, TestCase):
         denied = self.preview('tasks', rows, actor=self.users['manager'])
         self.assertFalse(denied['can_import'])
         self.assertIsNone(denied['duplicate_import'])
+
+
+class RowDedupTests(ImportDedupTests):
+    """收付款、费用、对账逐笔查重：部分重叠的文件只导入新行，确认同一笔跳过，疑似重复勾选后才导入。"""
+
+    def payment(self, **overrides):
+        entry = Entry.objects.get(project=self.project, kind='receivable')
+        return {'entry': str(entry.pk), 'amount': '100', 'date': TODAY, 'reason': '回款', **overrides}
+
+    def test_overlapping_payment_file_imports_only_new_rows(self):
+        from apps.business.models import Payment
+
+        self.confirm(
+            self.preview('payments', [self.payment(reference='A1'), self.payment(reference='A2')]), resource='payments'
+        )
+        rows = [self.payment(reference='A1'), self.payment(reference='A2'), self.payment(reference='A3')]
+        preview = self.preview('payments', rows)
+        self.assertIsNone(preview['duplicate_import'])
+        self.assertEqual([r['kind'] for r in preview['duplicate_rows']], ['skip', 'skip'])
+        self.assertEqual([r.get('status') for r in preview['rows']], ['已登记（跳过）', '已登记（跳过）', '新增'])
+        result = self.confirm(preview, resource='payments')
+        self.assertEqual((result['count'], result['skipped']), (1, 2))
+        self.assertEqual(sorted(Payment.objects.values_list('reference', flat=True)), ['A1', 'A2', 'A3'])
+        # 全部已登记：不能再确认。
+        again = self.preview('payments', rows)
+        self.assertFalse(again['can_import'])
+
+    def test_payment_without_reference_is_suspect_and_imported_only_when_ticked(self):
+        from apps.business.models import Payment
+
+        self.confirm(self.preview('payments', [self.payment()]), resource='payments')
+        preview = self.preview('payments', [self.payment(), self.payment(amount='50')])
+        [suspect] = preview['duplicate_rows']
+        self.assertEqual((suspect['row'], suspect['kind']), (2, 'suspect'))
+        result = self.confirm(preview, resource='payments')
+        self.assertEqual((result['count'], result['skipped']), (1, 1))
+        self.assertEqual(Payment.objects.count(), 2)
+        ticked = self.preview('payments', [self.payment()])
+        self.assertEqual(self.confirm(ticked, resource='payments', confirm_rows=[2])['count'], 1)
+        self.assertEqual(Payment.objects.filter(amount=100).count(), 2)
+        # 同日同额但流水号不同是两笔，照常导入。
+        self.confirm(self.preview('payments', [self.payment(amount='70', reference='B1')]), resource='payments')
+        distinct = self.preview('payments', [self.payment(amount='70', reference='B2')])
+        self.assertEqual(distinct['duplicate_rows'], [])
+
+    def test_identical_expense_is_suspect_and_same_file_repeat_is_flagged(self):
+        self.confirm(self.preview('entries', [self.expense()]))
+        preview = self.preview('entries', [self.expense(), self.expense(title='住宿'), self.expense(title='住宿')])
+        self.assertEqual([(r['row'], r['kind']) for r in preview['duplicate_rows']], [(2, 'suspect'), (4, 'suspect')])
+        self.assertIn('第 3 行', preview['duplicate_rows'][1]['message'])
+        result = self.confirm(preview, confirm_rows=[2])
+        self.assertEqual((result['count'], result['skipped']), (2, 1))
+        self.assertEqual(Entry.objects.filter(kind='expense', title='差旅费用').count(), 2)
+        self.assertEqual(Entry.objects.filter(kind='expense', title='住宿').count(), 1)
+        with self.assertRaises(ValidationError):
+            transfers.confirm(self.users['admin'], 'entries', 'x', confirm_rows='2')
+
+    def test_same_reconciliation_statement_is_suspect_and_imported_when_ticked(self):
+        entry = Entry.objects.get(project=self.project, kind='receivable')
+        row = {
+            'entry': str(entry.pk),
+            'kind': '普通结算',
+            'counterparty_balance': '10000',
+            'approved_amount': '10000',
+            'basis': '合同 HT-1 约定',
+            'reason': '核对原始业务',
+        }
+        self.confirm(self.preview('reconciliations', [row]), resource='reconciliations')
+        again = self.preview('reconciliations', [row])
+        self.assertEqual([r['kind'] for r in again['duplicate_rows']], ['suspect'])
+        with self.assertRaises(Conflict):
+            self.confirm(again, resource='reconciliations')
+        self.assertEqual(self.confirm(again, resource='reconciliations', confirm_rows=[2])['count'], 1)

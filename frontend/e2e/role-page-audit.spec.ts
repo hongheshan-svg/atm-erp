@@ -54,7 +54,7 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
     { label: '收付款流水' },
     { label: '发票台账' },
     { label: '报销与公司费用' },
-    { label: '银行到账与认领', roles: ['admin', 'finance'] },
+    { label: '银行流水与认领', roles: ['admin', 'finance'] },
   ],
   hr: [
     { label: '我的假期与工资条' },
