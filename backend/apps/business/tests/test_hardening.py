@@ -69,6 +69,7 @@ class HardeningTests(BusinessFixtures, TestCase):
             'time',
             'deliveries',
             'reconciliations',
+            'invoices',
         }
         exposed = {
             prefix
