@@ -83,7 +83,8 @@ test('业务列表序号跨页连续，宽表左右可查看且勾选仍对应�
 
 test('每页数量跨页面保存，长表格内部滚动且桌面侧栏背景覆盖到底', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
-  const first = page.waitForResponse(r => r.url().includes('/api/business/reports/'))
+  // 经营图表另取全公司账龄（view=aging），这里只等项目汇总本身。
+  const first = page.waitForResponse(r => r.url().includes('/api/business/reports/') && !new URL(r.url()).searchParams.has('view'))
   await page.goto('/erp/reports')
   const baseline = await (await first).json()
   const panel = page.getByRole('region', { name: '项目经营明细', exact: true })

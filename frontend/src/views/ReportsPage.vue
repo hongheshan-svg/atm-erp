@@ -12,8 +12,11 @@ import TransferTools from '../components/TransferTools.vue'
 import { pageSize } from '../pagination'
 import ReportAttention from '../components/ReportAttention.vue'
 import StatusBadge from '../components/StatusBadge.vue'
+import ReportCharts from '../components/ReportCharts.vue'
 
 const data = ref<Row | null>(null)
+// 逾期账龄是全公司口径，与项目筛选无关：只在进入页面和点「刷新」时取，筛选不重复计算。
+const aging = ref<Row | null>(null)
 const loading = ref(false)
 const error = ref('')
 const search = ref('')
@@ -53,19 +56,24 @@ async function load(page = 1) {
     if (current === generation) loading.value = false
   }
 }
+async function loadAging() {
+  try { aging.value = (await read('/business/reports/', { view: 'aging', page_size: 1 })).summary ?? null }
+  catch { aging.value = null }
+}
+function refresh() { void load(data.value?.page || 1); void loadAging() }
 function focusRisk(value: string) { risk.value = value; filter() }
 function filter() {
   applied = { search: search.value, status: status.value, risk: risk.value }
   exportFilters.value = applied
   void load()
 }
-onMounted(() => load())
+onMounted(() => { void load(); void loadAging() })
 watch(pageSize, () => load())
 </script>
 <template>
   <header class="page-heading">
     <div><p class="eyebrow">经营全景 / 项目累计</p><h1>经营报表</h1><p class="muted">从合同、成本和收付款看经营进度，定位需要跟进的项目。</p></div>
-    <div class="toolbar"><TransferTools resource="reports" path="/business/reports/" export-path="/business/reports/" :params="exportFilters" /><el-button :loading="loading" @click="load(data?.page || 1)">刷新</el-button></div>
+    <div class="toolbar"><TransferTools resource="reports" path="/business/reports/" export-path="/business/reports/" :params="exportFilters" /><el-button :loading="loading" @click="refresh">刷新</el-button></div>
   </header>
   <section class="panel report-filters">
     <form @submit.prevent="filter">
@@ -108,6 +116,7 @@ watch(pageSize, () => load())
       <el-button text @click="focusRisk('over_budget')">超预算 {{ data.summary.over_budget }}</el-button><el-button text @click="focusRisk('overdue')">交付逾期 {{ data.summary.overdue }}</el-button><el-button text @click="focusRisk('unbudgeted')">未设置预算 {{ data.summary.unbudgeted }}</el-button>
       <span v-for="amount in watchAmounts" :key="amount.key">{{ amount.label }} <strong>{{ money(data.summary[amount.key], { currency: true }) }}</strong></span>
     </section>
+    <ReportCharts :data="data" :aging="aging" />
     <section class="panel" aria-label="项目经营明细">
       <header class="panel-heading"><h2>项目经营明细 <span class="record-count">{{ data.count }}</span></h2><small class="muted">更新于 {{ new Date(data.generated_at).toLocaleString('zh-CN') }}</small></header>
       <BusinessTable label="项目经营明细" :row-offset="(data.page - 1) * pageSize" :numbered="!narrow" :max-height="pageSize > 20 ? 560 : undefined" :data="data.results" stripe empty-text="没有符合筛选条件的项目">

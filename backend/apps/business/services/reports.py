@@ -173,6 +173,30 @@ def company_overview(today=None):
     }
 
 
+def charts(rows, top=10):
+    """图表用汇总：按全部筛选项目（不受分页影响）统计风险灯、项目状态，并取合同额最高的项目对比成本。"""
+    risk_counts = dict.fromkeys(['red', 'yellow', 'green'], 0)
+    status_counts = {}
+    for row in rows:
+        risk_counts[row['risk_level']] += 1
+        status_counts[row['status']] = status_counts.get(row['status'], 0) + 1
+    ranked = sorted(
+        (row for row in rows if Decimal(row['contract_amount']) > ZERO),
+        key=lambda row: (-Decimal(row['contract_amount']), -row['id']),
+    )
+    return {
+        'risk_counts': risk_counts,
+        'status_counts': status_counts,
+        'top_projects': [
+            {
+                key: row[key]
+                for key in ['id', 'code', 'name', 'contract_amount', 'actual_cost', 'gross_margin_pct', 'risk_level']
+            }
+            for row in ranked[:top]
+        ],
+    }
+
+
 def summary(params, *, export=False):
     filters = ReportFilters(data=params)
     filters.is_valid(raise_exception=True)
@@ -280,6 +304,7 @@ def summary(params, *, export=False):
         'generated_at': timezone.now(),
         'filters': values,
         'summary': totals,
+        'charts': None if export else charts(rows),
         'count': len(rows),
         'page': values['page'],
         'page_size': size,

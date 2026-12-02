@@ -152,6 +152,29 @@ class ReportTests(BusinessFixtures, TestCase):
         self.project.soft_delete(self.users['admin'])
         self.assertEqual(self.report()['summary']['contract_amount'], '0.00')
 
+    def test_charts_cover_every_filtered_project_not_just_the_page(self):
+        for i in range(12):
+            Project.objects.create(
+                code=f'C{i}', name=f'图表 {i}', customer=self.customer, manager=self.users['manager']
+            )
+        data = self.report(page=2, page_size=5)
+        charts = data['charts']
+        self.assertEqual(sum(charts['risk_counts'].values()), data['count'])
+        self.assertEqual(sum(charts['status_counts'].values()), data['count'])
+        self.assertEqual(charts['status_counts']['draft'], 12)
+        # 只有签约项目有合同额，零合同额项目不进入合同额排行。
+        self.assertEqual([row['id'] for row in charts['top_projects']], [self.project.pk])
+        top = charts['top_projects'][0]
+        self.assertEqual(top['contract_amount'], '10000.00')
+        self.assertTrue(top['can_open'])
+        self.assertEqual(
+            set(top),
+            {'id', 'code', 'name', 'contract_amount', 'actual_cost', 'gross_margin_pct', 'risk_level', 'can_open'},
+        )
+        filtered = self.report(search='C1')['charts']
+        self.assertEqual(filtered['top_projects'], [])
+        self.assertIsNone(reports.summary({}, export=True)['charts'])
+
     def test_attention_views_load_only_rows_that_can_be_listed(self):
         today = timezone.localdate()
         milestone = self.project.entries.get()  # 合同款到期日 TODAY 已过

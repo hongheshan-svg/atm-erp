@@ -142,7 +142,17 @@ MODULE_FILES = {
         'feedback',
         'FeedbackPage',
     ),
-    'reports': ('reports', 'workbench', 'attention', 'ReportsPage', 'WorkbenchPage', 'ReportAttention', 'CostSources'),
+    'reports': (
+        'reports',
+        'workbench',
+        'attention',
+        'ReportsPage',
+        'WorkbenchPage',
+        'ReportAttention',
+        'ReportCharts',
+        'EChart',
+        'CostSources',
+    ),
     'hr': (
         'hr',
         'hr_quota',

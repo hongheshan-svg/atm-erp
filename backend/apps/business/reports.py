@@ -57,11 +57,12 @@ class ReportsView(APIView):
 
         data = summary(request.query_params)
         data['company'] = company_overview()
+        shown = [*data['results'], *data['charts']['top_projects']]
         permitted = set(
-            projects_for(
-                request.user, Project.objects.filter(pk__in=[row['id'] for row in data['results']])
-            ).values_list('pk', flat=True)
+            projects_for(request.user, Project.objects.filter(pk__in=[row['id'] for row in shown])).values_list(
+                'pk', flat=True
+            )
         )
-        for row in data['results']:
+        for row in shown:
             row['can_open'] = row['id'] in permitted
         return Response(data)

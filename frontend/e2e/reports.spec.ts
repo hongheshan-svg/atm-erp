@@ -38,7 +38,7 @@ test('总经理单独授权后查看筛选报表，撤销后接口和入口均�
     await expect(gm.getByRole('region', { name: '项目经营明细', exact: true })).toBeVisible()
     await gm.screenshot({ path: info.outputPath('management-report.png'), fullPage: true, animations: 'disabled' })
     await gm.getByLabel('搜索项目', { exact: true }).fill('不存在的项目' + name)
-    const filtered = gm.waitForResponse(r => r.url().includes('/business/reports/') && r.request().method() === 'GET')
+    const filtered = gm.waitForResponse(r => r.url().includes('/business/reports/') && !new URL(r.url()).searchParams.has('view') && r.request().method() === 'GET')
     await gm.getByRole('button', { name: '查询', exact: true }).click()
     expect((await (await filtered).json()).count).toBe(0)
     await expect(gm.getByText('没有符合筛选条件的项目', { exact: true })).toBeVisible()
