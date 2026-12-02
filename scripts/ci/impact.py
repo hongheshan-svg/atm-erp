@@ -138,6 +138,9 @@ MODULE_FILES = {
         'InitialPasswordInput',
         'session',
         'CodingRules',
+        # 问题反馈模块已下线；保留文件名映射，删除这些文件的变更仍归入本模块选测。
+        'feedback',
+        'FeedbackPage',
     ),
     'reports': ('reports', 'workbench', 'attention', 'ReportsPage', 'WorkbenchPage', 'ReportAttention', 'CostSources'),
     'hr': (
@@ -592,6 +595,10 @@ def plan(paths, modules=(), full=False, version_only=(), release=False):
         if path.startswith('backend/'):
             checks_backend = True
             target = path[:-3].replace('/', '.').removeprefix('backend.')
+            if '/tests/test_' in path and path.endswith('.py') and not (ROOT / path).exists():
+                # 与前端一致：已删除的后端用例无法再运行，被测代码按各自路径照常选择。
+                reasons.append('已删除用例，不再运行：' + path)
+                continue
             if any(target in group for group in TARGETS.values()):
                 backend.add(target)
                 continue
