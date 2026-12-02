@@ -437,6 +437,19 @@ class PlatformTests(TestCase):
             check_schema(migrating=True)
         self.assertIn('legacy_sales_order', connection.introspection.table_names())
 
+    def test_schema_allows_table_dropped_by_pending_migration_only_while_migrating(self):
+        # 下线功能升级时：新代码已删除模型，但表仍在、由本次迁移删除（v1.8.62 删除问题反馈表即此情形）。
+        from django.apps import apps as django_apps
+
+        from apps.core.models import UpgradeJob
+
+        SchemaVersion.objects.update_or_create(pk=1, defaults={'generation': 'lean-erp-v1'})
+        models = [model for model in django_apps.get_models(include_auto_created=True) if model is not UpgradeJob]
+        with patch('apps.core.schema_guard.apps.get_models', return_value=models):
+            check_schema(migrating=True)
+            with self.assertRaises(CommandError):
+                check_schema()
+
     def test_schema_rejects_wrong_marker(self):
         SchemaVersion.objects.update_or_create(pk=1, defaults={'generation': 'old-version'})
         for migrating in (False, True):
