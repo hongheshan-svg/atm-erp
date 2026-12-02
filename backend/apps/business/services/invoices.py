@@ -31,6 +31,14 @@ TYPE_LABELS = dict(Invoice.InvoiceType.choices)
 HUNDRED = Decimal('100')
 
 
+def _check_document(document, project):
+    """发票附件只能取本发票所属项目下已上传的附件，不能借发票挂上其他项目或单据的文件。"""
+    if project is None:
+        raise ValidationError({'document': '未关联项目的发票不能挂附件，请先关联销售单、采购单或项目。'})
+    if document.project_id != project.pk:
+        raise ValidationError({'document': '附件须是本发票所属项目下上传的文件。'})
+
+
 def _compute_tax(amount, tax_rate):
     if tax_rate <= ZERO:
         return Decimal('0.00')
@@ -279,6 +287,11 @@ def create_invoice(actor, key, data):
             if entry is not None:
                 if entry.kind != 'receivable':
                     raise ValidationError({'entry': '销项开票只能关联客户应收款项。'})
+                if project is not None and project.pk != entry.project_id:
+                    raise ValidationError({'entry': '收款节点不属于所选项目。'})
+                entry_sale = getattr(entry.project, 'sale', None)
+                if sale is not None and (entry_sale is None or entry_sale.pk != sale.pk):
+                    raise ValidationError({'entry': '收款节点不属于所选销售单。'})
                 project = project or entry.project
                 if getattr(entry.project, 'sale', None) and not entry.project.sale.is_deleted:
                     sale = sale or entry.project.sale
@@ -287,6 +300,8 @@ def create_invoice(actor, key, data):
                     raise Conflict('仅已签约销售单可登记销项开票。')
                 partner = partner or sale.customer
                 if sale.project_id:
+                    if project is not None and project.pk != sale.project_id:
+                        raise ValidationError({'project': '所选项目与销售单的项目不一致。'})
                     project = project or sale.project
             elif project is not None:
                 partner = partner or project.customer
@@ -300,6 +315,10 @@ def create_invoice(actor, key, data):
             if entry is not None:
                 if entry.kind != 'payable':
                     raise ValidationError({'entry': '进项收票只能关联采购应付款项。'})
+                if purchase is not None and entry.purchase_id != purchase.pk:
+                    raise ValidationError({'entry': '应付款项不属于所选采购单。'})
+                if project is not None and project.pk != entry.project_id:
+                    raise ValidationError({'entry': '应付款项不属于所选项目。'})
                 project = project or entry.project
                 if entry.purchase_id:
                     purchase = purchase or entry.purchase
@@ -307,6 +326,8 @@ def create_invoice(actor, key, data):
                 if purchase.status in {'draft', 'submitted', 'cancelled'}:
                     raise Conflict('仅已批准的采购单可登记进项收票。')
                 partner = partner or purchase.supplier
+                if project is not None and project.pk != purchase.project_id:
+                    raise ValidationError({'project': '所选项目与采购单的项目不一致。'})
                 project = project or purchase.project
                 if entry is None and hasattr(purchase, 'entry'):
                     entry = purchase.entry
@@ -318,6 +339,7 @@ def create_invoice(actor, key, data):
         document = None
         if data.get('document') not in (None, ''):
             document = lookup(Document, data['document'], 'document')
+            _check_document(document, project)
 
         if Invoice.objects.filter(
             direction=direction, partner=partner, invoice_number=invoice_number, void_reason=''
@@ -387,6 +409,44 @@ def void_invoice(actor, key, invoice_id, data):
         key=key,
         operation='invoice.void',
         payload={'invoice': inv_id, 'reason': reason},
+        authorize=lambda user: require_role(user, FINANCE),
+        execute=execute,
+    )
+
+
+def attach_document(actor, key, invoice_id, data):
+    """为已登记的发票补挂或更换附件（发票扫描件 / PDF）；原附件仍保留在项目附件中，审计记录前后附件。"""
+    fields(data, {'document'})
+    inv_id = identity(invoice_id, 'invoice')
+    document_id = identity(data.get('document'), 'document')
+
+    def execute(user):
+        inv = get_object_or_404(Invoice.objects.select_for_update(of=('self',)).select_related('project'), pk=inv_id)
+        if inv.void_reason:
+            raise Conflict('已作废的发票不能再挂附件。')
+        document = lookup(Document, document_id, 'document')
+        _check_document(document, inv.project)
+        if inv.document_id == document.pk:
+            return serialize_invoice(inv)
+        previous = inv.document_id
+        inv.document = document
+        save(inv, user)
+        audit(
+            user,
+            'invoice.attach',
+            inv,
+            invoice_number=inv.invoice_number,
+            document=document.pk,
+            previous_document=previous,
+            filename=document.original_name,
+        )
+        return serialize_invoice(inv)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='invoice.attach',
+        payload={'invoice': inv_id, 'document': document_id},
         authorize=lambda user: require_role(user, FINANCE),
         execute=execute,
     )

@@ -1,12 +1,14 @@
 """进项/销项发票台账 API 视图。"""
 
+from rest_framework import viewsets
+from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import FINANCE, PermissionMixin
 
 from ..services import invoices
-from .common import key
+from .common import ImportableMixin, key
 
 
 class InvoiceView(PermissionMixin, APIView):
@@ -30,3 +32,19 @@ class InvoiceVoidView(PermissionMixin, APIView):
 
     def post(self, request, invoice_id):
         return Response(invoices.void_invoice(request.user, key(request), invoice_id, request.data))
+
+
+class InvoiceAttachView(PermissionMixin, APIView):
+    read_roles = FINANCE
+    write_roles = FINANCE
+
+    def post(self, request, invoice_id):
+        return Response(invoices.attach_document(request.user, key(request), invoice_id, request.data))
+
+
+class InvoiceImportView(PermissionMixin, ImportableMixin, viewsets.GenericViewSet):
+    """发票批量导入：模板、填写说明、预览与确认沿用通用导入流程，逐行走 create_invoice。"""
+
+    parser_classes = [JSONParser]
+    read_roles = FINANCE
+    write_roles = FINANCE

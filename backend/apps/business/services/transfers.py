@@ -35,8 +35,19 @@ from apps.core.permissions import (
     task_management_roles,
 )
 
-from ..models import Document, Entry, Item, Partner, Project, Reconciliation, Stock, Task
-from . import execution, finance, inventory, masterdata, projects, reconciliation, sales, supply
+from ..models import (
+    Document,
+    Entry,
+    Item,
+    Partner,
+    Project,
+    PurchaseOrder,
+    Reconciliation,
+    SalesOrder,
+    Stock,
+    Task,
+)
+from . import execution, finance, inventory, invoices, masterdata, projects, reconciliation, sales, supply
 from .bom_import import message, read_file
 from .common import identity
 from .import_dedup import DUPLICATE_MESSAGE, content_digest, imported, normalized_record, receipt_payload
@@ -154,6 +165,24 @@ LEGACY_SCHEMAS = {
         [('项目编号', 'project'), ('库存ID', 'stock'), ('任务ID', 'task'), ('数量', 'quantity'), ('原因', 'reason')],
     ),
 }
+LEGACY_SCHEMAS['invoices'] = (
+    FINANCE,
+    [
+        ('方向', 'direction'),
+        ('发票类型', 'invoice_type'),
+        ('发票号码', 'invoice_number'),
+        ('开票日期', 'invoice_date'),
+        ('含税金额', 'amount'),
+        ('税率(%)', 'tax_rate'),
+        ('税额', 'tax_amount'),
+        ('销售单号', 'sale'),
+        ('采购单号', 'purchase'),
+        ('收付款节点ID', 'entry'),
+        ('往来单位编码', 'partner'),
+        ('项目编号', 'project'),
+        ('备注', 'note'),
+    ],
+)
 LEGACY_SCHEMAS['reconciliations'] = (
     FINANCE,
     [
@@ -292,6 +321,16 @@ ENUMS = {
         '办公用品': '23',
     },
     'method': {'银行转账': 'bank', '现金': 'cash', '其他': 'other'},
+    'direction': {'销项开票': 'output', '进项收票': 'input', '销项': 'output', '进项': 'input'},
+    'invoice_type': {
+        '增值税专票': 'vat_special',
+        '增值税普票': 'vat_normal',
+        '其他票据': 'other',
+        '增值税专用发票': 'vat_special',
+        '增值税普通发票': 'vat_normal',
+        '专票': 'vat_special',
+        '普票': 'vat_normal',
+    },
     'part_type': {'标准件': 'standard', '非标件': 'custom'},
     'payment_term': {
         '指定日期': 'manual',
@@ -456,6 +495,8 @@ def check_references(actor, resource, data):
             need('reconciliation', Reconciliation, entry=entry)
     elif resource == 'reconciliations':
         need('entry', Entry)
+    elif resource == 'invoices':
+        need('entry', Entry)
     elif resource == 'moves':
         need('stock', Stock)
         if data.get('project'):
@@ -471,6 +512,15 @@ def execute_row(actor, resource, raw, key, people=None):
     check_references(actor, resource, data)
     if resource in {'items', 'partners'}:
         return masterdata.masterdata(actor, key, Item if resource == 'items' else Partner, data)
+    if resource == 'invoices':
+        # 销售单、采购单、往来单位按编号填写；找不到与无权访问同一提示。
+        for field, model in (('sale', SalesOrder), ('purchase', PurchaseOrder), ('partner', Partner)):
+            if field in data:
+                found = model.objects.filter(code=data[field]).values_list('pk', flat=True).first()
+                if found is None:
+                    raise ValidationError({field: UNREACHABLE})
+                data[field] = found
+        return invoices.create_invoice(actor, key, data)
     simple = {
         'sales': sales.create,
         'projects': projects.create_project,

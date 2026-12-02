@@ -1,5 +1,6 @@
 """Phase 1 (P0) 核心业务闭环验证：发票台账、经营驾驶舱、报销与公司费用、物理齐套、呆滞料与批量退料。"""
 
+import csv
 import io
 import tempfile
 import uuid
@@ -266,6 +267,158 @@ class P0CoreLoopsTests(BusinessFixtures, TestCase):
             status=201,
         )
         self.assertNotEqual(recreated['id'], in_inv['id'])
+
+    def test_invoice_by_receivable_node_attachment_and_consistency(self):
+        sale_id, project = self._create_signed_project('按节点开票专机', '100000')
+        other_sale, other_project = self._create_signed_project('另一合同专机', '50000')
+        node = Entry.objects.get(project=project, title='验收款')
+        other_node = Entry.objects.get(project=other_project, title='预付款')
+
+        # 1) 按收款节点登记：只填节点即可带出销售单、客户与项目
+        inv = self.post(
+            'finance',
+            'invoices/',
+            {
+                'direction': 'output',
+                'invoice_number': 'NODE-001',
+                'invoice_date': TODAY,
+                'amount': '60000',
+                'entry': node.pk,
+            },
+            status=201,
+        )
+        self.assertEqual(
+            (inv['entry'], inv['entry_title'], inv['sale'], inv['project']), (node.pk, '验收款', sale_id, project.pk)
+        )
+        self.assertEqual(inv['partner'], self.customer.pk)
+
+        # 2) 节点与销售单、项目不一致时拒绝，不再静默挂错合同
+        base = {'direction': 'output', 'invoice_date': TODAY, 'amount': '100'}
+        self.post(
+            'finance',
+            'invoices/',
+            {**base, 'invoice_number': 'X1', 'sale': sale_id, 'entry': other_node.pk},
+            status=400,
+        )
+        self.post(
+            'finance',
+            'invoices/',
+            {**base, 'invoice_number': 'X2', 'project': project.pk, 'entry': other_node.pk},
+            status=400,
+        )
+        self.post(
+            'finance',
+            'invoices/',
+            {**base, 'invoice_number': 'X3', 'sale': sale_id, 'project': other_project.pk},
+            status=400,
+        )
+        self.assertFalse(Invoice.objects.filter(invoice_number__in=['X1', 'X2', 'X3']).exists())
+
+        # 3) 附件只能取本发票所属项目的文件
+        own = self._upload('finance', 'project', project.pk, 'receipt', 'node-001.pdf')
+        foreign = self._upload('finance', 'project', other_project.pk, 'receipt', 'other.pdf')
+        self.post(
+            'finance',
+            'invoices/',
+            {**base, 'invoice_number': 'X4', 'entry': node.pk, 'document': foreign.pk},
+            status=400,
+        )
+        self.post('finance', f'invoices/{inv["id"]}/attach/', {'document': foreign.pk}, status=400)
+        self.post('purchaser', f'invoices/{inv["id"]}/attach/', {'document': own.pk}, status=403)
+        attached = self.post('finance', f'invoices/{inv["id"]}/attach/', {'document': own.pk})
+        self.assertEqual((attached['document'], attached['document_name']), (own.pk, 'node-001.pdf'))
+        self.post('finance', f'documents/{own.pk}/remove/', {'reason': '误删'}, status=409)
+
+        # 4) 无项目的发票不能挂附件；作废后不能再挂
+        loose = self.post(
+            'finance',
+            'invoices/',
+            {**base, 'invoice_number': 'LOOSE-1', 'partner': self.customer.pk},
+            status=201,
+        )
+        self.post('finance', f'invoices/{loose["id"]}/attach/', {'document': own.pk}, status=400)
+        self.post('finance', f'invoices/{inv["id"]}/void/', {'reason': '红冲重开'})
+        self.post('finance', f'invoices/{inv["id"]}/attach/', {'document': own.pk}, status=409)
+
+    def test_invoice_batch_import_preview_confirm_and_row_errors(self):
+        from apps.business.services import transfers
+
+        sale_id, project = self._create_signed_project('批量开票专机', '100000')
+        sale_code = project.sale.code
+        node = Entry.objects.get(project=project, title='预付款')
+        columns = transfers.SCHEMAS['invoices'][1]
+
+        def upload(rows, role='finance'):
+            stream = io.StringIO()
+            writer = csv.writer(stream)
+            writer.writerow([label for label, _ in columns])
+            writer.writerows([[row.get(key, '') for _, key in columns] for row in rows])
+            return self.clients[role].post(
+                '/api/business/invoices/import-file/',
+                {'file': SimpleUploadedFile('invoices.csv', stream.getvalue().encode('utf-8-sig'))},
+                format='multipart',
+            )
+
+        # 模板与填写说明可下载；非财务不能导入
+        self.assertEqual(self.clients['finance'].get('/api/business/invoices/import-template/').status_code, 200)
+        schema = self.get('finance', 'invoices/import-schema/')
+        self.assertEqual(schema['title'], '发票')
+        self.assertIn('销项开票', next(c for c in schema['columns'] if c['key'] == 'direction')['options'])
+        self.assertEqual(upload([], role='purchaser').status_code, 403)
+
+        rows = [
+            {
+                'direction': '销项开票',
+                'invoice_type': '增值税专票',
+                'invoice_number': '00012345',
+                'invoice_date': TODAY,
+                'amount': '40000',
+                'tax_rate': '13',
+                'sale': sale_code,
+                'entry': str(node.pk),
+            },
+            {
+                'direction': '销项',
+                'invoice_type': '增值税普票',
+                'invoice_number': '00012346',
+                'invoice_date': TODAY,
+                'amount': '1000',
+                'tax_rate': '0',
+                'partner': self.customer.code,
+                'note': '补开普票',
+            },
+        ]
+        preview = upload(rows)
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertFalse(preview.data.get('errors'), preview.data)
+        self.assertFalse(Invoice.objects.exists())  # 预览不落库
+        done = self.post('finance', 'invoices/import-confirm/', {'token': preview.data['token']})
+        self.assertEqual(done['count'], 2)
+        first = Invoice.objects.get(invoice_number='00012345')
+        self.assertEqual((first.entry_id, first.sale_id, first.project_id), (node.pk, sale_id, project.pk))
+        self.assertEqual(first.tax_amount, Decimal('4601.77'))
+        second = Invoice.objects.get(invoice_number='00012346')
+        self.assertEqual(
+            (second.invoice_type, second.partner_id, second.project_id), ('vat_normal', self.customer.pk, None)
+        )
+
+        # 行错误逐行提示：重复发票号、找不到销售单、缺少往来单位；整批不保存
+        bad = upload(
+            [
+                {**rows[0]},
+                {
+                    'direction': '销项开票',
+                    'invoice_number': 'N-2',
+                    'invoice_date': TODAY,
+                    'amount': '10',
+                    'sale': 'NO-SUCH',
+                },
+                {'direction': '销项开票', 'invoice_number': 'N-3', 'invoice_date': TODAY, 'amount': '10'},
+            ]
+        )
+        self.assertEqual(bad.status_code, 200, bad.data)
+        self.assertEqual(sorted(error['row'] for error in bad.data['errors']), [2, 3, 4])
+        self.assertEqual(Invoice.objects.count(), 2)
 
     def test_cockpit_employer_payroll_company_expenses_and_bank_matching(self):
         # 1. 员工薪资方案含企业社保/公积金 -> 算薪发薪 -> 银行代发核销

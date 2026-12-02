@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { download, read } from '../api'
+import { all, read } from '../api'
 import { today } from '../forms'
+import { openDocumentPreview } from '../document-preview'
 import { remote } from '../modules/shared'
 import { pageSize } from '../pagination'
 import { can } from '../session'
@@ -13,6 +14,7 @@ import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
 import BusinessTable from './BusinessTable.vue'
 import ListPagination from './ListPagination.vue'
+import TransferTools from './TransferTools.vue'
 
 const props = defineProps<{ projectId?: number; revision?: number }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -28,7 +30,6 @@ const count = ref(0)
 const rows = ref<Row[]>([])
 const summary = ref<Row | null>(null)
 const busy = ref(false)
-const exporting = ref(false)
 const error = ref('')
 const command = ref<Command | null>(null)
 
@@ -77,20 +78,41 @@ function resetFilters() {
   void load()
 }
 
-async function exportInvoices(fileFormat: 'xlsx' | 'csv') {
-  if (exporting.value) return
-  exporting.value = true
+// 收款节点下拉按已选项目收窄；同一项目返回同一个筛选函数，避免下拉反复重载。
+const acceptAll = () => true
+const nodeFilters = new Map<string, (row: Row) => boolean>()
+function nodeFilterFor(data: Row) {
+  const project = data.project == null || data.project === '' ? '' : String(data.project)
+  if (!project) return acceptAll
+  if (!nodeFilters.has(project)) nodeFilters.set(project, (row: Row) => String(row.project) === project)
+  return nodeFilters.get(project)!
+}
+
+async function openAttach(row: Row) {
   error.value = ''
   try {
-    await download('/business/invoices/', `发票台账-${month.value || today()}.${fileFormat}`, {
-      ...queryParams(false),
-      file_format: fileFormat,
-    })
+    const docs = await all('/business/documents/', { project: row.project, category: 'receipt' })
+    command.value = {
+      title: `${row.document ? '更换' : '上传'}发票附件 · ${row.invoice_number}`,
+      path: `/business/invoices/${row.id}/attach/`,
+      subject: `${row.direction_label} · ${row.partner_name} · ¥ ${money(row.amount)}`,
+      fields: [{
+        key: 'document',
+        label: '发票扫描件 / PDF',
+        type: 'select',
+        upload: { context: { project: row.project }, category: 'receipt' },
+        options: docs.map((d: Row) => ({ value: d.id, label: d.original_name })),
+      }],
+      initial: row.document ? { document: row.document } : {},
+      notice: { type: 'info', text: '附件保存在该发票所属项目的结算凭证中；更换后原文件仍保留在项目附件里，并记录审计。' },
+    }
   } catch (e) {
     error.value = message(e)
-  } finally {
-    exporting.value = false
   }
+}
+
+function previewAttachment(row: Row) {
+  if (row.document) openDocumentPreview(row.document, row.document_name)
 }
 
 function openCreate(dir: 'output' | 'input') {
@@ -118,6 +140,15 @@ function openCreate(dir: 'output' | 'input') {
       isOut
         ? remote('sale', '关联销售单（选填，选后自动带出客户与项目）', '/business/sales/', { optional: true })
         : remote('purchase', '关联采购单（选填，选后自动带出供应商与项目）', '/business/purchases/', { optional: true }),
+      ...(isOut
+        ? [remote('entry', '关联收款节点（选填，按预付款、验收款等节点开票）', '/business/entries/', {
+            optional: true,
+            remoteParams: { kind: 'receivable' },
+            remoteFilterFor: nodeFilterFor,
+            remoteLabel: (row: Row) => `${row.project_name} · ${row.title} · ¥ ${money(row.amount)}`,
+            hint: '选了收款节点会自动带出该合同的销售单、客户和项目；同时选了销售单或项目时须属于同一合同。',
+          })]
+        : []),
       remote('partner', isOut ? '客户（未选销售单时必填）' : '供应商（未选采购单时必填）', '/business/partners/', { optional: true }),
       remote('project', '关联项目（选填）', '/business/projects/', { optional: true }),
       { key: 'note', label: '备注（选填）', type: 'textarea', optional: true },
@@ -146,6 +177,11 @@ function openVoid(row: Row) {
   }
 }
 
+function onImported() {
+  emit('changed')
+  void load()
+}
+
 function onSaved() {
   ElMessage.success('发票台账已更新。')
   emit('changed')
@@ -169,8 +205,7 @@ void load()
           <el-button type="primary" @click="openCreate('output')">登记销项开票</el-button>
           <el-button type="primary" plain @click="openCreate('input')">登记进项收票</el-button>
         </template>
-        <el-button :loading="exporting" :disabled="!count" @click="exportInvoices('xlsx')">导出 Excel</el-button>
-        <el-button :loading="exporting" :disabled="!count" @click="exportInvoices('csv')">导出 CSV</el-button>
+        <TransferTools resource="invoices" path="/business/invoices/" export-path="/business/invoices/" :params="queryParams(false)" @changed="onImported" />
         <el-button :loading="busy" @click="load">刷新</el-button>
       </div>
     </div>
@@ -220,6 +255,7 @@ void load()
       <el-table-column label="关联单据 / 项目" min-width="180">
         <template #default="{ row }">
           <span>{{ row.sale_code || row.purchase_code || row.entry_title || '—' }}</span>
+          <small v-if="row.entry_title && (row.sale_code || row.purchase_code)" class="record-secondary">节点 {{ row.entry_title }}</small>
           <small v-if="row.project_code" class="record-secondary">{{ row.project_code }} · {{ row.project_name }}</small>
         </template>
       </el-table-column>
@@ -228,9 +264,18 @@ void load()
         <template #default="{ row }">{{ row.tax_rate }}%<small class="record-secondary">¥ {{ money(row.tax_amount) }}</small></template>
       </el-table-column>
       <el-table-column label="备注" min-width="120"><template #default="{ row }">{{ row.note || '—' }}</template></el-table-column>
-      <el-table-column v-if="canWrite" label="操作" width="90" fixed="right">
+      <el-table-column label="附件" min-width="130">
         <template #default="{ row }">
-          <el-button v-if="!row.voided" size="small" type="danger" text @click="openVoid(row)">作废</el-button>
+          <el-button v-if="row.document" size="small" text @click="previewAttachment(row)">{{ row.document_name || '查看附件' }}</el-button>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="canWrite" label="操作" width="150" fixed="right">
+        <template #default="{ row }">
+          <template v-if="!row.voided">
+            <el-button v-if="row.project" size="small" text @click="openAttach(row)">{{ row.document ? '更换附件' : '上传附件' }}</el-button>
+            <el-button size="small" type="danger" text @click="openVoid(row)">作废</el-button>
+          </template>
           <span v-else class="muted">已作废</span>
         </template>
       </el-table-column>
@@ -244,8 +289,14 @@ void load()
         </div>
         <p class="record-secondary">{{ row.partner_name }} · {{ row.invoice_date }} · {{ row.invoice_type_label }}</p>
         <p class="record-secondary">含税 ¥ {{ money(row.amount) }} · 税率 {{ row.tax_rate }}% · 税额 ¥ {{ money(row.tax_amount) }}</p>
-        <p v-if="row.sale_code || row.purchase_code || row.project_code" class="record-secondary">{{ [row.sale_code, row.purchase_code, row.project_code].filter(Boolean).join(' · ') }}</p>
-        <el-button v-if="canWrite && !row.voided" size="small" type="danger" plain @click="openVoid(row)">作废发票</el-button>
+        <p v-if="row.sale_code || row.purchase_code || row.project_code || row.entry_title" class="record-secondary">{{ [row.sale_code, row.purchase_code, row.entry_title && `节点 ${row.entry_title}`, row.project_code].filter(Boolean).join(' · ') }}</p>
+        <div class="inv-card-actions">
+          <el-button v-if="row.document" size="small" plain @click="previewAttachment(row)">查看附件</el-button>
+          <template v-if="canWrite && !row.voided">
+            <el-button v-if="row.project" size="small" plain @click="openAttach(row)">{{ row.document ? '更换附件' : '上传附件' }}</el-button>
+            <el-button size="small" type="danger" plain @click="openVoid(row)">作废发票</el-button>
+          </template>
+        </div>
       </li>
     </ul>
 
@@ -258,6 +309,7 @@ void load()
 .inv-panel { display: flex; flex-direction: column; gap: 14px; }
 .inv-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .inv-head h2 { margin: 0 0 4px; }
+.inv-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .inv-head p { margin: 0; font-size: 13px; }
 .inv-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 10px; }
 .inv-kpi { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--surface-border); border-radius: 8px; background: var(--surface); }

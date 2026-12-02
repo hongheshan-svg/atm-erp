@@ -50,7 +50,7 @@ from .api.inventory import (
     StocktakeSubmitView,
     StockView,
 )
-from .api.invoices import InvoiceView, InvoiceVoidView
+from .api.invoices import InvoiceAttachView, InvoiceImportView, InvoiceView, InvoiceVoidView
 from .api.masterdata import ItemView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView
 from .api.module_purge import ModulePurgeView
@@ -78,6 +78,7 @@ router.register('issue-slips', IssueSlipView)
 router.register('entries', EntryView)
 router.register('payments', PaymentView)
 router.register('reconciliations', ReconciliationView)
+router.register('invoices', InvoiceImportView, basename='invoice-import')
 router.register('bank-records', BankView)
 router.register('bank-matches', BankMatchView)
 router.register('tasks', TaskView)
@@ -103,6 +104,7 @@ urlpatterns = [
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     path('invoices/', InvoiceView.as_view()),
     path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),
+    path('invoices/<int:invoice_id>/attach/', InvoiceAttachView.as_view()),
     path('company-expenses/', CompanyExpenseView.as_view()),
     path('company-expenses/<int:expense_id>/cancel/', CompanyExpenseCancelView.as_view()),
     path('expense-claims/', ExpenseClaimView.as_view()),
