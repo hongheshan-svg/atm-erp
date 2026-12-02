@@ -590,6 +590,14 @@ class TransferTests(BusinessFixtures, TestCase):
             '核准金额': '100',
             '核对说明': '核对费用',
         }
+        samples['invoices'] = {
+            '方向': '销项开票',
+            '发票类型': '增值税普票',
+            '发票号码': '00012345',
+            '开票日期': TODAY,
+            '含税金额': '100',
+            '往来单位编码': 'C1',
+        }
         self.assertEqual(set(samples), set(transfers.SCHEMAS))
         for resource, row in samples.items():
             for fmt in ['csv', 'xlsx']:

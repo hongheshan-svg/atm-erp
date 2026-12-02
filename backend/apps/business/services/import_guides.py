@@ -122,6 +122,12 @@ RESOURCES = {
     ),
 }
 
+RESOURCES['invoices'] = (
+    '发票',
+    '收付款 → 发票台账 → 导入导出 → 导入',
+    '批量登记销项开票和进项收票，每行一张发票；仅财务和管理员可导入。同一往来单位的有效发票号不能重复；'
+    '作废、红冲和挂发票附件请在发票台账逐张操作。',
+)
 RESOURCES['reconciliations'] = (
     '业务对账',
     '收付款 → 业务对账 → 导入导出 → 导入',
@@ -211,6 +217,12 @@ QUICK_START = {
     ),
 }
 
+QUICK_START['invoices'] = (
+    '准备开票清单：销项开票复制销售单号，按收款节点开票时到收付款 → 应收应付与费用导出款项ID；进项收票复制采购单号。',
+    '方向、发票号码、开票日期、含税金额必填；销项填销售单号或客户编码，进项填采购单号或供应商编码。税额留空按税率反算。',
+    '例如给客户开验收款专票：方向选销项开票，类型选增值税专票，填发票号码、开票日期和含税金额，销售单号填对应合同的销售单号，'
+    '收付款节点ID填验收款那一行的ID。',
+)
 QUICK_START['reconciliations'] = (
     '先核实款项ID、对方余额和核对凭据，不能用采购单号代替款项ID。',
     '填写款项ID、对方确认余额、核准金额，核对说明可空；编号可手填或留空自动生成。',
@@ -228,6 +240,10 @@ SOURCES = {
     'task': '打开对应项目 → 任务与工时 → 项目任务 → 导入导出 → 导出：复制任务“ID”。',
     'document': '核对已上传的同项目收付凭证记录ID；不清楚时请财务核对，不能填文件名或路径。',
     'reconciliation': '收付款 → 业务对账：核对已确认且仍有效的同款项对账单，导出取得“ID”。',
+    'sale': '销售 → 销售单列表：复制对应合同的“销售单号”。',
+    'purchase': '采购 → 采购单列表：复制对应的“采购单号”。',
+    'partner': '基础资料 → 往来单位：查到客户或供应商后复制“编码”。',
+    'invoice_number': '从纸质发票或全电发票文件上复制发票号码。',
     'specification': '标准件查厂家型号；加工件查设计图纸的材质和尺寸，资料缺失先找设计人员确认。',
     'drawing_number': '从实际设计图纸复制图号，与规格分开填写。',
     'drawing_revision': '查图纸上的实际版本；没有版本可空，不是计量单位。',
@@ -502,6 +518,60 @@ OVERRIDES = {
     ),
 }
 
+OVERRIDES.update(
+    {
+        ('invoices', 'direction'): (
+            '必填',
+            '销项开票＝开给客户的发票；进项收票＝供应商开来的发票。',
+            '销项开票',
+        ),
+        ('invoices', 'invoice_type'): (
+            '可空，默认增值税专票',
+            '增值税专票、增值税普票或其他票据（收据等）。',
+            '增值税专票',
+        ),
+        ('invoices', 'invoice_number'): (
+            '必填',
+            '填写发票上的号码，按文本填写保留前导零，最多64字符；同一往来单位不能重复登记有效发票号。',
+            '26442000000012345678',
+        ),
+        ('invoices', 'invoice_date'): ('必填', DATE_HINT + '填写发票上的开票日期。', '2026-11-20'),
+        ('invoices', 'amount'): ('必填', '填写发票价税合计（含税金额），大于0，最多2位小数。', '42500.00'),
+        ('invoices', 'tax_rate'): (
+            '可空',
+            '填写数字，如13、6、3、1；专票留空按13%，其他类型留空按0。不加百分号。',
+            '13',
+        ),
+        ('invoices', 'tax_amount'): ('可空', '填写发票上的税额；留空按含税金额和税率自动反算。', '4889.38'),
+        ('invoices', 'sale'): (
+            '可空',
+            '销项开票填写已签约销售单号，系统自动带出客户和项目；进项收票不填。',
+            'XS2611',
+        ),
+        ('invoices', 'purchase'): (
+            '可空',
+            '进项收票填写已批准采购单号，系统自动带出供应商、项目和应付款项；销项开票不填。',
+            'CG2611001',
+        ),
+        ('invoices', 'entry'): (
+            '可空',
+            '按收款节点开票时填写该节点（如预付款、验收款）的款项记录ID，须属于所填销售单；不填项目编号或款项名称。',
+            '123',
+        ),
+        ('invoices', 'partner'): (
+            '条件必填',
+            '未填销售单号、采购单号或款项ID时必填：销项填客户编码，进项填供应商编码。',
+            'KH001',
+        ),
+        ('invoices', 'project'): (
+            '可空',
+            '填写项目编号；填了销售单或采购单时须与其项目一致，可留空自动带出。',
+            'ATM2601',
+        ),
+        ('invoices', 'note'): ('可空', '填写发票备注，最多500字符。', '验收款发票'),
+    }
+)
+
 OVERRIDES[('reconciliations', 'kind')] = (
     '可空，默认普通结算',
     '普通结算、预付款核准、退款对账；不改变原款项余额或审批权限。',
@@ -539,6 +609,10 @@ def choices(resource, key):
         return list(ENUMS[key])
     if (resource, key) == ('reconciliations', 'kind'):
         return ['普通结算', '预付款核准', '退款对账']
+    if (resource, key) == ('invoices', 'direction'):
+        return ['销项开票', '进项收票']
+    if (resource, key) == ('invoices', 'invoice_type'):
+        return ['增值税专票', '增值税普票', '其他票据']
     if (resource, key) == ('partners', 'kind'):
         return list(Partner.Kind.labels)
     if (resource, key) == ('tasks', 'kind'):
@@ -589,6 +663,9 @@ def required_condition(resource, column, letters):
         return 'TRUE'
     if resource == 'bom' and key in ('name', 'specification', 'product_category', 'unit'):
         return f'LEN(TRIM(${letters["code"]}2&""))=0'
+    if resource == 'invoices' and key == 'partner':
+        empty = [f'LEN(TRIM(${letters[name]}2&""))=0' for name in ('sale', 'purchase', 'entry')]
+        return f'AND({",".join(empty)})'
     if resource == 'items' and key == 'specification':
         return f'LEN(TRIM(${letters["product_category"]}2&""))>0'
     if resource in ('bom', 'items') and key == 'drawing_number':
