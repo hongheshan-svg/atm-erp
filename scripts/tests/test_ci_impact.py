@@ -378,7 +378,6 @@ class WorkflowCostTests(unittest.TestCase):
                 self.assertIn('cache-dependency-path: |', key, workflow.name)
                 self.assertIn('backend/constraints.txt', key, workflow.name)
 
-
     def test_plan_installs_a_pinned_prebuilt_actionlint(self):
         # 预编译包须固定版本并核对 SHA256；不再依赖其他 PR 与 Release 读不到的缓存和 Go 现编译。
         plan_job = (WORKFLOWS / 'ci.yml').read_text().split('\n  plan:\n', 1)[1].split('\n  fast:\n', 1)[0]
@@ -566,6 +565,10 @@ class RunnerLintAndBaselineTests(unittest.TestCase):
         self.assertTrue(plan(['frontend/src/components/Removed.spec.ts'])['frontend'])
         with self.assertRaises(ValueError):
             plan(['frontend/src/components/Removed.vue'])
+        # 删除的后端用例同样只记录原因，后端检查照常执行。
+        backend = plan(['backend/apps/core/tests/test_removed.py'])
+        self.assertTrue(backend['backend'])
+        self.assertTrue(any('test_removed.py' in reason for reason in backend['reasons']))
 
     def test_checks_stage_and_ops_job_lint_every_script(self):
         from run_all_tests import commands

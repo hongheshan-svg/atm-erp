@@ -44,7 +44,7 @@ test('人力行政企微考勤导入、假期额度自动查询、三段式自�
     const hrNav = hr.page.getByRole('navigation', { name: '主导航', includeHidden: true })
     await expect(hrNav.getByRole('link', { includeHidden: true }).first()).toBeAttached()
     const hrNavTexts = await hrNav.getByRole('link', { includeHidden: true }).evaluateAll(nodes => nodes.map(n => n.textContent?.trim()))
-    expect(hrNavTexts).toEqual(['工作台', '人力行政', '问题反馈', '设置'])
+    expect(hrNavTexts).toEqual(['工作台', '人力行政', '设置'])
 
     // 设置员工当年年假（10 天）与期初调休（16 小时）
     await hr.page.goto('/erp/hr?section=quotas')

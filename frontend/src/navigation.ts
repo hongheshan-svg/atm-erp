@@ -11,7 +11,6 @@ import {
   Calendar,
   Collection,
   Setting,
-  ChatDotRound,
   Tickets,
 } from '@element-plus/icons-vue'
 export function navigation() {
@@ -27,7 +26,6 @@ export function navigation() {
       : []),
     { key: 'hr', label: '人力行政', icon: Calendar },
     ...(masterdataReader() ? [{ key: 'masterdata', label: '基础资料', icon: Collection }] : []),
-    { key: 'feedback', label: '问题反馈', icon: ChatDotRound },
     { key: 'settings', label: '设置', icon: Setting },
   ]
 }
