@@ -682,3 +682,109 @@ class SalesDateFactTests(BusinessFixtures, TestCase):
             ).status_code,
             403,
         )
+
+
+class SalesUnsignTests(BusinessFixtures, TestCase):
+    """撤销签约：管理员或项目经理退回已签约销售单，作废应收、项目回已报价，销售改完后沿用原项目重新签约。"""
+
+    def setUp(self):
+        self.setup_business()
+
+    def signed(self, amount='100', contract_number='HT-001'):
+        sale = self.post(
+            'sales_manager',
+            'sales/',
+            {'name': '填错的合同', 'customer': self.customer.pk, 'manager': self.users['sales_manager'].pk},
+            status=201,
+        )['id']
+        self.post('sales_manager', f'sales/{sale}/quote/', {'amount': amount})
+        result = self.post(
+            'sales_manager',
+            f'sales/{sale}/sign/',
+            {
+                'date': TODAY,
+                'contract_number': contract_number,
+                'manager': self.users['manager'].pk,
+                'milestones': [{'title': '合同款', 'amount': amount, 'due_date': TODAY}],
+            },
+        )
+        return SalesOrder.objects.get(pk=sale), Project.objects.get(pk=result['project'])
+
+    def test_manager_unsigns_and_sales_resigns_on_same_project(self):
+        sale, project = self.signed()
+        self.assertFalse(self.get('sales_manager', f'sales/{sale.pk}/')['can_unsign'])
+        self.assertTrue(self.get('manager', f'sales/{sale.pk}/')['can_unsign'])
+        self.post('sales_manager', f'sales/{sale.pk}/unsign/', {'reason': '金额填错'}, status=403)
+        self.post('manager', f'sales/{sale.pk}/unsign/', {}, status=400)
+        self.post('manager', f'sales/{sale.pk}/unsign/', {'reason': '金额填错'})
+
+        sale.refresh_from_db()
+        project.refresh_from_db()
+        self.assertEqual((sale.status, project.status, sale.contract_amount), ('quoted', 'quoted', 0))
+        entry = Entry.objects.get(project=project, kind='receivable')
+        self.assertTrue(entry.cancelled)
+        self.assertEqual(entry.credit_amount, entry.amount)
+        log = AuditLog.objects.get(operation='sale.unsign')
+        self.assertEqual((log.detail['reason'], log.detail['contract_amount']), ('金额填错', '100.00'))
+
+        # 销售负责人修改、重新报价、按原合同编号重新签约，沿用原项目，应收按新金额重新生成。
+        sale.refresh_from_db()
+        self.post(
+            'sales_manager',
+            f'sales/{sale.pk}/edit/',
+            {'name': '改正后的合同', 'reason': '更正金额', 'expected_updated_at': sale.updated_at.isoformat()},
+        )
+        self.post('sales_manager', f'sales/{sale.pk}/quote/', {'amount': '120'})
+        result = self.post(
+            'sales_manager',
+            f'sales/{sale.pk}/sign/',
+            {
+                'date': TODAY,
+                'contract_number': 'HT-001',
+                'milestones': [{'title': '合同款', 'amount': '120', 'due_date': TODAY}],
+            },
+        )
+        self.assertEqual(result['project'], project.pk)
+        project.refresh_from_db()
+        self.assertEqual((project.status, project.name), ('active', '改正后的合同'))
+        live = Entry.objects.get(project=project, kind='receivable', cancelled=False)
+        self.assertEqual(str(live.amount), '120.00')
+
+    def test_unsign_blocked_by_receipts(self):
+        sale, project = self.signed()
+        entry = Entry.objects.get(project=project, kind='receivable')
+        self.post('finance', f'entries/{entry.pk}/pay/', {'amount': '40', 'date': TODAY, 'reason': '首款'})
+        response = self.clients['admin'].post(
+            f'/api/business/sales/{sale.pk}/unsign/',
+            {'reason': '填错'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('已登记收款 40', str(response.data))
+        sale.refresh_from_db()
+        self.assertEqual(sale.status, 'signed')
+        self.assertFalse(Entry.objects.get(pk=entry.pk).cancelled)
+
+    def test_unsign_blocked_by_invoice(self):
+        sale, project = self.signed(contract_number='HT-002')
+        self.post(
+            'finance',
+            'invoices/',
+            {
+                'direction': 'output',
+                'invoice_number': 'INV-UNSIGN',
+                'invoice_date': TODAY,
+                'amount': '100',
+                'sale': sale.pk,
+            },
+            status=201,
+        )
+        response = self.clients['manager'].post(
+            f'/api/business/sales/{sale.pk}/unsign/',
+            {'reason': '填错'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('INV-UNSIGN', str(response.data))

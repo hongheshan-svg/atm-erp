@@ -422,3 +422,86 @@ class HRAdminTests(BusinessFixtures, TestCase):
         self.assertEqual(first['id'], replay['id'])
         self.assertGreaterEqual(CodeRule.objects.get(key='hr_request').counter, 1)
         self.assertEqual(date(2026, 9, 10), HRRequest.objects.get(pk=first['id']).start_date)
+
+
+class SendBackForEditTests(BusinessFixtures, TestCase):
+    """已批准的人事申请、已审核的报销填错时退回申请人修改，改完重新提交审批。"""
+
+    def setUp(self):
+        self.setup_business()
+        self.enterContext(freeze_today(TODAY))
+
+    def leave(self):
+        payload = {
+            'category': 'leave',
+            'leave_type': 'annual',
+            'start_date': '2026-07-01',
+            'start_half': 'am',
+            'end_date': '2026-07-02',
+            'end_half': 'pm',
+            'reason': '休年假',
+            'approver': self.users['manager'].pk,
+        }
+        req = self.post('member', 'hr-requests/', payload, status=201)
+        if HRRequest.objects.get(pk=req['id']).status == 'draft':
+            self.post('member', f'hr-requests/{req["id"]}/submit/', {'approver': self.users['manager'].pk})
+        self.post('manager', f'hr-requests/{req["id"]}/approve/', {})
+        return HRRequest.objects.get(pk=req['id']), payload
+
+    def test_hr_admin_sends_back_approved_request_and_applicant_resubmits(self):
+        req, payload = self.leave()
+        self.assertFalse(self.get('manager', f'hr-requests/{req.pk}/')['can_send_back'])
+        self.assertTrue(self.get('hr_admin', f'hr-requests/{req.pk}/')['can_send_back'])
+        self.post('member', f'hr-requests/{req.pk}/send-back/', {'reason': '日期填错'}, status=403)
+        self.post('manager', f'hr-requests/{req.pk}/send-back/', {'reason': '日期填错'}, status=403)
+        self.post('hr_admin', f'hr-requests/{req.pk}/send-back/', {'reason': '日期填错'})
+        req.refresh_from_db()
+        self.assertEqual((req.status, req.decision_note), ('draft', '退回修改：日期填错'))
+        self.assertTrue(AuditLog.objects.filter(operation='hrrequest.send_back').exists())
+
+        edited = {k: v for k, v in payload.items() if k != 'approver'}
+        self.post('member', f'hr-requests/{req.pk}/edit/', {**edited, 'end_date': '2026-07-03'})
+        self.post('member', f'hr-requests/{req.pk}/submit/', {'approver': self.users['manager'].pk})
+        req.refresh_from_db()
+        self.assertEqual((req.status, str(req.end_date)), ('pending', '2026-07-03'))
+
+    def test_send_back_blocked_when_attendance_locked(self):
+        from apps.business.models import HRAttendancePeriod
+
+        req, _ = self.leave()
+        HRAttendancePeriod.objects.create(month='2026-07', status=HRAttendancePeriod.Status.LOCKED)
+        response = self.clients['admin'].post(
+            f'/api/business/hr-requests/{req.pk}/send-back/',
+            {'reason': '日期填错'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('2026-07 考勤已锁定', str(response.data))
+        req.refresh_from_db()
+        self.assertEqual(req.status, 'approved')
+
+    def test_expense_claim_edit_after_finance_sends_back(self):
+        claim = self.post(
+            'member',
+            'expense-claims/',
+            {'category': 'office', 'expense_date': TODAY, 'amount': '150.00', 'title': '打印纸', 'submit': True},
+            status=201,
+        )
+        cid = claim['id']
+        edit = {'category': 'office', 'expense_date': TODAY, 'amount': '105.00', 'title': '打印纸'}
+        # 待审核时不能直接修改。
+        self.post('member', f'expense-claims/{cid}/edit/', edit, status=409)
+        self.post('admin', f'expense-claims/{cid}/approve/', {})
+        listed = self.get('finance', 'expense-claims/')['results']
+        self.assertTrue(next(row for row in listed if row['id'] == cid)['can_send_back'])
+        self.post('finance', f'expense-claims/{cid}/reject/', {'reason': '金额多填了'})
+
+        mine = next(row for row in self.get('member', 'expense-claims/')['results'] if row['id'] == cid)
+        self.assertTrue(mine['can_edit'])
+        self.post('manager', f'expense-claims/{cid}/edit/', edit, status=403)
+        self.post('member', f'expense-claims/{cid}/edit/', edit)
+        log = AuditLog.objects.get(operation='expenseclaim.edit')
+        self.assertEqual((log.detail['before']['amount'], log.detail['after']['amount']), ('150.00', '105.00'))
+        self.post('member', f'expense-claims/{cid}/submit/', {})
+        self.assertEqual(self.get('member', 'expense-claims/')['results'][0]['status'], 'submitted')

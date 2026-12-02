@@ -4,7 +4,14 @@ from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from apps.core.permissions import MANAGERS, SALES, SALES_READERS, has_role, project_read_allowed, sales_for
+from apps.core.permissions import (
+    MANAGERS,
+    SALES,
+    SALES_READERS,
+    has_role,
+    project_read_allowed,
+    sales_for,
+)
 from apps.core.views import company_header
 
 from .api.common import ImportableMixin, ReadView, key
@@ -39,6 +46,7 @@ class SalesSerializer(serializers.ModelSerializer):
     project_status = serializers.CharField(source='project.status', read_only=True, default=None)
     amounts_visible = serializers.SerializerMethodField()
     can_transfer = serializers.SerializerMethodField()
+    can_unsign = serializers.SerializerMethodField()
     can_upload_documents = serializers.SerializerMethodField()
     estimate_total = serializers.SerializerMethodField()
     estimated_margin = serializers.SerializerMethodField()
@@ -86,6 +94,7 @@ class SalesSerializer(serializers.ModelSerializer):
             'updated_at',
             'amounts_visible',
             'can_transfer',
+            'can_unsign',
             'can_upload_documents',
         ]
 
@@ -94,6 +103,15 @@ class SalesSerializer(serializers.ModelSerializer):
 
     def get_can_transfer(self, sale):
         return sale.status == 'signed' and sales.may_transfer(self.context['request'].user, sale)
+
+    def get_can_unsign(self, sale):
+        # 只按岗位和项目状态预判是否显示按钮；收款、发票、发货等拦截在提交时逐条说明。
+        return (
+            sale.status == 'signed'
+            and sale.project_id is not None
+            and sale.project.status == 'active'
+            and project_read_allowed(self.context['request'], sale.project_id, MANAGERS)
+        )
 
     def get_can_upload_documents(self, sale):
         request = self.context['request']
@@ -205,6 +223,10 @@ class SalesView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'])
     def sign(self, request, pk=None):
         return Response(sales.sign(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'])
+    def unsign(self, request, pk=None):
+        return Response(sales.unsign(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):

@@ -1,3 +1,4 @@
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -8,7 +9,7 @@ from apps.core.api import Conflict
 from apps.core.models import CodeRule
 from apps.core.permissions import ADMIN, MANAGERS, SALES, has_role, require_project, require_role, require_sale
 
-from ..models import Partner, Project, SalesOrder
+from ..models import Entry, Invoice, Partner, Project, SalesOrder
 from . import finance, projects
 from .common import ZERO, audit, day, event_date, fields, identity, integer, lookup, number, rows, save, state, text
 
@@ -213,7 +214,10 @@ def sign(actor, key, sale_id, data):
         # Serialize contract identifiers with the existing sales numbering lock.
         CodeRule.objects.select_for_update().get(key='sale')
         sale.contract_number = text(data, 'contract_number', default='', maximum=80) or None
-        if sale.contract_number and SalesOrder.all_objects.filter(contract_number=sale.contract_number).exists():
+        if (
+            sale.contract_number
+            and SalesOrder.all_objects.filter(contract_number=sale.contract_number).exclude(pk=sale.pk).exists()
+        ):
             raise ValidationError({'contract_number': '合同编号已使用。'})
         milestones = [finance.milestone_values(row) for row in rows(data, 'milestones')]
         if sum((row['amount'] for row in milestones), ZERO) != sale.quote_amount:
@@ -265,6 +269,80 @@ def sign(actor, key, sale_id, data):
         return {**result, 'project': project.pk}
 
     return action(actor, key, 'sale.sign', sale_id, data, execute, project_first=True)
+
+
+def unsign_problems(sale, project, entries):
+    """撤销签约前要先处理的事项，每条写清原因和办法；空列表表示可以撤销。"""
+    result = []
+    if project.status != 'active':
+        result.append('项目已进入交付、质保或已结束，不能撤销签约；合同内容有变请签订补充协议。')
+    if project.deliveries.exists():
+        result.append('项目已登记发货，不能撤销签约；合同内容有变请签订补充协议。')
+    if sale.amendments.exists():
+        result.append('本合同已有补充协议，不能撤销签约；请继续用补充协议调整。')
+    for entry in entries:
+        net = finance.paid(entry)
+        if net:
+            result.append(f'收款节点「{entry.title}」已登记收款 {net} 元，请财务先冲销收款，再撤销签约。')
+        statements = list(entry.reconciliations.exclude(status='void').values_list('code', flat=True))
+        if statements:
+            result.append(f'收款节点「{entry.title}」已有对账单 {"、".join(statements)}，请财务先作废对账单。')
+    invoices = Invoice.objects.filter(voided_at__isnull=True).filter(
+        Q(sale=sale) | Q(entry__in=[entry.pk for entry in entries])
+    )
+    numbers = sorted({number for number in invoices.values_list('invoice_number', flat=True)})
+    if numbers:
+        result.append(f'本合同已登记发票 {"、".join(numbers)}，请财务先作废发票，再撤销签约。')
+    return result
+
+
+def unsign(actor, key, sale_id, data):
+    """撤销签约：销售填错已签约合同时，由管理员或项目经理退回「已报价」，销售负责人修改后重新报价、签约。
+
+    只在没有收款、对账、发票、发货、补充协议时允许；签约生成的应收整笔作废，项目回到「已报价」，
+    重新签约时沿用原项目（编号、成员、BOM、采购等不变）并按新节点重新生成应收。
+    """
+
+    def execute(user, sale):
+        fields(data, {'reason'})
+        state(sale, {'signed'})
+        reason = text(data, 'reason', maximum=500)
+        project = sale.project
+        entries = list(
+            Entry.objects.select_for_update().filter(project=project, kind='receivable', cancelled=False).order_by('pk')
+        )
+        blocked = unsign_problems(sale, project, entries)
+        if blocked:
+            raise Conflict('不能撤销签约：' + '；'.join(blocked))
+        voided = []
+        for entry in entries:
+            voided.append({'entry': entry.pk, 'title': entry.title, 'amount': str(entry.amount - entry.credit_amount)})
+            entry.credit_amount, entry.cancelled = entry.amount, True
+            save(entry, user)
+        previous = {
+            'contract_amount': str(sale.contract_amount),
+            'contract_date': sale.contract_date.isoformat() if sale.contract_date else None,
+            'contract_number': sale.contract_number,
+        }
+        project.status = 'quoted'
+        save(project, user)
+        sale.status = 'quoted'
+        sale.contract_amount = ZERO
+        sale.original_contract_amount = None
+        sale.contract_date = None
+        save(sale, user)
+        if sale.manager_id and sale.manager_id != user.pk:
+            from apps.core import wecom
+
+            wecom.notify_on_commit(
+                [sale.manager_id],
+                f'销售合同已撤销签约：{sale.code}',
+                f'项目：{project.code} {project.name}\n原因：{reason}\n请修改销售单后重新报价、签约。',
+                '/sales',
+            )
+        return audit(user, 'sale.unsign', sale, reason=reason, project=project.pk, receivables=voided, **previous)
+
+    return action(actor, key, 'sale.unsign', sale_id, data, execute, project_first=True, roles=MANAGERS)
 
 
 def budget_from_estimate(user, sale, project):

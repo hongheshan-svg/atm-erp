@@ -140,6 +140,7 @@ class HRRequestSerializer(serializers.ModelSerializer):
         result['self_requested'] = obj.applicant_id == user.pk
         result['can_return_early'] = hr.can_return_early(user, obj)
         result['can_cancel'] = hr.can_cancel_request(user, obj)
+        result['can_send_back'] = hr.can_send_back(user, obj)
         result['can_upload_documents'] = hr.can_upload_documents(user, obj)
         result['can_log_expense'] = hr.can_log_expense(user, obj)
         return result
@@ -225,6 +226,10 @@ class HRRequestView(ReadView):
     @action(detail=True, methods=['post'], url_path='return-early')
     def return_early(self, request, pk=None):
         return Response(hr.return_early(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path='send-back')
+    def send_back(self, request, pk=None):
+        return Response(hr.send_back_request(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
