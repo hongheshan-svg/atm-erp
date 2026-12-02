@@ -9,7 +9,6 @@ from apps.accounts.api import (
     WeComCallbackView,
     WeComConfigView,
 )
-from apps.core.feedback import FeedbackSettingsView, FeedbackView
 from apps.core.ota import AgentView, RestartView, UpgradeView
 from apps.core.setup import SetupView
 from apps.core.views import (
@@ -40,8 +39,6 @@ urlpatterns = [
     path('api/core/upgrade/', UpgradeView.as_view()),
     path('api/core/upgrade/restart/', RestartView.as_view()),
     path('api/core/upgrade/agent/', AgentView.as_view()),
-    path('api/core/feedback/', FeedbackView.as_view()),
-    path('api/core/feedback/settings/', FeedbackSettingsView.as_view()),
     path('api/core/wecom/settings/', WeComSettingsView.as_view()),
     path('api/core/wecom/test/', WeComTestView.as_view()),
     path('api/core/company/logo/', CompanyLogoView.as_view()),

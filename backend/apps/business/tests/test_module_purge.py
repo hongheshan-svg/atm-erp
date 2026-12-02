@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 from apps.accounts.models import User
 from apps.business import models
 from apps.business.services import module_purge
-from apps.core.models import ActionReceipt, AuditLog, CodeRule, Company, Feedback
+from apps.core.models import ActionReceipt, AuditLog, CodeRule, Company
 
 from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
 
@@ -412,17 +412,10 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
         )['id']
         hr_doc = self.upload_doc('member', 'hr_request', hr_req_id, 'other', 'hr-trip.pdf')
 
-        # 保留项：锁账日期 + 问题反馈记录
+        # 保留项：锁账日期
         company, _ = Company.objects.get_or_create(pk=1)
         company.locked_through = date.fromisoformat(TODAY) - timedelta(days=30)
         company.save(update_fields=['locked_through'])
-        Feedback.objects.create(
-            category='bug',
-            title='保留的反馈记录',
-            issue_number=999,
-            issue_url='https://github.com/example/repo/issues/999',
-            created_by=self.users['admin'],
-        )
         return {
             'project': project,
             'sale_doc_path': Path(self.tmpdir) / sale_doc.file.name,
@@ -689,7 +682,6 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
         # 系统保留数据毫发无损
         self.assertEqual(User.objects.count(), user_count_before)
         self.assertEqual(dict(CodeRule.objects.values_list('key', 'counter')), counters_before)
-        self.assertEqual(Feedback.objects.count(), 1)
         self.assertTrue(Company.objects.filter(pk=1).exists())
         audit_log = AuditLog.objects.get(pk=full_res['audit_id'])
         self.assertEqual(audit_log.operation, 'module.purge')

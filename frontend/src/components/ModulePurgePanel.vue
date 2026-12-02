@@ -207,7 +207,7 @@ void load(false)
       type="warning"
       :closable="false"
       show-icon
-      title="高危不可逆操作：物理清空后库存、账款余额与经营报表均随之归零，原编码和图号可重新使用。不会删除：公司资料与锁账设置、员工账号与角色权限、编号规则与当前序号、问题反馈记录、系统升级任务与操作审计日志。"
+      title="高危不可逆操作：物理清空后库存、账款余额与经营报表均随之归零，原编码和图号可重新使用。不会删除：公司资料与锁账设置、员工账号与角色权限、编号规则与当前序号、系统升级任务与操作审计日志。"
     />
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon role="alert" />
 

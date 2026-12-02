@@ -190,21 +190,6 @@ class UpgradeJob(BaseModel):
         db_table = 'lean_upgrade_job'
 
 
-class Feedback(BaseModel):
-    """员工在 ERP 里提交、已建成私有反馈仓库 issue 的问题；提交人只记在本地，不写进 issue。"""
-
-    category = models.CharField(max_length=20)
-    title = models.CharField(max_length=80)
-    issue_number = models.PositiveIntegerField(unique=True)
-    issue_url = models.CharField(max_length=300)
-    state = models.CharField(max_length=20, default='open')
-    # 已上传到私有反馈仓库的附件：[{name, url, image}]
-    attachments = models.JSONField(default=list, blank=True)
-
-    class Meta(BaseModel.Meta):
-        db_table = 'lean_feedback'
-
-
 class Company(models.Model):
     setup_required = models.BooleanField(default=False)
     setup_completed_at = models.DateTimeField(null=True, blank=True)
@@ -217,8 +202,6 @@ class Company(models.Model):
     logo = models.FileField(upload_to='company_logos/', blank=True, default='')
     locked_through = models.DateField(null=True, blank=True)
     period_revision = models.PositiveIntegerField(default=0)
-    # 问题反馈的 GitHub 令牌，只授予私有反馈仓库的 Issues 与 Contents 读写；只由管理员写入，任何接口都不回显。
-    feedback_token = models.CharField(max_length=255, blank=True, default='')
     # 企业微信自建应用集成：用于扫码登录与审批/到期主动推送；密钥加密落库，任何接口都不回显明文。
     wecom_enabled = models.BooleanField(default=False)
     wecom_corp_id = models.CharField(max_length=100, blank=True, default='')

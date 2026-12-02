@@ -32,7 +32,7 @@ const tabs = computed(() => [
   { key: 'payments', label: '收付款流水', resources: ['payments'] },
   { key: 'invoices', label: '发票台账' },
   { key: 'expenses', label: '报销与公司费用' },
-  ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行到账与认领', resources: ['bank-records'] }] : []),
+  ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行流水与认领', resources: ['bank-records'] }] : []),
 ])
 </script>
 <template>
@@ -91,7 +91,7 @@ const tabs = computed(() => [
         <BankBatchReviewBar :project-id="projectId" :revision="revision" @changed="refresh" />
         <ResourcePanel
           resource="bank-records"
-          title="银行到账与认领"
+          title="银行流水与认领"
           :params="{ project: projectId }"
           :project-id="projectId"
           :revision="revision"

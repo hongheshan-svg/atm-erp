@@ -10,14 +10,14 @@ afterEach(() => { user.value = null })
 
 describe('固定岗位与权限并集', () => {
   const oldNavigation: Record<string, string[]> = {
-    admin: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'],
-    manager: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'],
-    sales_manager: ['workbench', 'sales', 'hr', 'masterdata', 'feedback', 'settings'],
-    purchaser: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'],
-    warehouse: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'feedback', 'settings'],
-    finance: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'feedback', 'settings'],
-    hr_admin: ['workbench', 'hr', 'feedback', 'settings'],
-    member: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'feedback', 'settings'],
+    admin: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'settings'],
+    manager: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'settings'],
+    sales_manager: ['workbench', 'sales', 'hr', 'masterdata', 'settings'],
+    purchaser: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'settings'],
+    warehouse: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'settings'],
+    finance: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'settings'],
+    hr_admin: ['workbench', 'hr', 'settings'],
+    member: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'settings'],
   }
   for (const [role, pages] of Object.entries(oldNavigation)) it(`岗位 ${role} 菜单保持准确`, () => {
     user.value = { roles: [role] }
@@ -51,7 +51,7 @@ describe('固定岗位与权限并集', () => {
     expect(bomEditor({ can_edit_bom: true })).toBe(false)
   })
 
-  const stockNavigation = ['workbench', 'projects', 'bom', 'tracking', 'inventory', 'hr', 'masterdata', 'feedback', 'settings']
+  const stockNavigation = ['workbench', 'projects', 'bom', 'tracking', 'inventory', 'hr', 'masterdata', 'settings']
   for (const role of ['mechanical_engineer', 'electrical_engineer']) it(`${role} 仅参与项目技术操作与本人任务（含只读库存与呆滞料查询）`, () => {
     user.value = { id: 5, roles: [role] }
     expect(navigation().map(page => page.key)).toEqual(stockNavigation)
