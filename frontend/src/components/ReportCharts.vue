@@ -51,7 +51,7 @@ function openProject(params: Record<string, unknown>) {
       <figure class="chart-card">
         <figcaption>项目风险分布<small>当前筛选 {{ data.summary?.projects ?? 0 }} 个项目</small></figcaption>
         <EChart v-if="data.summary?.projects" :option="options.risk" label="项目风险灯分布环形图" :height="240" />
-        <p v-else class="chart-empty">没有符合筛选条件的项目</p>
+        <p v-else class="chart-empty">筛选结果中暂无可统计的项目</p>
         <ul class="chart-key" aria-label="风险灯说明">
           <li v-for="key in riskKeys" :key="key"><span class="swatch" :style="{ background: RISK[key] }" />{{ RISK_LABEL[key] }} <strong>{{ risk[key] ?? 0 }}</strong></li>
         </ul>
@@ -59,7 +59,7 @@ function openProject(params: Record<string, unknown>) {
       <figure class="chart-card">
         <figcaption>项目状态分布<small>当前筛选</small></figcaption>
         <EChart v-if="data.summary?.projects" :option="options.status" label="项目状态分布横向柱状图" :height="240" />
-        <p v-else class="chart-empty">没有符合筛选条件的项目</p>
+        <p v-else class="chart-empty">筛选结果中暂无可统计的项目</p>
       </figure>
       <figure class="chart-card">
         <figcaption>待收 / 待付中的逾期<small>当前筛选</small></figcaption>

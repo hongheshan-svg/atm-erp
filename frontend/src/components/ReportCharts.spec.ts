@@ -39,7 +39,7 @@ describe('经营图表', () => {
   it('空数据显示说明而不是空白图', () => {
     const wrapper = render({ data: { summary: { projects: 0, receivable: '0', payable: '0' }, company: { monthly_trend: [] }, charts: { risk_counts: {}, status_counts: {}, top_projects: [] } }, aging: { receivable_total: '0', payable_total: '0' } })
     expect(wrapper.findAll('.chart-stub')).toHaveLength(0)
-    expect(wrapper.text()).toContain('没有符合筛选条件的项目')
+    expect(wrapper.text()).toContain('筛选结果中暂无可统计的项目')
     expect(wrapper.text()).toContain('当前没有逾期应收或应付')
   })
 
