@@ -105,7 +105,7 @@ function openCreate() {
       { key: 'payee', label: '收款方（选填）', optional: true },
       { key: 'note', label: '备注（选填）', type: 'textarea', optional: true },
     ],
-    notice: { type: 'info', text: '用于无法归属单个项目的公司级支出（房租/水电/软件/税费等），登记后可与「银行到账与认领」中的银行出账流水匹配核销，并自动汇入经营报表。' },
+    notice: { type: 'info', text: '用于无法归属单个项目的公司级支出（房租/水电/软件/税费等），登记后可与「银行流水与认领」中的银行出账流水匹配核销，并自动汇入经营报表。' },
   }
 }
 

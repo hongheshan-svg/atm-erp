@@ -53,6 +53,8 @@ watch([() => props.resource, scopedProject, () => user.value?.id], async (_, __,
 }, { immediate: true })
 const importable = computed(() => props.allowImport && canImportResource(props.resource) && (props.resource !== 'time' || manager() || canImportTime.value))
 const bankImport = computed(() => props.resource === 'bank-records')
+// 收付款类模板字段多，财务常误拿网银流水来套；在这些入口提示银行流水的正确入口。
+const bankStatementHint = computed(() => ['payments', 'entries', 'reconciliations'].includes(props.resource))
 watch([() => props.resource, scopedProject], () => { generation++; layout.value = null; preview.value = null; project.value = null; opened.value = false; busy.value = false; error.value = ''; result.value = ''; resultData.value = null; allowDuplicate.value = false; mismatch.value = null; bankAccount.value = ''; accountRequired.value = false; lastFile.value = null })
 watch(opened, value => { if (!value) { generation++; preview.value = null; mismatch.value = null; busy.value = false; bankAccount.value = ''; accountRequired.value = false; lastFile.value = null } })
 watch(importable, value => { if (!value) opened.value = false })
@@ -207,6 +209,7 @@ async function confirm() {
     <span v-if="error && !opened" role="alert">{{ error }}</span>
     <el-dialog v-model="opened" class="transfer-dialog" :title="title" width="min(1100px, 94vw)" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" destroy-on-close>
       <p v-if="scopedProject" class="import-context"><strong>当前项目：{{ project ? `${project.name}（${project.code}）` : '当前页面所选项目' }}</strong>。文件中的项目编号仍会逐行校验，请核对是否与本次用途一致。</p>
+      <p v-if="bankStatementHint" class="import-context">导入网银导出的银行流水？请到「收付款 → 银行流水与认领 → 导入导出 → 导入」直接上传原始文件，无需套用本模板；本模板用于按合同款项登记收付款。</p>
       <p v-if="bankImport">上传企业网银导出的 XLSX 或 XLS 原始流水（支持工商、华夏、招商、建设、农业、宁波银行，含表头及汇总），单文件最多 3000 行、5 MB。完整保留个人往来和手续费，不自动核销或指定项目；缺失户名进入待核实，相同交易重复上传会跳过。若导出文件未包含本方账号，可在下方补充填写本方银行账号；原文件已带账号时以原文件为准。</p>
       <div v-if="bankImport" class="bank-account-box" :class="{ 'bank-account-required': accountRequired }">
         <label class="bank-account-label">

@@ -346,3 +346,17 @@ it('工时导入仅对有负责任务的专业主管提供，员工不显示入�
   expect(head.findAllComponents({ name: 'ElDropdownItem' }).some(item => item.props('command') === 'import')).toBe(true)
   head.unmount()
 })
+
+it('收付款类模板导入提示网银流水的正确入口，银行流水入口本身不提示', () => {
+  user.value = { roles: ['finance'] }
+  const mountFor = (resource: string) => shallowMount(TransferTools, { props: { resource, path: `/business/${resource}/` }, global: {
+    plugins: [ElementPlus], renderStubDefaultSlot: true,
+    stubs: { RouterLink: RouterLinkStub, ElDialog: { props: ['title'], template: '<section :aria-label="title"><slot /><slot name="footer" /></section>' }, ElTableColumn: true },
+  } })
+  const payments = mountFor('payments')
+  expect(payments.text()).toContain('银行流水与认领')
+  payments.unmount()
+  const bank = mountFor('bank-records')
+  expect(bank.text()).not.toContain('无需套用本模板')
+  bank.unmount()
+})
