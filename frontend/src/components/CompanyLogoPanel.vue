@@ -14,9 +14,8 @@ const inputRef = ref<HTMLInputElement | null>(null)
 async function refresh() {
   error.value = ''
   try {
-    const res = await read('/core/company/')
-    const row = Array.isArray(res?.results) ? res.results[0] : Array.isArray(res) ? res[0] : res
-    hasLogo.value = Boolean(row?.has_logo)
+    const res = await read('/core/company/logo/', { meta: '1' })
+    hasLogo.value = Boolean(res?.has_logo)
     await loadLogo(hasLogo.value)
   } catch (e) {
     error.value = message(e)

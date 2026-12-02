@@ -105,6 +105,9 @@ class CompanyLogoView(PermissionMixin, APIView):
 
     def get(self, request):
         company = Company.objects.filter(pk=1).first()
+        if request.query_params.get('meta') == '1':
+            has_logo = bool(company and company.logo)
+            return Response({'has_logo': has_logo, 'logo_url': '/api/core/company/logo/' if has_logo else ''})
         if not company or not company.logo:
             raise NotFound('尚未上传公司 Logo。')
         try:
