@@ -34,6 +34,45 @@ const command = ref<Command | null>(null)
 const canFinanceAct = computed(() => can(['admin', 'finance']))
 const canProjectLink = computed(() => can(['admin', 'finance', 'manager']))
 
+interface ContractGroup { sale: number | string; first: Row; rows: Row[]; net: number; paid: number; balance: number }
+
+// 后端按合同分页并保证同一合同的节点相邻；这里把节点归并到合同，合同级信息只显示一次。
+const groups = computed<ContractGroup[]>(() => {
+  const result: ContractGroup[] = []
+  for (const row of rows.value) {
+    let group = result[result.length - 1]
+    if (!group || group.sale !== row.sale) {
+      group = { sale: row.sale, first: row, rows: [], net: 0, paid: 0, balance: 0 }
+      result.push(group)
+    }
+    group.rows.push(row)
+    group.net += Number(row.net_amount) || 0
+    group.paid += Number(row.paid) || 0
+    group.balance += Number(row.balance) || 0
+  }
+  return result
+})
+const groupOf = computed(() => {
+  const map = new Map<number | string, { index: number; group: ContractGroup }>()
+  groups.value.forEach((group, index) => map.set(group.sale, { index, group }))
+  return map
+})
+const rowOffset = computed(() => (page.value - 1) * pageSize.value)
+// 前 4 列（序号、客户/合同、项目/交付、合同开票）是合同级信息，同一合同纵向合并。
+const CONTRACT_COLUMNS = 4
+function spanMethod({ row, columnIndex }: { row: Row; columnIndex: number }) {
+  if (columnIndex >= CONTRACT_COLUMNS) return [1, 1]
+  const group = groupOf.value.get(row.sale)?.group
+  if (!group) return [1, 1]
+  return group.first === row ? [group.rows.length, 1] : [0, 0]
+}
+function rowClass({ row }: { row: Row }) {
+  return groupOf.value.get(row.sale)?.group.first === row ? 'cr-group-start' : ''
+}
+function contractNumber(row: Row) {
+  return (groupOf.value.get(row.sale)?.index ?? 0) + rowOffset.value + 1
+}
+
 let generation = 0
 onBeforeUnmount(() => { generation++ })
 
@@ -185,7 +224,7 @@ void load()
 
     <div v-if="totals" class="cr-totals" aria-label="客户对账汇总">
       <div class="cr-metric"><span>已签约合同额</span><strong>¥ {{ money(totals.contract_amount) }}</strong><small>共 {{ totals.sale_count }} 张销售单（不含取消项目）</small></div>
-      <div class="cr-metric"><span>净应收总额</span><strong>¥ {{ money(totals.receivable_amount) }}</strong><small>共 {{ totals.row_count }} 个收款节点</small></div>
+      <div class="cr-metric"><span>净应收总额</span><strong>¥ {{ money(totals.receivable_amount) }}</strong><small>{{ totals.sale_count }} 个合同 · {{ totals.row_count }} 个收款节点</small></div>
       <div class="cr-metric"><span>已回款</span><strong>¥ {{ money(totals.paid_amount) }}</strong><small>客户累计净收款</small></div>
       <div class="cr-metric"><span>待收余额</span><strong>¥ {{ money(totals.balance_amount) }}</strong><small :class="{ 'tone-danger': Number(totals.overdue_amount) > 0 }">其中已逾期 ¥ {{ money(totals.overdue_amount) }}</small></div>
       <div v-if="totals.invoiced_amount != null" class="cr-metric"><span>合同已开票</span><strong>¥ {{ money(totals.invoiced_amount) }}</strong><small>合同未开票 ¥ {{ money(totals.uninvoiced_amount) }}</small></div>
@@ -208,11 +247,20 @@ void load()
     <p v-if="busy && !rows.length" role="status">正在加载客户对账…</p>
     <p v-else-if="!rows.length && !error" class="muted" role="status">当前筛选条件下暂无客户应收节点。</p>
 
-    <BusinessTable v-if="rows.length && !narrow" label="客户对账明细" :data="rows" :numbered="true" stripe>
-      <el-table-column label="客户 / 销售单" min-width="200">
+    <BusinessTable v-if="rows.length && !narrow" label="客户对账明细" :data="rows" :numbered="false" :span-method="spanMethod" :row-class-name="rowClass" border>
+      <el-table-column label="序号" width="56" align="center" fixed="left">
+        <template #default="{ row }">{{ contractNumber(row) }}</template>
+      </el-table-column>
+      <el-table-column label="客户 / 合同" min-width="210">
         <template #default="{ row }">
           <strong>{{ row.customer_name }}</strong>
           <small class="record-secondary">{{ row.sale_code }}<template v-if="row.contract_number"> · 合同 {{ row.contract_number }}</template></small>
+          <small class="record-secondary">合同额 ¥ {{ money(row.contract_amount) }} · {{ groupOf.get(row.sale)?.group.rows.length }} 个收款节点</small>
+          <small class="record-secondary">合计待收 <strong :class="{ 'tone-danger': (groupOf.get(row.sale)?.group.balance ?? 0) < 0 }">¥ {{ money(groupOf.get(row.sale)?.group.balance) }}</strong></small>
+          <span v-if="!canFinanceAct" class="cr-contract-link">
+            <router-link v-if="canProjectLink" :to="`/projects/${row.project}`">打开项目</router-link>
+            <router-link v-else :to="{ path: '/sales', query: { section: 'orders', resource: 'sales', focus: row.sale } }">查看销售单</router-link>
+          </span>
         </template>
       </el-table-column>
       <el-table-column label="项目 / 交付进度" min-width="190">
@@ -221,7 +269,13 @@ void load()
           <small class="record-secondary">已发 {{ row.shipped_quantity }}/{{ row.equipment_quantity }} 台 · 已验收 {{ row.accepted_quantity }} 台</small>
         </template>
       </el-table-column>
-      <el-table-column label="收款节点 / 到期日" min-width="175">
+      <el-table-column label="合同已开票 / 未开票" width="150" align="right">
+        <template #default="{ row }">
+          <span>{{ money(row.invoiced_amount) }}</span>
+          <small class="record-secondary">未开 {{ money(row.uninvoiced_amount) }}</small>
+        </template>
+      </el-table-column>
+      <el-table-column label="收款节点 / 到期日" min-width="190">
         <template #default="{ row }">
           <span>{{ row.title }}</span>
           <small class="record-secondary">{{ duePrimary(row) }}<template v-if="dueTrigger(row)"> · {{ dueTrigger(row) }}</template></small>
@@ -232,63 +286,63 @@ void load()
           <span class="cr-status" :class="statusTone(row.status)">{{ row.status_label }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="净应收" width="120" align="right">
+      <el-table-column label="净应收" width="115" align="right">
         <template #default="{ row }">{{ money(row.net_amount) }}</template>
       </el-table-column>
-      <el-table-column label="已回款" width="120" align="right">
+      <el-table-column label="已回款" width="115" align="right">
         <template #default="{ row }">{{ money(row.paid) }}</template>
       </el-table-column>
-      <el-table-column label="待收 / 待退" width="125" align="right">
+      <el-table-column label="待收 / 待退" width="120" align="right">
         <template #default="{ row }">
           <strong :class="{ 'tone-danger': row.overdue || Number(row.balance) < 0 }">{{ money(row.balance) }}</strong>
         </template>
       </el-table-column>
-      <el-table-column label="已开票 / 未开票" width="145" align="right">
-        <template #default="{ row }">
-          <span>{{ money(row.invoiced_amount) }}</span>
-          <small class="record-secondary">未开 {{ money(row.uninvoiced_amount) }}</small>
-        </template>
-      </el-table-column>
-      <el-table-column label="对账单" min-width="140">
+      <el-table-column label="对账单" min-width="130">
         <template #default="{ row }">{{ reconciliationText(row) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="175" fixed="right">
+      <el-table-column v-if="canFinanceAct" label="操作" width="175" fixed="right">
         <template #default="{ row }">
           <div class="cr-row-actions">
-            <template v-if="canFinanceAct">
-              <el-button v-if="draftReconciliation(row)" size="small" type="primary" plain @click="openConfirmReconciliation(row, draftReconciliation(row)!)">确认对账</el-button>
-              <el-button v-else-if="Number(row.balance) !== 0" size="small" plain @click="openCreateReconciliation(row)">发起对账</el-button>
-              <router-link :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">收付款</router-link>
-            </template>
-            <router-link v-else-if="canProjectLink" :to="`/projects/${row.project}`">打开项目</router-link>
-            <router-link v-else :to="{ path: '/sales', query: { section: 'orders', resource: 'sales', focus: row.sale } }">查看销售单</router-link>
+            <el-button v-if="draftReconciliation(row)" size="small" type="primary" plain @click="openConfirmReconciliation(row, draftReconciliation(row)!)">确认对账</el-button>
+            <el-button v-else-if="Number(row.balance) !== 0" size="small" plain @click="openCreateReconciliation(row)">发起对账</el-button>
+            <router-link :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">收付款</router-link>
           </div>
         </template>
       </el-table-column>
     </BusinessTable>
 
     <ul v-else-if="rows.length" class="cr-cards" aria-label="客户对账明细">
-      <li v-for="row in rows" :key="row.entry" class="cr-card">
+      <li v-for="group in groups" :key="group.sale" class="cr-card">
         <div class="cr-card-top">
-          <strong>{{ row.customer_name }} · {{ row.title }}</strong>
-          <span class="cr-status" :class="statusTone(row.status)">{{ row.status_label }}</span>
+          <strong>{{ group.first.customer_name }}</strong>
+          <span class="record-secondary">{{ group.first.sale_code }}<template v-if="group.first.contract_number"> · 合同 {{ group.first.contract_number }}</template></span>
         </div>
-        <p class="record-secondary">{{ row.sale_code }} · {{ row.project_code }} {{ row.project_name }}</p>
-        <p class="record-secondary">交付：已发 {{ row.shipped_quantity }}/{{ row.equipment_quantity }} · 已验收 {{ row.accepted_quantity }} · {{ duePrimary(row) }}<template v-if="dueTrigger(row)">（{{ dueTrigger(row) }}）</template></p>
+        <p class="record-secondary">{{ group.first.project_code }} · {{ group.first.project_name }} · 已发 {{ group.first.shipped_quantity }}/{{ group.first.equipment_quantity }} · 已验收 {{ group.first.accepted_quantity }}</p>
         <dl class="cr-card-amounts">
-          <div><dt>净应收</dt><dd>{{ money(row.net_amount) }}</dd></div>
-          <div><dt>已回款</dt><dd>{{ money(row.paid) }}</dd></div>
-          <div><dt>待收/待退</dt><dd>{{ money(row.balance) }}</dd></div>
-          <div><dt>对账单</dt><dd>{{ reconciliationText(row) }}</dd></div>
+          <div><dt>合同额</dt><dd>{{ money(group.first.contract_amount) }}</dd></div>
+          <div><dt>合计待收/待退</dt><dd>{{ money(group.balance) }}</dd></div>
+          <div><dt>合同已开票</dt><dd>{{ money(group.first.invoiced_amount) }}</dd></div>
+          <div><dt>合同未开票</dt><dd>{{ money(group.first.uninvoiced_amount) }}</dd></div>
         </dl>
-        <div class="cr-row-actions">
-          <template v-if="canFinanceAct">
-            <el-button v-if="draftReconciliation(row)" size="small" type="primary" plain @click="openConfirmReconciliation(row, draftReconciliation(row)!)">确认对账</el-button>
-            <el-button v-else-if="Number(row.balance) !== 0" size="small" plain @click="openCreateReconciliation(row)">发起对账</el-button>
-            <router-link :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">收付款</router-link>
-          </template>
-          <router-link v-else-if="canProjectLink" :to="`/projects/${row.project}`">打开项目</router-link>
-          <router-link v-else :to="{ path: '/sales', query: { section: 'orders', resource: 'sales', focus: row.sale } }">查看销售单</router-link>
+        <ul class="cr-nodes" :aria-label="`${group.first.sale_code} 收款节点`">
+          <li v-for="row in group.rows" :key="row.entry" class="cr-node">
+            <div class="cr-card-top">
+              <span>{{ row.title }}</span>
+              <span class="cr-status" :class="statusTone(row.status)">{{ row.status_label }}</span>
+            </div>
+            <p class="record-secondary">{{ duePrimary(row) }}<template v-if="dueTrigger(row)">（{{ dueTrigger(row) }}）</template></p>
+            <p class="record-secondary">净应收 {{ money(row.net_amount) }} · 已回款 {{ money(row.paid) }} · 待收 <strong :class="{ 'tone-danger': row.overdue || Number(row.balance) < 0 }">{{ money(row.balance) }}</strong></p>
+            <p v-if="row.latest_reconciliation" class="record-secondary">对账单 {{ reconciliationText(row) }}</p>
+            <div v-if="canFinanceAct" class="cr-row-actions">
+              <el-button v-if="draftReconciliation(row)" size="small" type="primary" plain @click="openConfirmReconciliation(row, draftReconciliation(row)!)">确认对账</el-button>
+              <el-button v-else-if="Number(row.balance) !== 0" size="small" plain @click="openCreateReconciliation(row)">发起对账</el-button>
+              <router-link :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">收付款</router-link>
+            </div>
+          </li>
+        </ul>
+        <div v-if="!canFinanceAct" class="cr-row-actions">
+          <router-link v-if="canProjectLink" :to="`/projects/${group.first.project}`">打开项目</router-link>
+          <router-link v-else :to="{ path: '/sales', query: { section: 'orders', resource: 'sales', focus: group.first.sale } }">查看销售单</router-link>
         </div>
       </li>
     </ul>
@@ -325,6 +379,11 @@ void load()
 .cr-card-amounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin: 4px 0; }
 .cr-card-amounts dt { font-size: 11px; color: var(--ink-4); }
 .cr-card-amounts dd { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.cr-nodes { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.cr-node { padding: 8px 10px; border-radius: 6px; background: var(--brand-wash-2); display: flex; flex-direction: column; gap: 4px; }
+.cr-node p { margin: 0; }
+.cr-contract-link { display: inline-block; margin-top: 4px; }
+.customer-reconciliation :deep(.cr-group-start > td) { border-top: 2px solid var(--surface-border); }
 @media (max-width: 600px) {
   .cr-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cr-customer-picker { flex-direction: column; align-items: stretch; width: 100%; gap: 4px; }

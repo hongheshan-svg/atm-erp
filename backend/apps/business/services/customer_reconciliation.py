@@ -1,10 +1,14 @@
 """Read-only customer reconciliation projection built from sales, deliveries, receivables and payments."""
 
+import io
 from decimal import Decimal
 
 from django.db.models import DecimalField, Prefetch, Q, Sum, Value
 from django.db.models.functions import Coalesce
+from django.http import HttpResponse
 from django.utils import timezone
+from openpyxl import Workbook
+from openpyxl.styles import Alignment
 from rest_framework.exceptions import ValidationError
 
 from apps.core.permissions import (
@@ -254,16 +258,19 @@ def _collect_rows(user, params):
 
 
 def listing(user, params):
+    """按销售合同分页：同一合同的全部收款节点总在同一页，count 为合同数，results 仍为节点行。"""
     rows, totals = _collect_rows(user, params)
     page = _positive_int(params, 'page', 1)
     page_size = _positive_int(params, 'page_size', DEFAULT_PAGE_SIZE, maximum=MAX_PAGE_SIZE)
+    sale_order = list(dict.fromkeys(row['sale'] for row in rows))
     start = (page - 1) * page_size
+    page_sales = set(sale_order[start : start + page_size])
     return {
-        'count': len(rows),
+        'count': len(sale_order),
         'page': page,
         'page_size': page_size,
         'totals': totals,
-        'results': rows[start : start + page_size],
+        'results': [row for row in rows if row['sale'] in page_sales],
     }
 
 
@@ -342,10 +349,43 @@ def export(user, params, file_format='xlsx'):
             totals['uninvoiced_amount'],
         ]
     )
-    return tabular.document(
-        'customer-reconciliation',
-        headers,
-        body,
-        file_format,
-        numeric={5, 10, 11, 12, 13, 14, 16, 17},
+    numeric = {5, 10, 11, 12, 13, 14, 16, 17}
+    if file_format != 'xlsx':
+        return tabular.document('customer-reconciliation', headers, body, file_format, numeric=numeric)
+    return _merged_workbook(headers, body, rows, numeric)
+
+
+# 合同级列（客户、销售单、合同、项目、合同额、交付进度、合同开票）在同一合同的节点行之间纵向合并。
+CONTRACT_COLUMNS = (0, 1, 2, 3, 4, 5, 6, 16, 17)
+
+
+def _merged_workbook(headers, body, rows, numeric):
+    """Excel 按合同合并单元格；CSV 无法合并，仍逐节点完整输出。写入值沿用 tabular 的防公式与数值规则。"""
+    tabular.check_export_size(len(body))
+    book = Workbook()
+    sheet = book.active
+    sheet.title = '数据'
+    sheet.append(headers)
+    for row in body:
+        values = [tabular.cell(v) for v in row]
+        sheet.append([tabular.spreadsheet_number(v) if i in numeric else v for i, v in enumerate(values)])
+    top = Alignment(vertical='top', wrap_text=True)
+    start = 0
+    while start < len(rows):
+        end = start
+        while end + 1 < len(rows) and rows[end + 1]['sale'] == rows[start]['sale']:
+            end += 1
+        if end > start:
+            first, last = start + 2, end + 2  # 表头占第 1 行
+            for column in CONTRACT_COLUMNS:
+                sheet.merge_cells(start_row=first, end_row=last, start_column=column + 1, end_column=column + 1)
+                sheet.cell(row=first, column=column + 1).alignment = top
+        start = end + 1
+    output = io.BytesIO()
+    book.save(output)
+    response = HttpResponse(
+        output.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     )
+    response['Content-Disposition'] = 'attachment; filename="customer-reconciliation.xlsx"'
+    response['Cache-Control'] = 'no-store'
+    return response

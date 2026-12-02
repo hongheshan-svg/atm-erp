@@ -11,7 +11,7 @@ import PurchasesPage from '../views/PurchasesPage.vue'
 vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn(), download: vi.fn() }))
 
 const sampleRows = {
-  count: 2,
+  count: 1,
   page: 1,
   page_size: 20,
   totals: {
@@ -71,6 +71,29 @@ it('销售经理在客户对账中只读查看与导出，不能发起或确认�
     '客户对账单.xlsx',
     expect.objectContaining({ file_format: 'xlsx' }),
   )
+  wrapper.unmount()
+})
+
+it('同一合同的多个收款节点合并为一个合同显示，合同级信息只出现一次', async () => {
+  user.value = { id: 3, roles: ['sales_manager'] }
+  vi.mocked(read).mockResolvedValue(sampleRows)
+  const wrapper = mount(CustomerReconciliation, {
+    global: { plugins: [ElementPlus], stubs: { RouterLink: RouterLinkStub, RemoteSelect: true } },
+  })
+  await flushPromises()
+
+  const body = wrapper.get('.el-table__body')
+  expect(body.findAll('tr')).toHaveLength(2)
+  const text = body.text()
+  expect(text.split('甲客户')).toHaveLength(2)
+  expect(text.split('已发 1/2 台')).toHaveLength(2)
+  expect(text.split('查看销售单')).toHaveLength(2)
+  expect(text).toContain('合同额 ¥ 10,000.00 · 2 个收款节点')
+  expect(text).toContain('合计待收 ¥ 8,000.00')
+  expect(text).toContain('首付款')
+  expect(text).toContain('发货款')
+  const merged = body.findAll('td').filter(td => td.attributes('rowspan') === '2')
+  expect(merged).toHaveLength(4)
   wrapper.unmount()
 })
 
