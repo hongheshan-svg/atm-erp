@@ -20,17 +20,17 @@ const day = ref(today())
 let generation = 0
 // 手机宽度（与列表组件同一判定）：待办表改为「事项 / 状态 / 处理」三列，类型和截止日期并入事项下方的副行。
 const narrow = useNarrow()
-const icons = { handover_projects: List, kitting_projects: Box, expiring_warranties: Box, supervised_tasks: List, sales: Document, quoted_sales: Document, sale_receivables: Wallet, tasks: List, production_tasks: List, approvals: CircleCheck, prepayments: CircleCheck, hr_approvals: CircleCheck, hr_attendance_pending: Document, hr_payroll_tasks: Wallet, expense_claims: Wallet, receipts: Box, drafts: Document, approved_purchases: Document, shortage_projects: Box, low_stock: Box, revision_reviews: Document, contract_updates: Document, obsolete_parts: Box, settlements: Wallet, overdue_purchases: Box, reconciliations: Document, bank_records: Wallet }
+const icons = { handover_projects: List, kitting_projects: Box, expiring_warranties: Box, supervised_tasks: List, sales: Document, quoted_sales: Document, sale_receivables: Wallet, tasks: List, production_tasks: List, approvals: CircleCheck, prepayments: CircleCheck, hr_approvals: CircleCheck, hr_attendance_pending: Document, hr_payroll_tasks: Wallet, hr_lifecycle: Document, expense_claims: Wallet, receipts: Box, drafts: Document, approved_purchases: Document, shortage_projects: Box, low_stock: Box, revision_reviews: Document, contract_updates: Document, obsolete_parts: Box, settlements: Wallet, overdue_purchases: Box, reconciliations: Document, bank_records: Wallet }
 // 交接待办：签约后待启动的项目、批准后待下单的采购、有缺料的项目、本人合同的逾期应收，各自成类，不再只能逐个项目翻找。
 const labels: Record<string, string> = {
-  handover_projects: '待启动项目', kitting_projects: '物理齐套与交期预警', expiring_warranties: '设备质保即将到期', supervised_tasks: '我负责确认的任务', tasks: '我的待办', production_tasks: '生产与售后派工', overdue_purchases: '采购明细逾期', approvals: '待批准采购', prepayments: '待核准预付款', expense_claims: '待审批 / 核付报销', hr_approvals: '待审批人力行政申请', hr_attendance_pending: '待核销企微月度考勤', hr_payroll_tasks: '待处理月度工资表',
+  handover_projects: '待启动项目', kitting_projects: '物理齐套与交期预警', expiring_warranties: '设备质保即将到期', supervised_tasks: '我负责确认的任务', tasks: '我的待办', production_tasks: '生产与售后派工', overdue_purchases: '采购明细逾期', approvals: '待批准采购', prepayments: '待核准预付款', expense_claims: '待审批 / 核付报销', hr_approvals: '待审批人力行政申请', hr_attendance_pending: '待核销企微月度考勤', hr_payroll_tasks: '待处理月度工资表', hr_lifecycle: '试用期转正 / 合同到期',
   settlements: '到期收付 / 待退款', reconciliations: '待确认业务对账', bank_records: '银行待认领 / 匹配',
   receipts: '待收货', drafts: '采购草稿', approved_purchases: '已批准待下单', shortage_projects: '缺料待采购项目', low_stock: '安全库存低位预警', revision_reviews: '换版改单待确认', contract_updates: '换版待重签合同', obsolete_parts: '旧版待处理',
   sale_receivables: '我的合同逾期应收', quoted_sales: '已报价待签约', sales: '我的销售订单',
 }
 const notes: Record<string, string> = {
   handover_projects: '本人负责的新项目，尽快排任务计划、建 BOM、设预算', kitting_projects: '在执行项目的真实物理齐套率（仅计已领+仓库合格在库）与采购交期晚于需求预警', expiring_warranties: '未来 60 天内质保到期的已交付设备，请提前联系客户安排质保巡检或续保', supervised_tasks: '按负责专业确认完成，并按人员和日期登记实际工时', tasks: '按计划推进项目任务', production_tasks: '参与项目的装配、调试、安装与售后任务，安排人员并跟进完成', overdue_purchases: '跟进超出承诺交期的未到货物料', approvals: '确认采购，衔接后续执行',
-  prepayments: '按合同条款核准预付款', expense_claims: '及时审核员工费用报销或办理财务核付入账', hr_approvals: '及时审批历史人力行政申请', hr_attendance_pending: '完成企业微信月度考勤差异核销并锁账，供当月自动算薪', hr_payroll_tasks: '跟进月度工资表核算、财务个税复核与批准发放', settlements: '处理到期款项与退款', reconciliations: '核对差异，确认可结算额度',
+  prepayments: '按合同条款核准预付款', expense_claims: '及时审核员工费用报销或办理财务核付入账', hr_approvals: '及时审批历史人力行政申请', hr_attendance_pending: '完成企业微信月度考勤差异核销并锁账，供当月自动算薪', hr_payroll_tasks: '跟进月度工资表核算、财务个税复核与批准发放', hr_lifecycle: '30 天内到期的员工试用期转正与劳动合同续签提醒，请及时核对处理', settlements: '处理到期款项与退款', reconciliations: '核对差异，确认可结算额度',
   bank_records: '核实户名和用途后认领或匹配', receipts: '核对到货，及时更新库存', drafts: '完善采购明细后提交',
   approved_purchases: '归档采购合同、向供应商下单并跟进到货', shortage_projects: '项目 BOM 仍有缺料，点项目直接打开 BOM 缺料清单，勾选后「从 BOM 多选下单」', low_stock: '常备标准件低于安全库存下限，可一键生成公共备库补货采购单',
   revision_reviews: 'BOM 换版后已批准采购里的新版明细，向供应商确认新图或取消余量，确认前仓库不能收货',
@@ -59,6 +59,7 @@ const metrics = computed(() => [
 function collection(key: string) {
   if (key === 'hr_attendance_pending') return { path: '/hr', query: { section: 'attendance' } }
   if (key === 'hr_payroll_tasks') return { path: '/hr', query: { section: 'payroll' } }
+  if (key === 'hr_lifecycle') return can(['admin']) ? { path: '/settings', query: { section: 'users' } } : { path: '/hr', query: { section: 'payroll' } }
   if (key === 'hr_approvals') return { path: '/hr', query: { section: 'legacy' } }
   if (key === 'expense_claims') return can(['admin', 'manager', 'finance']) ? { path: '/finance', query: { section: 'expenses' } } : { path: '/hr', query: { section: 'claims' } }
   if (key === 'kitting_projects') return { path: '/bom' }
@@ -80,6 +81,7 @@ function collection(key: string) {
 function target(key: string, row: Row) {
   if (key === 'hr_attendance_pending') return { path: '/hr', query: { section: 'attendance' } }
   if (key === 'hr_payroll_tasks') return { path: '/hr', query: { section: 'payroll' } }
+  if (key === 'hr_lifecycle') return can(['admin']) ? { path: '/settings', query: { section: 'users' } } : { path: '/hr', query: { section: 'payroll' } }
   if (key === 'hr_approvals') return { path: '/hr', query: { section: 'legacy' } }
   if (key === 'expense_claims') return can(['admin', 'manager', 'finance']) ? { path: '/finance', query: { section: 'expenses' } } : { path: '/hr', query: { section: 'claims' } }
   if (key === 'kitting_projects') return { path: '/bom', query: { project: String(row.project), view: 'purchase' } }
@@ -123,6 +125,7 @@ function urgency(key: string, row: Row) {
   if (key === 'shortage_projects') return { text: '缺料', tone: 'warning', rank: 3 }
   if (key === 'low_stock') return { text: '低库存', tone: 'warning', rank: 3 }
   if (key === 'expiring_warranties') return { text: Number(row.days_left) <= 30 ? '30天内过保' : '60天内过保', tone: Number(row.days_left) <= 30 ? 'danger' : 'warning', rank: Number(row.days_left) <= 30 ? 2 : 3 }
+  if (key === 'hr_lifecycle') return { text: Number(row.days_left) < 0 ? '已到期' : `${row.days_left}天后到期`, tone: Number(row.days_left) <= 7 ? 'danger' : 'warning', rank: Number(row.days_left) <= 7 ? 2 : 3 }
   if (key === 'revision_reviews') return { text: '待确认新图', tone: 'warning', rank: 2 }
   if (key === 'contract_updates') return { text: '待重签合同', tone: 'warning', rank: 3 }
   if (key === 'obsolete_parts') return { text: '旧版待处理', tone: 'warning', rank: 3 }
@@ -152,7 +155,8 @@ const emptyTaskNote = computed(() => can(['mechanical_engineer', 'electrical_eng
 const taskAction = (task: Row) => task.started_date ? '继续处理' : '查看任务'
 function title(key: string, row: Row) {
   if (key === 'hr_attendance_pending') return `${row.month} 企业微信月度考勤`
-  if (key === 'hr_payroll_tasks') return `${row.month} 月度工资表 · ${row.status_label}`
+  if (key === 'hr_payroll_tasks') return `${row.month} ${row.run_type_label || '月度工资表'} · ${row.status_label}`
+  if (key === 'hr_lifecycle') return `${row.name} · ${row.kind_label}`
   if (key === 'hr_approvals') return `${row.code} · ${row.applicant_name} · ${row.category_label}${row.leave_type_label ? `（${row.leave_type_label}）` : ''}`
   if (key === 'expense_claims') return `${row.code} · ${row.applicant_name} · ${row.title}`
   if (key === 'low_stock') return `${row.item_code} · ${row.item_name}`
@@ -162,6 +166,7 @@ function title(key: string, row: Row) {
 function amount(key: string, row: Row) {
   if (key === 'low_stock') return `在库 ${quantityText(row.on_hand)} / 安全库存 ${quantityText(row.safety_stock)}（缺口 ${quantityText(row.deficit)} ${row.unit || ''}）`
   if (key === 'expiring_warranties') return `质保截止 ${row.due_date}（剩 ${row.days_left} 天）`
+  if (key === 'hr_lifecycle') return `${row.department ? `${row.department} · ` : ''}到期日 ${row.due_date}`
   if (key === 'expense_claims') return `¥ ${money(row.amount)} · ${row.project_name || '公司日常费用'}`
   if (key === 'kitting_projects') return `齐套 ${row.kitting_pct}%（${row.ready_lines}/${row.total_lines} 行）${Number(row.mismatch_lines) > 0 ? ` · 交期冲突 ${row.mismatch_lines} 行` : ''}${Number(row.quarantine_lines) > 0 ? ` · 待检 ${row.quarantine_lines} 行` : ''}`
   if (key === 'hr_attendance_pending') return `共 ${row.record_count} 人 · 待核销 ${row.pending_count} 条`
@@ -184,7 +189,7 @@ function amount(key: string, row: Row) {
   return ''
 }
 function context(key: string, row: Row) {
-  const party = key === 'sale_receivables' ? [row.partner_name, row.project_name].filter(Boolean).join(' · ') : ['handover_projects', 'kitting_projects', 'shortage_projects', 'low_stock', 'obsolete_parts', 'hr_approvals', 'hr_attendance_pending', 'hr_payroll_tasks', 'expense_claims'].includes(key) ? (key === 'hr_approvals' ? row.project_name || '' : '') : row.project_name || row.supplier_name || row.customer_name || '—'
+  const party = key === 'sale_receivables' ? [row.partner_name, row.project_name].filter(Boolean).join(' · ') : ['handover_projects', 'kitting_projects', 'shortage_projects', 'low_stock', 'obsolete_parts', 'hr_approvals', 'hr_attendance_pending', 'hr_payroll_tasks', 'hr_lifecycle', 'expense_claims'].includes(key) ? (key === 'hr_approvals' ? row.project_name || '' : '') : row.project_name || row.supplier_name || row.customer_name || '—'
   return [party, amount(key, row)].filter(Boolean).join(' · ')
 }
 const pushingWecom = ref(false)

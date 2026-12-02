@@ -5,6 +5,8 @@ import ModulePage from '../components/ModulePage.vue'
 import ModuleTabs from '../components/ModuleTabs.vue'
 import ResourcePanel from '../components/ResourcePanel.vue'
 import EquipmentLedgerPanel from '../components/EquipmentLedgerPanel.vue'
+import ProjectGanttPanel from '../components/ProjectGanttPanel.vue'
+import TimeDraftPanel from '../components/TimeDraftPanel.vue'
 import { user } from '../session'
 import { labels } from '../modules/shared'
 // 任务和工时以前只能从单个项目里进，工作台的「我的待办」点进来也只是一张项目列表。
@@ -12,6 +14,7 @@ const tabs = [
   { key: 'projects', label: '项目列表', resources: ['projects'] },
   { key: 'tasks', label: '任务', resources: ['tasks'] },
   { key: 'time', label: '工时记录', resources: ['time'] },
+  { key: 'gantt', label: '项目排期与负荷' },
   { key: 'equipment', label: '设备质保台账' },
 ]
 const route = useRoute()
@@ -46,9 +49,11 @@ const taskParams = computed(() => supervised.value ? { supervisor: user.value?.i
           @changed="refresh"
         />
       </template>
-      <template #time
-        ><ResourcePanel resource="time" title="工时记录" :revision="revision" @changed="refresh"
-      /></template>
+      <template #time>
+        <TimeDraftPanel :revision="revision" @changed="refresh" />
+        <ResourcePanel resource="time" title="工时记录" :revision="revision" @changed="refresh" />
+      </template>
+      <template #gantt><ProjectGanttPanel :revision="revision" /></template>
       <template #equipment><EquipmentLedgerPanel :revision="revision" /></template>
     </ModuleTabs>
   </ModulePage>

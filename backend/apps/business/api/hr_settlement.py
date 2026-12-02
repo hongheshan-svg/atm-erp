@@ -160,7 +160,11 @@ class HRPayrollImportTaxView(PermissionMixin, APIView):
     def post(self, request):
         return Response(
             hr_payroll.import_income_tax(
-                request.user, key(request), request.data.get('month'), request.FILES.get('file')
+                request.user,
+                key(request),
+                request.data.get('month'),
+                request.FILES.get('file'),
+                run_type_raw=request.data.get('run_type'),
             )
         )
 

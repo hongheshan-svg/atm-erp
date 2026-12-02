@@ -593,6 +593,7 @@ class StockMove(ImmutableLedger):
         REWORK = 'rework', '送修改制'
         OUTSOURCE_ISSUE = 'outsource_issue', '委外发料'
         OUTSOURCE_RETURN = 'outsource_return', '委外回料'
+        TRANSFER = 'transfer', '库位调拨'
         # 采购反审时冲回原收货（source 指向原收货）：数量、库存金额为负，supplier_credit 为原收货金额。
         RECEIPT_REVERSAL = 'receipt_reversal', '反审冲回'
 
@@ -850,6 +851,78 @@ class TimeEntry(ImmutableLedger):
                 condition=~Q(hours=0) & Q(hours__gte=-24, hours__lte=24, hourly_cost__gte=0),
                 name='lean_time_hours_range',
             )
+        ]
+
+
+class TimeDraft(BaseModel):
+    """员工自助工时填报草稿：经对应专业主管或项目经理批量确认后原子落为不可变 TimeEntry，不影响工时账本不可变性。"""
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', '待确认'
+        CONFIRMED = 'confirmed', '已确认入账'
+        REJECTED = 'rejected', '已驳回'
+
+    task = models.ForeignKey(Task, models.PROTECT, related_name='time_drafts')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='time_drafts')
+    date = models.DateField()
+    hours = models.DecimalField(max_digits=6, decimal_places=2)
+    reason = models.CharField(max_length=500, blank=True, default='')
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_note = models.CharField(max_length=300, blank=True, default='')
+    time_entry = models.OneToOneField(TimeEntry, models.PROTECT, null=True, blank=True, related_name='draft')
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_time_draft'
+        indexes = [models.Index(fields=['status', 'date'], name='lean_time_draft_status_date')]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(hours__gt=0, hours__lte=24),
+                name='lean_time_draft_hours_range',
+            )
+        ]
+
+
+class StocktakeBatch(BaseModel):
+    """批量库位盘点单：锁定账面快照、录入实盘数、审核后一次性原子生成盘点流水。"""
+
+    class Status(models.TextChoices):
+        DRAFT = 'draft', '草稿盘点中'
+        SUBMITTED = 'submitted', '待审核过账'
+        APPROVED = 'approved', '已审核过账'
+        CANCELLED = 'cancelled', '已取消'
+
+    code = models.CharField(max_length=30, unique=True)
+    location = models.CharField(max_length=80, blank=True, default='')
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
+    note = models.CharField(max_length=500, blank=True, default='')
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    approved_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.CharField(max_length=500, blank=True, default='')
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_stocktake_batch'
+
+
+class StocktakeLine(BaseModel):
+    batch = models.ForeignKey(StocktakeBatch, models.PROTECT, related_name='lines')
+    stock = models.ForeignKey(Stock, models.PROTECT, related_name='stocktake_lines')
+    book_quantity = quantity()
+    counted_quantity = models.DecimalField(max_digits=14, decimal_places=3, null=True, blank=True)
+    variance_quantity = quantity()
+    note = models.CharField(max_length=300, blank=True, default='')
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_stocktake_line'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['batch', 'stock'], condition=Q(is_deleted=False), name='lean_stocktake_batch_stock'
+            ),
+            models.CheckConstraint(
+                condition=Q(counted_quantity__isnull=True) | Q(counted_quantity__gte=0),
+                name='lean_stocktake_counted_nonneg',
+            ),
         ]
 
 
@@ -1137,14 +1210,21 @@ class HRCompensationProfile(BaseModel):
 
 
 class HRPayrollPeriod(BaseModel):
+    class RunType(models.TextChoices):
+        MONTHLY = 'monthly', '月度薪资'
+        BONUS = 'bonus', '年终奖 / 专项奖金'
+
     class Status(models.TextChoices):
         DRAFT = 'draft', '人事核算草稿'
         FINANCE_REVIEW = 'finance_review', '待财务复核'
         PENDING_APPROVAL = 'pending_approval', '待批准发放'
         PAID = 'paid', '已批准发放'
 
-    month = models.CharField(max_length=7, unique=True)
-    attendance_period = models.ForeignKey(HRAttendancePeriod, models.PROTECT, related_name='payroll_periods')
+    month = models.CharField(max_length=7)
+    run_type = models.CharField(max_length=20, choices=RunType.choices, default=RunType.MONTHLY)
+    attendance_period = models.ForeignKey(
+        HRAttendancePeriod, models.PROTECT, null=True, blank=True, related_name='payroll_periods'
+    )
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
     submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     submitted_at = models.DateTimeField(null=True, blank=True)
@@ -1165,6 +1245,13 @@ class HRPayrollPeriod(BaseModel):
     class Meta(BaseModel.Meta):
         db_table = 'lean_hr_payroll_period'
         indexes = [models.Index(fields=['month', 'status'], name='lean_hr_pay_period_month')]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['month', 'run_type'],
+                condition=Q(is_deleted=False),
+                name='lean_hr_payroll_month_type',
+            )
+        ]
 
 
 class HRPayrollItem(BaseModel):

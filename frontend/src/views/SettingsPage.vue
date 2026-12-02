@@ -11,6 +11,8 @@ import DataChecks from '../components/DataChecks.vue'
 import ModulePurgePanel from '../components/ModulePurgePanel.vue'
 import WeComSettingsPanel from '../components/WeComSettingsPanel.vue'
 import CompanyLogoPanel from '../components/CompanyLogoPanel.vue'
+import BackupStatusPanel from '../components/BackupStatusPanel.vue'
+import { download } from '../api'
 import { createCommand } from '../business'
 import { message } from '../utils/request'
 const tabs = computed(() => [
@@ -25,6 +27,15 @@ const command = ref<Command | null>(null)
 const error = ref('')
 const openingBusy = ref(false)
 const savedOpening = ref(false)
+const auditExporting = ref(false)
+async function exportAudit(fmt: 'xlsx' | 'csv') {
+  if (auditExporting.value) return
+  auditExporting.value = true
+  error.value = ''
+  try { await download('/core/audit/export/', `audit-logs.${fmt}`, { file_format: fmt }) }
+  catch (e) { error.value = message(e) }
+  finally { auditExporting.value = false }
+}
 async function opening() {
   if (!can(['admin']) || openingBusy.value) return
   openingBusy.value = true; error.value = ''; savedOpening.value = false
@@ -66,9 +77,15 @@ function password() {
     <template #users><ResourcePanel v-if="can(['admin'])" resource="users" title="用户管理" /></template>
     <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /><CompanyLogoPanel v-if="can(['admin'])" /><WeComSettingsPanel v-if="can(['admin'])" /></template>
     <template #codes><CodingRules v-if="can(['admin'])" /><ResourcePanel v-if="can(['admin'])" resource="codes" title="编号规则" /></template>
-    <template #audit><ResourcePanel v-if="can(['admin'])" resource="audit" title="操作审计" /></template>
+    <template #audit>
+      <div v-if="can(['admin'])" class="toolbar" style="margin-bottom: 10px">
+        <el-button :loading="auditExporting" @click="exportAudit('xlsx')">导出审计日志 Excel</el-button>
+        <el-button :loading="auditExporting" @click="exportAudit('csv')">导出 CSV</el-button>
+      </div>
+      <ResourcePanel v-if="can(['admin'])" resource="audit" title="操作审计" />
+    </template>
     <template #data-checks><DataChecks v-if="can(['admin'])" /></template>
-    <template #initialization><section v-if="can(['admin'])" class="panel" aria-label="管理员初始化"><h2>期初库存</h2><p>首次启用时，按盘点结果登记已有物料、库位、数量与单位成本。日常采购到货请使用库存页的“采购收货”。</p><el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" /><div class="toolbar"><el-button type="primary" :loading="openingBusy" @click="opening">期初入库</el-button><TransferTools resource="stocks" path="/business/stocks/" @changed="savedOpening = true" /></div><p v-if="savedOpening" role="status">期初库存已登记。<router-link to="/inventory?section=stocks">查看现有库存</router-link> · <router-link to="/inventory?section=moves&project=all">查看入库流水</router-link></p></section><ModulePurgePanel v-if="can(['admin'])" /></template>
+    <template #initialization><section v-if="can(['admin'])" class="panel" aria-label="管理员初始化"><h2>期初库存</h2><p>首次启用时，按盘点结果登记已有物料、库位、数量与单位成本。日常采购到货请使用库存页的“采购收货”。</p><el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" /><div class="toolbar"><el-button type="primary" :loading="openingBusy" @click="opening">期初入库</el-button><TransferTools resource="stocks" path="/business/stocks/" @changed="savedOpening = true" /></div><p v-if="savedOpening" role="status">期初库存已登记。<router-link to="/inventory?section=stocks">查看现有库存</router-link> · <router-link to="/inventory?section=moves&project=all">查看入库流水</router-link></p></section><BackupStatusPanel v-if="can(['admin'])" /><ModulePurgePanel v-if="can(['admin'])" /></template>
   </ModuleTabs>
   <ActionDialog :command="command" @close="command = null" @saved="saved" />
 </template>

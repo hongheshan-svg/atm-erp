@@ -120,6 +120,7 @@ export const labels: Record<string, string> = {
   issue: '项目领料',
   outsource_issue: '委外发料',
   outsource_return: '委外回料',
+  transfer: '库位调拨',
   return: '项目退料',
   purchase_return: '采购退货',
   receipt_reversal: '反审冲回',

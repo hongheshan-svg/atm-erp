@@ -26,6 +26,10 @@ class User(AbstractUser):
     hourly_cost = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     management_reports = models.BooleanField(default=False)
     wecom_userid = models.CharField(max_length=100, blank=True, default='')
+    department = models.CharField(max_length=80, blank=True, default='')
+    hire_date = models.DateField(null=True, blank=True)
+    probation_end_date = models.DateField(null=True, blank=True)
+    contract_end_date = models.DateField(null=True, blank=True)
 
     class Meta:
         db_table = 'lean_user'

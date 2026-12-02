@@ -1,22 +1,48 @@
+import csv
+import io
+import json
+import os
 import uuid
+from datetime import datetime
+from datetime import timezone as dt_timezone
 from pathlib import Path
 
 import django_filters
 from django.apps import apps
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.db import transaction
+from django.db.models import Q
 from django.http import HttpResponse
+from openpyxl import Workbook
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .actions import perform, receipt_data
-from .models import AuditLog, CodeRule, Company
-from .permissions import ADMIN, ALL_ROLES, PermissionMixin, require_role
+from .models import AuditLog, CodeRule, Company, UpgradeJob
+from .permissions import (
+    ADMIN,
+    ALL_ROLES,
+    ENGINEERS,
+    FINANCE,
+    HR_APPROVERS,
+    MANAGERS,
+    MONEY_READERS,
+    OPERATION_ROLES,
+    PRODUCTION_MANAGERS,
+    PURCHASE_READERS,
+    SALES_READERS,
+    PermissionMixin,
+    has_role,
+    projects_for,
+    require_role,
+    sales_for,
+)
 
 LOGO_MAX_BYTES = 2 * 1024 * 1024
 LOGO_TYPES = {
@@ -318,9 +344,266 @@ class AuditFilter(django_filters.FilterSet):
         fields = ['actor', 'operation', 'resource']
 
 
+def _code_models():
+    return {
+        model._meta.model_name: model
+        for model in apps.get_app_config('business').get_models()
+        if any(field.name == 'code' for field in model._meta.fields)
+    }
+
+
+def _matching_resources_by_code(term):
+    if not term:
+        return []
+    matched = []
+    for name, model in _code_models().items():
+        pks = list(model.all_objects.filter(code__icontains=term).values_list('pk', flat=True)[:200])
+        matched.extend(f'{name}:{pk}' for pk in pks)
+    return matched
+
+
+def _safe_cell(value):
+    text_val = '' if value is None else str(value)
+    if text_val and text_val[0] in {'=', '+', '-', '@', '\t', '\r'}:
+        return f"'{text_val}"
+    return text_val
+
+
+def _export_audit_table(rows, codes, file_format):
+    fmt = str(file_format or 'xlsx').lower()
+    if fmt not in {'xlsx', 'csv'}:
+        raise ValidationError({'file_format': '仅支持 xlsx 或 csv 格式导出。'})
+    headers = ['ID', '时间', '操作人', '操作类型', '对象标识', '业务编号', '明细']
+    data_rows = [
+        [
+            r.pk,
+            r.created_at.strftime('%Y-%m-%d %H:%M:%S'),
+            r.actor.display_name or r.actor.username,
+            r.operation,
+            r.resource,
+            codes.get(resource_key(r.resource), ''),
+            json.dumps(r.detail or {}, ensure_ascii=False),
+        ]
+        for r in rows
+    ]
+    if fmt == 'csv':
+        buf = io.StringIO()
+        buf.write('\ufeff')
+        writer = csv.writer(buf)
+        writer.writerow(headers)
+        for row in data_rows:
+            writer.writerow([_safe_cell(v) for v in row])
+        resp = HttpResponse(buf.getvalue().encode('utf-8'), content_type='text/csv; charset=utf-8')
+        resp['Content-Disposition'] = 'attachment; filename="audit-logs.csv"'
+        return resp
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet(title='审计日志')
+    ws.append(headers)
+    for row in data_rows:
+        ws.append([_safe_cell(v) for v in row])
+    out = io.BytesIO()
+    wb.save(out)
+    resp = HttpResponse(
+        out.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    resp['Content-Disposition'] = 'attachment; filename="audit-logs.xlsx"'
+    return resp
+
+
 class AuditView(PermissionMixin, viewsets.ReadOnlyModelViewSet):
     read_roles = ADMIN
     queryset = AuditLog.objects.select_related('actor')
     serializer_class = AuditSerializer
     filterset_class = AuditFilter
     search_fields = ['operation', 'resource', 'actor__username', 'actor__display_name']
+
+    def filter_queryset(self, queryset):
+        # 先走 django-filter 过滤，再手工做包含业务编号（如 PO000049）的检索。
+        for backend in self.filter_backends:
+            if getattr(backend, 'search_param', None) == 'search':
+                continue
+            queryset = backend().filter_queryset(self.request, queryset, self)
+        term = str(self.request.query_params.get('search') or '').strip()
+        if term:
+            cond = (
+                Q(operation__icontains=term)
+                | Q(resource__icontains=term)
+                | Q(actor__username__icontains=term)
+                | Q(actor__display_name__icontains=term)
+            )
+            matched_resources = _matching_resources_by_code(term)
+            if matched_resources:
+                cond |= Q(resource__in=matched_resources)
+            queryset = queryset.filter(cond)
+        return queryset
+
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        rows = list(self.filter_queryset(self.get_queryset())[:5000])
+        codes = resource_codes(rows)
+        return _export_audit_table(rows, codes, request.query_params.get('file_format', 'xlsx'))
+
+
+SENSITIVE_DETAIL_KEYS = ('amount', 'price', 'cost', 'salary', 'pay', 'tax', 'money', 'budget', 'value', 'credit')
+
+
+def _can_read_resource(user, model_name, pk):
+    if has_role(user, ADMIN):
+        return True
+    try:
+        biz = apps.get_app_config('business')
+        model = biz.get_model(model_name)
+    except LookupError:
+        return False
+    Project = biz.get_model('Project')
+    if model_name == 'project':
+        return has_role(user, OPERATION_ROLES) and projects_for(user, Project.objects.filter(pk=pk)).exists()
+    if model_name == 'salesorder':
+        return has_role(user, SALES_READERS) and sales_for(user, model.objects.filter(pk=pk)).exists()
+    if model_name == 'purchaseorder':
+        return (
+            has_role(user, PURCHASE_READERS)
+            and model.objects.filter(
+                pk=pk, project__in=projects_for(user, Project.objects.all(), PURCHASE_READERS)
+            ).exists()
+        )
+    if model_name in {'task', 'delivery', 'bomline'}:
+        return (
+            has_role(user, OPERATION_ROLES)
+            and model.objects.filter(pk=pk, project__in=projects_for(user, Project.objects.all())).exists()
+        )
+    if model_name == 'entry':
+        return (
+            has_role(user, MONEY_READERS)
+            and model.objects.filter(
+                pk=pk, project__in=projects_for(user, Project.objects.all(), MONEY_READERS)
+            ).exists()
+        )
+    if model_name == 'reconciliation':
+        return (
+            has_role(user, FINANCE | MANAGERS)
+            and model.objects.filter(pk=pk, entry__project__in=projects_for(user, Project.objects.all())).exists()
+        )
+    if model_name in {'bankrecord', 'invoice', 'companyexpense'}:
+        return has_role(user, FINANCE)
+    if model_name in {'stock', 'stockmove', 'issueslip', 'stocktakebatch'}:
+        return has_role(user, PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS)
+    if model_name in {'item', 'partner'}:
+        return has_role(user, OPERATION_ROLES | {'sales_manager'})
+    if model_name == 'expenseclaim':
+        obj = model.objects.filter(pk=pk).first()
+        return bool(obj and (obj.applicant_id == user.pk or has_role(user, FINANCE | MANAGERS)))
+    if model_name == 'hrrequest':
+        obj = model.objects.filter(pk=pk).first()
+        return bool(obj and (obj.applicant_id == user.pk or has_role(user, HR_APPROVERS)))
+    return False
+
+
+def _sanitize_detail(detail, can_see_money):
+    if not isinstance(detail, dict) or can_see_money:
+        return detail or {}
+    return {k: v for k, v in detail.items() if not any(word in k.lower() for word in SENSITIVE_DETAIL_KEYS)}
+
+
+class AuditTimelineView(PermissionMixin, APIView):
+    """单据审批与变更时间线：严格按目标对象的岗位与项目数据范围鉴权，金额敏感字段按岗位脱敏。"""
+
+    read_roles = ALL_ROLES
+    write_roles = ADMIN
+
+    def get(self, request):
+        resource = str(request.query_params.get('resource') or '').strip()
+        parsed = resource_key(resource)
+        if not parsed:
+            raise ValidationError({'resource': '请提供有效的对象标识（例如 purchaseorder:12）。'})
+        model_name, pk = parsed
+        if not _can_read_resource(request.user, model_name, pk):
+            raise PermissionDenied('无权查看该单据的操作时间线。')
+        can_money = has_role(request.user, MONEY_READERS)
+        logs = list(
+            AuditLog.objects.filter(resource=resource).select_related('actor').order_by('-created_at', '-id')[:50]
+        )
+        return Response(
+            {
+                'resource': resource,
+                'count': len(logs),
+                'results': [
+                    {
+                        'id': log.pk,
+                        'actor_name': log.actor.display_name or log.actor.username,
+                        'operation': log.operation,
+                        'detail': _sanitize_detail(log.detail, can_money),
+                        'created_at': log.created_at,
+                    }
+                    for log in logs
+                ],
+            }
+        )
+
+
+BACKUP_EXTENSIONS = {'.sql', '.dump', '.gz', '.tar', '.tgz', '.zip', '.json', '.bak'}
+
+
+class BackupStatusView(PermissionMixin, APIView):
+    """管理员只读备份状态面板：展示数据库/升级备份目录与清空前快照文件状态。"""
+
+    read_roles = ADMIN
+    write_roles = ADMIN
+
+    def get(self, request):
+        candidates = [Path(settings.MEDIA_ROOT) / 'backups']
+        env_dir = os.environ.get('LEAN_BACKUP_DIR', '').strip()
+        if env_dir:
+            candidates.append(Path(env_dir))
+        seen_dirs = []
+        files = []
+        for directory in candidates:
+            resolved = str(directory.resolve()) if directory.exists() else str(directory)
+            if resolved in seen_dirs:
+                continue
+            seen_dirs.append(resolved)
+            if not directory.is_dir():
+                continue
+            try:
+                for item in directory.iterdir():
+                    if not item.is_file():
+                        continue
+                    if item.suffix.lower() not in BACKUP_EXTENSIONS and not item.name.endswith('.tar.gz'):
+                        continue
+                    stat = item.stat()
+                    kind = 'pre_purge' if item.name.startswith('pre-purge-') else 'backup'
+                    files.append(
+                        {
+                            'name': item.name,
+                            'directory': resolved,
+                            'kind': kind,
+                            'kind_label': '清空前快照' if kind == 'pre_purge' else '系统/数据库备份',
+                            'size_bytes': stat.st_size,
+                            'modified_at': datetime.fromtimestamp(stat.st_mtime, tz=dt_timezone.utc).isoformat(),
+                        }
+                    )
+            except OSError:
+                continue
+        files.sort(key=lambda f: f['modified_at'], reverse=True)
+        total_bytes = sum(f['size_bytes'] for f in files)
+        upgrade_backups = [
+            {
+                'id': job.pk,
+                'target_version': job.target,
+                'status': job.status,
+                'backup_path': job.backup,
+                'created_at': job.created_at,
+            }
+            for job in UpgradeJob.objects.exclude(backup='').order_by('-id')[:10]
+        ]
+        return Response(
+            {
+                'backup_dirs': seen_dirs,
+                'file_count': len(files),
+                'total_bytes': total_bytes,
+                'latest_at': files[0]['modified_at'] if files else None,
+                'files': files[:50],
+                'upgrade_backups': upgrade_backups,
+            }
+        )

@@ -22,7 +22,7 @@ from ..serializers import (
     TaskSerializer,
     TimeSerializer,
 )
-from ..services import corrections, deletions, delivery_ledger, execution, milestones
+from ..services import corrections, deletions, delivery_ledger, execution, milestones, time_drafts
 from ..services.common import identity
 from ..services.task_supervision import supervised_tasks
 from ..task_milestones import PHASES, ordered_tasks
@@ -297,8 +297,27 @@ class TimeView(ImportableMixin, ReadView):
     serializer_class = TimeSerializer
     filterset_fields = ['task', 'task__project', 'user', 'date']
 
+    def get_permissions(self):
+        if self.action == 'attendance_compare':
+            self.read_roles = time_drafts.COMPARE_READERS
+        return super().get_permissions()
+
     def get_queryset(self):
         return super().get_queryset().filter(task__project__in=projects_for(self.request.user, Project.objects.all()))
+
+    @action(detail=False, methods=['get', 'post'], url_path='self-drafts')
+    def self_drafts(self, request):
+        if request.method == 'POST':
+            return Response(time_drafts.submit_draft(request.user, key(request), request.data), status=201)
+        return Response(time_drafts.list_drafts(request.user, request.query_params))
+
+    @action(detail=False, methods=['post'], url_path='confirm-batch')
+    def confirm_batch(self, request):
+        return Response(time_drafts.confirm_batch(request.user, key(request), request.data))
+
+    @action(detail=False, methods=['get'], url_path='attendance-compare')
+    def attendance_compare(self, request):
+        return Response(time_drafts.attendance_compare(request.user, request.query_params))
 
     @action(detail=True, methods=['post'])
     def amend(self, request, pk=None):

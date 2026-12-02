@@ -15,6 +15,7 @@ const emit = defineEmits<{ changed: [] }>()
 const narrow = useNarrow()
 
 const mode = ref<'payroll' | 'profiles'>('payroll')
+const runType = ref<'monthly' | 'bonus'>('monthly')
 const month = ref(today().slice(0, 7))
 const report = ref<Row | null>(null)
 const profiles = ref<Row | null>(null)
@@ -38,7 +39,7 @@ async function loadPayroll() {
   busy.value = true
   error.value = ''
   try {
-    const data = await read('/business/hr-payroll/', { month: month.value })
+    const data = await read('/business/hr-payroll/', { month: month.value, run_type: runType.value })
     if (current === generation) report.value = data
   } catch (e) {
     if (current === generation) error.value = message(e)
@@ -66,13 +67,18 @@ function reloadCurrent() {
   else void loadProfiles()
 }
 
-async function exportPayroll(fileFormat: 'xlsx' | 'csv', exportMode: 'summary' | 'pretax' = 'summary') {
+async function exportPayroll(fileFormat: 'xlsx' | 'csv', exportMode: 'summary' | 'pretax' | 'bank' = 'summary') {
   if (exporting.value) return
   exporting.value = true
   error.value = ''
   try {
-    const name = exportMode === 'pretax' ? `自然人电子税务局税前申报底表-${month.value}.${fileFormat}` : `月度工资表-${month.value}.${fileFormat}`
-    await download('/business/hr-payroll/', name, { month: month.value, file_format: fileFormat, mode: exportMode })
+    const tag = runType.value === 'bonus' ? '年终专项奖金' : '月度工资'
+    const name = exportMode === 'pretax'
+      ? `自然人电子税务局税前申报底表-${month.value}-${tag}.${fileFormat}`
+      : exportMode === 'bank'
+        ? `银行代发工资明细-${month.value}-${tag}.${fileFormat}`
+        : `${tag}表-${month.value}.${fileFormat}`
+    await download('/business/hr-payroll/', name, { month: month.value, run_type: runType.value, file_format: fileFormat, mode: exportMode })
   } catch (e) {
     error.value = message(e)
   } finally {
@@ -82,15 +88,18 @@ async function exportPayroll(fileFormat: 'xlsx' | 'csv', exportMode: 'summary' |
 
 function openGenerate() {
   const exists = report.value?.period?.status === 'draft'
+  const isBonus = runType.value === 'bonus'
   command.value = {
-    title: `${exists ? '重新核算' : '生成'} ${month.value} 月度工资表`,
+    title: `${exists ? '重新核算' : '生成'} ${month.value} ${isBonus ? '年终 / 专项奖金表' : '月度工资表'}`,
     path: '/business/hr-payroll/generate/',
-    subject: `基于已锁定的 ${month.value} 企微考勤底表，按「月计薪基数 ÷ 当月应出勤天数」自动折算日薪与加班费`,
+    subject: isBonus
+      ? `为全体在职员工生成独立的 ${month.value} 奖金发放批次（不依赖当月考勤锁账），生成后可在明细行录入奖金金额`
+      : `基于已锁定的 ${month.value} 企微考勤底表，按「月计薪基数 ÷ 当月应出勤天数」自动折算日薪与加班费`,
     fields: [
-      { key: 'note', label: '核算说明（选填）', optional: true, placeholder: '如：按本月企微锁定考勤自动生成' },
+      { key: 'note', label: '核算说明（选填）', optional: true, placeholder: isBonus ? '如：年度绩效奖金 / 项目里程碑专项奖' : '如：按本月企微锁定考勤自动生成' },
     ],
-    prepare: data => ({ ...data, month: month.value, reset_adjustments: false }),
-    notice: { type: 'info', text: '仅读取当前已锁定的考勤底表与最新薪资方案；重算默认保留已手工调整的绩效与补扣金额。' },
+    prepare: data => ({ ...data, month: month.value, run_type: runType.value, reset_adjustments: false }),
+    notice: { type: 'info', text: isBonus ? '奖金批次独立审批发放并导出银行代发单，不覆盖同月常规工资表。' : '仅读取当前已锁定的考勤底表与最新薪资方案；重算默认保留已手工调整的绩效与补扣金额。' },
   }
 }
 
@@ -132,7 +141,7 @@ function openSubmitToFinance() {
     path: '/business/hr-payroll/submit/',
     subject: `共 ${report.value?.totals?.employee_count || 0} 人 · 税前应发合计 ¥ ${money(report.value?.totals?.gross_pay_total || 0)}`,
     fields: [{ key: 'note', label: '提交说明（选填）', optional: true, type: 'textarea' }],
-    prepare: data => ({ ...data, month: month.value }),
+    prepare: data => ({ ...data, month: month.value, run_type: runType.value }),
   }
 }
 
@@ -151,7 +160,7 @@ function openFinanceConfirm() {
         placeholder: needsReason ? '必填；该工资表由本人提交，管理员复核须记录例外原因' : '确认个税与五险一金核对无误',
       },
     ],
-    prepare: data => ({ ...data, month: month.value }),
+    prepare: data => ({ ...data, month: month.value, run_type: runType.value }),
     notice: needsReason ? { type: 'warning', text: '该工资表由您提交，非管理员不可自审；管理员例外复核须填写原因并写入审计日志。' } : undefined,
   }
 }
@@ -172,7 +181,7 @@ function openApprovePay() {
         placeholder: needsReason ? '必填；管理员审批本人参与核算/复核的工资表须填原因' : '确认发放后工资表即永久锁定，员工可查看个人工资条',
       },
     ],
-    prepare: data => ({ ...data, month: month.value }),
+    prepare: data => ({ ...data, month: month.value, run_type: runType.value }),
     notice: { type: 'warning', text: '批准发放后该月工资表永久锁定不可再修改，所有员工将立即在「我的假期与工资条」看到本人明细。' },
   }
 }
@@ -183,7 +192,7 @@ function openReject() {
     path: '/business/hr-payroll/reject/',
     subject: '退回后可由人事修改绩效/补扣，必要时也可解锁考勤重核',
     fields: [{ key: 'reason', label: '退回原因', type: 'textarea', placeholder: '必填；说明退回修改项' }],
-    prepare: data => ({ ...data, month: month.value }),
+    prepare: data => ({ ...data, month: month.value, run_type: runType.value }),
   }
 }
 
@@ -237,6 +246,7 @@ async function submitTaxImport() {
   try {
     const fd = new FormData()
     fd.append('month', month.value)
+    fd.append('run_type', runType.value)
     fd.append('file', taxFile.value)
     report.value = await write('/business/hr-payroll/import-tax/', fd, requestKey())
     taxOpen.value = false
@@ -289,9 +299,16 @@ void loadPayroll()
           <input v-if="!narrow" v-model="month" type="month" required class="hrp-month-input" aria-label="薪资月份" @change="loadPayroll" />
           <ElDatePicker v-else v-model="month" type="month" value-format="YYYY-MM" format="YYYY年MM月" :clearable="false" aria-label="薪资月份" placeholder="选择月份" @change="loadPayroll" />
         </label>
+        <label class="hrp-field">
+          <span>发薪类型</span>
+          <select v-model="runType" aria-label="发薪类型" class="hrp-month-input" @change="loadPayroll">
+            <option value="monthly">月度工资</option>
+            <option value="bonus">年终 / 专项奖金</option>
+          </select>
+        </label>
         <el-button :loading="busy" @click="loadPayroll">刷新</el-button>
         <el-button v-if="report?.permissions?.can_generate" type="primary" @click="openGenerate">
-          {{ report.period.status === 'draft' ? '重新核算草稿' : '生成月度工资表' }}
+          {{ report.period.status === 'draft' ? '重新核算草稿' : runType === 'bonus' ? '生成奖金发放表' : '生成月度工资表' }}
         </el-button>
         <el-button v-if="report?.permissions?.can_submit" type="success" @click="openSubmitToFinance">提交财务复核</el-button>
         <el-button v-if="report?.permissions?.can_edit_finance" plain @click="exportPayroll('xlsx', 'pretax')">导出税前申报表</el-button>
@@ -299,6 +316,7 @@ void loadPayroll()
         <el-button v-if="report?.permissions?.can_finance_confirm" type="success" @click="openFinanceConfirm">财务复核确认</el-button>
         <el-button v-if="report?.permissions?.can_approve_pay" type="success" @click="openApprovePay">批准并发放</el-button>
         <el-button v-if="report?.permissions?.can_reject" type="danger" plain @click="openReject">退回草稿</el-button>
+        <el-button :loading="exporting" :disabled="!report?.rows?.length" plain @click="exportPayroll('xlsx', 'bank')">导出银行代发单</el-button>
         <el-button :loading="exporting" :disabled="!report?.rows?.length" @click="exportPayroll('xlsx')">导出工资表 Excel</el-button>
         <el-button :loading="exporting" :disabled="!report?.rows?.length" @click="exportPayroll('csv')">导出 CSV</el-button>
       </div>

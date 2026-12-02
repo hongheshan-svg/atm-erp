@@ -3,6 +3,7 @@ from django.db.models.functions import Coalesce, TruncDate
 from django_filters import rest_framework as filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.core.models import Company
 from apps.core.permissions import (
@@ -10,6 +11,7 @@ from apps.core.permissions import (
     PRODUCTION_MANAGERS,
     PURCHASE_READERS,
     WAREHOUSE,
+    PermissionMixin,
     require_project,
     require_role,
 )
@@ -26,7 +28,7 @@ from ..serializers import (
     MoveSerializer,
     StockSerializer,
 )
-from ..services import inventory, outsourcing
+from ..services import inventory, outsourcing, warehouse_ops
 from ..services.common import live_receipts
 from .common import ImportableMixin, ReadView, key
 
@@ -113,9 +115,54 @@ class StockView(ImportableMixin, ReadView):
         """外协厂商代管物料结存余额。"""
         return Response(outsourcing.balance(request.user, request.query_params))
 
+    @action(detail=False, methods=['post'])
+    def transfer(self, request):
+        """同物料库位间调拨（保持加权平均成本与全仓总量不变）。"""
+        return Response(warehouse_ops.transfer(request.user, key(request), request.data), status=201)
+
     @action(detail=True, methods=['post'])
     def count(self, request, pk=None):
         return Response(inventory.count(request.user, key(request), self.get_object().pk, request.data))
+
+
+class StocktakeListView(PermissionMixin, APIView):
+    read_roles = warehouse_ops.STOCKTAKE_READERS
+    write_roles = WAREHOUSE
+
+    def get(self, request):
+        return Response(warehouse_ops.list_stocktakes(request.user, request.query_params))
+
+    def post(self, request):
+        return Response(warehouse_ops.create_stocktake(request.user, key(request), request.data), status=201)
+
+
+class StocktakeDetailView(PermissionMixin, APIView):
+    read_roles = warehouse_ops.STOCKTAKE_READERS
+    write_roles = WAREHOUSE
+
+    def get(self, request, batch_id):
+        return Response(warehouse_ops.stocktake_detail(request.user, batch_id))
+
+
+class StocktakeSubmitView(PermissionMixin, APIView):
+    read_roles = write_roles = WAREHOUSE
+
+    def post(self, request, batch_id):
+        return Response(warehouse_ops.submit_stocktake(request.user, key(request), batch_id, request.data))
+
+
+class StocktakeApproveView(PermissionMixin, APIView):
+    read_roles = write_roles = warehouse_ops.STOCKTAKE_APPROVERS
+
+    def post(self, request, batch_id):
+        return Response(warehouse_ops.approve_stocktake(request.user, key(request), batch_id, request.data))
+
+
+class StocktakeCancelView(PermissionMixin, APIView):
+    read_roles = write_roles = WAREHOUSE
+
+    def post(self, request, batch_id):
+        return Response(warehouse_ops.cancel_stocktake(request.user, key(request), batch_id, request.data))
 
 
 class MoveView(ImportableMixin, ReadView):

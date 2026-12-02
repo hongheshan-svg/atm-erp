@@ -255,6 +255,17 @@ class UserSerializer(serializers.ModelSerializer):
         write_only=True,
     )
 
+    def to_internal_value(self, data):
+        if hasattr(data, 'get') and any(
+            data.get(f) == '' for f in ('hire_date', 'probation_end_date', 'contract_end_date')
+        ):
+            cleaned = data.copy()
+            for date_field in ('hire_date', 'probation_end_date', 'contract_end_date'):
+                if cleaned.get(date_field) == '':
+                    cleaned[date_field] = None
+            data = cleaned
+        return super().to_internal_value(data)
+
     def to_representation(self, instance):
         result = super().to_representation(instance)
         result['roles'] = sorted(roles(instance))
@@ -273,6 +284,10 @@ class UserSerializer(serializers.ModelSerializer):
             'password',
             'management_reports',
             'wecom_userid',
+            'department',
+            'hire_date',
+            'probation_end_date',
+            'contract_end_date',
         ]
         read_only_fields = ['id']
         extra_kwargs = {'hourly_cost': {'min_value': 0}}
@@ -342,7 +357,7 @@ class UserView(
     queryset = User.objects.all()
     serializer_class = UserSerializer
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
-    search_fields = ['username', 'display_name', 'wecom_userid']
+    search_fields = ['username', 'display_name', 'wecom_userid', 'department']
     filterset_fields = ['is_active']
 
     def get_queryset(self):

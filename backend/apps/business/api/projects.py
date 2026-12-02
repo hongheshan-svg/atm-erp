@@ -30,6 +30,7 @@ from ..services import (
     corrections,
     execution,
     finance,
+    gantt,
     progress,
     projects,
     revisions,
@@ -132,6 +133,11 @@ class ProjectView(ImportableMixin, ReadView):
             raise ValidationError({'ordering': '请选择有效的排序方式。'})
         # 聚合会丢掉模型默认排序，分页前显式恢复。
         return queryset.order_by(*self.ORDERINGS[ordering])
+
+    @action(detail=False, methods=['get'])
+    def gantt(self, request):
+        """轻量只读项目排期甘特图与工程师任务负荷统计。"""
+        return Response(gantt.timeline(request.user, request.query_params))
 
     @action(detail=True, methods=['get'])
     def readiness(self, request, pk=None):

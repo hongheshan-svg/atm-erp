@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.core.paginator import Paginator
@@ -263,6 +263,7 @@ def summary(request):
         'kitting_projects',
         'low_stock',
         'expiring_warranties',
+        'hr_lifecycle',
     }
     if selected_bucket and selected_bucket not in allowed:
         raise ValidationError('未知待办分类。')
@@ -399,6 +400,8 @@ def summary(request):
             {
                 'id': p.pk,
                 'month': p.month,
+                'run_type': p.run_type,
+                'run_type_label': p.get_run_type_display(),
                 'status': p.status,
                 'status_label': p.get_status_display(),
                 'employee_count': p.employee_count,
@@ -407,6 +410,10 @@ def summary(request):
         ]
         if pay_rows:
             result['hr_payroll_tasks'] = bucket(pay_rows, Plain, 'hr_payroll_tasks')
+    if has_role(user, HR_ADMINS) and (not selected_bucket or selected_bucket == 'hr_lifecycle'):
+        lifecycle_rows = hr_lifecycle_alerts()
+        if lifecycle_rows:
+            result['hr_lifecycle'] = bucket(lifecycle_rows, Plain, 'hr_lifecycle')
     from . import expenses
 
     if has_role(user, expenses.CLAIM_APPROVERS) and (not selected_bucket or selected_bucket == 'expense_claims'):
@@ -599,10 +606,43 @@ def summary(request):
     return {key: value for key, value in result.items() if value is not None}
 
 
+def hr_lifecycle_alerts():
+    """在职员工试用期转正与劳动合同到期（前后 30 天内）提醒。"""
+    from apps.accounts.models import User
+
+    today = timezone.localdate()
+    start = today - timedelta(days=30)
+    end = today + timedelta(days=30)
+    users = User.objects.filter(is_active=True).filter(
+        Q(probation_end_date__range=(start, end)) | Q(contract_end_date__range=(start, end))
+    )
+    rows = []
+    for u in users:
+        for field_name, kind, label in (
+            ('probation_end_date', 'probation', '试用期转正'),
+            ('contract_end_date', 'contract', '劳动合同到期'),
+        ):
+            dt = getattr(u, field_name)
+            if dt and start <= dt <= end:
+                rows.append(
+                    {
+                        'id': f'{u.pk}-{kind}',
+                        'user': u.pk,
+                        'username': u.username,
+                        'name': u.display_name or u.username,
+                        'department': u.department or '',
+                        'kind': kind,
+                        'kind_label': label,
+                        'due_date': dt.isoformat(),
+                        'days_left': (dt - today).days,
+                    }
+                )
+    rows.sort(key=lambda r: (r['days_left'], r['name']))
+    return rows
+
+
 def push_reminders(actor, key):
     """管理员/经理/财务一键推送当前逾期与临期预警卡片到企业微信责任岗位。"""
-    from datetime import timedelta
-
     from apps.core import wecom
     from apps.core.actions import perform
     from apps.core.models import AuditLog
@@ -706,6 +746,20 @@ def push_reminders(actor, key):
             sent_cards += 1 if res.get('sent', 0) > 0 else 0
             total_recipients += res.get('sent', 0)
             groups.append({'kind': 'expiring_warranties', 'count': len(expiring), **res})
+
+        # 6. 员工试用期转正与劳动合同到期（30 天内）提醒
+        lifecycle = hr_lifecycle_alerts()
+        if lifecycle:
+            targets = wecom.users_with_roles(HR_ADMINS)
+            res = wecom.send_card(
+                targets,
+                f'员工试用期 / 劳动合同到期提醒（{len(lifecycle)} 项）',
+                f'截至 {today}，共有 {len(lifecycle)} 项员工试用期转正或劳动合同续签即将到期，请及时在账号资料中处理。',
+                '/settings?section=users',
+            )
+            sent_cards += 1 if res.get('sent', 0) > 0 else 0
+            total_recipients += res.get('sent', 0)
+            groups.append({'kind': 'hr_lifecycle', 'count': len(lifecycle), **res})
 
         AuditLog.objects.create(
             actor=user,
