@@ -15,6 +15,21 @@ const partner = ref<Row | null>(null)
 const report = ref<Row | null>(null)
 const supplierRows = computed<Row[]>(() => Array.isArray(report.value?.rows) ? report.value.rows : [])
 const customerRows = computed<Row[]>(() => Array.isArray(report.value?.results) ? report.value.results : [])
+// 同一合同的收款节点合并为一组：客户、合同/项目只在首行出现并纵向合并，序号按合同编号。
+const customerGroups = computed(() => {
+  const groups: { sale: unknown; rows: Row[] }[] = []
+  for (const row of customerRows.value) {
+    const last = groups[groups.length - 1]
+    if (last && last.sale === row.sale) last.rows.push(row)
+    else groups.push({ sale: row.sale, rows: [row] })
+  }
+  return groups
+})
+const truncatedContracts = computed(() => Math.max(0, (Number(report.value?.count) || 0) - customerGroups.value.length))
+function customerDue(row: Row) {
+  if (row.awaiting_trigger) return `预计 ${row.planned_date || row.due_date || '—'}`
+  return row.due_date || '—'
+}
 const error = ref('')
 const loading = ref(false)
 const { logoSrc, loadLogo } = useCompanyLogo()
@@ -112,15 +127,20 @@ function print() { window.print() }
           <table>
             <thead><tr><th>序号</th><th>客户</th><th>合同 / 项目</th><th>收款节点</th><th>到期日</th><th>净应收</th><th>已回款</th><th>待收余额</th></tr></thead>
             <tbody>
-              <tr v-for="(r, idx) in customerRows" :key="r.entry">
-                <td>{{ idx + 1 }}</td><td>{{ r.customer_name }}</td><td>{{ [r.contract_number || r.sale_code, r.project_name].filter(Boolean).join(' · ') }}</td>
-                <td>{{ r.title }}</td><td>{{ r.due_date || '—' }}</td>
-                <td class="slip-number">{{ money(r.net_receivable) }}</td><td class="slip-number">{{ money(r.paid) }}</td>
+              <template v-for="(g, gIdx) in customerGroups" :key="String(g.sale)">
+              <tr v-for="(r, idx) in g.rows" :key="r.entry">
+                <template v-if="idx === 0">
+                  <td :rowspan="g.rows.length">{{ gIdx + 1 }}</td><td :rowspan="g.rows.length">{{ r.customer_name }}</td><td :rowspan="g.rows.length">{{ [r.contract_number || r.sale_code, r.project_name].filter(Boolean).join(' · ') }}</td>
+                </template>
+                <td>{{ r.title }}</td><td>{{ customerDue(r) }}</td>
+                <td class="slip-number">{{ money(r.net_amount) }}</td><td class="slip-number">{{ money(r.paid) }}</td>
                 <td class="slip-number"><strong>{{ money(r.balance) }}</strong></td>
               </tr>
+              </template>
             </tbody>
           </table>
         </div>
+        <p v-if="truncatedContracts > 0" class="summary-line">另有 {{ truncatedContracts }} 个合同未列出，请按客户筛选后分别打印。</p>
       </template>
 
       <p class="slip-note">请贵司核对上述往来余额（单位：人民币元，含税口径）。如核对无误，请于 5 个工作日内签字盖章回传；如有差异，请附明细清单联系我司财务核实。</p>

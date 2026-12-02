@@ -254,16 +254,19 @@ def _collect_rows(user, params):
 
 
 def listing(user, params):
+    """按销售合同分页：同一合同的全部收款节点总在同一页，count 为合同数，results 仍为节点行。"""
     rows, totals = _collect_rows(user, params)
     page = _positive_int(params, 'page', 1)
     page_size = _positive_int(params, 'page_size', DEFAULT_PAGE_SIZE, maximum=MAX_PAGE_SIZE)
+    sale_order = list(dict.fromkeys(row['sale'] for row in rows))
     start = (page - 1) * page_size
+    page_sales = set(sale_order[start : start + page_size])
     return {
-        'count': len(rows),
+        'count': len(sale_order),
         'page': page,
         'page_size': page_size,
         'totals': totals,
-        'results': rows[start : start + page_size],
+        'results': [row for row in rows if row['sale'] in page_sales],
     }
 
 

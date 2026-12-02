@@ -1527,9 +1527,11 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
         )
 
         url = '/api/business/sales/customer-reconciliation/'
-        # 1) 财务看到全部两张销售单（3 条应收节点），汇总精确
+        # 1) 财务看到全部两张销售单（3 条应收节点），按合同计数分页，汇总精确
         fin_data = self.clients['finance'].get(url).data
-        self.assertEqual(fin_data['count'], 3)
+        self.assertEqual(fin_data['count'], 2)
+        self.assertEqual(len(fin_data['results']), 3)
+        self.assertEqual(fin_data['totals']['row_count'], 3)
         self.assertEqual(fin_data['totals']['contract_amount'], '15000.00')
         self.assertEqual(fin_data['totals']['paid_amount'], '1000.00')
         self.assertEqual(fin_data['totals']['balance_amount'], '14000.00')
@@ -1543,7 +1545,8 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
 
         # 3) 销售经理严格隔离：只看本人负责的销售单
         sm1_data = self.clients['sales_manager'].get(url).data
-        self.assertEqual(sm1_data['count'], 2)
+        self.assertEqual(sm1_data['count'], 1)
+        self.assertEqual(len(sm1_data['results']), 2)
         self.assertEqual({r['sale'] for r in sm1_data['results']}, {s1['id']})
         sm2_data = other_sales_client.get(url).data
         self.assertEqual(sm2_data['count'], 1)
@@ -1552,6 +1555,15 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
         # 4) 项目经理只看负责/参与项目，看不到管理员负责的乙客户销售单
         pm_data = self.clients['manager'].get(url).data
         self.assertEqual({r['sale'] for r in pm_data['results']}, {s1['id']})
+
+        # 同一合同的全部节点不被分页拆开：每页 1 个合同时第一页含甲客户合同的两个节点
+        paged = self.clients['finance'].get(url, {'page_size': 1}).data
+        self.assertEqual(paged['count'], 2)
+        self.assertEqual(len({r['sale'] for r in paged['results']}), 1)
+        first_sale = paged['results'][0]['sale']
+        self.assertEqual(len(paged['results']), 2 if first_sale == s1['id'] else 1)
+        second = self.clients['finance'].get(url, {'page_size': 1, 'page': 2}).data
+        self.assertNotIn(first_sale, {r['sale'] for r in second['results']})
 
         # 5) 导出 CSV / XLSX
         csv_resp = self.clients['sales_manager'].get(url, {'file_format': 'csv'})
