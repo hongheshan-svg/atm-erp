@@ -160,7 +160,10 @@ export async function createCommand(resource: string, projectId?: number): Promi
 }
 export function actionNames(resource: string, r: Row): string[] {
   const a: string[] = []
-  if (resource === 'deliveries') a.push('查看配套清单')
+  if (resource === 'deliveries') {
+    a.push('查看配套清单', '打印发货/验收单', 'FAT/SAT 整改清单')
+    if (r.can_edit_metadata !== false && (manager() || production())) a.push('维护交付资料')
+  }
   if (resource === 'projects') {
     if (manager() && r.can_manage !== false) {
       if (!['closed', 'cancelled'].includes(r.status)) a.push('编辑项目')
@@ -169,7 +172,7 @@ export function actionNames(resource: string, r: Row): string[] {
       if (r.status === 'warranty') a.push('结项')
       if (['closed', 'cancelled'].includes(r.status)) a.push('重新打开')
     }
-    if (serviceRegistrar(r) && ['delivering', 'warranty'].includes(r.status)) a.push('登记售后')
+    if ((serviceRegistrar(r) && ['delivering', 'warranty'].includes(r.status)) || (manager() && r.can_manage !== false && r.status === 'closed')) a.push('登记售后')
   }
   if (resource === 'tasks') {
     a.push('查看工时')
@@ -302,6 +305,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     取消任务: 'cancel',
     重开任务: 'reopen',
     验收: 'accept',
+    维护交付资料: 'metadata',
     更正工时: 'amend',
     编辑任务: 'edit',
   }
@@ -329,6 +333,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       personField(c, 'acceptor', '验收负责人', scope),
       { ...date('install_due_date', '安装完成期限', true), hint: '可选，写入本批自动生成的安装任务；不得早于发货日期，留空则不设期限。' },
       { ...date('acceptance_due_date', '验收期限', true), hint: '可选，写入本批验收任务；流程进度和工作台按期限提示逾期，不得早于发货日期。' },
+      { key: 'serial_numbers', label: '出厂设备序列号（选填，多台逐行填写）', type: 'textarea', optional: true },
+      t('logistics_info', '物流 / 承运与车牌单号', true),
       t('note', '说明', true),
       { key: 'materials', label: '本批配套物料（多单元必填；同配置可留空按比例）', type: 'rows', optional: true, fields: [{ key: 'item', label: '物料', type: 'select', options: shipMaterialOptions((await read(`/business/projects/${r.id}/demand/`)).lines) }, { ...qty, numeric: { scale: 3, min: 0.001 } }] },
     ]
@@ -383,6 +389,14 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   if (name === '验收') {
     fields = [date(), optionalNote('验收说明')]
     if (r.stage === 'installing') gate = { blocked: '本批安装任务尚未全部完成。请先完成本批现场安装任务，再登记客户验收。', links: [{ label: '查看安装任务', path: readinessPath(r.project, { tab: 'tasks', phase: 'site' }) }] }
+  }
+  if (name === '维护交付资料') {
+    fields = [
+      { key: 'serial_numbers', label: '出厂设备序列号（多台逐行填写）', type: 'textarea', optional: true },
+      t('logistics_info', '物流 / 承运与车牌单号', true),
+      optionalNote('更新说明'),
+    ]
+    initial = { serial_numbers: r.serial_numbers || '', logistics_info: r.logistics_info || '' }
   }
   if (name === '编辑任务') {
     fields = [t('title', '任务名称'), { key: 'description', label: '完成要求', type: 'textarea', optional: true, hint: '写明图档版本、交付物或验收标准；修改后会通知执行人。' }, reason]

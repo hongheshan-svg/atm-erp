@@ -1,15 +1,18 @@
-from django.db.models import Q, Sum
+from django.db.models import Count, Q, Sum
 from django_filters import rest_framework as filters
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from apps.core.permissions import (
+    PRODUCTION_MANAGERS,
     projects_for,
 )
+from apps.core.views import company_header
 
 from ..models import (
     Delivery,
+    Item,
     Project,
     Task,
     TimeEntry,
@@ -19,7 +22,7 @@ from ..serializers import (
     TaskSerializer,
     TimeSerializer,
 )
-from ..services import corrections, deletions, execution, milestones
+from ..services import corrections, deletions, delivery_ledger, execution, milestones
 from ..services.common import identity
 from ..services.task_supervision import supervised_tasks
 from ..task_milestones import PHASES, ordered_tasks
@@ -185,16 +188,106 @@ class TaskView(ImportableMixin, ReadView):
 
 class DeliveryView(ImportableMixin, ReadView):
     # 批次状态、安装人和验收负责人取自本批的安装、验收任务，一次预取。
-    queryset = Delivery.objects.select_related('project').prefetch_related('tasks__assignee', 'tasks__co_assignees')
+    queryset = (
+        Delivery.objects.select_related('project__customer')
+        .prefetch_related('tasks__assignee', 'tasks__co_assignees')
+        .annotate(
+            open_punch_count=Count(
+                'punch_items', filter=Q(punch_items__status='open', punch_items__is_deleted=False), distinct=True
+            ),
+            total_punch_count=Count('punch_items', filter=Q(punch_items__is_deleted=False), distinct=True),
+        )
+        .order_by('-id')
+    )
     serializer_class = DeliverySerializer
     filterset_fields = ['project']
+
+    def get_permissions(self):
+        if self.action == 'ledger':
+            self.read_roles = delivery_ledger.LEDGER_READERS
+        elif self.action in {'metadata', 'punch_items', 'punch_toggle'}:
+            self.write_roles = PRODUCTION_MANAGERS
+        return super().get_permissions()
 
     def get_queryset(self):
         return super().get_queryset().filter(project__in=projects_for(self.request.user, Project.objects.all()))
 
+    @action(detail=False, methods=['get'])
+    def ledger(self, request):
+        """跨项目已交付设备与质保到期台账（按角色范围过滤，支持客户、质保状态与序列号检索）。"""
+        return Response(delivery_ledger.ledger(request.user, request.query_params))
+
     @action(detail=True, methods=['post'])
     def accept(self, request, pk=None):
         return Response(execution.accept(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'])
+    def metadata(self, request, pk=None):
+        """维护设备序列号与物流信息。"""
+        return Response(delivery_ledger.update_metadata(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get', 'post'], url_path='punch-items')
+    def punch_items(self, request, pk=None):
+        delivery = self.get_object()
+        if request.method == 'POST':
+            return Response(
+                delivery_ledger.add_punch(request.user, key(request), delivery.pk, request.data), status=201
+            )
+        return Response({'results': delivery_ledger.punch_rows(delivery)})
+
+    @action(detail=True, methods=['post'], url_path=r'punch-items/(?P<item_id>[0-9]+)/toggle')
+    def punch_toggle(self, request, pk=None, item_id=None):
+        return Response(
+            delivery_ledger.toggle_punch(request.user, key(request), self.get_object().pk, item_id, request.data)
+        )
+
+    @action(detail=True, methods=['get'], url_path='print-sheet')
+    def print_sheet(self, request, pk=None):
+        """A4 设备发货/装箱及 FAT/SAT 验收单打印数据。"""
+        delivery = self.get_object()
+        raw_materials = delivery.material_requirements or []
+        item_ids = [int(row['item']) for row in raw_materials if row.get('item')]
+        items_map = Item.all_objects.in_bulk(item_ids)
+        materials = []
+        for row in raw_materials:
+            item = items_map.get(int(row['item'])) if row.get('item') else None
+            materials.append(
+                {
+                    'item': row.get('item'),
+                    'item_code': item.code if item else '',
+                    'item_name': item.name if item else '',
+                    'specification': item.specification if item else '',
+                    'brand': item.brand if item else '',
+                    'drawing_number': item.drawing_number if item else '',
+                    'drawing_revision': item.drawing_revision if item else '',
+                    'unit': item.unit if item else '',
+                    'quantity': str(row.get('quantity', '')),
+                }
+            )
+        serialized = DeliverySerializer(delivery, context=self.get_serializer_context()).data
+        return Response(
+            {
+                'company': company_header(),
+                'delivery': serialized,
+                'project': {
+                    'id': delivery.project_id,
+                    'code': delivery.project.code,
+                    'name': delivery.project.name,
+                    'warranty_months': delivery.project.warranty_months,
+                    'equipment_quantity': delivery.project.equipment_quantity,
+                },
+                'customer': {
+                    'id': delivery.project.customer_id,
+                    'code': delivery.project.customer.code,
+                    'name': delivery.project.customer.name,
+                    'contact': delivery.project.customer.contact,
+                    'phone': delivery.project.customer.phone,
+                    'address': delivery.project.customer.address,
+                },
+                'materials': materials,
+                'punch_items': delivery_ledger.punch_rows(delivery),
+            }
+        )
 
 
 class TimeView(ImportableMixin, ReadView):

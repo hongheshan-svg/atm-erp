@@ -60,7 +60,7 @@ describe('固定岗位与权限并集', () => {
     expect(createLabel('tasks')).toBe('')
     expect(createLabel('purchases')).toBe('')
     expect(createLabel('projects')).toBe('')
-    expect(actionNames('items', {})).toEqual(['编辑'])
+    expect(actionNames('items', {})).toEqual(['编辑', '图纸附件'])
     expect(actionNames('partners', { kind: 'supplier' })).toEqual([])
     expect(actionNames('tasks', { status: 'open', kind: 'design', assignee: 5 })).toEqual(['查看工时'])
     expect(actionNames('tasks', { status: 'open', kind: 'design', assignee: 9 })).toEqual(['查看工时'])

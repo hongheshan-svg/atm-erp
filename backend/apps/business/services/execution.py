@@ -611,7 +611,7 @@ def task_action(actor, key, operation, task_id, data, roles, execute, *, authori
 
     def perform(user, project):
         task = get_object_or_404(Task.objects.select_for_update(), pk=source.pk, project=project)
-        state(project, OPEN_PROJECT)
+        state(project, OPEN_PROJECT | ({'closed'} if task.kind == 'service' else set()))
         return execute(user, project, task)
 
     return project_action(
@@ -972,6 +972,8 @@ def ship(actor, key, project_id, data):
                 'code',
                 'install_due_date',
                 'acceptance_due_date',
+                'serial_numbers',
+                'logistics_info',
             },
         )
         state(project, {'active', 'delivering'})
@@ -1032,6 +1034,8 @@ def ship(actor, key, project_id, data):
             else assignee(project, project.manager_id, key, missing=f'项目负责人已停用，请指定{label}。')
             for key, label in [('installer', '安装人'), ('acceptor', '验收负责人')]
         )
+        from .delivery_ledger import serial_text
+
         delivery = save(
             Delivery(
                 code=CodeRule.generate_code('delivery', custom=text(data, 'code', default='', maximum=30)),
@@ -1041,6 +1045,8 @@ def ship(actor, key, project_id, data):
                 material_requirements=[
                     {'item': item, 'quantity': str(amount)} for item, amount in planned.items() if amount > ZERO
                 ],
+                serial_numbers=serial_text(data) if 'serial_numbers' in data else '',
+                logistics_info=text(data, 'logistics_info', default='', maximum=500),
                 note=text(data, 'note', default=''),
             ),
             user,
@@ -1121,6 +1127,8 @@ def accept(actor, key, delivery_id, data):
 def service(actor, key, project_id, data):
     def authorize(user, project):
         if not project_allowed(user, project, MANAGERS):
+            if project.status == 'closed':
+                raise PermissionDenied('已结项项目的过保收费售后由项目经理或管理员确认费用后创建。')
             delivery = lookup(Delivery, data.get('delivery'), 'delivery', project=project)
             date = event_date(data)
             if (delivery.warranty_until and date > delivery.warranty_until) or number(data.get('fee', 0), 'fee'):
@@ -1142,7 +1150,7 @@ def service(actor, key, project_id, data):
                 'charge_reason',
             },
         )
-        state(project, {'delivering', 'warranty'})
+        state(project, {'delivering', 'warranty', 'closed'})
         delivery = lookup(Delivery, data.get('delivery'), 'delivery', project=project)
         if not delivery.accepted_date or not delivery.warranty_until:
             raise Conflict('此交付批次尚未验收，不能登记售后。')
@@ -1151,6 +1159,8 @@ def service(actor, key, project_id, data):
             raise ValidationError({'date': '售后日期不能早于验收日期。'})
         free = date <= delivery.warranty_until
         fee = number(data.get('fee', 0 if free else None), 'fee')
+        if project.status == 'closed' and (free or fee <= ZERO):
+            raise Conflict('已结项项目仅支持直接登记过保收费售后；质保期内或免费服务请先重新打开项目。')
         # 质保内默认免费；客户误操作、人为损坏等非质保责任可收费，但必须写明原因留审计。
         # 授权已限定只有项目经理/管理员能登记收费售后，生产经理仍只建质保内免费售后。
         charge_reason = text(data, 'charge_reason', default='', maximum=500) if fee else ''

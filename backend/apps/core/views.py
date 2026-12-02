@@ -1,13 +1,63 @@
+import uuid
+from pathlib import Path
+
 import django_filters
 from django.apps import apps
+from django.core.files.base import ContentFile
+from django.db import transaction
+from django.http import HttpResponse
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from .actions import perform, receipt_data
 from .models import AuditLog, CodeRule, Company
 from .permissions import ADMIN, ALL_ROLES, PermissionMixin, require_role
+
+LOGO_MAX_BYTES = 2 * 1024 * 1024
+LOGO_TYPES = {
+    '.png': ('image/png', lambda c: c.startswith(b'\x89PNG\r\n\x1a\n')),
+    '.jpg': ('image/jpeg', lambda c: c.startswith(b'\xff\xd8\xff')),
+    '.jpeg': ('image/jpeg', lambda c: c.startswith(b'\xff\xd8\xff')),
+    '.webp': ('image/webp', lambda c: c.startswith(b'RIFF') and c[8:12] == b'WEBP'),
+}
+
+
+def company_header():
+    company = Company.objects.filter(pk=1).first()
+    if not company:
+        return {
+            'name': '',
+            'address': '',
+            'phone': '',
+            'tax_id': '',
+            'bank_name': '',
+            'bank_account': '',
+            'has_logo': False,
+            'logo_url': '',
+        }
+    has_logo = bool(company.logo)
+    return {
+        'name': company.name or '',
+        'address': company.address or '',
+        'phone': company.phone or '',
+        'tax_id': company.tax_id or '',
+        'bank_name': company.bank_name or '',
+        'bank_account': company.bank_account or '',
+        'has_logo': has_logo,
+        'logo_url': '/api/core/company/logo/' if has_logo else '',
+    }
+
+
+def _logo_content_type(content):
+    for content_type, check in LOGO_TYPES.values():
+        if check(content):
+            return content_type
+    return 'application/octet-stream'
 
 
 @api_view(['GET'])
@@ -19,6 +69,15 @@ def health(request):
 
 
 class CompanySerializer(serializers.ModelSerializer):
+    has_logo = serializers.SerializerMethodField()
+    logo_url = serializers.SerializerMethodField()
+
+    def get_has_logo(self, obj):
+        return bool(obj.logo)
+
+    def get_logo_url(self, obj):
+        return '/api/core/company/logo/' if obj.logo else ''
+
     class Meta:
         model = Company
         fields = [
@@ -29,10 +88,108 @@ class CompanySerializer(serializers.ModelSerializer):
             'tax_id',
             'bank_name',
             'bank_account',
+            'has_logo',
+            'logo_url',
             'locked_through',
             'period_revision',
         ]
-        read_only_fields = ['id', 'locked_through', 'period_revision']
+        read_only_fields = ['id', 'has_logo', 'logo_url', 'locked_through', 'period_revision']
+
+
+class CompanyLogoView(PermissionMixin, APIView):
+    """公司 Logo 鉴权读取与管理员上传/清除；只接受 PNG/JPG/WEBP 位图并核对文件头。"""
+
+    read_roles = ALL_ROLES
+    write_roles = ADMIN
+    parser_classes = [MultiPartParser]
+
+    def get(self, request):
+        company = Company.objects.filter(pk=1).first()
+        if request.query_params.get('meta') == '1':
+            has_logo = bool(company and company.logo)
+            return Response({'has_logo': has_logo, 'logo_url': '/api/core/company/logo/' if has_logo else ''})
+        if not company or not company.logo:
+            raise NotFound('尚未上传公司 Logo。')
+        try:
+            with company.logo.open('rb') as handle:
+                content = handle.read(LOGO_MAX_BYTES + 1)
+        except (OSError, ValueError) as exc:
+            raise NotFound('公司 Logo 文件暂不可用，请管理员重新上传。') from exc
+        response = HttpResponse(content, content_type=_logo_content_type(content))
+        response['Cache-Control'] = 'private, max-age=300'
+        response['X-Content-Type-Options'] = 'nosniff'
+        return response
+
+    def post(self, request):
+        upload = request.FILES.get('file')
+        if upload is None or not hasattr(upload, 'read'):
+            raise ValidationError({'file': '请选择 Logo 图片文件（支持 PNG、JPG、WEBP，不超过 2 MB）。'})
+        ext = Path(str(upload.name or '').replace('\\', '/')).suffix.lower()
+        if ext not in LOGO_TYPES:
+            raise ValidationError({'file': '公司 Logo 仅支持 PNG、JPG、JPEG 或 WEBP 格式，不支持 SVG/HTML。'})
+        content = upload.read(LOGO_MAX_BYTES + 1)
+        if not content or len(content) > LOGO_MAX_BYTES:
+            raise ValidationError({'file': 'Logo 图片不能为空且不能超过 2 MB。'})
+        _, check = LOGO_TYPES[ext]
+        if not check(content):
+            raise ValidationError({'file': '文件内容与图片格式不匹配，请重新选择有效的 PNG/JPG/WEBP 图片。'})
+
+        def execute(actor):
+            with transaction.atomic():
+                company, _ = Company.objects.select_for_update().get_or_create(pk=1)
+                old_storage = company.logo.storage if company.logo else None
+                old_name = company.logo.name if company.logo else ''
+                new_name = f'{uuid.uuid4().hex}{ext}'
+                company.logo.save(new_name, ContentFile(content), save=False)
+                company.save(update_fields=['logo'])
+                AuditLog.objects.create(
+                    actor=actor,
+                    operation='company.logo.update',
+                    resource=f'company:{company.pk}',
+                    detail={'size': len(content), 'ext': ext},
+                )
+                if old_storage and old_name:
+                    transaction.on_commit(lambda: old_storage.delete(old_name))
+            return {'has_logo': True, 'logo_url': '/api/core/company/logo/'}
+
+        return Response(
+            perform(
+                actor=request.user,
+                key=request.headers.get('Idempotency-Key'),
+                operation='company.logo.update',
+                payload={'size': len(content), 'ext': ext},
+                authorize=lambda actor: require_role(actor, ADMIN),
+                execute=execute,
+            )
+        )
+
+    def delete(self, request):
+        def execute(actor):
+            with transaction.atomic():
+                company = Company.objects.select_for_update().filter(pk=1).first()
+                if company and company.logo:
+                    old_storage, old_name = company.logo.storage, company.logo.name
+                    company.logo = ''
+                    company.save(update_fields=['logo'])
+                    AuditLog.objects.create(
+                        actor=actor,
+                        operation='company.logo.delete',
+                        resource=f'company:{company.pk}',
+                        detail={},
+                    )
+                    transaction.on_commit(lambda: old_storage.delete(old_name))
+            return {'has_logo': False, 'logo_url': ''}
+
+        return Response(
+            perform(
+                actor=request.user,
+                key=request.headers.get('Idempotency-Key'),
+                operation='company.logo.delete',
+                payload={},
+                authorize=lambda actor: require_role(actor, ADMIN),
+                execute=execute,
+            )
+        )
 
 
 class CompanyView(PermissionMixin, mixins.ListModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):

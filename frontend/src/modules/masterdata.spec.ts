@@ -113,8 +113,8 @@ it('有图号的物料可查版本记录：列出同图号全部版本和参与�
   const { actionNames, columns } = await import('./masterdata')
   user.value = { roles: ['member'] }
   const old = { id: 7, code: 'JG-001', name: '夹爪安装板', drawing_number: 'DWG-001', drawing_revision: 'A', newer_revision: { id: 8, code: 'JG-001B', drawing_revision: 'B' } }
-  expect(actionNames('items', old)).toEqual(['版本记录'])
-  expect(actionNames('items', { ...old, drawing_number: '' })).toEqual([])
+  expect(actionNames('items', old)).toEqual(['图纸附件', '版本记录'])
+  expect(actionNames('items', { ...old, drawing_number: '' })).toEqual(['图纸附件'])
   expect(columns.items!.find(column => column.key === 'drawing_revision')!.format!(old)).toBe('A · 已有新版 B')
   vi.mocked(read).mockResolvedValue({
     drawing_number: 'DWG-001',

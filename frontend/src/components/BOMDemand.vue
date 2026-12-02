@@ -328,8 +328,25 @@ function batchCommand(name: string) {
   else if (name === 'all') maintain.replace(filtered.value)
   else maintainSelection.value = []
 }
+function openClone() {
+  command.value = {
+    title: '从历史项目克隆 BOM',
+    path: `/business/projects/${props.projectId}/clone-bom/`,
+    fields: [
+      { key: 'source_project', label: '源项目（选择已有 BOM 的项目）', type: 'select', remotePath: '/business/projects/', remoteFilter: (p: Row) => p.id !== props.projectId },
+      { key: 'multiplier', label: '数量倍数', initial: '1', numeric: { scale: 3, min: 0.001, max: 1000 }, hint: '如二期做 2 台同款设备填 2；同物料同单元会自动合并累加。' },
+      { key: 'unit_prefix', label: '单元名称前缀（选填）', optional: true, placeholder: '如：二期-' },
+      { key: 'skip_inactive', label: '自动跳过已停用物料', type: 'boolean', optional: true, initial: true },
+      { key: 'reason', label: '克隆说明（选填）', optional: true, placeholder: '选填；留空自动记录来源项目编号' },
+    ],
+    initial: { multiplier: '1', skip_inactive: true },
+    prepare: data => ({ ...data, expected_revision: demand.value.revision }),
+    notice: { type: 'info', text: '仅可从本人有权访问的历史项目克隆 BOM；不会覆盖或删除本项目已有 BOM 行。' },
+  }
+}
 function more(name: string) {
   if (name === 'impact') void inspectImpact()
+  else if (name === 'clone') openClone()
   else if (name === 'changes') openChanges()
   else if (name === 'refresh') void load()
   else if (name === 'deleted') deletionHistory.value = true
@@ -460,6 +477,7 @@ function saved() {
       <div class="toolbar">
         <el-button v-if="canMaintain && view === 'prepare'" type="primary" :disabled="busy" @click="start">维护 BOM</el-button>
         <el-button v-if="canMaintain" :disabled="busy" @click="openImport">导入 BOM</el-button>
+        <el-button v-if="canMaintain" :disabled="busy" @click="openClone">克隆历史 BOM</el-button>
         <el-button v-if="stockReader()" :disabled="busy" @click="staleDrawer = true">查呆滞料</el-button>
         <router-link v-if="canIssue" class="el-button bom-issue-link" :to="{ path: '/inventory', query: { project: String(projectId), issue: 'bom' } }">按 BOM 领料</router-link>
         <el-dropdown :disabled="busy || deletionLoading || exporting || (!filtered.length && !exportSelection.length)" @command="exportRows">

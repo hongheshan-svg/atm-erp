@@ -82,6 +82,7 @@ function saved(result: Row) {
       <p>截至 {{ data.through }}；期初 {{ data.totals.opening }} ＋ 收货 {{ data.totals.received }} － 退货 {{ data.totals.returned }} － 净付款 {{ data.totals.paid }} ＝ 期末 {{ data.totals.closing }} 元<template v-if="data.totals.invoiced != null">；累计已收票 {{ data.totals.invoiced }} 元，未收票 {{ data.totals.uninvoiced }} 元</template>。</p>
       <p class="muted">按该供应商跨项目汇总，不受外层项目筛选影响；仅具项目经理身份时查看负责或参与项目。以合格收货及退货供应商贷项计账，隔离品、未收货合同额不计入；负余额表示预付净额。采购可查询与导出对账单核对差异，最终「确认月度对账」及生成付款授权由财务办理。</p>
       <div class="toolbar">
+        <router-link class="el-button" :to="{ path: '/purchases/statement-print', query: { kind: 'supplier', supplier: String(data.supplier), month: String(data.month) } }">打印对账函</router-link>
         <el-button :loading="exporting" @click="exportReport('xlsx')">导出 Excel</el-button>
         <el-button :loading="exporting" @click="exportReport('xlsx', true)">导出收退货明细 (Excel)</el-button>
         <el-button :loading="exporting" @click="exportReport('csv')">导出 CSV</el-button>

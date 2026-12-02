@@ -189,6 +189,8 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
         return project_allowed(self.context['request'].user, obj, PRODUCTION_MANAGERS)
 
     def get_can_register_service(self, obj):
+        if obj.status == 'closed':
+            return self.get_can_manage(obj)
         return self.get_can_manage_production(obj) and obj.status in {'delivering', 'warranty'}
 
     def get_can_manage(self, obj):
@@ -617,6 +619,7 @@ class MoveSerializer(MoneyFilter, serializers.ModelSerializer):
     # 流水能追到领给哪个项目、来自哪张采购单、谁办理的，便于从流水跳回原单据。
     project_code = serializers.CharField(source='project.code', read_only=True, default='')
     project_name = serializers.CharField(source='project.name', read_only=True, default='')
+    partner_name = serializers.CharField(source='partner.name', read_only=True, default='')
     purchase = serializers.IntegerField(source='purchase_line.purchase_id', read_only=True, default=None)
     purchase_code = serializers.CharField(source='purchase_line.purchase.code', read_only=True, default='')
     slip_code = serializers.CharField(source='slip.code', read_only=True, default='')
@@ -638,6 +641,8 @@ class MoveSerializer(MoneyFilter, serializers.ModelSerializer):
             'project',
             'project_code',
             'project_name',
+            'partner',
+            'partner_name',
             'task',
             'purchase',
             'purchase_code',
@@ -862,9 +867,8 @@ class TaskSerializer(serializers.ModelSerializer):
         return name + ('（已停用，请调整）' if person and not person.is_active else '')
 
     def get_can_confirm(self, obj):
-        return obj.project.status in {'active', 'delivering', 'warranty'} and can_confirm_task(
-            self.context['request'].user, obj
-        )
+        allowed = {'active', 'delivering', 'warranty'} | ({'closed'} if obj.kind == 'service' else set())
+        return obj.project.status in allowed and can_confirm_task(self.context['request'].user, obj)
 
     def get_can_record_time(self, obj):
         return self.get_can_confirm(obj) and obj.status in {'open', 'done'} and obj.milestone not in AUTOMATIC
@@ -916,9 +920,8 @@ class TaskSerializer(serializers.ModelSerializer):
         return '；'.join(person_name(person, self.root._ambiguous_people) for person in obj.assigned_people())
 
     def get_can_manage(self, obj):
-        return obj.project.status in {'active', 'delivering', 'warranty'} and can_manage_task(
-            self.context['request'].user, obj
-        )
+        allowed = {'active', 'delivering', 'warranty'} | ({'closed'} if obj.kind == 'service' else set())
+        return obj.project.status in allowed and can_manage_task(self.context['request'].user, obj)
 
     def can_change_service(self, obj):
         return (
@@ -1014,12 +1017,30 @@ class DeliverySerializer(serializers.ModelSerializer):
     """批次进度由本批的安装、验收任务推导：待安装 → 待验收 → 已验收（含质保状态）。"""
 
     can_accept = serializers.SerializerMethodField()
+    can_edit_metadata = serializers.SerializerMethodField()
     stage = serializers.SerializerMethodField()
     installer_name = serializers.SerializerMethodField()
     acceptor_name = serializers.SerializerMethodField()
+    open_punch = serializers.SerializerMethodField()
+    punch_count = serializers.SerializerMethodField()
 
     def get_can_accept(self, obj):
         return project_read_allowed(self.context['request'], obj.project_id, MANAGERS)
+
+    def get_can_edit_metadata(self, obj):
+        return obj.project.status != 'cancelled' and project_read_allowed(
+            self.context['request'], obj.project_id, PRODUCTION_MANAGERS
+        )
+
+    def get_open_punch(self, obj):
+        if hasattr(obj, 'open_punch_count'):
+            return obj.open_punch_count
+        return obj.punch_items.filter(status='open').count()
+
+    def get_punch_count(self, obj):
+        if hasattr(obj, 'total_punch_count'):
+            return obj.total_punch_count
+        return obj.punch_items.count()
 
     def batch_tasks(self, obj, kind):
         return [task for task in obj.tasks.all() if task.kind == kind and task.status != 'cancelled']
@@ -1048,6 +1069,7 @@ class DeliverySerializer(serializers.ModelSerializer):
         model = Delivery
         fields = [
             'can_accept',
+            'can_edit_metadata',
             'id',
             'code',
             'project',
@@ -1059,6 +1081,10 @@ class DeliverySerializer(serializers.ModelSerializer):
             'material_requirements',
             'accepted_date',
             'warranty_until',
+            'serial_numbers',
+            'logistics_info',
+            'open_punch',
+            'punch_count',
             'note',
             'updated_at',
         ]
@@ -1076,8 +1102,9 @@ class TimeSerializer(MoneyFilter, serializers.ModelSerializer):
 
     def get_can_amend(self, obj):
         user = self.context['request'].user
+        allowed = {'active', 'delivering', 'warranty'} | ({'closed'} if obj.task.kind == 'service' else set())
         return (
-            obj.task.project.status in {'active', 'delivering', 'warranty'}
+            obj.task.project.status in allowed
             and can_confirm_task(user, obj.task)
             and obj.hours > 0
             and not obj.reversal_of_id

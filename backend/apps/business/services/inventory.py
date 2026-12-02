@@ -251,10 +251,11 @@ def bom_remaining_by_item(project, item_ids):
 
 
 def issue_task(project, data):
-    """领料关联的任务：须为本项目未完成任务；已验收项目只能凭售后任务领料（售后领料不占 BOM 剩余）。"""
+    """领料关联的任务：须为本项目未完成任务；已验收或已结项项目只能凭售后任务领料（售后领料不占 BOM 剩余）。"""
     task = lookup(Task, data['task'], 'task', project=project, status='open') if data.get('task') is not None else None
-    if project.status == 'warranty' and (task is None or task.kind != 'service'):
-        raise ValidationError({'task': '已验收项目领料必须关联未完成的售后任务。'})
+    if project.status in {'warranty', 'closed'} and (task is None or task.kind != 'service'):
+        label = '已结项' if project.status == 'closed' else '已验收'
+        raise ValidationError({'task': f'{label}项目领料必须关联未完成的售后任务。'})
     return task
 
 
@@ -407,7 +408,9 @@ def issue(actor, key, data):
         )
         confirm_shared = confirmation(data)
         allow_over_bom, over_bom_reason = over_bom_options(data)
-        state(project, {'active', 'delivering', 'warranty'})
+        if data.get('task') is None and project.status == 'closed':
+            raise Conflict('项目已结项，请先重新打开；过保收费售后领料请关联未完成的售后任务。')
+        state(project, {'active', 'delivering', 'warranty', 'closed'})
         source = lookup(Stock, data.get('stock'), 'stock')
         task = issue_task(project, data)
         qty = number(data.get('quantity'), 'quantity', 3, positive=True)
@@ -523,7 +526,9 @@ def issue_batch(actor, key, data):
             raise Conflict(
                 '已验收项目领料必须关联未完成的售后任务：请在「现有库存」勾选物料批量领料，并选择该项目的售后任务。'
             )
-        state(project, {'active', 'delivering', 'warranty'})
+        if data.get('task') is None and project.status == 'closed':
+            raise Conflict('项目已结项，请先重新打开；过保收费售后领料请关联未完成的售后任务。')
+        state(project, {'active', 'delivering', 'warranty', 'closed'})
         task = issue_task(project, data)
         reason = text(data, 'reason', default='') or ('售后领料' if task and task.kind == 'service' else '项目领料')
         recipient = recipient_of(data)
@@ -583,8 +588,11 @@ def return_material(actor, key, source_id, data):
 
     def execute(user, project):
         fields(data, {'quantity', 'reason'})
-        state(project, {'active', 'delivering', 'warranty'})
         original = get_object_or_404(StockMove.objects, pk=source.pk, project=project, kind='issue')
+        allowed_states = {'active', 'delivering', 'warranty'} | (
+            {'closed'} if original.task_id and original.task.kind == 'service' else set()
+        )
+        state(project, allowed_states)
         qty = number(data.get('quantity'), 'quantity', 3, positive=True)
         returned = original.returns.filter(kind='return').aggregate(total=Sum('quantity'))['total'] or ZERO
         if qty + returned > -original.quantity:

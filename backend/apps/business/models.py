@@ -447,11 +447,37 @@ class Delivery(BaseModel):
     shipped_date = models.DateField()
     accepted_date = models.DateField(null=True, blank=True)
     warranty_until = models.DateField(null=True, blank=True)
+    serial_numbers = models.TextField(blank=True, default='')
+    logistics_info = models.CharField(max_length=500, blank=True, default='')
     note = models.CharField(max_length=500, blank=True)
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_delivery'
         constraints = [models.CheckConstraint(condition=Q(quantity__gt=0), name='lean_delivery_positive')]
+
+
+class DeliveryPunchItem(BaseModel):
+    """出厂预验收 (FAT) 与现场终验收 (SAT) 整改清单。"""
+
+    class Stage(models.TextChoices):
+        FAT = 'fat', '出厂预验收 (FAT)'
+        SAT = 'sat', '现场终验收 (SAT)'
+
+    class Status(models.TextChoices):
+        OPEN = 'open', '待整改'
+        CLOSED = 'closed', '已关闭'
+
+    delivery = models.ForeignKey(Delivery, models.PROTECT, related_name='punch_items')
+    stage = models.CharField(max_length=10, choices=Stage.choices, default=Stage.FAT)
+    title = models.CharField(max_length=200)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.OPEN)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    closed_at = models.DateTimeField(null=True, blank=True)
+    note = models.CharField(max_length=500, blank=True, default='')
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_delivery_punch_item'
+        indexes = [models.Index(fields=['delivery', 'status'], name='lean_punch_deliv_status')]
 
 
 class Task(BaseModel):
@@ -565,11 +591,14 @@ class StockMove(ImmutableLedger):
         COUNT = 'count', '盘点'
         SCRAP = 'scrap', '旧版报废'
         REWORK = 'rework', '送修改制'
+        OUTSOURCE_ISSUE = 'outsource_issue', '委外发料'
+        OUTSOURCE_RETURN = 'outsource_return', '委外回料'
         # 采购反审时冲回原收货（source 指向原收货）：数量、库存金额为负，supplier_credit 为原收货金额。
         RECEIPT_REVERSAL = 'receipt_reversal', '反审冲回'
 
     stock = models.ForeignKey(Stock, models.PROTECT, related_name='moves')
     project = models.ForeignKey(Project, models.PROTECT, null=True, blank=True, related_name='stock_moves')
+    partner = models.ForeignKey(Partner, models.PROTECT, null=True, blank=True, related_name='outsource_moves')
     task = models.ForeignKey(Task, models.PROTECT, null=True, blank=True)
     purchase_line = models.ForeignKey(PurchaseLine, models.PROTECT, null=True, blank=True)
     source = models.ForeignKey('self', models.PROTECT, null=True, blank=True, related_name='returns')
@@ -589,6 +618,13 @@ class StockMove(ImmutableLedger):
             # 项目成本、已领量和缺料计算都按项目或库存加流水类型过滤。
             models.Index(fields=['project', 'kind'], condition=Q(is_deleted=False), name='lean_move_project_kind'),
             models.Index(fields=['stock', 'kind'], condition=Q(is_deleted=False), name='lean_move_stock_kind'),
+            models.Index(fields=['partner', 'kind'], condition=Q(is_deleted=False), name='lean_move_partner_kind'),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=~Q(kind__in=['outsource_issue', 'outsource_return']) | Q(partner__isnull=False),
+                name='lean_move_outsource_partner',
+            )
         ]
 
 
@@ -1351,6 +1387,7 @@ class Document(BaseModel):
     purchase = models.ForeignKey(PurchaseOrder, models.PROTECT, related_name='documents', null=True, blank=True)
     hr_request = models.ForeignKey(HRRequest, models.PROTECT, related_name='documents', null=True, blank=True)
     expense_claim = models.ForeignKey(ExpenseClaim, models.PROTECT, related_name='documents', null=True, blank=True)
+    item = models.ForeignKey(Item, models.PROTECT, related_name='documents', null=True, blank=True)
     category = models.CharField(max_length=20, choices=Category.choices)
     file = models.FileField(upload_to='protected/%Y/%m/')
     original_name = models.CharField(max_length=250)
@@ -1368,6 +1405,7 @@ class Document(BaseModel):
                         purchase__isnull=True,
                         hr_request__isnull=True,
                         expense_claim__isnull=True,
+                        item__isnull=True,
                     )
                     | Q(
                         project__isnull=True,
@@ -1375,6 +1413,7 @@ class Document(BaseModel):
                         purchase__isnull=True,
                         hr_request__isnull=True,
                         expense_claim__isnull=True,
+                        item__isnull=True,
                     )
                     | Q(
                         project__isnull=True,
@@ -1382,6 +1421,7 @@ class Document(BaseModel):
                         purchase__isnull=False,
                         hr_request__isnull=True,
                         expense_claim__isnull=True,
+                        item__isnull=True,
                     )
                     | Q(
                         project__isnull=True,
@@ -1389,6 +1429,7 @@ class Document(BaseModel):
                         purchase__isnull=True,
                         hr_request__isnull=False,
                         expense_claim__isnull=True,
+                        item__isnull=True,
                     )
                     | Q(
                         project__isnull=True,
@@ -1396,6 +1437,15 @@ class Document(BaseModel):
                         purchase__isnull=True,
                         hr_request__isnull=True,
                         expense_claim__isnull=False,
+                        item__isnull=True,
+                    )
+                    | Q(
+                        project__isnull=True,
+                        sale__isnull=True,
+                        purchase__isnull=True,
+                        hr_request__isnull=True,
+                        expense_claim__isnull=True,
+                        item__isnull=False,
                     )
                 ),
                 name='lean_document_one_owner',

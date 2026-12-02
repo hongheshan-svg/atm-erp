@@ -131,7 +131,9 @@ export function actionNames(resource: string, r: Row): string[] {
       if (editable || warehouse()) a.push('登记采购质保', '处理采购质保')
     }
     if (editable || readableMoney) a.push('附件')
+    if (editable || purchaseApprover(r)) a.push('下载图纸包')
     if (canReadContract(r)) a.push('预览采购合同')
+    if (['partial', 'received'].includes(r.status)) a.push('打印入库单')
     if (editable && r.status === 'draft') a.push('修改采购', '提交采购')
     if (r.status === 'submitted') {
       if (r.change_request) a.push(r.can_review_change ? '处理修改申请' : '查看修改申请')

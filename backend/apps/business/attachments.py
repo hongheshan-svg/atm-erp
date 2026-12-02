@@ -34,6 +34,8 @@ class DocumentSerializer(serializers.ModelSerializer):
             if obj.hr_request_id
             else f'报销单 {obj.expense_claim.code}'
             if obj.expense_claim_id
+            else f'物料 {obj.item.code}'
+            if obj.item_id
             else '项目附件'
         )
 
@@ -49,6 +51,7 @@ class DocumentSerializer(serializers.ModelSerializer):
             'purchase',
             'hr_request',
             'expense_claim',
+            'item',
             'source',
             'category',
             'original_name',
@@ -71,10 +74,12 @@ class DocumentSerializer(serializers.ModelSerializer):
             if obj.hr_request_id
             else obj.expense_claim
             if obj.expense_claim_id
+            else obj.item
+            if obj.item_id
             else None
         )
         project = obj.project or (
-            owner.project if owner and not obj.hr_request_id and not obj.expense_claim_id else None
+            owner.project if owner and not obj.hr_request_id and not obj.expense_claim_id and not obj.item_id else None
         )
         # 已结项项目谁都不能删附件（先重新打开），按钮与后端口径一致。
         result['can_remove'] = not (project and project.status == 'closed') and documents.removal_allowed(
@@ -87,11 +92,11 @@ class DocumentView(ReadView):
     read_roles = ALL_ROLES
     write_roles = ALL_ROLES
     queryset = Document.objects.select_related(
-        'project', 'sale__project', 'purchase__project', 'hr_request', 'expense_claim'
+        'project', 'sale__project', 'purchase__project', 'hr_request', 'expense_claim', 'item'
     ).prefetch_related('project__members', 'sale__project__members', 'purchase__project__members')
     serializer_class = DocumentSerializer
     parser_classes = [MultiPartParser]
-    filterset_fields = ['sale', 'purchase', 'hr_request', 'expense_claim', 'category']
+    filterset_fields = ['sale', 'purchase', 'hr_request', 'expense_claim', 'item', 'category']
     search_fields = ['original_name']
 
     def finalize_response(self, request, response, *args, **kwargs):
@@ -110,13 +115,13 @@ class DocumentView(ReadView):
         return scoped
 
     def create(self, request):
-        owners = set(request.data) & {'project', 'sale', 'purchase', 'hr_request', 'expense_claim'}
+        owners = set(request.data) & {'project', 'sale', 'purchase', 'hr_request', 'expense_claim', 'item'}
         if (
             len(owners) != 1
             or set(request.data) != owners | {'category', 'file'}
             or any(len(request.data.getlist(field)) != 1 for field in request.data)
         ):
-            raise ValidationError('请提交一个项目、销售单、采购单、人力行政申请或报销单，附件分类和一个文件。')
+            raise ValidationError('请提交一个项目、销售单、采购单、人力行政申请、报销单或物料，附件分类和一个文件。')
         return Response(
             documents.upload(
                 request.user,
@@ -128,6 +133,7 @@ class DocumentView(ReadView):
                 purchase_id=request.data.get('purchase'),
                 hr_request_id=request.data.get('hr_request'),
                 expense_claim_id=request.data.get('expense_claim'),
+                item_id=request.data.get('item'),
             ),
             status=201,
         )

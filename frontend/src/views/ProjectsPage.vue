@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import ModulePage from '../components/ModulePage.vue'
 import ModuleTabs from '../components/ModuleTabs.vue'
 import ResourcePanel from '../components/ResourcePanel.vue'
+import EquipmentLedgerPanel from '../components/EquipmentLedgerPanel.vue'
 import { user } from '../session'
 import { labels } from '../modules/shared'
 // 任务和工时以前只能从单个项目里进，工作台的「我的待办」点进来也只是一张项目列表。
@@ -11,6 +12,7 @@ const tabs = [
   { key: 'projects', label: '项目列表', resources: ['projects'] },
   { key: 'tasks', label: '任务', resources: ['tasks'] },
   { key: 'time', label: '工时记录', resources: ['time'] },
+  { key: 'equipment', label: '设备质保台账' },
 ]
 const route = useRoute()
 const mine = ref(true)
@@ -47,6 +49,7 @@ const taskParams = computed(() => supervised.value ? { supervisor: user.value?.i
       <template #time
         ><ResourcePanel resource="time" title="工时记录" :revision="revision" @changed="refresh"
       /></template>
+      <template #equipment><EquipmentLedgerPanel :revision="revision" /></template>
     </ModuleTabs>
   </ModulePage>
 </template>

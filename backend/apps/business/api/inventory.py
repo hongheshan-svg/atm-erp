@@ -13,6 +13,7 @@ from apps.core.permissions import (
     require_project,
     require_role,
 )
+from apps.core.views import company_header
 
 from ..models import (
     IssueSlip,
@@ -25,7 +26,7 @@ from ..serializers import (
     MoveSerializer,
     StockSerializer,
 )
-from ..services import inventory
+from ..services import inventory, outsourcing
 from ..services.common import live_receipts
 from .common import ImportableMixin, ReadView, key
 
@@ -97,6 +98,21 @@ class StockView(ImportableMixin, ReadView):
         """同一项目多条领料余料一次原子退料，可选退回目标库位。"""
         return Response(inventory.return_batch(request.user, key(request), request.data))
 
+    @action(detail=False, methods=['post'], url_path='outsource-issue')
+    def outsource_issue(self, request):
+        """通用委外发料（喷涂、电镀、热处理、外协机加等）。"""
+        return Response(outsourcing.issue(request.user, key(request), request.data), status=201)
+
+    @action(detail=False, methods=['post'], url_path='outsource-return')
+    def outsource_return(self, request):
+        """通用委外回料入库（按原委外成本比例回冲）。"""
+        return Response(outsourcing.return_material(request.user, key(request), request.data), status=201)
+
+    @action(detail=False, methods=['get'], url_path='outsource-balance')
+    def outsource_balance(self, request):
+        """外协厂商代管物料结存余额。"""
+        return Response(outsourcing.balance(request.user, request.query_params))
+
     @action(detail=True, methods=['post'])
     def count(self, request, pk=None):
         return Response(inventory.count(request.user, key(request), self.get_object().pk, request.data))
@@ -106,10 +122,10 @@ class MoveView(ImportableMixin, ReadView):
     read_roles = PURCHASE_READERS
     # reversed：采购收货已在反审时冲回，前端不再提供「采购退货」。
     queryset = StockMove.objects.select_related(
-        'stock__item', 'project', 'purchase_line__purchase', 'slip', 'created_by'
+        'stock__item', 'project', 'partner', 'purchase_line__purchase', 'slip', 'created_by'
     ).annotate(reversed=Exists(StockMove.objects.filter(source=OuterRef('pk'), kind='receipt_reversal')))
     serializer_class = MoveSerializer
-    filterset_fields = ['project', 'stock', 'kind', 'slip']
+    filterset_fields = ['project', 'partner', 'stock', 'kind', 'slip']
 
     @action(detail=True, methods=['post'], url_path='return-material')
     def return_material(self, request, pk=None):
@@ -153,6 +169,10 @@ class IssueSlipView(ReadView):
 
     def retrieve(self, request, *args, **kwargs):
         data = self.get_serializer(self.get_object()).data
-        # 打印抬头用公司名称；未完成公司资料时留空。
-        data['company_name'] = Company.objects.filter(pk=1).values_list('name', flat=True).first() or ''
+        # 打印抬头用公司名称与 Logo；未完成公司资料时留空。
+        header = company_header()
+        data['company_name'] = (
+            header['name'] or Company.objects.filter(pk=1).values_list('name', flat=True).first() or ''
+        )
+        data['company'] = header
         return Response(data)

@@ -262,6 +262,7 @@ def summary(request):
         'expense_claims',
         'kitting_projects',
         'low_stock',
+        'expiring_warranties',
     }
     if selected_bucket and selected_bucket not in allowed:
         raise ValidationError('未知待办分类。')
@@ -541,6 +542,12 @@ def summary(request):
         low_rows = low_stocks(user)['results']
         if low_rows:
             result['low_stock'] = bucket(low_rows, Plain, 'low_stock')
+    if has_role(user, MANAGERS | {'sales_manager'} | PRODUCTION_MANAGERS) and wanted('expiring_warranties'):
+        from .delivery_ledger import expiring_rows
+
+        warranty_rows = expiring_rows(user)
+        if warranty_rows:
+            result['expiring_warranties'] = bucket(warranty_rows, Plain, 'expiring_warranties')
     if has_role(user, MONEY_READERS):
         amount = DecimalField(max_digits=18, decimal_places=2)
         entries = with_sources(
@@ -683,6 +690,22 @@ def push_reminders(actor, key):
             sent_cards += 1 if res.get('sent', 0) > 0 else 0
             total_recipients += res.get('sent', 0)
             groups.append({'kind': 'low_stock', 'count': low_cnt, **res})
+
+        # 5. 已交付设备质保 60 天内到期提醒
+        from .delivery_ledger import expiring_rows
+
+        expiring = expiring_rows(user)
+        if expiring:
+            targets = wecom.users_with_roles(MANAGERS | PRODUCTION_MANAGERS | {'sales_manager'})
+            res = wecom.send_card(
+                targets,
+                f'设备质保即将到期提醒（{len(expiring)} 批）',
+                f'截至 {today}，未来 60 天内共有 {len(expiring)} 批已交付设备质保到期，请提前对接客户维保/续保。',
+                '/projects?section=equipment',
+            )
+            sent_cards += 1 if res.get('sent', 0) > 0 else 0
+            total_recipients += res.get('sent', 0)
+            groups.append({'kind': 'expiring_warranties', 'count': len(expiring), **res})
 
         AuditLog.objects.create(
             actor=user,

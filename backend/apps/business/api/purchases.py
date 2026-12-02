@@ -4,11 +4,17 @@ from rest_framework.response import Response
 
 from apps.core.models import AuditLog
 from apps.core.permissions import (
+    ENGINEERS,
+    MANAGERS,
     MONEY_READERS,
     PURCHASE_APPROVERS,
+    PURCHASE_MONEY_READERS,
     PURCHASE_READERS,
+    PURCHASERS,
+    project_read_allowed,
     require_project,
 )
+from apps.core.views import company_header
 
 from ..models import (
     PurchaseLine,
@@ -35,11 +41,16 @@ class PurchaseView(ImportableMixin, ReadView):
     filterset_fields = ['project', 'supplier', 'status']
     search_fields = ['code', 'supplier__name', 'project__name']
 
+    def get_permissions(self):
+        if self.action == 'drawing_bundle':
+            self.read_roles = PURCHASERS | ENGINEERS | MANAGERS
+        return super().get_permissions()
+
     def get_queryset(self):
         queryset = super().get_queryset()
-        if self.action == 'retrieve':
-            # 详情逐行列出合格入库批次（入库日期、数量、库位），一次预取，不按行查询。
-            receipts = live_receipts().select_related('stock')
+        if self.action in {'retrieve', 'receipt_print'}:
+            # 详情及采购入库单打印逐行列出合格入库批次（入库日期、数量、库位），一次预取，不按行查询。
+            receipts = live_receipts().select_related('stock', 'created_by')
             queryset = queryset.prefetch_related(Prefetch('lines__stockmove_set', receipts, to_attr='receipt_moves'))
         return queryset
 
@@ -236,3 +247,85 @@ class PurchaseView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'], url_path='cancel-remainder')
     def cancel_remainder(self, request, pk=None):
         return Response(supply.cancel_remainder(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get'], url_path='drawing-bundle')
+    def drawing_bundle(self, request, pk=None):
+        from ..services import engineering
+
+        return engineering.drawing_bundle(request.user, self.get_object())
+
+    @action(detail=True, methods=['get'], url_path='receipt-print')
+    def receipt_print(self, request, pk=None):
+        """A4 采购入库单打印数据：仓管打印仅展示数量/库位/批号，按项目采购金额权限决定是否显示单价与金额。"""
+        purchase = self.get_object()
+        money_visible = project_read_allowed(request, purchase.project_id, PURCHASE_MONEY_READERS)
+        ambiguous = ambiguous_people()
+        receipts = []
+        lines_out = []
+        for line in purchase.lines.all():
+            row = {
+                'id': line.pk,
+                'item_code': line.item.code,
+                'item_name': line.item.name,
+                'specification': line.item.specification,
+                'brand': line.item.brand,
+                'drawing_number': line.item.drawing_number,
+                'drawing_revision': line.item.drawing_revision,
+                'unit': line.item.unit,
+                'quantity': str(line.quantity),
+                'received_quantity': str(line.received_quantity),
+                'returned_quantity': str(line.returned_quantity),
+                'pending_quantity': str(line.pending_quantity),
+            }
+            if money_visible:
+                row['unit_price'] = str(line.unit_price)
+                row['amount'] = f'{line.quantity * line.unit_price:.2f}'
+            lines_out.append(row)
+            for move in getattr(line, 'receipt_moves', ()):
+                r_row = {
+                    'id': move.pk,
+                    'item_code': line.item.code,
+                    'item_name': line.item.name,
+                    'specification': line.item.specification,
+                    'brand': line.item.brand,
+                    'drawing_number': line.item.drawing_number,
+                    'drawing_revision': line.item.drawing_revision,
+                    'unit': line.item.unit,
+                    'location': move.stock.location,
+                    'quantity': str(move.quantity),
+                    'received_date': (move.received_date or move.created_at.date()).isoformat(),
+                    'remark': move.remark or move.reason or '',
+                    'receiver': person_name(move.created_by, ambiguous) if move.created_by else '',
+                }
+                if money_visible:
+                    r_row['value'] = str(move.value)
+                receipts.append(r_row)
+        receipts.sort(key=lambda r: (r['received_date'], r['id']))
+        return Response(
+            {
+                'company': company_header(),
+                'money_visible': money_visible,
+                'purchase': {
+                    'id': purchase.pk,
+                    'code': purchase.code,
+                    'status': purchase.status,
+                    'status_label': purchase.get_status_display(),
+                    'due_date': purchase.due_date.isoformat() if purchase.due_date else '',
+                    'created_by_name': person_name(purchase.created_by, ambiguous) if purchase.created_by else '',
+                },
+                'supplier': {
+                    'id': purchase.supplier_id,
+                    'code': purchase.supplier.code,
+                    'name': purchase.supplier.name,
+                    'contact': purchase.supplier.contact,
+                    'phone': purchase.supplier.phone,
+                },
+                'project': {
+                    'id': purchase.project_id,
+                    'code': purchase.project.code,
+                    'name': purchase.project.name,
+                },
+                'lines': lines_out,
+                'receipts': receipts,
+            }
+        )

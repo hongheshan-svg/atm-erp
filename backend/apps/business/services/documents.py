@@ -13,6 +13,7 @@ from apps.core.permissions import (
     ALL_ROLES,
     FINANCE,
     HR_ADMINS,
+    ITEM_WRITERS,
     MANAGERS,
     MONEY_READERS,
     OPERATION_ROLES,
@@ -27,7 +28,7 @@ from apps.core.permissions import (
     require_sale,
 )
 
-from ..models import Document, ExpenseClaim, HRRequest, Project, PurchaseOrder, SalesOrder
+from ..models import Document, ExpenseClaim, HRRequest, Item, Project, PurchaseOrder, SalesOrder
 from .common import audit, fields, identity, project_action, save, text
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -42,7 +43,7 @@ def visible_documents(user, queryset):
             direct |= Q(
                 project__in=projects_for(user, Project.objects.all(), MONEY_READERS), category__in=MONEY_CATEGORIES
             )
-        allowed |= direct
+        allowed |= direct | Q(item__isnull=False)
     if has_role(user, SALES_READERS):
         sales = SalesOrder.objects.all()
         # 销售合同附件与合同额同一口径：未签约或本人负责的销售可见，关联项目后按该项目金额读取范围。
@@ -72,10 +73,23 @@ def for_project(queryset, project_id):
 
 
 def upload(
-    actor, key, project_id, category, file, *, sale_id=None, purchase_id=None, hr_request_id=None, expense_claim_id=None
+    actor,
+    key,
+    project_id,
+    category,
+    file,
+    *,
+    sale_id=None,
+    purchase_id=None,
+    hr_request_id=None,
+    expense_claim_id=None,
+    item_id=None,
 ):
-    if sum(value is not None for value in (project_id, sale_id, purchase_id, hr_request_id, expense_claim_id)) != 1:
-        raise ValidationError('附件必须且只能关联一个项目、销售单、采购单、人力行政申请或报销单。')
+    if (
+        sum(value is not None for value in (project_id, sale_id, purchase_id, hr_request_id, expense_claim_id, item_id))
+        != 1
+    ):
+        raise ValidationError('附件必须且只能关联一个项目、销售单、采购单、人力行政申请、报销单或物料。')
     if category not in Document.Category.values:
         raise ValidationError({'category': '请选择有效的附件分类。'})
     owner = (
@@ -87,6 +101,8 @@ def upload(
         if hr_request_id is not None
         else 'expense_claim'
         if expense_claim_id is not None
+        else 'item'
+        if item_id is not None
         else 'project'
     )
     roles = (
@@ -96,6 +112,8 @@ def upload(
         if owner == 'purchase'
         else ALL_ROLES
         if owner in {'hr_request', 'expense_claim'}
+        else ITEM_WRITERS
+        if owner == 'item'
         else MANAGERS
         if category == 'contract'
         else FINANCE
@@ -108,6 +126,8 @@ def upload(
         raise ValidationError({'category': '人力行政附件请选择其他（请假/行程证明）或结算凭证（车票/票据）。'})
     if owner == 'expense_claim' and category not in {'other', 'receipt'}:
         raise ValidationError({'category': '报销单附件请选择结算凭证（发票/车票照片）或其他说明。'})
+    if owner == 'item' and category not in {'drawing', 'other'}:
+        raise ValidationError({'category': '物料附件请选择图纸或其他技术资料。'})
     require_role(actor, roles)
     if file is None or not hasattr(file, 'read'):
         raise ValidationError({'file': '请选择文件。'})
@@ -123,7 +143,7 @@ def upload(
     def execute(user, project, source=None):
         if project and (project.status == 'closed' or (project.status == 'cancelled' and category != 'receipt')):
             raise Conflict('当前项目只能补充取消后的结算凭证，其他附件需重新打开项目。')
-        if source and source.status == 'cancelled':
+        if source and getattr(source, 'status', None) == 'cancelled':
             raise Conflict('已取消的单据不能新增附件。')
         document = Document(
             **{owner: source or project}, category=category, original_name=name, size=len(content), sha256=digest
@@ -200,6 +220,31 @@ def upload(
                     'sha256': digest,
                 },
                 authorize=authorize_claim,
+                execute=lambda user: execute(user, **context),
+            )
+        if owner == 'item':
+            owner_id = identity(item_id, 'item')
+            context = {}
+
+            def authorize_item(user):
+                require_role(user, ITEM_WRITERS)
+                source = get_object_or_404(Item.objects.select_for_update(), pk=owner_id)
+                user.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
+                require_role(user, ITEM_WRITERS)
+                context.update(project=None, source=source)
+
+            return perform(
+                actor=actor,
+                key=key,
+                operation='document.upload',
+                payload={
+                    'item': owner_id,
+                    'category': category,
+                    'name': name,
+                    'size': len(content),
+                    'sha256': digest,
+                },
+                authorize=authorize_item,
                 execute=lambda user: execute(user, **context),
             )
         if owner != 'project':
@@ -318,6 +363,10 @@ def removal_allowed(user, document, owner=None, project=None):
             ExpenseClaim.Status.PAID,
             ExpenseClaim.Status.CANCELLED,
         }
+    if document.item_id:
+        if not has_role(user, ITEM_WRITERS):
+            return False
+        return document.created_by_id == user.pk or has_role(user, MANAGERS)
     project = project if project is not None else document.project
     if project is None:
         return False
@@ -351,6 +400,7 @@ def _lock_for_removal(user, document_ids):
         'sale': SalesOrder,
         'hr_request': HRRequest,
         'expense_claim': ExpenseClaim,
+        'item': Item,
     }
     owner_keys = {}
     project_of = {}
@@ -364,10 +414,14 @@ def _lock_for_removal(user, document_ids):
             if doc.hr_request_id
             else 'expense_claim'
             if doc.expense_claim_id
+            else 'item'
+            if doc.item_id
             else None
         )
         owner_keys[pk] = (
-            (kind, doc.purchase_id or doc.sale_id or doc.hr_request_id or doc.expense_claim_id) if kind else None
+            (kind, doc.purchase_id or doc.sale_id or doc.hr_request_id or doc.expense_claim_id or doc.item_id)
+            if kind
+            else None
         )
         if kind in {'purchase', 'sale'}:
             project_of[pk] = get_object_or_404(owner_models[kind].objects, pk=owner_keys[pk][1]).project_id
@@ -391,12 +445,12 @@ def _lock_for_removal(user, document_ids):
         project = projects.get(project_of[pk])
         expected_project = (
             owner.project_id
-            if (owner and not document.hr_request_id and not document.expense_claim_id)
+            if (owner and not document.hr_request_id and not document.expense_claim_id and not document.item_id)
             else document.project_id
         )
         if expected_project != project_of[pk] or any(
             getattr(document, field) != getattr(before, field)
-            for field in ('project_id', 'purchase_id', 'sale_id', 'hr_request_id', 'expense_claim_id')
+            for field in ('project_id', 'purchase_id', 'sale_id', 'hr_request_id', 'expense_claim_id', 'item_id')
         ):
             raise Conflict(label(document, '附件所属的项目或单据已变化，请刷新后重试。'))
         try:
@@ -411,6 +465,10 @@ def _lock_for_removal(user, document_ids):
                     or owner.status in {ExpenseClaim.Status.PAID, ExpenseClaim.Status.CANCELLED}
                 ):
                     raise PermissionDenied('只能删除本人上传的未核付报销单附件；已核付附件请由财务或管理员处理。')
+            elif document.item_id:
+                require_role(user, ITEM_WRITERS)
+                if document.created_by_id != user.pk and not has_role(user, MANAGERS):
+                    raise PermissionDenied('只能删除本人上传的物料图纸；其他物料附件请由项目经理或管理员处理。')
             elif document.sale_id:
                 require_sale(user, owner)
                 if project is not None and owner.manager_id != user.pk:
@@ -419,7 +477,7 @@ def _lock_for_removal(user, document_ids):
                 require_project(user, project, PURCHASERS)
             elif project is not None and not project_allowed(user, project, MANAGERS):
                 require_project(user, project, removal_roles(document))
-            if not document.hr_request_id and not document.expense_claim_id:
+            if not document.hr_request_id and not document.expense_claim_id and not document.item_id:
                 manager_override = (
                     has_role(user, MANAGERS)
                     if document.sale_id and project is None

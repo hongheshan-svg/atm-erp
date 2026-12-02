@@ -116,6 +116,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
 export function actionNames(resource: string, _r: Row): string[] {
   const a: string[] = []
   if (resource === 'items' && materialEditor()) a.push('编辑')
+  if (resource === 'items') a.push('图纸附件')
   if (resource === 'items' && _r.drawing_number) a.push('版本记录')
   if (resource === 'partners' && buyer()) a.push('编辑')
   if (resource === 'partners' && customerOnly() && _r.kind === 'customer') a.push('编辑')

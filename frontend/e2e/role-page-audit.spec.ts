@@ -36,6 +36,7 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
     { label: '现有库存' },
     { label: '呆滞料复用' },
     { label: '低库存补货' },
+    { label: '委外收发' },
     { label: '库存流水', roles: ['admin', 'general_manager', 'manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'] },
     { label: '领料单', roles: ['admin', 'general_manager', 'manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'] },
     { label: '采购收货', roles: ['admin', 'warehouse'] },
@@ -45,7 +46,7 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
     { label: '采购订单' },
     { label: '供应商月度对账', roles: ['admin', 'general_manager', 'manager', 'finance', 'purchaser', 'purchase_manager'] },
   ],
-  projects: [{ label: '项目列表' }, { label: '任务' }, { label: '工时记录' }],
+  projects: [{ label: '项目列表' }, { label: '任务' }, { label: '工时记录' }, { label: '设备质保台账' }],
   finance: [
     { label: '应收应付与费用' },
     { label: '付款与退款对账' },

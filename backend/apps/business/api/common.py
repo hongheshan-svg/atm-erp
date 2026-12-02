@@ -47,6 +47,7 @@ EXPORT_EXCLUDED = {
     'can_confirm',
     'can_record_time',
     'can_transfer',
+    'can_edit_metadata',
     'amounts_visible',
     # 收款起算事件只导出中文名称（trigger_label）。
     'trigger',

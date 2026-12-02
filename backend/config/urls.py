@@ -12,7 +12,7 @@ from apps.accounts.api import (
 from apps.core.feedback import FeedbackSettingsView, FeedbackView
 from apps.core.ota import AgentView, RestartView, UpgradeView
 from apps.core.setup import SetupView
-from apps.core.views import AuditView, CodeView, CompanyView, health
+from apps.core.views import AuditView, CodeView, CompanyLogoView, CompanyView, health
 from apps.core.wecom import WeComSettingsView, WeComTestView
 from django.urls import include, path
 from rest_framework.routers import SimpleRouter
@@ -36,6 +36,7 @@ urlpatterns = [
     path('api/core/feedback/settings/', FeedbackSettingsView.as_view()),
     path('api/core/wecom/settings/', WeComSettingsView.as_view()),
     path('api/core/wecom/test/', WeComTestView.as_view()),
+    path('api/core/company/logo/', CompanyLogoView.as_view()),
     path('api/health/', health),
     path('api/auth/login/', LoginView.as_view()),
     path('api/auth/wecom/config/', WeComConfigView.as_view()),

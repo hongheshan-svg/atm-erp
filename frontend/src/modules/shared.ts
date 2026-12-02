@@ -118,6 +118,8 @@ export const labels: Record<string, string> = {
   opening: '期初',
   receipt: '采购收货',
   issue: '项目领料',
+  outsource_issue: '委外发料',
+  outsource_return: '委外回料',
   return: '项目退料',
   purchase_return: '采购退货',
   receipt_reversal: '反审冲回',
