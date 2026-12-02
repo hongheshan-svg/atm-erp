@@ -12,7 +12,15 @@ from apps.core import wecom
 from apps.core.api import Conflict
 from apps.core.models import AuditLog, CodeRule
 from apps.core.periods import check_dates
-from apps.core.permissions import PURCHASE_APPROVERS, PURCHASERS, WAREHOUSE, has_role, require_project, require_role
+from apps.core.permissions import (
+    PURCHASE_APPROVERS,
+    PURCHASERS,
+    WAREHOUSE,
+    has_role,
+    project_allowed,
+    require_project,
+    require_role,
+)
 
 from ..models import BOMLine, Entry, Partner, Project, PurchaseLine, PurchaseOrder, StockMove
 from .approval import independent_approval
@@ -462,6 +470,19 @@ def create_purchase(actor, key, data):
     return project_action(actor, key, 'purchase.create', project_id, data, PURCHASERS, execute)
 
 
+def draft_owner_allowed(user, purchase):
+    """未批准采购单（草稿、待审批）的修改、提交和整单作废：建单人本人，或项目内的采购审批岗位（管理员、项目经理、采购经理）。
+
+    其他采购员只能查看，避免替别人改单或替别人提交、作废；没有建单人的历史单据仍按采购岗位处理。
+    """
+    return purchase.created_by_id in (None, user.pk) or project_allowed(user, purchase.project, PURCHASE_APPROVERS)
+
+
+def require_draft_owner(user, purchase):
+    if not draft_owner_allowed(user, purchase):
+        raise PermissionDenied('只能修改、提交或作废本人创建的采购单；需要他人代办请联系采购经理。')
+
+
 def purchase_action(actor, key, operation, purchase_id, data, roles, execute, *, authorize_action=None):
     purchase = lookup(PurchaseOrder, purchase_id)
 
@@ -486,6 +507,7 @@ def submit(actor, key, purchase_id, data):
         fields(data, set())
         state(purchase.project, {'active', 'delivering', 'warranty'})
         state(purchase, {'draft'})
+        require_draft_owner(user, purchase)
         if not purchase.lines.exists():
             raise ValidationError('采购单没有明细。')
         purchase.status = 'submitted'
@@ -861,6 +883,8 @@ def cancel_remainder(actor, key, purchase_id, data):
         reason = text(data, 'reason')
         state(purchase.project, {'active', 'delivering', 'warranty'})
         state(purchase, {'draft', 'submitted', 'approved', 'partial'})
+        if purchase.status in {'draft', 'submitted'}:
+            require_draft_owner(user, purchase)
         # 待审批单按草稿规则整单作废（尚无应付）；修改申请待审批人处理时不替对方关闭申请。
         if purchase.status == 'submitted' and pending_requests([purchase]):
             raise Conflict('已有待处理的修改申请，请先由审批人处理后再作废。')
@@ -980,6 +1004,7 @@ def edit(actor, key, purchase_id, data):
         )
         state(purchase.project, {'active', 'delivering', 'warranty'})
         state(purchase, {'draft'})
+        require_draft_owner(user, purchase)
         over_bom_reason = text(data, 'over_bom_reason', default='')
         version = data.get('expected_updated_at')
         try:

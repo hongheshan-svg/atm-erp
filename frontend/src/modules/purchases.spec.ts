@@ -193,3 +193,16 @@ it('经理兼仓管查看非参与项目采购单时，不展示采购写操作�
   const warranty = await actionCommand('purchases', foreign, '处理采购质保')
   expect(warranty.fields.some(f => f.key === 'expense')).toBe(false)
 })
+
+it('其他采购员看到别人建的草稿、待审批采购时，不展示修改、提交和作废', () => {
+  user.value = { id: 6, roles: ['purchaser'] }
+  const draft = { ...detail, status: 'draft', can_edit_purchase: true, can_edit_draft: false }
+  expect(actionNames('purchases', draft)).not.toContain('修改采购')
+  expect(actionNames('purchases', draft)).not.toContain('提交采购')
+  expect(actionNames('purchases', draft)).not.toContain('作废采购')
+  const submitted = { ...draft, status: 'submitted' }
+  expect(actionNames('purchases', submitted)).toContain('申请修改')
+  expect(actionNames('purchases', submitted)).not.toContain('作废采购')
+  const own = { ...draft, can_edit_draft: true }
+  expect(actionNames('purchases', own)).toEqual(expect.arrayContaining(['修改采购', '提交采购', '作废采购']))
+})

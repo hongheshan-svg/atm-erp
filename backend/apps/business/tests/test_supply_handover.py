@@ -169,6 +169,55 @@ class OverBomPurchaseTests(SupplyFixtures, TestCase):
         self.assertEqual(log.detail['over_bom'][0]['excess'], '2.000')
 
 
+class PurchaseDraftOwnerTests(SupplyFixtures, TestCase):
+    """未批准采购单只由建单人或采购审批岗位修改、提交、整单作废，其他采购员只能查看。"""
+
+    def setUp(self):
+        super().setUp()
+        from rest_framework.test import APIClient
+
+        from apps.accounts.models import User
+
+        other = User.objects.create_user(username='purchaser2', role='purchaser')
+        self.clients['purchaser2'] = APIClient()
+        self.clients['purchaser2'].force_authenticate(other)
+
+    def edit(self, role, purchase, status=200):
+        purchase.refresh_from_db()
+        line = purchase.lines.get()
+        return self.post(
+            role,
+            f'purchases/{purchase.pk}/edit/',
+            {
+                'expected_updated_at': purchase.updated_at.isoformat(),
+                'reason': '调整数量',
+                'due_date': TODAY,
+                'lines': [{'id': line.pk, 'quantity': '3', 'unit_price': '10', 'due_date': TODAY}],
+            },
+            status=status,
+        )
+
+    def test_other_purchaser_cannot_edit_submit_or_void_draft(self):
+        purchase = PurchaseOrder.objects.get(pk=self.manual_purchase('2')['id'])
+        self.assertTrue(self.get('purchaser', f'purchases/{purchase.pk}/')['can_edit_draft'])
+        self.assertFalse(self.get('purchaser2', f'purchases/{purchase.pk}/')['can_edit_draft'])
+        self.assertTrue(self.get('manager', f'purchases/{purchase.pk}/')['can_edit_draft'])
+
+        self.edit('purchaser2', purchase, status=403)
+        self.post('purchaser2', f'purchases/{purchase.pk}/submit/', status=403)
+        self.post('purchaser2', f'purchases/{purchase.pk}/cancel-remainder/', {'reason': '不要了'}, status=403)
+        purchase.refresh_from_db()
+        self.assertEqual(purchase.status, 'draft')
+        self.assertFalse(AuditLog.objects.filter(operation='purchase.edit').exists())
+
+        # 建单人本人、采购经理可以修改；提交后其他采购员也不能整单作废。
+        self.edit('purchaser', purchase)
+        self.edit('purchase_manager', purchase)
+        self.post('purchaser', f'purchases/{purchase.pk}/submit/')
+        self.post('purchaser2', f'purchases/{purchase.pk}/cancel-remainder/', {'reason': '不要了'}, status=403)
+        self.post('purchase_manager', f'purchases/{purchase.pk}/cancel-remainder/', {'reason': '不要了'})
+
+
 class BomIssueTests(SupplyFixtures, TestCase):
     def setUp(self):
         super().setUp()
