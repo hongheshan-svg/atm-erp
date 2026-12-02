@@ -414,6 +414,8 @@ class PurchaseSerializer(serializers.ModelSerializer):
     can_manage = serializers.SerializerMethodField()
     can_approve = serializers.SerializerMethodField()
     can_edit_purchase = serializers.SerializerMethodField()
+    # 未批准采购单的修改、提交、整单作废：建单人或采购审批岗位，见 supply.draft_owner_allowed。
+    can_edit_draft = serializers.SerializerMethodField()
     can_read_contract = serializers.SerializerMethodField()
     can_read_money = serializers.SerializerMethodField()
     change_request = serializers.SerializerMethodField()
@@ -496,6 +498,12 @@ class PurchaseSerializer(serializers.ModelSerializer):
     def get_can_edit_purchase(self, obj):
         return project_allowed(self.context['request'].user, obj.project, PURCHASERS)
 
+    def get_can_edit_draft(self, obj):
+        from .services.supply import draft_owner_allowed
+
+        user = self.context['request'].user
+        return self.get_can_edit_purchase(obj) and draft_owner_allowed(user, obj)
+
     def get_can_read_contract(self, obj):
         return project_allowed(self.context['request'].user, obj.project, MONEY_READERS | PURCHASERS)
 
@@ -524,6 +532,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
             'can_manage',
             'can_approve',
             'can_edit_purchase',
+            'can_edit_draft',
             'can_read_contract',
             'can_read_money',
             'change_request',

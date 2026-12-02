@@ -118,6 +118,8 @@ export async function createCommand(resource: string, projectId?: number): Promi
   }
 }
 const canEditPurchase = (r: Row) => buyer() && r.can_edit_purchase !== false
+// 草稿、待审批单的修改、提交、整单作废只给建单人和采购审批岗位；其他采购员只能查看。
+const canEditDraft = (r: Row) => canEditPurchase(r) && r.can_edit_draft !== false
 const canReadContract = (r: Row) => contractReader() && r.can_read_contract !== false
 const canReadPurchaseMoney = (r: Row) => money() && r.can_read_money !== false
 export function actionNames(resource: string, r: Row): string[] {
@@ -134,19 +136,20 @@ export function actionNames(resource: string, r: Row): string[] {
     if (editable || purchaseApprover(r)) a.push('下载图纸包')
     if (canReadContract(r)) a.push('预览采购合同')
     if (['partial', 'received'].includes(r.status)) a.push('打印入库单')
-    if (editable && r.status === 'draft') a.push('修改采购', '提交采购')
+    if (canEditDraft(r) && r.status === 'draft') a.push('修改采购', '提交采购')
     if (r.status === 'submitted') {
       if (r.change_request) a.push(r.can_review_change ? '处理修改申请' : '查看修改申请')
       else {
         // 待审批单与草稿一样可整单作废（原因必填）；有待处理修改申请时须先由审批人处理。
-        if (editable) a.push('申请修改', '作废采购')
+        if (editable) a.push('申请修改')
+        if (canEditDraft(r)) a.push('作废采购')
         if (purchaseApprover(r)) a.push('批准采购', '退回修改')
       }
     }
     if (warehouse() && ['approved', 'partial'].includes(r.status)) a.push('收货')
     if (editable && ['approved', 'partial'].includes(r.status)) a.push('更新到货计划')
     if (warehouse() && r.lines?.some((l: Row) => Number(l.pending_quantity) > 0)) a.push('隔离品合格入库', '隔离品退回供应商')
-    if (editable && r.status === 'draft') a.push('作废采购')
+    if (canEditDraft(r) && r.status === 'draft') a.push('作废采购')
     if (editable && ['approved', 'partial'].includes(r.status)) a.push('取消未收余量', '整单取消未收余量')
     // 反审：批准后发现单价、数量等填错，审批人把单子退回草稿（收货一并冲回、应付作废），采购改完重新走审批和收货。
     if (purchaseApprover(r) && ['approved', 'partial', 'received'].includes(r.status)) a.push('反审')
