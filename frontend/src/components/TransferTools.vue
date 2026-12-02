@@ -255,7 +255,7 @@ async function confirm() {
           <p>{{ preview.duplicate_import.message }}</p>
           <label><input v-model="allowDuplicate" type="checkbox" :disabled="busy" />我已核对现有记录，确认再次导入并新增相同内容</label>
         </div>
-        <div v-if="duplicateRows.length" class="import-duplicate" role="status">
+        <div v-if="duplicateRows.length" class="import-duplicate import-duplicate-rows">
           <p>以下行与已登记记录重复：「已登记」的行确认时自动跳过；「疑似重复」的行默认跳过，确认不是同一笔的请勾选，勾选后仍会导入。</p>
           <template v-for="item in duplicateRows" :key="item.row">
             <label v-if="item.kind === 'suspect'"><input v-model="confirmRows" type="checkbox" :value="item.row" :disabled="busy" />{{ item.message }}，仍要导入</label>
