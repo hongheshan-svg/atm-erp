@@ -7,10 +7,10 @@ export const RISK = { red: '#be123c', yellow: '#b45309', green: '#047857' } as c
 export const RISK_LABEL = { red: '高风险', yellow: '关注', green: '正常' } as const
 // 账龄越久颜色越深：同一蓝色的有序色阶。
 export const AGE_RAMP = ['#84b9f3', '#338ced', '#1b64be', '#0e3d7e'] as const
-const INK = '#4a5b74'
-const GRID_LINE = '#eff2f7'
-const AXIS_LINE = '#c8d3e2'
-const TEXT = { color: INK, fontSize: 12 }
+export const INK = '#4a5b74'
+export const GRID_LINE = '#eff2f7'
+export const AXIS_LINE = '#c8d3e2'
+export const TEXT = { color: INK, fontSize: 12 }
 
 export function num(value: unknown): number {
   const parsed = Number(value)
@@ -36,14 +36,14 @@ export function escapeHtml(text: unknown): string {
   return String(text ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
 }
 
-function marker(color: string, line = false) {
+export function marker(color: string, line = false) {
   return line
     ? `<span style="display:inline-block;width:12px;height:2px;margin:0 6px 3px 0;background:${color}"></span>`
     : `<span style="display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:2px;background:${color}"></span>`
 }
 type AxisItem = { axisValueLabel?: string; name?: string; seriesName?: string; value?: unknown; color?: string; seriesType?: string }
 // 一个月份一张提示：数值在前加粗，系列名在后。
-function axisTooltip(extra?: (items: AxisItem[]) => string) {
+export function axisTooltip(extra?: (items: AxisItem[]) => string) {
   return (raw: unknown) => {
     const items = (Array.isArray(raw) ? raw : [raw]) as AxisItem[]
     const title = escapeHtml(items[0]?.axisValueLabel ?? items[0]?.name ?? '')
@@ -51,13 +51,13 @@ function axisTooltip(extra?: (items: AxisItem[]) => string) {
     return `<div style="font-weight:600;margin-bottom:4px">${title}</div>${rows.join('')}${extra ? extra(items) : ''}`
   }
 }
-const tooltipBase = { confine: true, backgroundColor: '#fff', borderColor: '#e4e9f1', textStyle: { color: '#0f1f36', fontSize: 12 } }
-const moneyAxis = {
+export const tooltipBase = { confine: true, backgroundColor: '#fff', borderColor: '#e4e9f1', textStyle: { color: '#0f1f36', fontSize: 12 } }
+export const moneyAxis = {
   type: 'value',
   axisLabel: { ...TEXT, hideOverlap: true, formatter: (value: number) => wan(value) },
   splitLine: { lineStyle: { color: GRID_LINE } },
 }
-const legend = { top: 0, left: 0, icon: 'roundRect', itemWidth: 12, itemHeight: 8, textStyle: TEXT }
+export const legend = { top: 0, left: 0, icon: 'roundRect', itemWidth: 12, itemHeight: 8, textStyle: TEXT }
 const bar = { barMaxWidth: 24, itemStyle: { borderRadius: [4, 4, 0, 0] } }
 
 // 近 6 个月：新签合同、客户回款两组柱，叠加月净现金流折线（同一人民币坐标）。

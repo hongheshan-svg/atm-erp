@@ -413,7 +413,8 @@ class ExecutionTests(ExecutionFixtures, TestCase):
         task = self.task(project)
         before = TimeEntry.objects.count()
         self.post('manager', f'tasks/{task.pk}/complete/', {'completed_date': TODAY, 'work': '只写内容'}, status=400)
-        self.post('manager', f'tasks/{task.pk}/complete/', {'completed_date': TODAY, 'hours': '25'}, status=409)
+        # 超过 24 小时须有开始日期才能按天拆分。
+        self.post('manager', f'tasks/{task.pk}/complete/', {'completed_date': TODAY, 'hours': '25'}, status=400)
         task.refresh_from_db()
         self.assertEqual((task.status, TimeEntry.objects.count()), ('open', before))
         result = self.post(
@@ -431,6 +432,53 @@ class ExecutionTests(ExecutionFixtures, TestCase):
         other = self.task(project, 'assembly')
         self.complete(other)
         self.assertFalse(TimeEntry.objects.filter(task=other).exists())
+
+    def test_time_over_several_days_is_split_evenly_per_day(self):
+        project = self.active_project()
+        task = self.task(project)
+        end = date.fromisoformat(TODAY)
+        start = end - timedelta(days=2)
+        if hasattr(project, 'sale'):
+            type(project.sale).objects.filter(pk=project.sale.pk).update(contract_date=start - timedelta(days=30))
+        before = TimeEntry.objects.count()
+        base = {'user': self.users['manager'].pk, 'start_date': start.isoformat(), 'date': TODAY}
+        # 开始晚于结束、超过最长天数、合计不足每天 0.01 小时都拒绝，不留半截记录。
+        self.post(
+            'manager',
+            f'tasks/{task.pk}/time/',
+            {**base, 'start_date': TODAY, 'date': start.isoformat(), 'hours': '8'},
+            status=400,
+        )
+        self.post(
+            'manager',
+            f'tasks/{task.pk}/time/',
+            {**base, 'start_date': (end - timedelta(days=62)).isoformat(), 'hours': '100'},
+            status=400,
+        )
+        self.post('manager', f'tasks/{task.pk}/time/', {**base, 'hours': '0.02'}, status=400)
+        # 某一天拆分后超过 24 小时：整笔回滚。
+        self.post('manager', f'tasks/{task.pk}/time/', {**base, 'hours': '73'}, status=409)
+        self.assertEqual(TimeEntry.objects.count(), before)
+        result = self.post('manager', f'tasks/{task.pk}/time/', {**base, 'hours': '40', 'reason': '三维画图'})
+        entries = list(TimeEntry.objects.filter(task=task).order_by('date'))
+        self.assertEqual(
+            [(e.date, e.hours) for e in entries],
+            [(start, Decimal('13.34')), (start + timedelta(days=1), Decimal('13.33')), (end, Decimal('13.33'))],
+        )
+        self.assertTrue(all(e.reason == '三维画图' for e in entries))
+        self.assertEqual(sum(e.hours for e in entries), Decimal('40'))
+        self.assertEqual(result['hours'], '40.00')
+        self.assertIn('3 天', result['date'])
+        # 完成任务填写超过 24 小时：按实际开始至完成日期拆分。
+        other = self.task(project, 'assembly')
+        self.post(
+            'manager',
+            f'tasks/{other.pk}/complete/',
+            {'started_date': start.isoformat(), 'completed_date': TODAY, 'hours': '25.5', 'work': '装配'},
+        )
+        self.assertEqual(
+            [e.hours for e in TimeEntry.objects.filter(task=other).order_by('date')], [Decimal('8.50')] * 3
+        )
 
     def test_ship_writes_optional_install_and_acceptance_deadlines(self):
         project = self.ready_project(equipment=2)

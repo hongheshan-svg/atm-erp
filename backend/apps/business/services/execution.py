@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import ROUND_CEILING, Decimal
 
 from dateutil.relativedelta import relativedelta
@@ -707,6 +708,13 @@ def complete_task(actor, key, task_id, data):
         result = audit(user, 'task.complete', task, reason=reason, completed_date=task.completed_date.isoformat())
         if hours not in (None, ''):
             time_data = {'hours': hours, 'date': task.completed_date.isoformat(), 'reason': data.get('work', '')}
+            # 超过一天上限的合计工时（画图、安装、调试常做很多天）按实际开始至完成日期平均拆分到每天。
+            if number(hours, 'hours', positive=True) > 24:
+                if not task.started_date:
+                    raise ValidationError(
+                        {'hours': '超过 24 小时的合计工时须填写实际开始日期，按开始至完成日期拆分到每天。'}
+                    )
+                time_data['start_date'] = task.started_date.isoformat()
             result = {**result, 'time': record_time(user, project, task, time_data)}
         from .milestones import sync_milestones
 
@@ -826,6 +834,9 @@ def reschedule_task(actor, key, task_id, data):
     return task_action(actor, key, 'task.reschedule', task_id, data, task_management_roles(source.kind), execute)
 
 
+MAX_TIME_RANGE_DAYS = 62
+
+
 def record_time(user, project, task, data):
     """登记一条工时（单独登记或完成任务时顺带登记共用）；调用方已锁定项目和任务。"""
     if task.milestone in AUTOMATIC:
@@ -839,30 +850,49 @@ def record_time(user, project, task, data):
     require_confirmation(user, task)
     participant(project, person, 'user')
     date = event_date(data)
-    if project.contract_date and date < project.contract_date:
-        raise ValidationError({'date': '工时日期不能早于项目签约日期。'})
+    # 画图、安装、调试常连续做很多天：给了开始日期就把合计工时按天平均拆到开始至结束（date）的每一天，
+    # 每天仍各自校验 24 小时上限、签约日期和锁账，成本按各天入账。
+    start = event_date(data, 'start_date') if data.get('start_date') not in (None, '') else date
+    if start > date:
+        raise ValidationError({'start_date': '开始日期不能晚于结束日期。'})
+    days = (date - start).days + 1
+    if days > MAX_TIME_RANGE_DAYS:
+        raise ValidationError({'start_date': f'一次最多按 {MAX_TIME_RANGE_DAYS} 天拆分登记，请分段登记。'})
+    if project.contract_date and start < project.contract_date:
+        raise ValidationError({'start_date' if days > 1 else 'date': '工时日期不能早于项目签约日期。'})
     hours = number(data.get('hours'), 'hours', positive=True)
-    recorded = TimeEntry.objects.filter(user=person, date=date).aggregate(total=Sum('hours'))['total'] or ZERO
-    if recorded + hours > 24:
-        raise Conflict('同一人员每天的净工时不能超过 24 小时。')
-    entry = save(
-        TimeEntry(
-            task=task,
-            user=person,
-            date=date,
-            hours=hours,
-            hourly_cost=person.hourly_cost,
-            cost=rounded(hours * person.hourly_cost),
-            # 工作内容选填，缺省记为动作名；更正、冲销工时仍须写明原因。
-            reason=text(data, 'reason', default='') or '登记工时',
-        ),
-        user,
-    )
+    cents = int((hours * 100).to_integral_value())
+    if cents < days:
+        raise ValidationError({'hours': f'合计工时至少为 {days * Decimal("0.01")} 小时（每天至少 0.01 小时）。'})
+    # 按分平均，余数逐天补 0.01，合计与填写值完全一致。
+    shares = [Decimal(cents // days + (1 if index < cents % days else 0)) / 100 for index in range(days)]
+    reason = text(data, 'reason', default='') or '登记工时'
+    entries = []
+    for index, share in enumerate(shares):
+        when = start + timedelta(days=index)
+        recorded = TimeEntry.objects.filter(user=person, date=when).aggregate(total=Sum('hours'))['total'] or ZERO
+        if recorded + share > 24:
+            raise Conflict(f'同一人员每天的净工时不能超过 24 小时（{when.isoformat()} 已有 {recorded} 小时）。')
+        entry = save(
+            TimeEntry(
+                task=task,
+                user=person,
+                date=when,
+                hours=share,
+                hourly_cost=person.hourly_cost,
+                cost=rounded(share * person.hourly_cost),
+                # 工作内容选填，缺省记为动作名；更正、冲销工时仍须写明原因。
+                reason=reason,
+            ),
+            user,
+        )
+        receipt = audit(user, 'time.create', entry)
+        entries.append(entry)
     return {
-        **audit(user, 'time.create', entry),
+        **(receipt if days == 1 else {'id': entries[0].pk, 'entries': [entry.pk for entry in entries]}),
         'task': task.pk,
-        'hours': str(entry.hours),
-        'date': entry.date.isoformat(),
+        'hours': str(hours),
+        'date': date.isoformat() if days == 1 else f'{start.isoformat()} 至 {date.isoformat()}（{days} 天）',
         'user_name': person.display_name or person.username,
     }
 
@@ -872,7 +902,7 @@ def log_time(actor, key, task_id, data):
         require_confirmation(user, task)
 
     def execute(user, project, task):
-        fields(data, {'user', 'date', 'hours', 'reason'})
+        fields(data, {'user', 'date', 'start_date', 'hours', 'reason'})
         if task.milestone in AUTOMATIC:
             raise Conflict('此节点是业务汇总，请在具体执行任务登记工时，避免重复计费。')
         state(task, {'open', 'done'})

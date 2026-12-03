@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import BusinessTable from './BusinessTable.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { budgetOption } from '../utils/project-charts'
 import { read } from '../api'
 import { manager } from '../session'
 import { message } from '../utils/request'
@@ -13,6 +14,9 @@ const amount = (value: unknown) => money(value, { placeholder: '未设置' })
 // contract 只在有金额权限时由项目页传入，用于指标带里的毛利；不传则不显示合同与毛利。
 const props = defineProps<{ projectId: number; revision: number; status: string; canManage?: boolean; contract?: unknown }>()
 const report = ref<Row | null>(null)
+// 图表按需加载 ECharts；精确金额仍看下方预算表。
+const EChart = defineAsyncComponent(() => import('./EChart.vue'))
+const chart = computed(() => (report.value?.rows?.length ? budgetOption(report.value.rows, Boolean(report.value.configured)) : null))
 const error = ref('')
 const command = ref<Command | null>(null)
 let generation = 0
@@ -92,6 +96,7 @@ function estimate() {
       </dl>
       <el-alert v-if="!report.configured" title="尚未设置预算，当前仅展示成本，不拦截采购审批。" type="info" :closable="false" />
       <el-alert v-else-if="report.over_budget" :title="report.warnings.join('；')" type="warning" :closable="false" show-icon role="alert" />
+      <EChart v-if="chart" :option="chart" :label="report.configured ? '各类别预算与实际＋在途成本对比，红色为超出预算' : '各类别实际与在途成本'" :height="80 + report.rows.length * 46" class="budget-chart" />
       <BusinessTable label="项目预算" :data="report.rows" style="width:100%">
         <el-table-column prop="label" label="类别" min-width="95" />
         <el-table-column label="预算（元）" min-width="135" align="right"><template #default="{row}">{{ amount(row.budget) }}</template></el-table-column>
@@ -117,6 +122,7 @@ function estimate() {
 .cost-metrics dt { color: var(--mute); font-size: 12px; }
 .cost-metrics dd { margin: 4px 0 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .metric-risk dd { color: var(--risk); }
+.budget-chart { margin: 4px 0 14px; }
 .budget-totals { display: flex; flex-wrap: wrap; gap: 16px 28px; margin-top: 20px; font-size: 13px; }
 .budget-totals strong { margin-left: 8px; font-variant-numeric: tabular-nums; }
 .budget-basis { font-size: 12px; line-height: 1.8; margin-bottom: 0; }

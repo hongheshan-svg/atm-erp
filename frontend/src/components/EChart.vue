@@ -1,13 +1,13 @@
 <script setup lang="ts">
-// ECharts 的唯一封装：按需注册柱状、折线、饼图和 Canvas 渲染器，随容器尺寸自适应，卸载时释放实例。
+// ECharts 的唯一封装：按需注册柱状、折线、饼图、标线和 Canvas 渲染器，随容器尺寸自适应，卸载时释放实例。
 // 图表只做直观呈现，数值始终能在旁边的表格或说明里读到，不依赖悬停。
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { init, use, type ECharts, type EChartsCoreOption } from 'echarts/core'
 import { BarChart, LineChart, PieChart } from 'echarts/charts'
-import { AriaComponent, GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { AriaComponent, GridComponent, LegendComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-use([BarChart, LineChart, PieChart, AriaComponent, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
+use([BarChart, LineChart, PieChart, AriaComponent, GridComponent, LegendComponent, MarkLineComponent, TooltipComponent, CanvasRenderer])
 
 const props = withDefaults(defineProps<{ option: EChartsCoreOption; label: string; height?: number }>(), { height: 280 })
 const emit = defineEmits<{ select: [params: Record<string, unknown>] }>()

@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { read } from '../api'
 import { message } from '../utils/request'
 import BusinessTable from './BusinessTable.vue'
 import type { Row } from '../types'
+import { ganttHeight, ganttOption, workloadOption } from '../utils/project-charts'
+
+// ECharts 只在打开排期页时按需加载，不拖慢项目列表首屏。
+const EChart = defineAsyncComponent(() => import('./EChart.vue'))
 
 interface GanttPhase {
   key: string
@@ -58,31 +63,15 @@ async function load() {
   }
 }
 
-function dayMs(iso: string) {
-  return new Date(iso + 'T00:00:00').getTime()
+const router = useRouter()
+const gantt = computed(() => (data.value?.projects.length ? ganttOption(data.value as unknown as Parameters<typeof ganttOption>[0]) : null))
+// 图只画手上有未完成任务的人；只有近期工时、没有在办任务的人看下方表格。
+const busy = computed(() => (data.value?.workload || []).filter(row => Number(row.open_tasks) > 0))
+const workload = computed(() => (busy.value.length ? workloadOption(busy.value) : null))
+function openProject(params: Record<string, unknown>) {
+  const project = data.value?.projects[Number(params.dataIndex)]
+  if (project && params.seriesName !== '起点') void router.push(`/projects/${project.id}`)
 }
-
-const spanDays = computed(() => {
-  if (!data.value) return 30
-  return Math.max(1, Math.round((dayMs(data.value.range_end) - dayMs(data.value.range_start)) / 86400000))
-})
-
-function barStyle(start: string, end: string) {
-  if (!data.value) return {}
-  const base = dayMs(data.value.range_start)
-  const leftDays = Math.max(0, (dayMs(start) - base) / 86400000)
-  const widthDays = Math.max(1, (dayMs(end) - dayMs(start)) / 86400000 + 1)
-  const left = Math.min(98, (leftDays / spanDays.value) * 100)
-  const width = Math.max(2, Math.min(100 - left, (widthDays / spanDays.value) * 100))
-  return { left: `${left.toFixed(2)}%`, width: `${width.toFixed(2)}%` }
-}
-
-const todayLeft = computed(() => {
-  if (!data.value) return '0%'
-  const offset = (dayMs(data.value.today) - dayMs(data.value.range_start)) / 86400000
-  const pct = Math.max(0, Math.min(100, (offset / spanDays.value) * 100))
-  return `${pct.toFixed(2)}%`
-})
 
 watch(() => props.revision, () => { void load() })
 watch(statusFilter, () => { void load() })
@@ -114,16 +103,9 @@ void load()
       <p v-else-if="loading && !data" class="muted">正在加载项目排期…</p>
       <p v-else-if="data && !data.projects.length" class="muted">当前筛选范围内没有项目。</p>
 
-      <div v-else-if="data" class="gantt-board">
-        <div class="gantt-axis">
-          <span class="gantt-col-name">项目 / 交期</span>
-          <div class="gantt-track-axis">
-            <span>{{ data.range_start }}</span>
-            <span>今日 {{ data.today }}</span>
-            <span>{{ data.range_end }}</span>
-          </div>
-        </div>
-
+      <EChart v-if="gantt" :option="gantt" label="多项目排期甘特图：每个项目从开始到交期的横条，深色为已完成比例，红色为逾期或超期，竖线为今天" :height="ganttHeight(data!.projects.length)" class="gantt-chart" @select="openProject" />
+      <details v-if="data && data.projects.length" class="gantt-details"><summary>查看排期明细与阶段进度</summary>
+      <div class="gantt-board">
         <div v-for="proj in data.projects" :key="proj.id" class="gantt-row">
           <div class="gantt-col-name">
             <router-link :to="`/projects/${proj.id}`"><strong>{{ proj.code }}</strong> {{ proj.name }}</router-link>
@@ -133,16 +115,7 @@ void load()
             </small>
           </div>
           <div class="gantt-track">
-            <div class="gantt-today" :style="{ left: todayLeft }" aria-hidden="true" />
-            <div
-              class="gantt-bar"
-              :class="{ 'is-risk': proj.task_overdue > 0 || (proj.status === 'active' && proj.end < data.today) }"
-              :style="barStyle(proj.start, proj.end)"
-              :title="`${proj.code} ${proj.start} 至 ${proj.end}（完成 ${proj.progress_pct}%）`"
-            >
-              <span class="gantt-bar-fill" :style="{ width: `${proj.progress_pct}%` }" />
-              <span class="gantt-bar-text">{{ proj.start }} ~ {{ proj.end }}（{{ proj.progress_pct }}%）</span>
-            </div>
+            <span class="gantt-dates" :class="{ 'gantt-risk': proj.task_overdue > 0 || (proj.status === 'active' && proj.end < data.today) }">{{ proj.start }} ~ {{ proj.end }} · 完成 {{ proj.progress_pct }}%</span>
             <div v-if="proj.phases.length" class="gantt-phases">
               <span
                 v-for="ph in proj.phases"
@@ -156,6 +129,7 @@ void load()
           </div>
         </div>
       </div>
+      </details>
     </section>
 
     <section v-if="data" class="panel" aria-label="工程师任务负荷">
@@ -166,7 +140,8 @@ void load()
         </div>
       </div>
       <p v-if="!data.workload.length" class="muted">当前所选项目暂无分配中的任务或近期工时记录。</p>
-      <BusinessTable v-else label="人员负荷表" :data="data.workload" :numbered="true" stripe>
+      <EChart v-if="workload" :option="workload" label="人员任务负荷：每人未完成任务数，红色为逾期任务" :height="56 + busy.length * 30" class="gantt-chart" />
+      <BusinessTable v-if="data.workload.length" label="人员负荷表" :data="data.workload" :numbered="true" stripe>
         <el-table-column label="人员" min-width="140">
           <template #default="{ row }">
             <strong>{{ row.name }}</strong>
@@ -194,25 +169,20 @@ void load()
 .gantt-head h2 { margin: 0 0 4px; font-size: 17px; }
 .gantt-head p { margin: 0; font-size: 13px; }
 .gantt-select { min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 13px; }
+.gantt-chart { margin-bottom: 12px; }
+.gantt-details summary { cursor: pointer; color: var(--brand-ink); font-size: 13px; margin: 4px 0 10px; }
 .gantt-board { display: flex; flex-direction: column; gap: 8px; overflow-x: auto; }
-.gantt-axis, .gantt-row { display: grid; grid-template-columns: 260px minmax(420px, 1fr); gap: 14px; align-items: center; }
-.gantt-axis { font-size: 12px; color: var(--ink-4); padding-bottom: 6px; border-bottom: 1px solid var(--line); }
-.gantt-track-axis { display: flex; justify-content: space-between; }
+.gantt-row { display: grid; grid-template-columns: 260px minmax(420px, 1fr); gap: 14px; align-items: center; }
 .gantt-row { padding: 8px 0; border-bottom: 1px solid var(--line-3); }
 .gantt-col-name a { color: var(--brand-ink); font-size: 13px; }
 .gantt-track { position: relative; min-height: 44px; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 4px 0; }
-.gantt-today { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--risk); opacity: 0.7; pointer-events: none; z-index: 2; }
-.gantt-bar { position: relative; height: 22px; border-radius: 4px; background: var(--brand-wash); border: 1px solid var(--brand-line); overflow: hidden; }
-.gantt-bar.is-risk { background: var(--risk-wash); border-color: var(--risk); }
-.gantt-bar-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--brand); opacity: 0.28; }
-.gantt-bar.is-risk .gantt-bar-fill { background: var(--risk); opacity: 0.25; }
-.gantt-bar-text { position: relative; z-index: 1; font-size: 11px; line-height: 20px; padding: 0 6px; white-space: nowrap; color: var(--ink); }
+.gantt-dates { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .gantt-phases { display: flex; flex-wrap: wrap; gap: 4px; }
 .gantt-phase-pill { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--line-2); color: var(--ink-3); }
 .gantt-phase-pill.is-done { background: var(--ok-wash); color: var(--ok); }
 .gantt-phase-pill.is-risk { background: var(--risk-wash); color: var(--risk); }
 .gantt-risk { color: var(--risk); font-weight: 600; }
 @media (max-width: 720px) {
-  .gantt-axis, .gantt-row { grid-template-columns: 1fr; gap: 6px; }
+  .gantt-row { grid-template-columns: 1fr; gap: 6px; }
 }
 </style>
