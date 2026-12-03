@@ -647,6 +647,9 @@ class RoleResponsibilityTests(BusinessFixtures, TestCase):
                 'bom_warnings',
                 'bom_lines',
                 'over_bom_reason',
+                # 二级审批金额线与本单明细对协议价的比较，不含项目成本。
+                'second_approval_amount',
+                'agreement_overruns',
             },
         )
         rejected = self.post('purchase_manager', f'purchases/{purchase.pk}/approve/', status=409)
