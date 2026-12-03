@@ -26,7 +26,7 @@ from ..serializers import (
     ambiguous_people,
     person_name,
 )
-from ..services import budgets, purchase_changes, supply, unapprove
+from ..services import budgets, purchase_amend, purchase_changes, supply, unapprove
 from ..services.common import live_receipts
 from .common import ImportableMixin, ReadView, key
 
@@ -153,6 +153,8 @@ class PurchaseView(ImportableMixin, ReadView):
     @action(detail=True, methods=['get'], url_path='handling-history')
     def handling_history(self, request, pk=None):
         purchase = self.get_object()
+        money_visible = project_read_allowed(request, purchase.project_id, PURCHASE_MONEY_READERS)
+        money_keys = {'before_price', 'after_price'}
         logs = AuditLog.objects.filter(
             resource=f'purchaseorder:{purchase.pk}',
             operation__in=[
@@ -169,6 +171,8 @@ class PurchaseView(ImportableMixin, ReadView):
                 'purchase.revision_convert',
                 'purchase.revision_confirm',
                 'purchase.revision_cancel',
+                'purchase.amend',
+                'purchase.note',
             ],
         ).select_related('actor')
         page = self.paginate_queryset(logs)
@@ -192,11 +196,27 @@ class PurchaseView(ImportableMixin, ReadView):
                     'after_price': log.detail.get('after_price', ''),
                     'credit': log.detail.get('credit', ''),
                     'concessions': log.detail.get('concessions', []),
+                    'before_note': log.detail.get('before', '') if log.operation == 'purchase.note' else '',
+                    'after_note': log.detail.get('after', '') if log.operation == 'purchase.note' else '',
+                    'before_payable': log.detail.get('before_payable') if money_visible else None,
+                    'after_payable': log.detail.get('after_payable') if money_visible else None,
                     'lines': [
                         {
                             key: value
                             for key, value in row.items()
-                            if key in {'line', 'id', 'quantity', 'pending_quantity', 'due_date', 'remark'}
+                            if key
+                            in {
+                                'line',
+                                'id',
+                                'item',
+                                'quantity',
+                                'pending_quantity',
+                                'due_date',
+                                'remark',
+                                'before_price',
+                                'after_price',
+                            }
+                            and (money_visible or key not in money_keys)
                         }
                         for row in log.detail.get('lines', [])
                     ],
@@ -235,6 +255,16 @@ class PurchaseView(ImportableMixin, ReadView):
         from ..services import revisions
 
         return Response(revisions.review(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get', 'post'])
+    def amend(self, request, pk=None):
+        if request.method == 'GET':
+            return Response(purchase_amend.form(request.user, self.get_object().pk))
+        return Response(purchase_amend.amend(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'])
+    def note(self, request, pk=None):
+        return Response(purchase_amend.note(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['get'], url_path='unapprove-check')
     def unapprove_check(self, request, pk=None):

@@ -1,0 +1,50 @@
+import { test, expect, login, openRowAction, submitDialog, api, businessDate, type Page } from './fixtures'
+
+const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
+
+// 已批准采购改单价（未收货明细，应付同步）与补充说明；已签约合同修改需求说明并在「变更记录」按版本查看。
+test('已批准采购变更单价，合同变更记录按版本显示', async ({ page }) => {
+  const suffix = String(Date.now())
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  const me = await api(page, 'auth/me/')
+  const partner = await api(page, 'business/partners/', { name: `变更单位${suffix}`, kind: 'both' }, 201)
+  const project = await api(page, 'business/projects/', { name: `变更验收${suffix}`, customer: partner.id, manager: me.id }, 201)
+  const material = await api(page, 'business/items/', { name: `变更验收气缸${suffix}`, unit: '件' }, 201)
+  const day = businessDate()
+  const purchase = await api(page, 'business/purchases/', { project: project.id, supplier: partner.id, due_date: day, lines: [{ item: material.id, quantity: '5', unit_price: '80' }] }, 201)
+  await api(page, `business/purchases/${purchase.id}/submit/`, {})
+  await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '验收用例由管理员自批' })
+  const detail = await api(page, `business/purchases/${purchase.id}/`)
+
+  await page.goto(`/erp/projects/${project.id}?tab=purchases`)
+  await openRowAction(page, row(page, detail.code), '变更单价')
+  const dialog = page.getByRole('dialog', { name: '变更单价', exact: true })
+  await expect(dialog).toContainText('当前应付 ¥400.00')
+  await dialog.getByLabel('新含税单价（元）', { exact: true }).fill('70')
+  await dialog.getByLabel('变更原因', { exact: true }).fill('供应商降价')
+  await submitDialog(page, `business/purchases/${purchase.id}/amend/`, 200, dialog)
+  expect((await api(page, `business/purchases/${purchase.id}/`)).lines[0].unit_price).toBe('70.00')
+
+  await openRowAction(page, row(page, detail.code), '补充说明')
+  const note = page.getByRole('dialog', { name: '补充说明', exact: true })
+  await note.getByLabel('说明', { exact: true }).fill('送货前电话联系仓库')
+  await submitDialog(page, `business/purchases/${purchase.id}/note/`, 200, note)
+  await openRowAction(page, row(page, detail.code), '处理记录')
+  const history = page.getByRole('dialog', { name: '处理记录', exact: true })
+  await expect(history).toContainText('变更单价')
+  await expect(history).toContainText('补充说明')
+
+  const name = `变更记录${suffix}`
+  const sale = await api(page, 'business/sales/', { name, customer: partner.id, manager: me.id }, 201)
+  await api(page, `business/sales/${sale.id}/quote/`, { amount: '1000' })
+  await api(page, `business/sales/${sale.id}/sign/`, { date: day, manager: me.id, milestones: [{ title: '全款', amount: '1000', due_date: day }] })
+  await page.goto('/erp/sales')
+  await openRowAction(page, row(page, name), '修改需求说明')
+  const info = page.getByRole('dialog', { name: '修改需求说明', exact: true })
+  await info.getByLabel('需求说明', { exact: true }).fill('增加一台上料机')
+  await submitDialog(page, `business/sales/${sale.id}/info/`, 200, info)
+  await openRowAction(page, row(page, name), '变更记录')
+  const changes = page.getByRole('dialog', { name: '变更记录', exact: true })
+  await expect(changes).toContainText('当前为第 1 版合同')
+  await expect(changes).toContainText('修改需求说明')
+})

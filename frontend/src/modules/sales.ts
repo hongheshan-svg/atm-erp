@@ -41,7 +41,9 @@ function salesBusinessActions(row: Row): string[] {
       '查看明细',
       '打印报价单',
       '交付与回款',
+      '变更记录',
       ...(canReadAll ? ['补充协议记录'] : []),
+      ...(manager() || (can(['sales_manager']) && isOwn) ? ['修改需求说明'] : []),
       ...(manager() && !amountsHidden(row) ? ['签订补充协议'] : []),
       ...(manager() && row.can_transfer ? ['转交负责人'] : []),
       ...(manager() && row.can_correct && !amountsHidden(row) ? ['更正合同'] : []),
@@ -252,6 +254,36 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
       ],
       initial: { cause: 'customer', due_date: info.due_date || '', shift_tasks: true, shift_receivables: true },
       onChange: { keys: ['cause'], run: async data => ({ shift_receivables: data.cause === 'customer' }) },
+    }
+  }
+  // 合同变更时间线：签约、更正、补充协议各算一版，工期、负责人、需求说明等变更只记录不加版本。
+  if (action === '变更记录') {
+    const info = await read(`${path}${row.id}/change-history/`)
+    const value = (item: unknown) => (item === null || item === undefined || item === '' ? '—' : String(item))
+    const lines = [...info.events].reverse().map((event: Row) => ({
+      date: String(event.date).slice(0, 16).replace('T', ' '),
+      version: event.version ? `第 ${event.version} 版` : '',
+      label: event.label,
+      changes: (event.changes as Row[]).map(change => `${change.field}：${value(change.before)} → ${value(change.after)}`).join('\n') || '—',
+      reason: event.reason || '',
+      actor: event.actor,
+    }))
+    return {
+      title: action, path: '', readonly: true, subject: `${row.code} · ${row.name}`,
+      notice: { type: 'info', text: `当前为第 ${info.current_version} 版合同（签约、更正合同、补充协议各算一版）。工期、负责人、需求说明等变更只记录、不改变版本。${amountsHidden(row) ? '未参与该项目：金额变化不显示。' : ''}` },
+      initial: { lines },
+      fields: [{ key: 'lines', label: '变更记录（最新在前）', type: 'rows', fields: [{ key: 'date', label: '时间' }, { key: 'version', label: '版本' }, { key: 'label', label: '变更' }, { key: 'changes', label: '原值 → 新值', type: 'textarea' }, { key: 'reason', label: '原因' }, { key: 'actor', label: '操作人' }] }],
+    }
+  }
+  // 需求说明随时可补充，不影响金额、收款和项目执行，与项目上的需求说明同步。
+  if (action === '修改需求说明') {
+    const detail = await read(`${path}${row.id}/`)
+    return {
+      title: action, path: `${path}${row.id}/info/`, subject: `${row.code} · ${row.name}`,
+      fields: [{ key: 'requirements', label: '需求说明', type: 'textarea', optional: true }, { key: 'reason', label: '修改说明', optional: true, placeholder: '选填；不填按「修改需求说明」记录' }],
+      initial: { requirements: detail.requirements || '' },
+      notice: { type: 'info', text: '只改需求说明，不影响合同金额、收款节点和项目任务；项目页的需求说明同步更新，修改记入「变更记录」。' },
+      prepare: data => ({ requirements: data.requirements || '', ...(data.reason ? { reason: data.reason } : {}) }),
     }
   }
   if (action === '工期调整记录') {

@@ -359,7 +359,10 @@ def mode_for(obj, actor):
     elif isinstance(obj, models.SalesOrder):
         if obj.project_id or obj.status == 'signed':
             if not obj.project_id or obj.project.status not in ENDED_PROJECT:
-                raise Conflict('销售单已关联项目，请先取消或结项项目；删除不会撤销合同或应收款。')
+                raise Conflict(
+                    '销售单已关联项目，删除不会撤销合同或应收款。填错了请用「更正合同」，金额或数量有变化签「补充协议」；'
+                    '项目不再执行时先取消或结项项目。'
+                )
             return 'archive'
         used = references(obj, ignore=(models.Document,))
         if not used:
@@ -368,14 +371,19 @@ def mode_for(obj, actor):
         if obj.status == 'submitted':
             raise Conflict('待审批采购不能直接删除，请先申请修改，经审批退回草稿后再处理。')
         if obj.status in {'approved', 'partial'}:
-            raise Conflict('采购单仍有收货业务，请先完成收货或取消未收余量，再删除。')
+            raise Conflict(
+                '采购单仍有收货业务，不能删除。不再到货的部分请「取消未收余量」；单价填错了，未收货的明细可「变更单价」，'
+                '其他内容请「反审」退回草稿修改后重新提交。'
+            )
         if obj.status in ENDED_PURCHASE:
             return 'archive'
         if any(references(line) or line.received_quantity or line.pending_quantity for line in obj.lines.all()):
-            raise Conflict('采购明细已有收货或库存关联，请先核实采购状态，不能删除。')
+            raise Conflict(
+                '采购明细已有收货、隔离或库存关联，不能删除；填错了请直接修改草稿后重新提交，不再采购请作废。'
+            )
         used = references(obj, ignore=(models.PurchaseLine, models.Document))
         if used:
-            raise Conflict(f'采购单已有{used}，请先处理关联记录。')
+            raise Conflict(f'采购单已有{used}，请先处理关联记录；只是内容填错了请直接修改草稿，不必删除。')
         check_owned_documents(obj, '采购单')
         return 'purchase'
     elif isinstance(obj, models.HRRequest):

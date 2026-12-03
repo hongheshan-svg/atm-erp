@@ -28,7 +28,7 @@ describe('模块边界', () => {
     const sign = await actionCommand('sales', { id: 1, manager: 7, status: 'quoted' }, '签约')
     expect(sign.fields.find(f => f.key === 'manager')?.options?.map(o => o.value)).toEqual([8])
     expect(sign.fields.find(f => f.key === 'manager')?.initial).toBeUndefined()
-    expect(actionNames('sales', { status: 'signed', manager: 7 })).toEqual(['查看明细', '打印报价单', '交付与回款', '附件'])
+    expect(actionNames('sales', { status: 'signed', manager: 7 })).toEqual(['查看明细', '打印报价单', '交付与回款', '变更记录', '修改需求说明', '附件'])
     expect(actionNames('purchases', { status: 'submitted' })).not.toContain('批准采购')
   })
   it('编码规则带版本且无日期可提交，物料仅新建时可手工编码', async () => {
@@ -235,10 +235,10 @@ describe('模块边界', () => {
   })
 
   it('签约后仅经理可签补充协议，财务仍只读', () => {
-    expect(actionNames('sales', { status: 'signed', can_transfer: true })).toEqual(['查看明细', '打印报价单', '交付与回款', '补充协议记录', '签订补充协议', '转交负责人', '附件'])
-    expect(actionNames('sales', { status: 'signed', can_transfer: false })).toEqual(['查看明细', '打印报价单', '交付与回款', '补充协议记录', '签订补充协议', '附件'])
+    expect(actionNames('sales', { status: 'signed', can_transfer: true })).toEqual(['查看明细', '打印报价单', '交付与回款', '变更记录', '补充协议记录', '修改需求说明', '签订补充协议', '转交负责人', '附件'])
+    expect(actionNames('sales', { status: 'signed', can_transfer: false })).toEqual(['查看明细', '打印报价单', '交付与回款', '变更记录', '补充协议记录', '修改需求说明', '签订补充协议', '附件'])
     user.value = { role: 'finance' }
-    expect(actionNames('sales', { status: 'signed', can_transfer: true })).toEqual(['查看明细', '打印报价单', '交付与回款', '补充协议记录', '附件'])
+    expect(actionNames('sales', { status: 'signed', can_transfer: true })).toEqual(['查看明细', '打印报价单', '交付与回款', '变更记录', '补充协议记录', '附件'])
     expect(actionNames('sales', { status: 'quoted' })).toEqual(['查看明细', '打印报价单', '附件'])
   })
 
