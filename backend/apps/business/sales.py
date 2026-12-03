@@ -274,6 +274,17 @@ class SalesView(ImportableMixin, ReadView):
     def amend(self, request, pk=None):
         return Response(amendments.amend(request.user, key(request), self.get_object().pk, request.data))
 
+    @action(detail=True, methods=['post'])
+    def info(self, request, pk=None):
+        return Response(sales.info(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get'], url_path='change-history')
+    def change_history(self, request, pk=None):
+        from .services import sale_history
+
+        sale = self.get_object()
+        return Response(sale_history.history(sale, money=sale_amounts_visible(request, sale)))
+
     @action(detail=True, methods=['get'], url_path='amendments')
     def amendment_history(self, request, pk=None):
         sale = self.get_object()

@@ -666,3 +666,32 @@ def transfer(actor, key, sale_id, data):
 
     # 先锁项目再锁销售单：负责人校验读取项目经理，与项目编辑的改负责人互斥。
     return action(actor, key, 'sale.transfer', sale_id, data, execute, project_first=True, roles=MANAGERS, check=check)
+
+
+def info(actor, key, sale_id, data):
+    """已签约合同的需求说明随时可补充：不影响金额、收款和项目，由销售负责人或有项目权限的经理直接修改，留审计。"""
+
+    def execute(user, sale):
+        fields(data, {'requirements', 'reason'})
+        state(sale, {'signed'})
+        value = text(data, 'requirements', default='', maximum=20000)
+        if value == sale.requirements:
+            raise ValidationError({'requirements': '需求说明没有变化。'})
+        before = sale.requirements
+        sale.requirements = value
+        save(sale, user)
+        # 需求说明是销售单与项目共用的字段（见项目编辑同步），两边一起改。
+        if sale.project_id:
+            project = sale.project
+            project.requirements = value
+            save(project, user)
+        return audit(
+            user,
+            'sale.info',
+            sale,
+            before=before,
+            after=value,
+            reason=text(data, 'reason', default='') or '修改需求说明',
+        )
+
+    return action(actor, key, 'sale.info', sale_id, data, execute, project_first=True, roles=SALES)

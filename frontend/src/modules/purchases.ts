@@ -148,6 +148,9 @@ export function actionNames(resource: string, r: Row): string[] {
     }
     if (warehouse() && ['approved', 'partial'].includes(r.status)) a.push('收货')
     if (editable && ['approved', 'partial'].includes(r.status)) a.push('更新到货计划')
+    // 已批准采购改单价（只限尚未收货的明细）和补充说明不用反审：前者同步应付、调高由审批人办理，后者不影响金额。
+    if (editable && readableMoney && ['approved', 'partial'].includes(r.status)) a.push('变更单价')
+    if (editable && ['approved', 'partial', 'received'].includes(r.status)) a.push('补充说明')
     if (warehouse() && r.lines?.some((l: Row) => Number(l.pending_quantity) > 0)) a.push('隔离品合格入库', '隔离品退回供应商')
     if (canEditDraft(r) && r.status === 'draft') a.push('作废采购')
     if (editable && ['approved', 'partial'].includes(r.status)) a.push('取消未收余量', '整单取消未收余量')
@@ -317,6 +320,46 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const detail = await read(`${endpoint(resource)}${r.id}/`)
     return { title: name, path: `${endpoint(resource)}${r.id}/delivery-plan/`, fields: [optionalReason(undefined, '选填，如供应商确认的改期原因；不填按「更新到货计划」记录'), { ...rows('lines', '未完成明细', [{ key: 'id', label: '明细ID', hidden: true }, { ...t('item_name', '物料'), readonly: true }, date('due_date', '承诺到货日期')]), readonly: true }], initial: { lines: detail.lines.filter((l: Row) => Number(decimalDifference(l.quantity, l.received_quantity, l.cancelled_quantity)) > 0).map((l: Row) => ({ ...l, due_date: l.due_date || detail.due_date })) }, prepare: data => ({ ...(data.reason ? { reason: data.reason } : {}), expected_updated_at: detail.updated_at, lines: data.lines.map((l: Row) => ({ id: l.id, due_date: l.due_date })) }), notice: { type: 'info', text: '更新供应商承诺到货日期并留记录，不改变原应付期限。' } }
   }
+  if (name === '变更单价') {
+    const form = await read(`${endpoint(resource)}${r.id}/amend/`)
+    const lines = form.lines as Row[]
+    const editableLines = lines.filter(line => !line.blocked)
+    const facts = [['paid', '已付款'], ['invoiced', '已开票'], ['reconciled', '已对账']].filter(([key]) => Number(form[key!])).map(([key, label]) => `${label} ¥${formatMoney(form[key!])}`)
+    const locked = lines.filter(line => line.blocked).map(line => `${line.item}（${line.blocked}）`)
+    return {
+      title: name, subject: form.code || r.code || `采购单 #${r.id}`,
+      path: `${endpoint(resource)}${r.id}/amend/`,
+      submitLabel: '保存单价变更',
+      blocked: editableLines.length ? undefined : '本单明细都已有收货、取消、退货或换版记录，不能直接改价；请用「反审」退回草稿修改。',
+      notice: {
+        type: 'info',
+        text: [
+          '供应商调价、单价填错时，未收货的明细可直接改单价，应付金额同步调整，不用反审和重新收货。',
+          form.can_increase ? '调高单价会增加采购金额，保存时复核项目预算，超预算请改走反审后按超预算审批。' : '调高单价须由采购经理、项目经理或管理员办理；采购员可直接调低单价。',
+          `当前应付 ¥${formatMoney(form.payable)}${facts.length ? `，${facts.join('，')}；变更后应付不能低于 ¥${formatMoney(form.minimum)}` : ''}。`,
+          locked.length ? `不能改价的明细：${locked.join('、')}。` : '',
+        ].filter(Boolean).join(''),
+      },
+      fields: [
+        { ...rows('lines', '可改价明细', [{ key: 'id', label: '明细ID', hidden: true }, { ...t('item', '物料'), readonly: true }, { ...t('quantity_text', '数量'), readonly: true, displayOnly: true }, { ...t('old_price', '原含税单价'), readonly: true, displayOnly: true }, { key: 'unit_price', label: '新含税单价（元）', numeric: { scale: 2, min: 0 } }]), readonly: true },
+        { ...reason, label: '变更原因', type: 'textarea', hint: '如：供应商 3 月起调价，报价单号 Q2026-031。' },
+      ],
+      initial: { lines: editableLines.map(line => ({ id: line.id, item: line.item, quantity_text: quantityText(line.quantity), old_price: formatMoney(line.unit_price), unit_price: line.unit_price })) },
+      prepare: data => ({ reason: data.reason, expected_updated_at: form.expected_updated_at, lines: (data.lines || []).map((line: Row) => ({ id: line.id, unit_price: line.unit_price })) }),
+      successNote: () => '单价已变更，应付已同步调整。变更记入「处理记录」。',
+    }
+  }
+  if (name === '补充说明') {
+    const detail = await read(`${endpoint(resource)}${r.id}/`)
+    return {
+      title: name, subject: detail.code || r.code || `采购单 #${r.id}`,
+      path: `${endpoint(resource)}${r.id}/note/`,
+      fields: [{ key: 'note', label: '说明', type: 'textarea', optional: true, hint: '最多 500 字，如送货联系人、包装要求、供应商补充承诺。' }],
+      initial: { note: detail.note || '' },
+      notice: { type: 'info', text: '只改说明，不影响数量、金额、收货和应付，修改记入「处理记录」。' },
+      prepare: data => ({ note: data.note || '' }),
+    }
+  }
   if (name === '处理记录') {
     const summary = (l: Row) => {
       if (l.supplier_change) return `供应商：${l.supplier_change.old_name} → ${l.supplier_change.new_name}`
@@ -328,6 +371,11 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         return [l.item, priceNote].filter(Boolean).join(' · ')
       }
       if (l.operation === 'purchase.revision_cancel') return `取消数量 ${quantityText(l.quantity || '0')}`
+      if (l.operation === 'purchase.amend') {
+        const prices = (l.lines || []).map((row: Row) => `${row.item || `明细${row.line}`}：${row.before_price !== undefined ? `单价 ¥${formatMoney(row.before_price)} → ¥${formatMoney(row.after_price)}` : '单价已变更'}`).join('；')
+        return l.before_payable && l.after_payable ? `${prices}；应付 ¥${formatMoney(l.before_payable)} → ¥${formatMoney(l.after_payable)}` : prices
+      }
+      if (l.operation === 'purchase.note') return `说明：${l.before_note || '（空）'} → ${l.after_note || '（空）'}`
       const concessions = (l.concessions || []) as Row[]
       const concessionText = concessions.length
         ? `；让步接收：${concessions.map(c => `${c.item || ''} 折价 ¥${formatMoney(c.concession_price)}（扣款 ¥${formatMoney(c.discount)}：${c.reason || ''}）`).join('、')}`
@@ -335,7 +383,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       const text = (l.lines || []).map((row: Row) => `明细${row.line || row.id}：数量 ${row.quantity || '0'}${l.operation === 'purchase.cancel_remainder' ? '' : `，隔离 ${row.pending_quantity || '0'}`}${row.remark ? `，备注：${row.remark}` : ''}`).join('；')
       return (l.operation === 'purchase.cancel_remainder' && l.credit ? `${text}${text ? '；' : ''}冲减 ¥${formatMoney(l.credit)}` : text) + concessionText
     }
-    return { title: name, path: '', readonly: true, initial: { lines: (await all(`/business/purchases/${r.id}/handling-history/`)).map(l => ({ ...l, date: dateTimeText(l.date), quantity_summary: summary(l), operation: ({ 'purchase.request_change': '申请修改', 'purchase.review_change': l.decision === 'approve' ? '同意修改申请' : '驳回修改申请', 'purchase.reject': '退回修改', 'purchase.edit': '修改采购', 'purchase.receive': '到货登记', 'purchase.quality_accept': '隔离品合格入库', 'purchase.quality_return': '隔离品退回供应商', 'purchase.delivery_plan': '更新到货计划', 'purchase.cancel_remainder': '取消未收余量', 'purchase.revision_convert': '换版按新图改单', 'purchase.revision_confirm': '确认换版改单', 'purchase.revision_cancel': '取消换版余量', 'purchase.unapprove': '反审（退回草稿）' } as Record<string, string>)[l.operation] || l.operation })) }, fields: [rows('lines', '处理记录', [t('date', '时间'), t('actor', '操作人'), t('operation', '操作'), t('reason', '原因 / 处理意见'), t('quantity_summary', '明细与数量'), t('next_step', '后续处理')])] }
+    return { title: name, path: '', readonly: true, initial: { lines: (await all(`/business/purchases/${r.id}/handling-history/`)).map(l => ({ ...l, date: dateTimeText(l.date), quantity_summary: summary(l), operation: ({ 'purchase.request_change': '申请修改', 'purchase.review_change': l.decision === 'approve' ? '同意修改申请' : '驳回修改申请', 'purchase.reject': '退回修改', 'purchase.edit': '修改采购', 'purchase.receive': '到货登记', 'purchase.quality_accept': '隔离品合格入库', 'purchase.quality_return': '隔离品退回供应商', 'purchase.delivery_plan': '更新到货计划', 'purchase.cancel_remainder': '取消未收余量', 'purchase.revision_convert': '换版按新图改单', 'purchase.revision_confirm': '确认换版改单', 'purchase.revision_cancel': '取消换版余量', 'purchase.unapprove': '反审（退回草稿）', 'purchase.amend': '变更单价', 'purchase.note': '补充说明' } as Record<string, string>)[l.operation] || l.operation })) }, fields: [rows('lines', '处理记录', [t('date', '时间'), t('actor', '操作人'), t('operation', '操作'), t('reason', '原因 / 处理意见'), t('quantity_summary', '明细与数量'), t('next_step', '后续处理')])] }
   }
   if (name === '修改采购') {
     const detail = await read(`${endpoint(resource)}${r.id}/`)

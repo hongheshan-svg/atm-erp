@@ -17,6 +17,7 @@ TARGETS = {
         'apps.business.tests.test_progress',
         'apps.business.tests.test_sales',
         'apps.business.tests.test_contract_correct',
+        'apps.business.tests.test_document_changes',
         'apps.business.tests.test_budgets',
         'apps.business.tests.test_commercial_chain',
         'apps.business.tests.test_inventory',
@@ -85,6 +86,7 @@ MODULE_TESTS = {
         'import_dedup',
         'sales',
         'contract_correct',
+        'document_changes',
         'commercial_chain',
         'payment_terms',
         'audit_remediation',
@@ -147,6 +149,7 @@ MODULE_TESTS = {
     ),
     'purchases': (
         'bom_revision',
+        'document_changes',
         'purchase_changes',
         'purchase_contract',
         'document_preview',
