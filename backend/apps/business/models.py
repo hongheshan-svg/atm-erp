@@ -536,7 +536,8 @@ class Task(BaseModel):
         constraints = [
             models.UniqueConstraint(
                 fields=['project', 'milestone'],
-                condition=Q(is_deleted=False) & ~Q(milestone=''),
+                # 已取消的任务不再占用节点：项目经理取消填错的节点后可以重新创建。
+                condition=Q(is_deleted=False) & ~Q(milestone='') & ~Q(status='cancelled'),
                 name='lean_task_project_milestone',
             ),
             models.CheckConstraint(

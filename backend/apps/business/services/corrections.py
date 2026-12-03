@@ -325,6 +325,15 @@ def change_task(actor, key, task_id, data, operation):
                     save(entry, user)
         elif operation == 'reopen':
             state(task, {'done', 'cancelled'})
+            if (
+                task.status == 'cancelled'
+                and task.milestone
+                and project.tasks.filter(milestone=task.milestone)
+                .exclude(status='cancelled')
+                .exclude(pk=task.pk)
+                .exists()
+            ):
+                raise Conflict('该里程碑节点已重新创建了任务，不能再重开这条已取消的任务；请处理新任务或删除这条。')
             people = assigned_people(project, data, task)
             task.assignee = people[0]
             if (

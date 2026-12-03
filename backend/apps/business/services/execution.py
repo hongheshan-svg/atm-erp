@@ -590,7 +590,10 @@ def create_task(actor, key, data):
     def execute(user, project):
         state(project, {'active', 'delivering'})
         values = task_values(project, data)
-        if values['milestone'] and project.tasks.filter(milestone=values['milestone']).exists():
+        if (
+            values['milestone']
+            and project.tasks.filter(milestone=values['milestone']).exclude(status='cancelled').exists()
+        ):
             raise Conflict('该里程碑节点已存在，请调整原任务，不要重复创建。')
         task = save_new_task(user, values)
         result = audit(user, 'task.create', task, assignees=[person.pk for person in task.assigned_people()])

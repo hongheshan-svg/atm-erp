@@ -514,6 +514,17 @@ def remove_children(user, request, key, project, reason):
     return cascaded, kept
 
 
+def release_task(user, task):
+    """删除任务即释放它占用的一切：里程碑节点、待办、排期与负荷、提醒和待确认的员工工时草稿。
+
+    已登记的工时、领料、费用和账款是成本与账务事实，照常保留并指向原任务；删除前的内容记在删除日志快照里。
+    """
+    models.TimeDraft.objects.filter(task=task, status='pending').update(
+        status='rejected', reviewed_by=user, reviewed_at=timezone.now(), review_note='任务已删除，草稿自动作废'
+    )
+    task.soft_delete(user)
+
+
 def remove_one(user, request, key, resource, obj, reason, *, via=None, record=None):
     """Remove one record under its own rule; a project's children go through here exactly like their own lists."""
     mode = mode_for(obj, user)
@@ -542,6 +553,8 @@ def remove_one(user, request, key, resource, obj, reason, *, via=None, record=No
         else:
             obj.updated_by = user
             obj.save(update_fields=['is_active', 'updated_by', 'updated_at'])
+    elif mode == 'archive' and isinstance(obj, models.Task):
+        release_task(user, obj)
     elif mode == 'archive' and isinstance(obj, models.Project):
         cascaded, kept = remove_children(user, request, key, obj, reason)
         if cascaded:

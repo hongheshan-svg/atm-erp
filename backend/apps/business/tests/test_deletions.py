@@ -516,11 +516,11 @@ class DeletionTests(BusinessFixtures, TestCase):
         ):
             with self.subTest(resource=resource, pk=pk):
                 self.assertNotIn(pk, self.listed(resource))
-        # 事实都还在：只有取消后未开始的空任务按任务自身规则软删除，其余仅移出列表，成本不变。
+        # 事实都还在：任务删除即释放占用（标为已删除，行保留），其余仅移出列表，工时成本不变。
         self.assertFalse(Project.objects.get(pk=self.project.pk).is_deleted)
         self.assertFalse(SalesOrder.objects.get(pk=sale.pk).is_deleted)
         self.assertTrue(Task.all_objects.get(pk=idle.pk).is_deleted)
-        self.assertFalse(Task.all_objects.get(pk=task.pk).is_deleted)
+        self.assertTrue(Task.all_objects.get(pk=task.pk).is_deleted)
         self.assertEqual(costs([self.project.pk]), costs_before)
         # BOM 只在项目页内出现，不逐条另记删除；从已删除记录打开原项目仍能看到。
         self.assertFalse(AuditLog.objects.filter(operation='record.delete', resource=f'bomline:{bom.pk}').exists())
@@ -686,10 +686,10 @@ class DeletionTests(BusinessFixtures, TestCase):
             accepted_date=old,
             warranty_until=timezone.localdate() - timedelta(days=1),
         )
-        for resource, obj in [('tasks', task), ('deliveries', delivery)]:
+        # 交付是事实，只移出列表；任务删除即释放占用（标为已删除），行仍保留供删除记录追溯。
+        for resource, obj, deleted in [('tasks', task, True), ('deliveries', delivery, False)]:
             self.remove(resource, [obj.pk])
-            obj.refresh_from_db()
-            self.assertFalse(obj.is_deleted)
+            self.assertEqual(type(obj).all_objects.get(pk=obj.pk).is_deleted, deleted)
 
     def test_bank_and_reconciliation_history_preserves_all_facts(self):
         entry = Entry.objects.filter(project=self.project).first()
