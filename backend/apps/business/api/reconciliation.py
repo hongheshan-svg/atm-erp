@@ -11,7 +11,8 @@ from apps.core.permissions import FINANCE, MANAGERS, MONEY_READERS, PURCHASE_MON
 from ..bank_codes import BANKS, bank_label, masked
 from ..models import BankAccount, BankMatch, BankOffset, BankRecord, Reconciliation
 from ..serializers import person_name
-from ..services import bank_accounts, bank_import, banking, reconciliation
+from ..services import bank_accounts, bank_import, bank_suggest, banking, reconciliation
+from ..services.common import identity
 from .common import ImportableMixin, ReadView, key
 
 
@@ -304,6 +305,7 @@ class BankView(ReadView):
         'review': lambda q: q.filter(void_reason='', needs_review=True),
         'done': lambda q: q.filter(void_reason='', needs_review=False, net_remaining=0),
         'open': lambda q: q.filter(void_reason='', needs_review=False, net_remaining__gt=0),
+        'suggested': bank_suggest.with_suggestions,
     }
 
     def filter_queryset(self, queryset):
@@ -312,6 +314,26 @@ class BankView(ReadView):
         if state and state not in self.STATES:
             raise ValidationError({'state': '未知的流水状态。'})
         return self.STATES[state](queryset) if state else queryset
+
+    @action(detail=True, methods=['post'], url_path='set-project')
+    def set_project(self, request, pk=None):
+        return Response(banking.set_project(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=False, methods=['get'])
+    def suggestions(self, request):
+        """本页待认领流水的匹配建议（列表本身不逐行计算，保持查询次数恒定）：?ids=1,2,3，最多 100 条。"""
+        raw = [value for value in str(request.query_params.get('ids', '')).split(',') if value.strip()]
+        if len(raw) > 100:
+            raise ValidationError({'ids': '一次最多查询 100 条银行流水的建议。'})
+        ids = [identity(value, 'bank') for value in raw]
+        ctx = bank_suggest.Context()
+        rows = self.get_queryset().filter(pk__in=ids, void_reason='', needs_review=False, net_remaining__gt=0)
+        return Response({str(bank.pk): found for bank in rows if (found := bank_suggest.suggest(bank, ctx))})
+
+    @action(detail=False, methods=['post'], url_path='confirm-suggestions')
+    def confirm_suggestions(self, request):
+        """财务确认系统匹配建议（可多条）；每条按服务端重新计算的建议走原有认领、匹配、核销。"""
+        return Response(bank_suggest.confirm(request.user, key(request), request.data))
 
     def create(self, request):
         return Response(banking.create(request.user, key(request), request.data), status=201)

@@ -774,6 +774,9 @@ def confirm(actor, token):
             cursor.execute('SELECT pg_advisory_xact_lock(%s)', [731960911])
         bank_identity.lock_accounts({record['data']['account'] for record in batch['records']})
         created = skipped = 0
+        from .bank_suggest import Context
+
+        suggest_ctx = Context()
         for original in batch['records']:
             # Old, unfinished previews must use today's identity under the same import lock.
             # Keep batch itself unchanged so completed token receipts retain their payload hash.
@@ -799,6 +802,7 @@ def confirm(actor, token):
                         'source': record['source'],
                         'needs_review': record['needs_review'],
                     },
+                    suggest_ctx=suggest_ctx,
                 )
             # Original evidence is stored by the insert; a second save would modify a locked historical record.
             audit(user, 'bank.import-evidence', bank)

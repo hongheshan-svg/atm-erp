@@ -17,7 +17,7 @@ export const resourceFilters: Record<string, ResourceFilter> = {
   payments: { key: 'direction', label: '收付方向', options: { in: '收款', out: '付款' } },
   deliveries: { key: 'accepted', label: '验收状态', options: { false: '待验收', true: '已验收' } },
   reconciliations: { key: 'status', label: '对账状态', options: { draft: '待确认', confirmed: '已确认', void: '已作废' } },
-  'bank-records': { key: 'state', label: '流水状态', options: { open: '待认领 / 匹配', review: '待核实户名', done: '已核对', void: '已作废' } },
+  'bank-records': { key: 'state', label: '流水状态', options: { open: '待认领 / 匹配', suggested: '有匹配建议', review: '待核实户名', done: '已核对', void: '已作废' } },
   documents: { key: 'category', label: '附件分类', options: { drawing: '图纸', contract: '合同', receipt: '结算凭证', delivery: '交付验收', other: '其他' } },
   moves: { key: 'kind', label: '流水类型', options: { opening: '期初', receipt: '采购收货', issue: '项目领料', return: '项目退料', purchase_return: '采购退货', receipt_reversal: '反审冲回', count: '盘点', scrap: '旧版报废', rework: '送修改制' } },
 }

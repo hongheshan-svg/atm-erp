@@ -194,6 +194,9 @@ test('项目经理重新分配、取消、重开并确认任务，员工只查�
   await action(manager, row(manager, title), '取消任务')
   await reason(manager, '范围确认暂时取消')
   await submit(manager, `business/tasks/${task.id}/cancel/`)
+  // 「全部」默认不显示已取消的任务，「已取消」页签单独查看。
+  await expect(row(manager, title)).toHaveCount(0)
+  await manager.getByRole('group', { name: '任务状态', exact: true }).first().getByRole('button', { name: '已取消', exact: true }).click()
   await expect(row(manager, title)).toContainText('已取消')
   expect(await api(page, `business/tasks/${task.id}/`)).toMatchObject({ status: 'cancelled', assignee: second.id })
   await api(member, `business/tasks/${task.id}/time/`, { date: day(), hours: '1', reason: '员工不可登记工时' }, 403)
@@ -204,6 +207,7 @@ test('项目经理重新分配、取消、重开并确认任务，员工只查�
   await action(manager, row(manager, title), '重开任务')
   await reason(manager, '恢复原设计范围')
   await submit(manager, `business/tasks/${task.id}/reopen/`)
+  await manager.getByRole('group', { name: '任务状态', exact: true }).first().getByRole('button', { name: '全部', exact: true }).click()
   expect(await api(page, `business/tasks/${task.id}/`)).toMatchObject({ status: 'open', assignee: second.id, completed_at: null })
   await member.reload()
   await api(member, `business/tasks/${task.id}/complete/`, { reason: '执行人不能直接确认完成' }, 403)

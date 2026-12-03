@@ -1,3 +1,4 @@
+import uuid
 from decimal import Decimal
 
 from django.test import TestCase
@@ -5,6 +6,8 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import User
 from apps.business.models import BankRecord, Delivery, Entry, ExpenseClaim, HRRequest, Payment, Task, TimeEntry
+from apps.business.services import banking, finance
+from apps.business.services.bank_suggest import normalize
 
 from .test_commercial_chain import TODAY, BusinessFixtures
 
@@ -221,3 +224,111 @@ class ExpenseProjectSuggestionTests(BusinessFixtures, TestCase):
         self.assertEqual(self.claim(self.second).project_basis, '本人选择')
         self.assertEqual(self.claim().project_basis, '')
         self.get('member', 'expense-claims/suggest-project/', {'date': 'bad'}, status=400)
+
+
+class BankSuggestionTests(BusinessFixtures, TestCase):
+    """银行流水自动对到项目：户名对往来单位、金额对款项；只标项目不动钱，入账要财务确认。"""
+
+    def setUp(self):
+        self.setup_business()
+        self.project = self.active_project()
+
+    def bank(self, amount, counterparty, **extra):
+        return self.post(
+            'finance',
+            'bank-records/',
+            {
+                'amount': amount,
+                'date': TODAY,
+                'account': '9988776655',
+                'reference': str(uuid.uuid4()),
+                'counterparty': counterparty,
+                **extra,
+            },
+            status=201,
+        )['id']
+
+    def row(self, bank_id):
+        row = self.get('finance', f'bank-records/{bank_id}/')
+        row['suggestion'] = self.get('finance', 'bank-records/suggestions/', {'ids': str(bank_id)}).get(str(bank_id))
+        return row
+
+    def test_income_by_customer_name_and_amount_then_confirm(self):
+        self.assertEqual(normalize('客户（集团）有限公司'), normalize('客户集团'))
+        entry = self.project.entries.get(kind='receivable')
+        exact = self.bank('10000', '客户有限公司')
+        row = self.row(exact)
+        self.assertEqual(row['project'], self.project.pk)
+        self.assertEqual((row['suggestion']['action'], row['suggestion']['target']), ('allocate', entry.pk))
+        partial = self.bank('3000', '客户')
+        row = self.row(partial)
+        self.assertEqual(row['project'], self.project.pk)
+        self.assertEqual((row['suggestion']['action'], row['suggestion']['exact']), ('', False))
+        unknown = self.bank('10000', '陌生单位')
+        self.assertIsNone(self.row(unknown)['project'])
+        self.assertIsNone(self.row(unknown)['suggestion'])
+        listed = {row['id'] for row in self.get('finance', 'bank-records/', {'state': 'suggested'})['results']}
+        self.assertEqual(listed, {exact, partial})
+        # 采购不能确认；财务确认后登记收款并匹配，只有给出入账建议的那条成功。
+        self.post('purchaser', 'bank-records/confirm-suggestions/', {'ids': [exact]}, status=403)
+        result = self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [exact, partial, unknown]})
+        self.assertEqual(result['count'], 1)
+        self.assertEqual({row['id'] for row in result['failed']}, {partial, unknown})
+        self.assertEqual(finance.balance(entry), 0)
+        self.assertEqual(banking.remaining(BankRecord.objects.get(pk=exact)), 0)
+        self.assertIsNone(self.row(exact)['suggestion'])
+
+    def test_registered_payment_is_suggested_for_matching_not_claiming_again(self):
+        entry = self.project.entries.get(kind='receivable')
+        reference = 'HK-0001'
+        payment = self.post(
+            'finance',
+            f'entries/{entry.pk}/pay/',
+            {
+                'amount': '500',
+                'date': TODAY,
+                'reason': '先登记到账',
+                'method': 'bank',
+                'account': '9988776655',
+                'reference': reference,
+            },
+        )['id']
+        bank_id = self.bank('500', '客户', reference=reference)
+        suggestion = self.row(bank_id)['suggestion']
+        self.assertEqual((suggestion['action'], suggestion['target']), ('match', payment))
+        self.assertEqual(self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [bank_id]})['count'], 1)
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_payment_by_supplier_and_confirmed_statement(self):
+        purchase = self.purchase(self.project)
+        self.post(
+            'warehouse',
+            f'purchases/{purchase.pk}/receive/',
+            {'lines': [{'line': purchase.lines.get().pk, 'quantity': '5'}], 'reason': '收货核对'},
+        )
+        statement = self.reconciliation_data(purchase.entry)['reconciliation']
+        bank_id = self.bank('-500', '供应商有限公司')
+        suggestion = self.row(bank_id)['suggestion']
+        self.assertEqual((suggestion['action'], suggestion['target']), ('batch', statement))
+        self.assertEqual(self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [bank_id]})['count'], 1)
+        self.assertEqual(finance.balance(purchase.entry), 0)
+
+    def test_wrong_auto_project_can_be_changed_or_cleared(self):
+        other = self.active_project()
+        bank_id = self.bank('3000', '客户')
+        # 同一客户两个项目：不自动标项目。
+        self.assertIsNone(self.row(bank_id)['project'])
+        self.post('finance', f'bank-records/{bank_id}/set-project/', {'project': self.project.pk, 'reason': '核对合同'})
+        self.assertEqual(self.row(bank_id)['project'], self.project.pk)
+        self.post('finance', f'bank-records/{bank_id}/set-project/', {'project': self.project.pk}, status=400)
+        self.post('purchaser', f'bank-records/{bank_id}/set-project/', {'project': other.pk}, status=403)
+        self.post('finance', f'bank-records/{bank_id}/set-project/', {'project': other.pk})
+        self.assertEqual(self.row(bank_id)['project'], other.pk)
+        self.post('finance', f'bank-records/{bank_id}/set-project/', {'project': None, 'reason': '标错了'})
+        self.assertIsNone(self.row(bank_id)['project'])
+        # 已认领后不能再改，须先撤销匹配。
+        entry = other.entries.get(kind='receivable')
+        self.post(
+            'finance', f'bank-records/{bank_id}/allocate/', {'entry': entry.pk, 'amount': '3000', 'reason': '认领'}
+        )
+        self.post('finance', f'bank-records/{bank_id}/set-project/', {'project': self.project.pk}, status=409)

@@ -88,7 +88,7 @@ function claimFields(): Field[] {
       ...(hasProjectScope.value
         ? [
             remote('project', '归属项目（选填；留空归入公司日常费用）', '/business/projects/', { optional: true }),
-            { key: 'project_basis', label: '项目来源', displayOnly: true, readonly: true, optional: true, visibleWhen: (data: Row) => Boolean(data.project_basis) },
+            { key: 'project_basis', label: '项目来源', displayOnly: true, readonly: true, visibleWhen: (data: Row) => Boolean(data.project_basis) },
             remote('task', '关联任务（售后费用请选择售后任务以便拆算售后成本）', '/business/tasks/', { optional: true }),
           ]
         : []),

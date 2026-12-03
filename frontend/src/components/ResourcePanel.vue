@@ -13,6 +13,7 @@ import {
   createCommand,
   actionNames,
   actionCommand,
+  enrichRows,
 } from '../business'
 import { message } from '../utils/request'
 import { money } from '../utils/money'
@@ -280,6 +281,7 @@ function columnWidth(col: { key: string; format?: unknown }) {
   if (key === 'payment_term') return 130
   // 银行流水的账户列显示「中国工商银行 基本户 ****0379」，按开户行全称留足宽度。
   if (props.resource === 'bank-records' && key === 'account') return 200
+  if (props.resource === 'bank-records' && key === 'suggestion') return 280
   if (key === 'is_active') return 80
   if (key === 'status') return 100
   if (key === 'unit') return 64
@@ -441,6 +443,7 @@ async function load(preserveSelection: unknown = false) {
     listed = true
     records.value = result.results
     count.value = result.count
+    void enrichRows(props.resource, result.results).then(rows => { if (current === generation && rows !== result.results) records.value = rows })
     // 已勾选的库存行按最新数量更新；被领完的行自动移出勾选。
     if (props.resource === 'stocks' && issueSelection.value.length) {
       const fresh = new Map(records.value.map(row => [row.id, row]))

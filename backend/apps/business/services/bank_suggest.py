@@ -1,0 +1,280 @@
+"""银行流水自动对到项目：按对方户名、历史认领过的对方账号和金额，给出唯一的认领或核销建议。
+
+只做建议和「标项目」，不自动入账：要动钱的认领、匹配、核销由财务确认后走 banking 里原有的写入路径。
+规则：
+1. 已登记、尚未匹配银行的同一笔收付款（同账户、同流水号或日期）金额正好相等 → 建议「匹配已有收付款」；
+2. 收入：对方是客户，未结清应收中金额正好等于未认领余额的唯一一笔 → 建议「认领到账」；
+3. 支出：对方是供应商，已确认付款对账单中剩余额度正好相等的唯一一张 → 建议「核销应付」；
+4. 只对上唯一一个进行中的项目时，只标项目，不给入账建议。
+"""
+
+import hashlib
+import re
+
+from django.db.models import DecimalField, F, Sum, Value
+from django.db.models.functions import Coalesce
+from rest_framework.exceptions import APIException, ValidationError
+
+from ..models import BankMatch, BankRecord, Entry, Partner, Project, Reconciliation
+from . import bank_identity
+from .banking import remaining
+from .common import audit, identity, text
+
+OPEN_PROJECTS = {'active', 'delivering', 'warranty'}
+SUFFIXES = ('股份有限公司', '有限责任公司', '有限公司', '分公司', '公司')
+
+
+def normalize(name):
+    """户名比对时忽略括号、空格和「有限公司」之类的后缀：「苏州某某（集团）有限公司」≈「苏州某某集团」。"""
+    value = re.sub(r'[\s()（）\[\]【】·.,，、\-_]', '', str(name or ''))
+    for suffix in SUFFIXES:
+        if value.endswith(suffix) and len(value) > len(suffix) + 1:
+            value = value[: -len(suffix)]
+            break
+    return value
+
+
+class Context:
+    """一次请求内共用的往来单位索引和「对方账号 → 往来单位」学习结果。"""
+
+    def __init__(self):
+        self._names = None
+        self._accounts = None
+        self._entries = {}
+
+    def entries(self, partner, incoming):
+        # 同一请求或同一批导入里不入账，同一往来单位的未结款项只查一次。
+        cache_key = (partner.pk, incoming)
+        if cache_key not in self._entries:
+            self._entries[cache_key] = list(_entries(partner, incoming))
+        return self._entries[cache_key]
+
+    def names(self):
+        if self._names is None:
+            index = {}
+            for partner in Partner.objects.filter(is_active=True).only('pk', 'name', 'kind'):
+                index.setdefault(normalize(partner.name), []).append(partner)
+            self._names = index
+        return self._names
+
+    def accounts(self):
+        """财务认领或匹配过的银行流水：对方账号 → 往来单位；同一账号对应过多个单位时不用。"""
+        if self._accounts is None:
+            seen = {}
+            rows = (
+                BankMatch.objects.filter(payment__isnull=False, reversal_of__isnull=True, reversal__isnull=True)
+                .exclude(bank__source__counterparty_account__isnull=True)
+                .values_list(
+                    'bank__source__counterparty_account',
+                    'payment__entry__kind',
+                    'payment__entry__project__customer',
+                    'payment__entry__purchase__supplier',
+                )
+                .order_by('-pk')[:5000]
+            )
+            for account, kind, customer, supplier in rows:
+                account = str(account or '').strip()
+                partner = customer if kind == 'receivable' else supplier
+                if account and partner:
+                    seen.setdefault(account, set()).add(partner)
+            self._accounts = {account: next(iter(ids)) for account, ids in seen.items() if len(ids) == 1}
+        return self._accounts
+
+    def partner(self, bank):
+        account = str((bank.source or {}).get('counterparty_account') or '').strip()
+        learned = self.accounts().get(account) if account else None
+        if learned:
+            partner = Partner.objects.filter(pk=learned).first()
+            if partner:
+                return partner, f'对方账号曾认领到「{partner.name}」'
+        found = self.names().get(normalize(bank.counterparty)) or []
+        wanted = {'customer', 'both'} if bank.amount > 0 else {'supplier', 'both'}
+        found = [partner for partner in found if partner.kind in wanted]
+        if len(found) == 1:
+            return found[0], f'对方户名对应{"客户" if bank.amount > 0 else "供应商"}「{found[0].name}」'
+        return None, ''
+
+
+def _label(project):
+    return f'{project.code} · {project.name}'
+
+
+def _entries(partner, incoming):
+    queryset = Entry.objects.filter(cancelled=False, project__status__in=OPEN_PROJECTS).annotate(
+        net_paid=Coalesce(Sum('payments__amount'), Value(0), output_field=DecimalField(max_digits=18, decimal_places=2))
+    )
+    if incoming:
+        queryset = queryset.filter(kind='receivable', project__customer=partner)
+    else:
+        queryset = queryset.filter(kind='payable', purchase__supplier=partner)
+    return queryset.exclude(amount=F('credit_amount') + F('net_paid')).select_related('project')
+
+
+def suggest(bank, ctx=None, *, registered=True):
+    """返回一条流水的建议；没有把握时返回 None。registered=False 时不查同笔已登记收付款（只标项目用）。"""
+    if bank.void_reason or bank.needs_review:
+        return None
+    left = remaining(bank)
+    if left <= 0:
+        return None
+    ctx = ctx or Context()
+    incoming = bank.amount > 0
+
+    registered = (
+        [
+            payment
+            for payment in bank_identity.unmatched(bank_identity.bank_payments(bank)).select_related('entry__project')
+            if abs(payment.amount) == left
+        ]
+        if registered
+        else []
+    )
+    if len(registered) == 1 and (not bank.project_id or registered[0].entry.project_id == bank.project_id):
+        payment = registered[0]
+        return {
+            'action': 'match',
+            'project': payment.entry.project_id,
+            'project_label': _label(payment.entry.project),
+            'target': payment.pk,
+            'label': f'匹配已登记的收付款：{payment.entry.title} · {abs(payment.amount):.2f}',
+            'basis': '同一笔银行流水已手工登记收付款，金额一致',
+            'exact': True,
+        }
+
+    partner, basis = ctx.partner(bank)
+    if partner is None:
+        return None
+    entries = ctx.entries(partner, incoming)
+    if bank.project_id:
+        entries = [entry for entry in entries if entry.project_id == bank.project_id]
+
+    if incoming:
+        exact = [entry for entry in entries if entry.amount - entry.credit_amount - entry.net_paid == left]
+        if len(exact) == 1:
+            entry = exact[0]
+            return {
+                'action': 'allocate',
+                'project': entry.project_id,
+                'project_label': _label(entry.project),
+                'target': entry.pk,
+                'label': f'认领到 {_label(entry.project)} · {entry.title} · 待结 {left:.2f}',
+                'basis': f'{basis}，金额与待结金额一致',
+                'exact': True,
+            }
+    else:
+        statements = [
+            statement
+            for statement in Reconciliation.objects.filter(
+                status='confirmed',
+                kind__in=['settlement', 'prepayment'],
+                entry__in=[entry.pk for entry in entries],
+            ).select_related('entry__project')
+            if statement.approved_amount - _used(statement) == left
+        ]
+        if len(statements) == 1:
+            statement = statements[0]
+            return {
+                'action': 'batch',
+                'project': statement.entry.project_id,
+                'project_label': _label(statement.entry.project),
+                'target': statement.pk,
+                'label': f'核销 {_label(statement.entry.project)} · {statement.entry.title}（对账单 {statement.code}）',
+                'basis': f'{basis}，金额与对账单剩余额度一致',
+                'exact': True,
+            }
+
+    projects = {entry.project_id: entry.project for entry in entries}
+    if len(projects) == 1:
+        project = next(iter(projects.values()))
+        return {
+            'action': '',
+            'project': project.pk,
+            'project_label': _label(project),
+            'target': None,
+            'label': f'归属 {_label(project)}（金额未对上具体款项，请人工认领）',
+            'basis': basis,
+            'exact': False,
+        }
+    return None
+
+
+def _used(statement):
+    from .reconciliation import used
+
+    return used(statement)
+
+
+def tag_project(user, bank, ctx=None):
+    """登记或导入后：建议只对上唯一项目时直接标到该项目上（只打标签，不动钱）。"""
+    if bank.project_id:
+        return
+    found = suggest(bank, ctx, registered=False)
+    if found and found['project'] and Project.objects.filter(pk=found['project'], status__in=OPEN_PROJECTS).exists():
+        BankRecord.objects.filter(pk=bank.pk, project__isnull=True).update(project_id=found['project'])
+        bank.project_id = found['project']
+        audit(user, 'bank.auto_project', bank, project=found['project'], basis=found['basis'])
+
+
+def confirm(actor, key, data):
+    """财务确认建议：逐条按服务端重新计算的建议，走原有认领、匹配、核销写入；各条互不影响。"""
+    from . import banking
+
+    if not isinstance(data, dict) or set(data) - {'ids', 'reason'}:
+        raise ValidationError('请提交要确认的银行流水和说明。')
+    ids = data.get('ids')
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 200:
+        raise ValidationError({'ids': '请选择 1 至 200 条银行流水。'})
+    ids = [identity(value, 'bank') for value in ids]
+    reason = text(data, 'reason', default='') or '确认系统匹配建议'
+    ctx = Context()
+    done, failed = [], []
+    for bank_id in dict.fromkeys(ids):
+        bank = BankRecord.objects.filter(pk=bank_id).first()
+        if bank is None:
+            failed.append({'id': bank_id, 'reason': '银行流水不存在。'})
+            continue
+        found = suggest(BankRecord.objects.get(pk=bank_id), ctx)
+        if not found or not found['action']:
+            failed.append({'id': bank_id, 'reason': '已没有可直接确认的建议，请刷新后人工处理。'})
+            continue
+        inner = hashlib.sha256(f'{key}:{bank_id}'.encode()).hexdigest()
+        left = remaining(bank)
+        try:
+            if found['action'] == 'match':
+                banking.match(actor, f'suggest:{inner}', bank_id, {'payment': found['target'], 'reason': reason})
+            elif found['action'] == 'allocate':
+                banking.match(
+                    actor,
+                    f'suggest:{inner}',
+                    bank_id,
+                    {'entry': found['target'], 'amount': str(left), 'reason': reason},
+                    allocate=True,
+                )
+            else:
+                banking.batch_match(
+                    actor,
+                    f'suggest:{inner}',
+                    bank_id,
+                    {'items': [{'reconciliation': found['target'], 'amount': str(left)}], 'reason': reason},
+                )
+            done.append({'id': bank_id, 'label': found['label']})
+        except APIException as exc:  # 每条独立报告原因（校验、冲突、权限），其余照常确认
+            detail = exc.detail
+            failed.append({'id': bank_id, 'reason': _message(detail)})
+    return {'count': len(done), 'done': done, 'failed': failed}
+
+
+def _message(detail):
+    if isinstance(detail, dict):
+        return '；'.join(_message(value) for value in detail.values())
+    if isinstance(detail, list):
+        return '；'.join(_message(value) for value in detail)
+    return str(detail)
+
+
+def with_suggestions(queryset):
+    """「有匹配建议」筛选：只在待认领的流水里逐条计算（待认领队列通常不长）。"""
+    ctx = Context()
+    open_rows = queryset.filter(void_reason='', needs_review=False, net_remaining__gt=0)
+    keep = [bank.pk for bank in open_rows if suggest(bank, ctx)]
+    return queryset.filter(pk__in=keep)

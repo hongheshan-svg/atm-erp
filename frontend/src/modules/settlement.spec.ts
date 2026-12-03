@@ -192,3 +192,20 @@ it('本公司银行账户：新增时个人卡可留空开户行按卡头识别�
   const record = await createCommand('bank-records')
   expect(record.fields.find(field => field.key === 'account')).toMatchObject({ suggestions: ['6222021234567890123'] })
 })
+
+it('银行流水补取匹配建议：有入账建议才可确认，未占用的流水可调整或清空归属项目', async () => {
+  const rows = [
+    { id: 1, amount: '100.00', remaining_amount: '100.00', matches: [], returns: [] },
+    { id: 2, amount: '50.00', remaining_amount: '0.00', matches: [], returns: [] },
+  ]
+  vi.mocked(read).mockResolvedValue({ 1: { action: 'allocate', label: '认领到 P1', exact: true, basis: '户名一致' } })
+  const { enrichRows } = await import('./settlement')
+  const enriched = await enrichRows('bank-records', rows)
+  expect(read).toHaveBeenCalledWith('/business/bank-records/suggestions/', { ids: '1' })
+  expect(enriched[0]!.suggestion.label).toBe('认领到 P1')
+  expect(actionNames('bank-records', enriched[0]!)).toEqual(expect.arrayContaining(['确认匹配建议', '调整归属项目']))
+  expect(actionNames('bank-records', enriched[1]!)).not.toContain('调整归属项目')
+  const edit = await settlementCommand('bank-records', { ...enriched[0]!, project: 7, date: '2026-09-01', counterparty: '甲' }, '调整归属项目')
+  expect(edit.prepare!({})).toEqual({ project: null })
+  expect(edit.prepare!({ project: 9, reason: '核对' })).toEqual({ project: 9, reason: '核对' })
+})
