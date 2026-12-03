@@ -207,11 +207,13 @@ async function runAction(label: string) {
 }
 // 字段联动：监听 command.onChange.keys，变化后调用 run，把返回值合并回表单；过期的结果按代次丢弃。
 let linkGeneration = 0
+// 按内容比较（含表格行的就地修改）：合并联动结果会替换整个表单对象，按引用比较会把未变的值当成变化而反复触发。
 watch(
-  () => (props.command?.onChange ? props.command.onChange.keys.map(k => data.value[k]) : []),
+  () => (props.command?.onChange ? props.command.onChange.keys.map(k => JSON.stringify(data.value[k] ?? null)) : []),
   async (now, before) => {
     const link = props.command?.onChange
     if (!link) return
+    if (before && now.length === before.length && now.every((value, index) => value === before[index])) return
     const changed = link.keys.find((_, index) => !before || now[index] !== before[index]) || link.keys[0]!
     const current = ++linkGeneration
     try {

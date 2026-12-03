@@ -1,0 +1,169 @@
+import uuid
+from datetime import date, timedelta
+
+from django.test import TestCase
+
+from apps.business.models import Entry, Payment, SalesOrder, Task
+from apps.core.models import AuditLog
+
+from .test_commercial_chain import TODAY, BusinessFixtures
+from .test_sales import SalesUnsignTests
+
+
+class Signed(BusinessFixtures):
+    def setUp(self):
+        self.setup_business()
+
+    signed = SalesUnsignTests.signed
+
+
+class ContractCorrectionTests(Signed, TestCase):
+    """更正合同：签约内容填错时原地修改，已收款留在原节点，只拦会推翻已发生事实的那一处。"""
+
+    def correction(self, sale, actor='manager'):
+        return self.get(actor, f'sales/{sale.pk}/correct/')
+
+    def correct(self, sale, milestones, status=200, **extra):
+        form = self.correction(sale)
+        return self.post(
+            'manager',
+            f'sales/{sale.pk}/correct/',
+            {
+                'expected_updated_at': form['updated_at'],
+                'reason': '合同金额与节点填错',
+                'date': form['date'],
+                'contract_number': form['contract_number'],
+                'milestones': milestones,
+                **extra,
+            },
+            status=status,
+        )
+
+    def test_paid_node_is_corrected_in_place_and_contract_amount_follows(self):
+        sale, project = self.signed()
+        entry = Entry.objects.get(project=project, kind='receivable')
+        self.post('finance', f'entries/{entry.pk}/pay/', {'amount': '34', 'date': TODAY, 'reason': '预付款'})
+        self.assertTrue(self.get('manager', f'sales/{sale.pk}/')['can_correct'])
+        self.assertFalse(self.get('sales_manager', f'sales/{sale.pk}/')['can_correct'])
+        form = self.correction(sale)
+        self.assertEqual((form['milestones'][0]['paid'], form['milestones'][0]['minimum']), ('34.00', '34.00'))
+
+        self.correct(
+            sale,
+            [
+                {'entry': entry.pk, 'title': '预付款', 'amount': '40', 'due_date': TODAY},
+                {'title': '验收款', 'amount': '80', 'due_date': TODAY},
+            ],
+            contract_number='HT-001-改',
+        )
+        sale.refresh_from_db()
+        entry.refresh_from_db()
+        self.assertEqual(
+            (str(sale.contract_amount), sale.contract_number, sale.status), ('120.00', 'HT-001-改', 'signed')
+        )
+        self.assertEqual((entry.title, str(entry.amount)), ('预付款', '40.00'))
+        self.assertEqual(Payment.objects.get(entry=entry).amount, 34)
+        live = Entry.objects.filter(project=project, kind='receivable', cancelled=False)
+        self.assertEqual(sorted(str(row.amount) for row in live), ['40.00', '80.00'])
+        log = AuditLog.objects.get(operation='sale.correct')
+        self.assertEqual(
+            (log.detail['before']['contract_amount'], log.detail['after']['contract_amount']), ('100.00', '120.00')
+        )
+
+    def test_only_the_conflicting_node_is_blocked(self):
+        sale, project = self.signed()
+        entry = Entry.objects.get(project=project, kind='receivable')
+        self.post('finance', f'entries/{entry.pk}/pay/', {'amount': '34', 'date': TODAY, 'reason': '预付款'})
+        below = self.correct(
+            sale, [{'entry': entry.pk, 'title': '预付款', 'amount': '30', 'due_date': TODAY}], status=409
+        )
+        self.assertIn('已收款 34.00 元', str(below))
+        removed = self.correct(sale, [{'title': '新节点', 'amount': '100', 'due_date': TODAY}], status=409)
+        self.assertIn('不能删除', str(removed))
+        self.post('sales_manager', f'sales/{sale.pk}/correct/', {'reason': 'x'}, status=403)
+        sale.refresh_from_db()
+        self.assertEqual(str(sale.contract_amount), '100.00')
+
+    def test_unpaid_node_can_be_removed_and_unsign_points_to_correction(self):
+        sale, project = self.signed()
+        entry = Entry.objects.get(project=project, kind='receivable')
+        self.correct(
+            sale,
+            [
+                {'title': '预付款', 'amount': '30', 'due_date': TODAY},
+                {'title': '尾款', 'amount': '70', 'due_date': TODAY},
+            ],
+        )
+        entry.refresh_from_db()
+        self.assertTrue(entry.cancelled)
+        first = Entry.objects.get(project=project, kind='receivable', cancelled=False, title='预付款')
+        self.post('finance', f'entries/{first.pk}/pay/', {'amount': '30', 'date': TODAY, 'reason': '预付款'})
+        response = self.clients['admin'].post(
+            f'/api/business/sales/{sale.pk}/unsign/',
+            {'reason': '填错'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('更正合同', str(response.data))
+
+
+class ScheduleDelayTests(Signed, TestCase):
+    """调整工期：记录客户 / 我方原因，未完成任务顺延；销售负责人只能登记客户原因。"""
+
+    def test_sales_records_customer_delay_and_tasks_shift(self):
+        sale, project = self.signed()
+        project.due_date = date(2026, 12, 31)
+        project.save(update_fields=['due_date'])
+        open_task = Task.objects.create(
+            project=project, title='装配', kind='assembly', assignee=self.users['manager'], due_date=date(2026, 12, 10)
+        )
+        done = Task.objects.create(
+            project=project,
+            title='设计',
+            kind='design',
+            assignee=self.users['manager'],
+            due_date=date(2026, 11, 10),
+            status='done',
+        )
+        self.assertTrue(self.get('sales_manager', f'sales/{sale.pk}/')['can_delay'])
+        self.post(
+            'sales_manager',
+            f'sales/{sale.pk}/delay/',
+            {'due_date': '2027-01-20', 'cause': 'internal', 'reason': '我方装配延误'},
+            status=403,
+        )
+        self.post(
+            'sales_manager',
+            f'sales/{sale.pk}/delay/',
+            {'due_date': '2027-01-20', 'cause': 'customer', 'reason': '客户场地未就绪'},
+        )
+        project.refresh_from_db()
+        open_task.refresh_from_db()
+        done.refresh_from_db()
+        self.assertEqual(project.due_date, date(2027, 1, 20))
+        self.assertEqual(SalesOrder.objects.get(pk=sale.pk).due_date, date(2027, 1, 20))
+        self.assertEqual(open_task.due_date, date(2026, 12, 10) + timedelta(days=20))
+        self.assertEqual(done.due_date, date(2026, 11, 10))
+        # 客户原因默认顺延未收清的固定日期收款节点，避免被算成逾期应收。
+        entry = Entry.objects.get(project=project, kind='receivable')
+        self.assertEqual(entry.due_date, date.fromisoformat(TODAY) + timedelta(days=20))
+
+        self.post(
+            'manager',
+            f'sales/{sale.pk}/delay/',
+            {'due_date': '2027-01-25', 'cause': 'internal', 'reason': '外协件晚到', 'shift_tasks': False},
+        )
+        open_task.refresh_from_db()
+        self.assertEqual(open_task.due_date, date(2026, 12, 30))
+        # 我方原因默认不动合同收款日。
+        self.assertEqual(Entry.objects.get(pk=entry.pk).due_date, entry.due_date)
+        history = self.get('manager', f'sales/{sale.pk}/delay/')
+        self.assertEqual(history['totals'], {'customer': 20, 'internal': 5})
+        self.assertEqual([row['cause_label'] for row in history['results']], ['我方原因', '客户原因'])
+        self.post(
+            'manager',
+            f'sales/{sale.pk}/delay/',
+            {'due_date': '2027-01-25', 'cause': 'customer', 'reason': 'x'},
+            status=400,
+        )

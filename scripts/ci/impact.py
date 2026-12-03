@@ -12,6 +12,7 @@ MODULE_FILES = {
     'sales': (
         'sales',
         'amendments',
+        'schedules',
         'SalesPage',
         'QuotePrintPage',
         'StatementPrintPage',
@@ -178,6 +179,7 @@ BROWSERS = {
         'process-progress',
         'admin-deletion',
         'sales-role',
+        'contract-correct',
         'attachments',
         'industry-forms',
         'import-surface-audit',
