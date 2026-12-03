@@ -2,7 +2,7 @@ import { codeField } from './shared'
 import { previewAction } from '../document-preview'
 import { all, download, read } from '../api'
 import { can, user } from '../session'
-import type { Column, Command, Row } from '../types'
+import type { Column, Command, Field, Row } from '../types'
 import { C, date, finance, optionalReason, reason, remote, t } from './shared'
 import { termLabel } from './payment-terms'
 import { money } from '../utils/money'
@@ -32,13 +32,32 @@ export const columns: Record<string, Column[]> = {
     { key: 'kind', label: '类型', format: r => kinds[String(r.kind)] || String(r.kind) },
     { key: 'status', label: '状态', format: r => r.status !== 'void' && !r.valid ? '原业务已变化' : states[String(r.status)] || String(r.status) },
     { key: 'difference', label: '对账差异', format: r => money(r.difference) }, { key: 'approved_amount', label: '核准金额', format: r => money(r.approved_amount) }, { key: 'remaining_amount', label: '剩余额度', format: r => money(r.remaining_amount) }, C('confirmed_name', '确认人')],
-  'bank-records': [C('date', '银行日期'), C('account', '账户'), C('reference', '流水号 / 导入标识'), C('counterparty', '对方户名'), C('project_name', '项目'), C('amount', '收入 / 支出'), { key: 'remaining_amount', label: '未匹配金额', format: r => money(r.remaining_amount) },
+  // 本公司银行账户：账号对应开户行，流水按账号显示「中国工商银行 基本户 ****0379」。
+  'bank-accounts': [C('account', '银行账号'), C('bank_label', '开户银行'), C('alias', '简称 / 用途'), C('is_active', '启用')],
+  'bank-records': [C('date', '银行日期'), { key: 'account', label: '账户', format: r => String(r.account_label || r.account || '') }, C('reference', '流水号 / 导入标识'), C('counterparty', '对方户名'), C('project_name', '项目'), C('amount', '收入 / 支出'), { key: 'remaining_amount', label: '未匹配金额', format: r => money(r.remaining_amount) },
     { key: 'void_reason', label: '状态', format: r => r.void_reason ? '已作废' : r.needs_review ? '待核实户名' : Number(r.remaining_amount) === 0 ? '已核对' : '待认领 / 匹配' }],
 }
-export const createLabel = (resource: string) => resource === 'bank-records' && finance() ? '登记银行到账 / 出账' : ''
+export const createLabel = (resource: string) => !finance() ? '' : resource === 'bank-records' ? '登记银行到账 / 出账' : resource === 'bank-accounts' ? '新增银行账户' : ''
+async function bankOptions() {
+  return (await read('/business/bank-accounts/banks/')).map((row: Row) => ({ value: String(row.value), label: String(row.label) }))
+}
+function bankAccountFields(banks: { value: string; label: string }[], editing: boolean): Field[] {
+  return [
+    ...(editing ? [] : [{ ...t('account', '银行账号'), hint: '填写完整账号，可含空格；保存时去掉空格。' }]),
+    { key: 'bank', label: '开户银行', type: 'select', optional: !editing, options: banks, hint: editing ? '对公账户没有统一卡头，开户行以这里为准。' : '个人银行卡可留空，按卡头（前 6 位）自动识别；对公账户没有统一卡头，请选择开户银行。' },
+    { ...t('alias', '简称 / 用途', true), placeholder: '如 基本户、一般户、工资户' },
+  ]
+}
 export async function createCommand(resource: string, projectId?: number): Promise<Command> {
+  if (resource === 'bank-accounts') return {
+    title: '新增银行账户', path: '/business/bank-accounts/', fields: bankAccountFields(await bankOptions(), false), initial: {},
+    notice: { type: 'info', text: '导入银行原始流水时，系统会按文件格式识别开户行并自动登记该账户；这里用于补录尚未导入过流水的账户或修正开户行。' },
+  }
+  // 已登记的本公司账号作为候选（仍可输入新账号）；新的数字账号登记后自动补一条账户，开户行待补。
+  const accounts = finance() ? ((await all('/business/bank-accounts/', { is_active: true })) as Row[]) : []
+  const accountField: Field = { ...t('account', '账户标识'), ...(accounts.length ? { suggestions: accounts.map(a => String(a.account)), hint: `已登记：${accounts.map(a => a.label).join('；')}` } : {}) }
   return { title: String(createLabel(resource)), path: '/business/bank-records/', fields: [
-    date(), t('account', '账户标识'), t('reference', '银行流水号'), t('counterparty', '对方户名'),
+    date(), accountField, t('reference', '银行流水号'), t('counterparty', '对方户名'),
     t('amount', '银行金额（收入正数、支出负数）'),
     // 真实发生的银行流水即使属于已结项项目也要能登记，所以这里不按状态过滤。
     remote('project', '已知项目（不确定可留空）', '/business/projects/', { optional: true }), optionalReason(undefined, '选填；不填按「登记银行流水」记录'),
@@ -61,6 +80,7 @@ export async function reconciliationCommand(entry: Row, prepayment = false): Pro
     prepare: data => ({ ...data, entry: entry.id, kind }), notice: { type: 'info', text: prepayment ? '预付款必须填写合同依据，由项目经理或管理员核准。未收货部分不能通过普通对账付款。' : '保存原业务快照供核对。普通采购付款额度受已收货净额约束；差异须回到原业务纠正。生成后仍需财务确认。' } }
 }
 export function actionNames(resource: string, r: Row): string[] {
+  if (resource === 'bank-accounts') return finance() ? ['编辑'] : []
   if (resource === 'reconciliations') return ['查看对账明细',
     ...(r.status === 'draft' && r.valid && (r.kind === 'prepayment' ? can(['admin', 'manager']) : finance()) ? ['确认对账'] : []),
     ...(r.status !== 'void' && finance() ? ['作废对账'] : [])]
@@ -79,6 +99,11 @@ export function actionNames(resource: string, r: Row): string[] {
   ] : [])]
 }
 export async function actionCommand(resource: string, r: Row, name: string): Promise<Command> {
+  if (resource === 'bank-accounts') return {
+    title: '编辑银行账户', subject: String(r.account), path: `/business/bank-accounts/${r.id}/`, method: 'patch',
+    fields: [...bankAccountFields(await bankOptions(), true), { key: 'is_active', label: '启用', type: 'boolean' }],
+    initial: { bank: r.bank || '', alias: r.alias || '', is_active: r.is_active !== false },
+  }
   if (name === '查看银行明细' && r.source?.file) {
     const command = await actionCommand(resource, { ...r, source: undefined }, name)
     command.fields.unshift({ key: 'sourceFacts', label: '原始银行凭据', type: 'rows', fields: [t('label', '字段'), t('value', '内容')] })

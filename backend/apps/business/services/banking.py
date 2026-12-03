@@ -219,6 +219,10 @@ def insert_record(user, data, *, import_evidence=None):
         user,
     )
     audit(user, 'bank.create', bank)
+    from .bank_accounts import register
+
+    # 账号未登记时补一条本公司账户；导入流水带着按文件格式识别出的银行，顺带补上开户行。
+    register(user, account, (import_evidence or {}).get('source', {}).get('bank', ''))
     return bank
 
 

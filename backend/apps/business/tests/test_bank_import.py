@@ -148,6 +148,60 @@ class BankImportTests(BusinessFixtures, TestCase):
         self.assertEqual(BankRecord.objects.first().source['original_reference'], '000000000')
         self.assertEqual(len(set(BankRecord.objects.values_list('reference', flat=True))), 2)
 
+    def test_import_registers_account_with_bank_detected_from_file_format(self):
+        from apps.business.models import BankAccount
+
+        self.confirm(self.preview()['token'])
+        account = BankAccount.objects.get(account=BankRecord.objects.first().account)
+        self.assertEqual(account.bank, 'ICBC')
+        rows = self.clients['finance'].get('/api/business/bank-records/').data['results']
+        self.assertTrue(all(row['bank_label'] == '中国工商银行' for row in rows))
+        self.assertTrue(rows[0]['account_label'].startswith('中国工商银行 ****'))
+
+    def test_bank_accounts_map_numbers_to_banks_and_guess_personal_card_heads(self):
+        from apps.business.bank_codes import guess_bank
+        from apps.business.models import BankAccount
+
+        self.assertEqual(guess_bank('6222 0212 3456 7890 123'), 'ICBC')
+        self.assertEqual(guess_bank('6214180000000000'), 'NBCB')
+        # 对公账号没有统一卡头，不猜。
+        self.assertEqual(guess_bank('1234500000000001'), '')
+        self.post('finance', 'bank-accounts/', {'account': '1234500000000001'}, status=400)
+        self.post('finance', 'bank-accounts/', {'account': '12345', 'bank': 'HZB'}, status=400)
+        self.post('purchaser', 'bank-accounts/', {'account': '1234500000000001', 'bank': 'HZB'}, status=403)
+        created = self.post(
+            'finance',
+            'bank-accounts/',
+            {'account': '1234 5000 0000 0001', 'bank': 'HZB', 'alias': '一般户'},
+            status=201,
+        )
+        self.assertEqual(BankAccount.objects.get(pk=created['id']).account, '1234500000000001')
+        card = self.post('finance', 'bank-accounts/', {'account': '6222021234567890123'}, status=201)
+        self.assertEqual(BankAccount.objects.get(pk=card['id']).bank, 'ICBC')
+        self.post('finance', 'bank-accounts/', {'account': '1234500000000001', 'bank': 'HZB'}, status=400)
+        listed = self.clients['finance'].get('/api/business/bank-accounts/').data['results']
+        self.assertIn('杭州银行 一般户 ****0001', [row['label'] for row in listed])
+        # 手工登记新账号的流水：自动补一条账户，开户行待补，补上后流水按账号显示开户行。
+        self.post(
+            'finance',
+            'bank-records/',
+            {'amount': '10', 'date': '2026-09-01', 'account': '9988776655', 'reference': 'M-1', 'counterparty': '甲'},
+            status=201,
+        )
+        pending = BankAccount.objects.get(account='9988776655')
+        self.assertEqual(pending.bank, '')
+        row = self.clients['finance'].get('/api/business/bank-records/?account=9988776655').data['results'][0]
+        self.assertEqual(row['account_label'], '开户行待补 ****6655')
+        response = self.clients['finance'].patch(
+            f'/api/business/bank-accounts/{pending.pk}/',
+            {'bank': 'HXB', 'alias': '基本户'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='bank-account-edit',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        row = self.clients['finance'].get('/api/business/bank-records/?account=9988776655').data['results'][0]
+        self.assertEqual((row['bank_label'], row['account_label']), ('华夏银行', '华夏银行 基本户 ****6655'))
+
     def test_equivalent_timestamp_and_money_reexport_cannot_create_second_payment(self):
         self.confirm(self.preview()['token'])
         repeated = self.preview(reexport())

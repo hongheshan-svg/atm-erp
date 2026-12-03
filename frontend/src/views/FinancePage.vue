@@ -32,7 +32,7 @@ const tabs = computed(() => [
   { key: 'payments', label: '收付款流水', resources: ['payments'] },
   { key: 'invoices', label: '发票台账' },
   { key: 'expenses', label: '报销与公司费用' },
-  ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行流水与认领', resources: ['bank-records'] }] : []),
+  ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行流水与认领', resources: ['bank-records', 'bank-accounts'] }] : []),
 ])
 </script>
 <template>
@@ -97,6 +97,7 @@ const tabs = computed(() => [
           :revision="revision"
           @changed="refresh"
         />
+        <ResourcePanel resource="bank-accounts" title="本公司银行账户" :revision="revision" @changed="refresh" />
       </template>
     </ModuleTabs>
   </ModulePage>

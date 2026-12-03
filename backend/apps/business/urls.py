@@ -57,7 +57,7 @@ from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingV
 from .api.module_purge import ModulePurgeView
 from .api.projects import ProjectView
 from .api.purchases import PurchaseView
-from .api.reconciliation import BankMatchView, BankView, ReconciliationView, SupplierMonthlyView
+from .api.reconciliation import BankAccountView, BankMatchView, BankView, ReconciliationView, SupplierMonthlyView
 from .api.task_notices import TaskNoticeView
 from .attachments import DocumentView
 from .reports import ReportsView
@@ -80,6 +80,7 @@ router.register('entries', EntryView)
 router.register('payments', PaymentView)
 router.register('reconciliations', ReconciliationView)
 router.register('invoices', InvoiceImportView, basename='invoice-import')
+router.register('bank-accounts', BankAccountView)
 router.register('bank-records', BankView)
 router.register('bank-matches', BankMatchView)
 router.register('tasks', TaskView)
