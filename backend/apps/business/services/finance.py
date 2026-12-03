@@ -234,19 +234,36 @@ def reverse(actor, key, payment_id, data):
 
 def expense(actor, key, data):
     def execute(user, project):
-        fields(data, {'project', 'title', 'amount', 'due_date'})
+        fields(data, {'project', 'title', 'amount', 'due_date', 'paid', 'method'})
         state(project, {'active', 'delivering', 'warranty'})
+        paid_now = data.get('paid', False)
+        if not isinstance(paid_now, bool):
+            raise ValidationError({'paid': '请选择是否已当场支付。'})
+        # 已当场支付：到期日即实际支付日，同一事务内按全额登记付款，省去再找到这笔费用登记付款。
+        due_date = event_date(data, 'due_date') if paid_now else day(data, 'due_date')
+        method = text(data, 'method', default='', maximum=20) if paid_now else ''
+        if paid_now and method not in {'bank', 'cash', 'other'}:
+            raise ValidationError({'method': '请选择银行转账、现金或其他。'})
+        if not paid_now and data.get('method'):
+            raise ValidationError({'method': '未当场支付时不填写支付方式。'})
         entry = save(
             Entry(
                 project=project,
                 kind='expense',
                 title=text(data, 'title', maximum=150),
                 amount=number(data.get('amount'), 'amount', positive=True),
-                due_date=day(data, 'due_date'),
+                due_date=due_date,
             ),
             user,
         )
-        return audit(user, 'expense.create', entry)
+        result = audit(user, 'expense.create', entry, **({'paid': True} if paid_now else {}))
+        if paid_now:
+            payment = save(
+                Payment(entry=entry, amount=entry.amount, date=due_date, reason='费用当场支付', method=method),
+                user,
+            )
+            audit(user, 'entry.pay', entry, payment=payment.pk, amount=str(entry.amount))
+        return result
 
     return project_action(actor, key, 'expense.create', data.get('project'), data, FINANCE, execute)
 

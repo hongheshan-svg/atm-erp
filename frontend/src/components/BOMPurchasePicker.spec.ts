@@ -39,6 +39,13 @@ const fixtures = (): Row[] => [
   { ...base, bom_line: 105, item: 4, item_code: '2199000004', item_name: '停用气缸', brand: 'SMC', assembly_unit: '夹紧单元', is_active: false },
 ]
 let demand: Row[]
+// 「保存并提交审批」在保存成功后另发一次提交；草稿保存相关断言只数保存请求。
+const saves = () => vi.mocked(write).mock.calls.filter(call => call[0] === '/business/purchases/')
+// 模拟点击「保存并提交审批」：表单提交事件带上该按钮作为 submitter。
+async function submitWith(wrapper: VueWrapper) {
+  const form = wrapper.get('form').element
+  form.dispatchEvent(new SubmitEvent('submit', { cancelable: true, submitter: wrapper.get('button[data-intent="submit"]').element as HTMLElement }))
+}
 const wrappers: VueWrapper[] = []
 const originalScrollIntoView = Element.prototype.scrollIntoView
 
@@ -169,7 +176,7 @@ describe('BOM 并排选料与采购草稿', () => {
     await draft(wrapper).get('input[aria-label="采购数量"]').setValue('2.000')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(write).toHaveBeenCalledTimes(1)
+    expect(saves()).toHaveLength(1)
   })
 
   it('数量和单价格式无效时不提交，纠正后按原精度保存', async () => {
@@ -193,8 +200,8 @@ describe('BOM 并排选料与采购草稿', () => {
     expect(wrapper.get('[aria-label="含税合计"]').text()).toBe('¥ 1.01')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(write).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(write).mock.calls[0]![1]).toEqual(expect.objectContaining({
+    expect(saves()).toHaveLength(1)
+    expect(saves()[0]![1]).toEqual(expect.objectContaining({
       lines: [{ item: 1, bom_line: 101, quantity: '1.005', unit_price: '1.00' }],
     }))
   })
@@ -229,8 +236,8 @@ describe('BOM 并排选料与采购草稿', () => {
     expect(wrapper.findAll('.draft-item')).toHaveLength(1)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(write).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(write).mock.calls[0]![1]).toEqual(expect.objectContaining({
+    expect(saves()).toHaveLength(1)
+    expect(saves()[0]![1]).toEqual(expect.objectContaining({
       lines: [{ item: 2, bom_line: 103, quantity: '1.000', unit_price: '8.00' }],
     }))
   })
@@ -244,16 +251,16 @@ describe('BOM 并排选料与采购草稿', () => {
     await supplier(wrapper)
     await wrapper.get('form').trigger('submit')
     await wrapper.get('form').trigger('submit')
-    expect(write).toHaveBeenCalledTimes(1)
-    const first = vi.mocked(write).mock.calls[0]!
+    expect(saves()).toHaveLength(1)
+    const first = saves()[0]!
     reject(new Error('网络中断，请重试'))
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('网络中断，请重试')
     expect(draft(wrapper).get<HTMLInputElement>('input[aria-label="含税单价（元）"]').element.value).toBe('10.20')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(write).toHaveBeenCalledTimes(2)
-    expect(vi.mocked(write).mock.calls[1]).toEqual(first)
+    expect(saves()).toHaveLength(2)
+    expect(saves()[1]).toEqual(first)
     expect(wrapper.emitted('saved')).toHaveLength(1)
   })
 
@@ -331,7 +338,7 @@ describe('BOM 并排选料与采购草稿', () => {
     await supplier(wrapper)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(vi.mocked(write).mock.calls[0]![1]).toEqual(expect.objectContaining({
+    expect(saves()[0]![1]).toEqual(expect.objectContaining({
       lines: [
         { item: 1, bom_line: 101, quantity: '8', unit_price: '13.00' },
         { item: 1, bom_line: 102, quantity: '2.000', unit_price: '12.00' },
@@ -361,6 +368,36 @@ describe('BOM 并排选料与采购草稿', () => {
     await wrapper.get('select[aria-label="选料排序"]').setValue('unit')
     const rows = wrapper.findAll('tbody tr').map(value => value.text())
     expect(rows.findIndex(text => text.includes('夹紧单元'))).toBeLessThan(rows.findIndex(text => text.includes('输送单元')))
+  })
+
+  it('保存并提交审批一步完成，只保存草稿不提交，提交失败时保留草稿并提示', async () => {
+    vi.mocked(write).mockImplementation(async path => (path === '/business/purchases/' ? { id: 80, code: 'PO000080', status: 'draft' } : { id: 80 }))
+    const wrapper = await picker()
+    await selectMotor(wrapper)
+    await supplier(wrapper)
+    await submitWith(wrapper)
+    await flushPromises()
+    expect(vi.mocked(write).mock.calls.map(call => call[0])).toEqual(['/business/purchases/', '/business/purchases/80/submit/'])
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    vi.mocked(write).mockClear()
+    const draftOnly = await picker()
+    await selectMotor(draftOnly)
+    await supplier(draftOnly)
+    // 回车（无明确提交按钮）与点「只保存草稿」一样只保存草稿。
+    await draftOnly.get('form').trigger('submit')
+    await flushPromises()
+    expect(vi.mocked(write).mock.calls.map(call => call[0])).toEqual(['/business/purchases/'])
+    vi.mocked(write).mockReset().mockImplementation(async path => {
+      if (path === '/business/purchases/') return { id: 81, code: 'PO000081', status: 'draft' }
+      throw new Error('明细已变化')
+    })
+    const failing = await picker()
+    await selectMotor(failing)
+    await supplier(failing)
+    await submitWith(failing)
+    await flushPromises()
+    expect(failing.emitted('saved')).toHaveLength(1)
+    expect(document.body.textContent).toContain('PO000081 已保存，但提交审批未成功')
   })
 
   it('从 BOM 页打开时沿用该页的仅看缺料，保存后的提示写明采购单号并停留足够久', async () => {

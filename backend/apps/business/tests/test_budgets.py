@@ -57,6 +57,17 @@ class BudgetTests(BusinessFixtures, TestCase):
             response = self.clients[role].get(f'/api/business/projects/{self.project.pk}/')
             self.assertNotIn('budget_materials', response.data)
 
+    def test_first_budget_reason_is_optional_but_revisions_require_one(self):
+        path = f'projects/{self.project.pk}/budget/'
+        values = {'materials': '500', 'labor': '100', 'expenses': '50'}
+        self.post('manager', path, {**values, 'expected_revision': 0})
+        self.assertEqual(AuditLog.objects.get(operation='project.budget').detail['reason'], '首次设置预算')
+        self.post('manager', path, {**values, 'materials': '600', 'expected_revision': 1}, status=400)
+        self.post('manager', path, {**values, 'materials': '600', 'reason': ' ', 'expected_revision': 1}, status=400)
+        self.post('manager', path, {**values, 'materials': '600', 'reason': '追加材料', 'expected_revision': 1})
+        self.project.refresh_from_db()
+        self.assertEqual((self.project.budget_materials, self.project.budget_revision), (Decimal('600'), 2))
+
     def test_unset_budget_is_distinct_from_zero_and_override_is_audited(self):
         first = self.purchase(self.project, qty='1')
         self.budget('0', '0', '0')

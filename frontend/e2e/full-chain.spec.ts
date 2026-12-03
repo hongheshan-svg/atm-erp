@@ -184,7 +184,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await fill(manager, '材料预算（元）', '300')
   await fill(manager, '人工预算（元）', '400')
   await fill(manager, '费用预算（元）', '50')
-  await reason(manager, '确定初始项目预算')
+  // 首次设置预算说明选填，不填直接保存。
   await submitDialog(manager)
   const initialBudget = await read(manager, `business/projects/${id}/cost-analysis/`)
   expect(initialBudget.budget_total).toBe('750.00')
@@ -216,15 +216,17 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await purchaseDraft.getByLabel('交期', { exact: true }).fill(day())
   await purchaseDraft.getByLabel('含税单价（元）', { exact: true }).fill('100')
   const purchaseSaved = purchaser.waitForResponse(r => r.url().endsWith('/api/business/purchases/') && r.request().method() === 'POST')
-  await purchaseDraft.getByRole('button', { name: '保存采购草稿', exact: true }).click()
+  // 保存并提交审批一步完成，不再回到采购列表找到这张单再提交。
+  const purchaseSubmitted = purchaser.waitForResponse(r => /\/api\/business\/purchases\/\d+\/submit\/$/.test(r.url()) && r.request().method() === 'POST')
+  await purchaseDraft.getByRole('button', { name: '保存并提交审批', exact: true }).click()
   const purchaseResponse = await purchaseSaved
   expect(purchaseResponse.status(), await purchaseResponse.text()).toBe(201)
+  expect((await purchaseSubmitted).status()).toBe(200)
   await expect(purchaseWorkspace).not.toBeVisible()
   let purchases = (await read(purchaser, `business/purchases/?project=${id}`)).results
   const po = purchases[0]
+  expect(po.status).toBe('submitted')
   await purchaser.goto('/erp/purchases')
-  await action(purchaser, row(purchaser, po.code), '提交采购')
-  await submitDialog(purchaser)
   if (combinedRoles) await rejectSelfApproval(purchaser, po, true, info.outputPath('self-approval-over-budget-denied.png'))
   await page.goto('/erp/purchases')
   await action(page, row(page, po.code), '批准采购')
@@ -237,7 +239,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await expect(manager.getByRole('region', { name: '项目预算与成本管控' }).getByRole('alert')).toContainText('超预算')
   await manager.getByRole('button', { name: '设置预算', exact: true }).click()
   await fill(manager, '材料预算（元）', '500')
-  await reason(manager, '确认追加材料预算并保留修改依据')
+  await fill(manager, '调整原因', '确认追加材料预算并保留修改依据')
   await submitDialog(manager)
   await manager.goto('/erp/purchases')
   await finance.goto('/erp/finance')

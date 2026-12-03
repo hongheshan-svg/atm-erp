@@ -61,7 +61,7 @@ test('BOM 同屏采购跨页筛选保留草稿编辑，按准确含税金额保�
   const order = picker.getByRole('region', { name: '采购草稿', exact: true })
   await expect(picker).toBeVisible()
   await expect(order).toBeVisible()
-  await expect(order.getByRole('button', { name: '保存采购草稿', exact: true })).toBeDisabled()
+  await expect(order.getByRole('button', { name: '保存并提交审批', exact: true })).toBeDisabled()
   await selectRemoteOption(picker.getByLabel('采购项目', { exact: true }), { id: projectId, text: tag })
   async function filter(label: string, value: string) {
     // 四个次级筛选收进「更多筛选」，第一次使用要先展开；之后有生效条件会保持展开。
@@ -112,7 +112,7 @@ test('BOM 同屏采购跨页筛选保留草稿编辑，按准确含税金额保�
   await expect(order).toContainText(/53\.38/)
   await page.screenshot({ path: info.outputPath(`bom-purchase-workspace-${info.project.name}.png`), animations: 'disabled' })
   const pending = page.waitForResponse(r => r.url().endsWith('/api/business/purchases/') && r.request().method() === 'POST')
-  await order.getByRole('button', { name: '保存采购草稿', exact: true }).click()
+  await order.getByRole('button', { name: '只保存草稿', exact: true }).click()
   const response = await pending
   expect(response.status(), await response.text()).toBe(201)
   const purchase = await read(page, `purchases/${(await response.json()).id}/`)

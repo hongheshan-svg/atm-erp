@@ -389,11 +389,48 @@ class ExecutionTests(ExecutionFixtures, TestCase):
         )
         self.stock_and_issue(project)
         delivery = self.deliver(project)
-        self.post('manager', f'deliveries/{delivery.pk}/accept/', {'date': TODAY, 'reason': '尚未安装'}, status=409)
         acceptance = delivery.tasks.get(kind='acceptance')
         self.post('manager', f'tasks/{acceptance.pk}/complete/', {'reason': '不能直接验收'}, status=409)
-        self.accept(delivery)
+        # 推进检查只提示安装未点完成，不拦截验收；验收时安装任务随之完成，完成日期取验收日期。
+        readiness = self.clients['manager'].get(f'/api/business/projects/{project.pk}/readiness/').data['accept']
+        install_check = next(item for item in readiness if item['key'] == 'install')
+        self.assertEqual((install_check['ok'], install_check['blocking']), (False, False))
+        install = delivery.tasks.get(kind='install')
+        Task.objects.filter(pk=install.pk).update(started_date=date.fromisoformat(TODAY) + timedelta(days=1))
+        self.post('manager', f'deliveries/{delivery.pk}/accept/', {'date': TODAY}, status=400)
+        Task.objects.filter(pk=install.pk).update(started_date=None)
+        self.post('manager', f'deliveries/{delivery.pk}/accept/', {'date': TODAY})
+        install.refresh_from_db()
+        self.assertEqual((install.status, str(install.completed_date)), ('done', TODAY))
+        self.assertEqual(
+            AuditLog.objects.get(operation='task.complete', resource=f'task:{install.pk}').detail['reason'],
+            '随交付验收完成',
+        )
         self.post('manager', f'projects/{project.pk}/ship/', {'quantity': 1, 'date': TODAY}, status=409)
+
+    def test_complete_task_can_log_own_hours_in_the_same_step(self):
+        project = self.active_project()
+        task = self.task(project)
+        before = TimeEntry.objects.count()
+        self.post('manager', f'tasks/{task.pk}/complete/', {'completed_date': TODAY, 'work': '只写内容'}, status=400)
+        self.post('manager', f'tasks/{task.pk}/complete/', {'completed_date': TODAY, 'hours': '25'}, status=409)
+        task.refresh_from_db()
+        self.assertEqual((task.status, TimeEntry.objects.count()), ('open', before))
+        result = self.post(
+            'manager', f'tasks/{task.pk}/complete/', {'completed_date': TODAY, 'hours': '3.5', 'work': '出图'}
+        )
+        task.refresh_from_db()
+        entry = TimeEntry.objects.get(task=task)
+        self.assertEqual(task.status, 'done')
+        self.assertEqual(
+            (entry.user, str(entry.date), entry.hours, entry.reason),
+            (self.users['manager'], TODAY, Decimal('3.5'), '出图'),
+        )
+        self.assertEqual(result['time']['hours'], '3.50')
+        # 不填工时与以前一样只完成任务。
+        other = self.task(project, 'assembly')
+        self.complete(other)
+        self.assertFalse(TimeEntry.objects.filter(task=other).exists())
 
     def test_ship_writes_optional_install_and_acceptance_deadlines(self):
         project = self.ready_project(equipment=2)
@@ -1172,10 +1209,16 @@ class TaskEditAndDailyNoteTests(ExecutionFixtures, TestCase):
         self.post('manager', f'tasks/{other.pk}/assign/', {'assignees': [self.users['member'].pk]}, status=400)
         self.assertEqual(Task.objects.get(pk=other.pk).status, 'open')
         self.assertEqual(Task.objects.get(pk=task.pk).status, 'done')
+        # 首次设置预算说明选填；调整已有预算仍须写明原因。
         self.post(
             'manager',
             f'projects/{self.project.pk}/budget/',
             {'materials': '1', 'labor': '1', 'expenses': '1', 'expected_revision': 0},
+        )
+        self.post(
+            'manager',
+            f'projects/{self.project.pk}/budget/',
+            {'materials': '2', 'labor': '1', 'expenses': '1', 'expected_revision': 1},
             status=400,
         )
 

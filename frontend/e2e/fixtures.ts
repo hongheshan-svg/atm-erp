@@ -225,7 +225,8 @@ export async function openRowAction(page: Page, row: Locator, name: string) {
     const popper = page.locator('.el-dropdown__popper:visible')
     await expect(popper).toHaveCount(1)
     await expect(popper).not.toHaveClass(/-enter-active/)
-    if (!(await option.isVisible())) {
+    // 菜单刚结束展开动画时条目偶尔还没完成布局，立即判断会误以为没有这一项；短暂等待再决定。
+    if (!(await option.waitFor({ state: 'visible', timeout: 2000 }).then(() => true, () => false))) {
       await menu.click()
       await expect(popper).toHaveCount(0)
       await direct.click()

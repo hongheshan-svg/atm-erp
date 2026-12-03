@@ -18,6 +18,14 @@ describe('销售列表与签约对话框', () => {
     expect(column.format!({ status: 'signed', quote_amount: '500000.00', contract_amount: '480000.00' })).toBe('480,000.00')
   })
 
+  it('新建销售可直接填报价金额（选填），编辑时不出现', async () => {
+    const create = await salesCommand()
+    const quote = create.fields.find(field => field.key === 'quote_amount')!
+    expect(quote).toMatchObject({ optional: true, numeric: { scale: 2, min: 0.01 } })
+    const edit = await salesCommand({ id: 3, status: 'draft', manager: 1, name: '检测线' }, '编辑销售')
+    expect(edit.fields.some(field => field.key === 'quote_amount')).toBe(false)
+  })
+
   it('各阶段的下一步动作排在行内主按钮：草稿报价、已报价签约、已签约交付与回款', () => {
     const primary = (row: Record<string, unknown>) => primaryActions.find(name => actionNames('sales', row).includes(name))
     expect(primary({ status: 'draft', manager: 1 })).toBe('报价')

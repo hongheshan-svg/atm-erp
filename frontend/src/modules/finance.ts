@@ -18,6 +18,7 @@ import { project } from './shared'
 import { endpoint } from './shared'
 import { ledgerStatus } from './shared'
 import { all, download, read } from '../api'
+import { today } from '../forms'
 import { receivableDueText } from './sales'
 import { reconciliationCommand } from './settlement'
 
@@ -103,14 +104,18 @@ export async function createCommand(resource: string, projectId?: number): Promi
       project(),
       t('title', '费用名称'),
       t('amount', '金额（元）'),
-      date('due_date', '付款到期日'),
+      // 已当场支付：费用和付款一次登记，到期日即实际支付日；不勾选时照旧只建待付费用。
+      { key: 'paid', label: '已当场支付', type: 'boolean', initial: false, hint: '勾选后按全额同时登记付款，日期即实际支付日。' },
+      { ...date('due_date', '付款到期日'), visibleWhen: (data: Row) => !data.paid },
+      { ...date('due_date', '支付日期'), visibleWhen: (data: Row) => Boolean(data.paid) },
+      { key: 'method', label: '结算方式', type: 'select', initial: 'bank', options: [{ value: 'bank', label: '银行转账' }, { value: 'cash', label: '现金' }, { value: 'other', label: '其他' }], visibleWhen: (data: Row) => Boolean(data.paid) },
     ]
   }
   return {
     title: String(createLabel(resource)),
     path,
     fields,
-    initial: projectId ? { project: projectId } : {},
+    initial: { due_date: today(), ...(projectId ? { project: projectId } : {}) },
   }
 }
 export function actionNames(resource: string, r: Row): string[] {

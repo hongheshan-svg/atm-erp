@@ -50,10 +50,16 @@ def create(actor, key, data):
             raise PermissionDenied('销售经理只能为自己建立销售单。')
 
     def execute(user):
-        fields(data, DETAIL_FIELDS | {'code'})
+        fields(data, DETAIL_FIELDS | {'code', 'quote_amount', *(f'estimate_{key}' for key in ESTIMATES)})
         values = detail_values(data)
         if not has_role(user, MANAGERS) and values['manager'].pk != user.pk:
             raise ValidationError({'manager': '销售经理只能为自己建立销售单。'})
+        # 新建时可直接带报价（选填）：与先建单再点「报价」结果相同，同一事务内记录建单和报价两条审计。
+        quoted = data.get('quote_amount') not in (None, '')
+        amount = number(data.get('quote_amount'), 'quote_amount', positive=True) if quoted else None
+        estimate = estimate_values(data) if quoted else None
+        if not quoted and any(data.get(f'estimate_{key}') not in (None, '') for key in ESTIMATES):
+            raise ValidationError({'quote_amount': '填写报价测算时须同时填写报价金额。'})
         sale = save(
             SalesOrder(
                 code=CodeRule.generate_code('sale', custom=text(data, 'code', default='', maximum=30)),
@@ -61,7 +67,26 @@ def create(actor, key, data):
             ),
             user,
         )
-        return audit(user, 'sale.create', sale)
+        result = audit(user, 'sale.create', sale)
+        if not quoted:
+            return result
+        sale.quote_amount = amount
+        if estimate is not None:
+            for field, value in estimate.items():
+                setattr(sale, f'estimate_{field}', value)
+            sale.estimated_by = user
+        sale.status = 'quoted'
+        save(sale, user)
+        return audit(
+            user,
+            'sale.quote',
+            sale,
+            before='0.00',
+            after=str(sale.quote_amount),
+            estimate_before=None,
+            estimate=estimate_snapshot(sale),
+            reason='新建时报价',
+        )
 
     return perform(
         actor=actor,
