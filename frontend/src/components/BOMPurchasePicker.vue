@@ -216,8 +216,16 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', fitDraft)
   window.removeEventListener('scroll', fitDraft, true)
 })
-async function save() {
+// 「保存并提交审批」：草稿保存成功后立即提交，省去回到采购列表找到这张单再点「提交」。
+// 提交失败（如明细被他人改动）时草稿已保存，提示到采购订单里处理，不回滚草稿。
+const submitting = ref(false)
+// 两个按钮都走表单提交（保留浏览器必填校验）；在输入框里按回车时浏览器取第一个提交按钮，即「只保存草稿」，不会误提交审批。
+function onSubmit(event: Event) {
+  void save((event as SubmitEvent).submitter?.getAttribute('data-intent') === 'submit')
+}
+async function save(submit = false) {
   if (disabled.value || supplierLoading.value || !buyer()) return
+  submitting.value = submit
   error.value = ''; recovery.value = []
   try {
     if (!chosen.value.length) throw new Error('请先勾选需要采购的物料。')
@@ -238,7 +246,15 @@ async function save() {
     signature = next
     saving.value = true
     const result = await write('/business/purchases/', body, key)
-    ElMessage({ type: 'success', duration: 8000, showClose: true, message: `采购草稿${result?.code ? ` ${result.code}` : ''} 已保存，可在采购订单中提交审批。` })
+    const code = result?.code ? ` ${result.code}` : ''
+    if (submit && result?.id) {
+      try {
+        await write(`/business/purchases/${result.id}/submit/`, {}, requestKey())
+        ElMessage({ type: 'success', duration: 8000, showClose: true, message: `采购单${code} 已保存并提交审批。` })
+      } catch (e) {
+        ElMessage({ type: 'warning', duration: 0, showClose: true, message: `采购草稿${code} 已保存，但提交审批未成功：${message(e)} 请到采购订单中处理后提交。` })
+      }
+    } else ElMessage({ type: 'success', duration: 8000, showClose: true, message: `采购草稿${code} 已保存，可在采购订单中提交审批。` })
     emit('saved', result)
   } catch (e) {
     error.value = message(e); recovery.value = recoveryActions(e)
@@ -291,7 +307,7 @@ async function save() {
           <div><h3>采购草稿 <small class="muted">已选 {{ chosen.length }} 项</small></h3></div>
           <el-button text class="mobile-jump" @click="jumpToMaterials">← 返回选料</el-button>
         </header>
-        <form @submit.prevent="save">
+        <form @submit.prevent="onSubmit">
           <div class="draft-fields">
             <label>供应商<RemoteSelect v-model="form.supplier" path="/business/partners/" :params="{ is_active: true }" :accept="row => row.kind !== 'customer'" label="供应商" :disabled="saving || !project" required /></label>
             <div class="draft-field-row"><label>计划交期<input v-model="form.due_date" type="date" aria-label="交期" required :disabled="saving || !project" /></label><label>结算方式（选填）<select v-model="form.payment_term" aria-label="结算方式" :disabled="saving || !project"><option value="">{{ supplierInfo ? `沿用供应商：${termLabel(supplierInfo)}` : '沿用供应商' }}</option><option v-for="(label, value) in termLabels" :key="value" :value="value">{{ label }}</option></select></label></div>
@@ -321,7 +337,7 @@ async function save() {
               </div>
             </div>
           </div>
-          <footer class="draft-footer"><div class="draft-total"><strong>含税合计</strong><output aria-label="含税合计">{{ total == null ? '待填写' : `¥ ${formatPurchaseAmount(total)}` }}</output></div><el-button type="primary" native-type="submit" :loading="saving" :disabled="loading || supplierLoading || !chosen.length">保存采购草稿</el-button><small>保存后可提交审批</small></footer>
+          <footer class="draft-footer"><div class="draft-total"><strong>含税合计</strong><output aria-label="含税合计">{{ total == null ? '待填写' : `¥ ${formatPurchaseAmount(total)}` }}</output></div><div class="draft-actions"><el-button native-type="submit" data-intent="draft" :loading="saving && !submitting" :disabled="loading || supplierLoading || !chosen.length || saving">只保存草稿</el-button><el-button type="primary" native-type="submit" data-intent="submit" :loading="saving && submitting" :disabled="loading || supplierLoading || !chosen.length || saving">保存并提交审批</el-button></div><small>提交后由采购经理或项目经理审批；暂不提交可先只保存草稿</small></footer>
         </form>
       </section>
     </div>
@@ -429,7 +445,8 @@ async function save() {
 .draft-total { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
 .draft-total strong { font-size: 14px; }
 .draft-total output { color: var(--el-color-primary); font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.draft-footer .el-button { width: 100%; height: 42px; }
+.draft-footer .el-button { width: 100%; height: 42px; margin: 0; }
+.draft-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; }
 .draft-footer > small { text-align: center; font-size: 12px; }
 @container (max-width: 940px) {
   .purchase-columns { grid-template-columns: minmax(0, 1fr); }

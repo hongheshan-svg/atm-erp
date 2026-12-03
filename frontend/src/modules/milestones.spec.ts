@@ -89,10 +89,14 @@ it('重新分配保留所有当前执行人且使用可搜索多选', async () =
   expect(template.initial?.lines.every((row: any) => row.assignees.length === 1 && row.assignees[0] === 1)).toBe(true)
 })
 
-it('计划与实际日期分列，完成只提交日期不要求工时，历史补录保留空值', async () => {
+it('计划与实际日期分列，完成时工时选填，历史补录保留空值', async () => {
   const task = { id: 4, project: 7, assignee: 1, kind: 'design', status: 'open', can_manage: true, can_confirm: true }
   const command = await actionCommand('tasks', task, '完成任务')
-  expect(command.fields.map(field => field.key)).toEqual(['started_date', 'completed_date', 'reason'])
+  expect(command.fields.map(field => field.key)).toEqual(['started_date', 'completed_date', 'reason', 'hours', 'work'])
+  // 不填工时只提交日期；填了工时才出现并提交工作内容。
+  const base = { started_date: '', completed_date: '2026-11-01', reason: '', hours: '', work: '' }
+  expect(payload(command.fields, base)).toEqual({ completed_date: '2026-11-01' })
+  expect(payload(command.fields, { ...base, hours: '3.5', work: '出图' })).toEqual({ completed_date: '2026-11-01', hours: '3.5', work: '出图' })
   expect(command.initial?.completed_date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   const plan = columns.tasks!.findIndex(column => column.key === 'due_date')
   expect(columns.tasks![plan]?.label).toBe('计划完成日期')
@@ -123,7 +127,7 @@ it('开始后显示进行历时，补录与更正有明确入口且不生成工�
   expect(taskElapsedLabel({ ...row, status: 'done' })).toBe('待补开始日期')
   const amend = await actionCommand('tasks', started, '更正开始日期')
   expect(amend.prepare?.({ started_date: '2026-10-31', reason: '核对' })).toMatchObject({ expected_started_date: '2026-11-01' })
-  expect((await actionCommand('tasks', started, '完成任务')).fields.map(field => field.key)).toEqual(['completed_date', 'reason'])
+  expect((await actionCommand('tasks', started, '完成任务')).fields.map(field => field.key)).toEqual(['completed_date', 'reason', 'hours', 'work'])
   expect(actionNames('tasks', { ...row, system_managed: true })).not.toContain('开始任务')
 })
 it('项目列表任务进度：给出完成数与百分比，未安排或无统计时不显示 0/0', () => {
@@ -216,8 +220,9 @@ it('开始、完成、登记工时和验收的说明选填且不预填，纠错�
   const amend = await actionCommand('tasks', { ...row, status: 'done', completed_date: '2026-11-01' }, '更正完成日期')
   expect(amend.fields.find(field => field.key === 'reason')).toMatchObject({ label: '原因 / 说明', optional: false })
   const installing = await actionCommand('deliveries', { id: 3, project: 7, stage: 'installing' }, '验收')
-  expect(installing.blocked).toContain('安装任务尚未全部完成')
-  expect(installing.links).toEqual([{ label: '查看安装任务', path: '/projects/7?tab=tasks&section=tasks&phase=site' }])
+  // 安装任务未点完成不再拦截验收：提示验收时一并完成。
+  expect(installing.blocked).toBeUndefined()
+  expect(installing.notice?.text).toContain('确认验收后将一并完成')
 })
 it('项目经理可编辑任务名称和完成要求，业务同步节点不提供', async () => {
   const row = { id: 4, project: 7, title: '3D画图', description: '图档', kind: 'design', status: 'open', can_manage: true }

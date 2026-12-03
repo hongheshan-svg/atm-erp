@@ -127,8 +127,8 @@ test('BOM 同屏采购桌面左右与移动上下布局，键盘纠错后仅保�
     await expect(materialPane.locator('.el-table__body tbody tr').first()).toBeInViewport({ ratio: 0.9 })
     await expect(materialPane.locator('.el-table__body tbody tr').last()).toBeInViewport({ ratio: 0.9 })
     for (const item of await draft.locator('.draft-item').all()) await expect(item).toBeInViewport({ ratio: 0.9 })
-    await expect(draft.getByRole('button', { name: '保存采购草稿', exact: true })).toBeInViewport({ ratio: 1 })
-    const saveButton = (await draft.getByRole('button', { name: '保存采购草稿', exact: true }).boundingBox())!
+    await expect(draft.getByRole('button', { name: '保存并提交审批', exact: true })).toBeInViewport({ ratio: 1 })
+    const saveButton = (await draft.getByRole('button', { name: '保存并提交审批', exact: true }).boundingBox())!
     expect(saveButton.y + saveButton.height).toBeLessThanOrEqual(page.viewportSize()!.height)
   }
   await page.screenshot({ path: info.outputPath(`bom-purchase-layout-${info.project.name}.png`), animations: 'disabled' })

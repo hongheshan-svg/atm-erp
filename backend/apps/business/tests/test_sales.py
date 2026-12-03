@@ -34,6 +34,40 @@ class SalesTests(BusinessFixtures, TestCase):
         self.post('sales_manager', f'sales/{own}/quote/', {'amount': '130', 'reason': '客户议价'})
         self.assertEqual(SalesOrder.objects.get(pk=own).quote_amount, 130)
 
+    def test_create_with_quote_saves_quoted_sale_in_one_step(self):
+        base = {'name': '一步报价', 'customer': self.customer.pk, 'manager': self.users['sales_manager'].pk}
+        sale_id = self.post('sales_manager', 'sales/', {**base, 'quote_amount': '380000'}, status=201)['id']
+        sale = SalesOrder.objects.get(pk=sale_id)
+        self.assertEqual((sale.status, sale.quote_amount, sale.estimate_materials), ('quoted', 380000, None))
+        quote = AuditLog.objects.get(operation='sale.quote', resource=f'salesorder:{sale_id}')
+        self.assertEqual((quote.detail['after'], quote.detail['reason']), ('380000.00', '新建时报价'))
+        self.assertTrue(AuditLog.objects.filter(operation='sale.create', resource=f'salesorder:{sale_id}').exists())
+        estimated = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                **base,
+                'quote_amount': '100',
+                'estimate_materials': '40',
+                'estimate_labor': '20',
+                'estimate_expenses': '0',
+            },
+            status=201,
+        )['id']
+        sale = SalesOrder.objects.get(pk=estimated)
+        self.assertEqual((sale.estimate_materials, sale.estimated_by), (40, self.users['sales_manager']))
+        # 不填报价仍是需求中；只填测算不填报价、报价非正数、测算不全都拒绝且不建单。
+        plain = self.post('sales_manager', 'sales/', {**base, 'quote_amount': ''}, status=201)['id']
+        self.assertEqual(SalesOrder.objects.get(pk=plain).status, 'draft')
+        count = SalesOrder.objects.count()
+        for bad in [
+            {'estimate_materials': '1', 'estimate_labor': '1', 'estimate_expenses': '1'},
+            {'quote_amount': '0'},
+            {'quote_amount': '100', 'estimate_materials': '1'},
+        ]:
+            self.post('sales_manager', 'sales/', {**base, **bad}, status=400)
+        self.assertEqual(SalesOrder.objects.count(), count)
+
     def test_sales_purchaser_roles_union_without_sales_scope_leak(self):
         actor = self.users['sales_manager']
         actor.additional_roles = ['purchaser']

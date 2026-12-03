@@ -61,7 +61,10 @@ function edit() {
       { key: 'materials', label: '材料预算（元）', initial: '0.00' },
       { key: 'labor', label: '人工预算（元）', initial: '0.00' },
       { key: 'expenses', label: '费用预算（元）', initial: '0.00' },
-      { key: 'reason', label: '原因 / 说明', type: 'textarea' },
+      // 首次设置是建立基线，说明选填；调整已有预算仍须写明原因。
+      report.value.configured
+        ? { key: 'reason', label: '调整原因', type: 'textarea' }
+        : { key: 'reason', label: '说明', type: 'textarea', optional: true, placeholder: '选填' },
     ],
     initial: Object.fromEntries(report.value.rows.map((row: Row) => [row.key, row.budget ?? '0.00'])),
     notice: { type: 'info', text: '预算为 CNY 含税经营口径。0 表示零额度；保存后启用预算检查，所有修改保留审计。' },

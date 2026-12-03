@@ -160,6 +160,8 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
         { key: 'due_date', label: '计划交期', type: 'date', optional: true },
         { key: 'equipment_quantity', label: '设备数量', initial: 1 },
         { key: 'warranty_months', label: '质保月数', initial: 12 },
+        // 新建时可直接填报价：填了即为「已报价」，可直接签约，省去再点一次「报价」；测算成本仍在「报价」里补。
+        ...(!row ? [{ key: 'quote_amount', label: '报价金额（元）', optional: true, numeric: { scale: 2, min: 0.01 }, placeholder: '已确定报价可直接填写', hint: '选填。填写后保存即为「已报价」，可直接签约；需要测算成本时再点「报价」补充。' }] : []),
         ...(row ? [{ ...reason, hint: '保存修改后需重新报价，旧报价保留在操作审计中。' }] : []),
       ],
     }

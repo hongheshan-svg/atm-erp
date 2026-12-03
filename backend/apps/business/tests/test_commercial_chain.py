@@ -1,7 +1,7 @@
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from threading import Barrier
 from unittest.mock import patch
@@ -24,7 +24,7 @@ from apps.business.models import (
     Stock,
     StockMove,
 )
-from apps.core.models import ActionReceipt, CodeRule
+from apps.core.models import ActionReceipt, AuditLog, CodeRule
 
 TODAY = '2026-09-09'
 
@@ -594,6 +594,38 @@ class CommercialChainTests(BusinessFixtures, TestCase):
             self.clients['finance'].get(f'/api/business/projects/{project.pk}/cost/').data['expenses'], '0.00'
         )
         self.assertEqual(Payment.objects.count(), 4)
+
+    def test_expense_paid_on_the_spot_records_payment_in_one_step(self):
+        from apps.business.services.finance import balance
+
+        project = self.active_project()
+        base = {'project': project.pk, 'title': '现场打车', 'amount': '86', 'due_date': TODAY}
+        expense_id = self.post('finance', 'entries/expense/', {**base, 'paid': True, 'method': 'cash'}, status=201)[
+            'id'
+        ]
+        entry = Entry.objects.get(pk=expense_id)
+        payment = Payment.objects.get(entry=entry)
+        self.assertEqual((payment.amount, payment.method, payment.reason), (entry.amount, 'cash', '费用当场支付'))
+        self.assertEqual(str(payment.date), str(TODAY))
+        self.assertEqual(balance(entry), 0)
+        self.assertEqual(
+            AuditLog.objects.get(operation='expense.create', resource=f'entry:{expense_id}').detail, {'paid': True}
+        )
+        self.assertTrue(AuditLog.objects.filter(operation='entry.pay', resource=f'entry:{expense_id}').exists())
+        count = (Entry.objects.count(), Payment.objects.count())
+        future = (timezone.localdate() + timedelta(days=1)).isoformat()
+        for bad in [
+            {'paid': True},
+            {'paid': True, 'method': 'cheque'},
+            {'paid': True, 'method': 'cash', 'due_date': future},
+            {'paid': 'yes', 'method': 'cash'},
+            {'method': 'cash'},
+        ]:
+            self.post('finance', 'entries/expense/', {**base, **bad}, status=400)
+        self.assertEqual((Entry.objects.count(), Payment.objects.count()), count)
+        # 未勾选时仍只建费用，付款照旧另行登记。
+        unpaid = self.post('finance', 'entries/expense/', {**base, 'due_date': future}, status=201)['id']
+        self.assertFalse(Payment.objects.filter(entry_id=unpaid).exists())
 
     def test_refund_must_be_reversed_before_original_payment(self):
         from apps.business.services.finance import balance, paid
