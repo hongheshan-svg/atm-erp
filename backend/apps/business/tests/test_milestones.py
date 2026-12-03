@@ -11,7 +11,7 @@ from django.db import close_old_connections, connections
 from django.test import TestCase, TransactionTestCase
 
 from apps.accounts.models import User
-from apps.business.models import Task, TimeEntry
+from apps.business.models import Task, TimeDraft, TimeEntry
 from apps.business.services import execution, milestones, transfers
 from apps.business.task_milestones import AUTOMATIC, NODES
 from apps.core.api import Conflict
@@ -171,7 +171,9 @@ class TaskCompletionDateTests(ExecutionFixtures, TestCase):
         self.post('admin', 'record-deletions/', {'resource': 'tasks', 'ids': [new.pk], 'reason': '已开工'}, status=409)
         self.post('manager', f'tasks/{new.pk}/cancel/', {'reason': '无需继续'})
         self.post('admin', 'record-deletions/', {'resource': 'tasks', 'ids': [new.pk], 'reason': '取消后归档'})
-        self.assertTrue(Task.objects.filter(pk=new.pk).exists())
+        # 行保留供删除记录追溯，但已标为删除，不再占用项目任务。
+        self.assertTrue(Task.all_objects.get(pk=new.pk).is_deleted)
+        self.assertFalse(Task.objects.filter(pk=new.pk).exists())
 
     def test_completion_keeps_actual_date_separate_from_submission_and_cost(self):
         task = self.task(self.project)
@@ -459,14 +461,53 @@ class MilestoneTests(ExecutionFixtures, TestCase):
         self.post('manager', f'tasks/{first["id"]}/reopen/', {'reason': '误取消'}, status=409)
         # 已开始过的任务取消后删除，只移入已删除记录、仍留在库里：删除时释放节点，可以再新建。
         Task.objects.filter(pk=second['id']).update(started_date='2026-09-01')
+        draft = TimeDraft.objects.create(
+            task_id=second['id'],
+            user=self.users['member'],
+            date='2026-09-01',
+            hours='2',
+            created_by=self.users['member'],
+        )
         self.post('manager', f'tasks/{second["id"]}/cancel/', {'reason': '再次填错'})
-        self.post(
+        removed = self.post(
             'manager', 'tasks/remove-cancelled/', {'resource': 'tasks', 'ids': [second['id']], 'reason': '填错清理'}
         )
-        self.assertEqual(Task.objects.get(pk=second['id']).milestone, '')
+        self.assertEqual(removed['records'][0]['mode'], 'archive')
+        # 删除即释放：不再算在项目任务、提醒和待确认工时里；任务行和节点原值保留供删除记录追溯。
+        archived = Task.all_objects.get(pk=second['id'])
+        self.assertEqual((archived.is_deleted, archived.milestone), (True, 'design_3d'))
+        self.assertFalse(self.project.tasks.filter(pk=second['id']).exists())
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, 'rejected')
+        listed = self.get('manager', f'tasks/?project={self.project.pk}')['results']
+        self.assertNotIn(second['id'], [row['id'] for row in listed])
         self.post('manager', f'tasks/{first["id"]}/reopen/', {'reason': '恢复原任务'})
         self.post('manager', 'tasks/', row, status=409)
         self.assertEqual(self.project.tasks.exclude(status='cancelled').get(milestone='design_3d').pk, first['id'])
+
+    def test_migration_releases_tasks_removed_before_upgrade(self):
+        from importlib import import_module
+        from types import SimpleNamespace
+
+        from django.apps import apps
+        from django.db import connection
+
+        old = self.task(self.project, title='旧版删除的 3D画图')
+        Task.objects.filter(pk=old.pk).update(milestone='design_3d', status='done')
+        draft = TimeDraft.objects.create(
+            task=old, user=self.users['member'], date='2026-09-01', hours='1', created_by=self.users['member']
+        )
+        kept = self.task(self.project, title='未删除')
+        AuditLog.objects.create(actor=self.users['manager'], operation='record.delete', resource=f'task:{old.pk}')
+        import_module('apps.business.migrations.0044_task_milestone_release').release_removed(
+            apps, SimpleNamespace(connection=connection)
+        )
+        self.assertTrue(Task.all_objects.get(pk=old.pk).is_deleted)
+        self.assertFalse(Task.all_objects.get(pk=kept.pk).is_deleted)
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, 'rejected')
+        row = {**self.rows(['design_3d'])[0], 'project': self.project.pk}
+        self.post('manager', 'tasks/', row, status=201)
 
     def test_actual_deliveries_drive_summary_nodes_and_shipping_gates_remain(self):
         self.apply()
