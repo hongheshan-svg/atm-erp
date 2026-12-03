@@ -17,6 +17,7 @@ const report = ref<Row | null>(null)
 // 图表按需加载 ECharts；精确金额仍看下方预算表。
 const EChart = defineAsyncComponent(() => import('./EChart.vue'))
 const chart = computed(() => (report.value?.rows?.length ? budgetOption(report.value.rows, Boolean(report.value.configured)) : null))
+const perf = computed(() => report.value?.performance as Row | undefined)
 const error = ref('')
 const command = ref<Command | null>(null)
 let generation = 0
@@ -109,6 +110,19 @@ function estimate() {
       <p class="muted budget-basis">已承诺仅含已批准未收货采购；实际材料含退货价差。人工、费用仅计已有实际记录，未付款费用不重复计入承诺。累计采购净额另与材料预算比较，收货不会释放采购额度；以上不代表完工成本预测。</p>
       <div v-if="report.quote_estimate" class="budget-totals" data-testid="quote-estimate"><span>报价测算 <strong>{{ money(report.quote_estimate.total, { currency: true }) }}</strong></span><span v-for="row in report.quote_estimate.rows" :key="row.key">{{ row.label }} 测算 {{ money(row.estimate) }} / 实际 {{ money(row.actual) }}</span><span v-if="report.quote_estimate.margin != null">测算毛利率 <strong>{{ report.quote_estimate.margin }}%</strong></span></div>
       <div class="budget-totals"><span>预计剩余材料 {{ money(report.remaining_materials, { placeholder: '未估算' }) }}</span><span>预计剩余人工 {{ money(report.remaining_labor, { placeholder: '未估算' }) }}</span><span>预计剩余费用 {{ money(report.remaining_expenses, { placeholder: '未估算' }) }}</span><strong :class="{ 'budget-overrun': report.configured && report.forecast_total != null && Number(report.forecast_total) > Number(report.budget_total) }">预计完工成本 {{ money(report.forecast_total, { placeholder: '未完整估算' }) }}</strong><el-button v-if="manager() && canManage !== false && ['active', 'delivering', 'warranty'].includes(status)" @click="estimate" :disabled="Boolean(error)">更新完工估算</el-button></div>
+      <section v-if="perf" class="performance" aria-label="进度与成本表现" data-testid="project-performance">
+        <h3>进度与成本表现</h3>
+        <dl class="cost-metrics">
+          <div><dt>完成进度（按阶段加权）</dt><dd>{{ perf.completion == null ? '尚无里程碑任务' : `${perf.completion}%` }}</dd></div>
+          <div><dt>挣值（预算 × 进度）</dt><dd>{{ money(perf.earned_value, { currency: true, placeholder: '—' }) }}</dd></div>
+          <div :class="{ 'metric-risk': perf.cpi != null && Number(perf.cpi) < 0.9 }"><dt>成本绩效 CPI</dt><dd>{{ perf.cpi ?? '—' }}</dd></div>
+          <div><dt>按当前效率完工成本</dt><dd>{{ money(perf.eac_by_efficiency, { currency: true, placeholder: '—' }) }}</dd></div>
+          <div v-if="contract !== undefined" :class="{ 'metric-risk': perf.projected_margin != null && Number(perf.projected_margin) < 0 }"><dt>预计毛利（{{ perf.margin_basis === 'manual' ? '按完工估算' : '按效率推算' }}）</dt><dd>{{ money(perf.projected_margin, { currency: true, placeholder: '—' }) }}</dd></div>
+        </dl>
+        <p class="muted stage-line"><span v-for="stage in perf.stages.filter((row: Row) => row.total)" :key="stage.key">{{ stage.label }} {{ stage.done }}/{{ stage.total }}（权重 {{ stage.weight }}）</span></p>
+        <el-alert v-if="perf.warnings.length" :title="perf.warnings.join('；')" type="warning" :closable="false" show-icon role="alert" />
+        <p class="muted budget-basis">进度按设计 15、采购 30、装配 25、调试 15、发运 5、现场 10 的权重，用各阶段已完成任务占比加权；没有任务的阶段不计。CPI = 挣值 ÷ 实际成本，低于 0.9 表示花钱快于进度。</p>
+      </section>
       <p class="muted">完工估算包含实际、在途及剩余材料、人工和费用，不记入实际成本。估算人：{{ report.forecast_by || '—' }} · 更新于 {{ report.forecast_at ? new Date(report.forecast_at).toLocaleString() : '—' }}。{{ report.forecast_stale ? '估算待复核：项目已变更、尚未估算或超过30天。' : '' }}</p>
     </template>
     <ActionDialog :command="command" @close="command = null" @saved="load" />
@@ -127,4 +141,7 @@ function estimate() {
 .budget-totals strong { margin-left: 8px; font-variant-numeric: tabular-nums; }
 .budget-basis { font-size: 12px; line-height: 1.8; margin-bottom: 0; }
 .budget-overrun { color: var(--risk); font-weight: 600; }
+.performance { margin-top: 20px; }
+.performance h3 { margin: 0 0 10px; font-size: 15px; }
+.stage-line { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; }
 </style>

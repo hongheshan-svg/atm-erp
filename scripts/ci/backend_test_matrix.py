@@ -17,6 +17,7 @@ TARGETS = {
         'apps.business.tests.test_progress',
         'apps.business.tests.test_sales',
         'apps.business.tests.test_contract_correct',
+        'apps.business.tests.test_erp_insights',
         'apps.business.tests.test_document_changes',
         'apps.business.tests.test_budgets',
         'apps.business.tests.test_commercial_chain',
@@ -78,6 +79,7 @@ TARGETS = {
 # concurrency 同时匹配 core 与 business 的并发用例。
 MODULE_TESTS = {
     'sales': (
+        'erp_insights',
         'document_preview',
         'progress',
         'deletions',
@@ -98,6 +100,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
     ),
     'projects': (
+        'erp_insights',
         'list_filters',
         'document_preview',
         'progress',
@@ -127,6 +130,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'bom': (
+        'erp_insights',
         'material_tracking',
         'bom_revision',
         'bom_export',
@@ -148,6 +152,7 @@ MODULE_TESTS = {
         'audit_fixes',
     ),
     'purchases': (
+        'erp_insights',
         'bom_revision',
         'document_changes',
         'purchase_changes',
@@ -180,6 +185,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
     ),
     'inventory': (
+        'erp_insights',
         'list_filters',
         'material_tracking',
         'bom_revision',
@@ -204,6 +210,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'finance': (
+        'erp_insights',
         'list_filters',
         'document_preview',
         'progress',
@@ -233,6 +240,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'masterdata': (
+        'erp_insights',
         'deletions',
         'module_purge',
         'import_dedup',
@@ -262,6 +270,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'reports': (
+        'erp_insights',
         'deletions',
         'module_purge',
         'money_scope',

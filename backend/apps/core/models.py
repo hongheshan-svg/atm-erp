@@ -208,6 +208,8 @@ class Company(models.Model):
     wecom_agent_id = models.CharField(max_length=50, blank=True, default='')
     wecom_secret_encrypted = models.CharField(max_length=500, blank=True, default='')
     wecom_base_url = models.CharField(max_length=255, blank=True, default='')
+    # 凭证导出的科目对照（键见 business.services.vouchers.DEFAULT_ACCOUNTS），空表示使用默认科目。
+    voucher_accounts = models.JSONField(default=dict, blank=True)
 
     class Meta:
         db_table = 'lean_company'

@@ -159,7 +159,9 @@ function overdue(line: Row) {
 type SortKey = 'unit' | 'required_date' | 'shortage'
 const sortKey = ref<SortKey>(view.value === 'purchase' ? 'required_date' : 'unit'), sortAsc = ref(true)
 const collator = new Intl.Collator('zh-CN', { numeric: true })
-const byDate = (a: Row, b: Row) => (a.required_date ? 0 : 1) - (b.required_date ? 0 : 1) || String(a.required_date || '').localeCompare(String(b.required_date || ''))
+// 按最晚下单日（需求日期 − 物料采购周期）排：周期长的物料即使需求日期晚也会排到前面；未设周期时就是需求日期。
+const orderDate = (row: Row) => String(row.order_by || row.required_date || '')
+const byDate = (a: Row, b: Row) => (orderDate(a) ? 0 : 1) - (orderDate(b) ? 0 : 1) || orderDate(a).localeCompare(orderDate(b))
 const byShortage = (a: Row, b: Row) => Number(b.shortage || 0) - Number(a.shortage || 0)
 const byUnit = (a: Row, b: Row) => (a.assembly_unit ? 0 : 1) - (b.assembly_unit ? 0 : 1) || collator.compare(a.assembly_unit || '', b.assembly_unit || '') || collator.compare(a.item_code || '', b.item_code || '')
 const sorters: Record<SortKey, (a: Row, b: Row) => number> = {
@@ -577,7 +579,7 @@ function saved() {
         <el-table-column label="缺料" width="62" align="right"><template #header><button type="button" class="sort-header" title="缺料多的排前" @click="sortBy('shortage')">缺料{{ sortMark('shortage') }}</button></template><template #default="{ row }"><strong :class="Number(row.shortage) > 0 ? 'shortage-number' : 'muted'">{{ qty(row.shortage) }}</strong></template></el-table-column>
       </template>
       <el-table-column v-if="(view === 'purchase' && showOtherDemand) || fullColumns" label="其他项目待领" min-width="100" align="right" class-name="bom-nowrap-cell"><template #default="{ row }"><span v-if="Number(row.other_demand) > 0" :class="Number(row.available) > 0 ? 'contested-number' : 'muted'">{{ qty(row.other_demand) }}<small> · {{ row.other_projects }} 个项目</small></span><span v-else class="muted">—</span></template></el-table-column>
-      <el-table-column label="需求日期" min-width="145"><template #header><button type="button" class="sort-header" title="需求日期早的排前" @click="sortBy('required_date')">需求日期{{ sortMark('required_date') }}</button></template><template #default="{ row }"><span v-if="overdue(row)" class="overdue-cell">{{ row.required_date }}<strong :class="Number(row.shortage) > 0 ? 'overdue-flag' : 'overdue-flag pending'">{{ overdue(row) }}</strong></span><span v-else>{{ row.required_date }}</span><small v-if="row.date_mismatch" class="overdue-flag" :title="`采购承诺交期 ${row.promised_due_date} 晚于需求日期 ${row.required_date}`">采 {{ row.promised_due_date }} 晚于需求</small></template></el-table-column>
+      <el-table-column label="需求日期" min-width="145"><template #header><button type="button" class="sort-header" title="按最晚下单日排（需求日期 − 采购周期），早的排前" @click="sortBy('required_date')">需求日期{{ sortMark('required_date') }}</button></template><template #default="{ row }"><span v-if="overdue(row)" class="overdue-cell">{{ row.required_date }}<strong :class="Number(row.shortage) > 0 ? 'overdue-flag' : 'overdue-flag pending'">{{ overdue(row) }}</strong></span><span v-else>{{ row.required_date }}</span><small v-if="row.date_mismatch" class="overdue-flag" :title="`采购承诺交期 ${row.promised_due_date} 晚于需求日期 ${row.required_date}`">采 {{ row.promised_due_date }} 晚于需求</small><small v-if="row.order_urgency === 'overdue' || row.order_urgency === 'soon'" :class="row.order_urgency === 'overdue' ? 'overdue-flag' : 'order-soon-flag'" :title="`物料采购周期 ${row.lead_days} 天：需求日期 ${row.required_date} 前到货须在 ${row.order_by} 前下单`">{{ row.order_urgency === 'overdue' ? `应于 ${row.order_by} 前下单` : `最晚 ${row.order_by} 下单` }}</small></template></el-table-column>
       <template v-if="fullColumns">
         <el-table-column v-if="view === 'purchase'" prop="specification" label="规格" min-width="140" />
         <el-table-column prop="drawing_number" label="图号" min-width="150" /><el-table-column prop="drawing_revision" label="图档版本" min-width="90" />
@@ -703,6 +705,7 @@ function saved() {
 .bom-unit-chip .overdue-count { color: var(--risk); }
 .sort-header { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; font-weight: inherit; cursor: pointer; }
 .sort-header:hover { text-decoration: underline; }
+.order-soon-flag { display: block; color: var(--el-color-warning-dark-2, #b88230); font-size: 12px; }
 .unapproved-number { display: block; color: var(--warn); font-size: 12px; white-space: nowrap; }
 .overdue-flag.pending { color: var(--warn); }
 .bom-issue-link { text-decoration: none; }

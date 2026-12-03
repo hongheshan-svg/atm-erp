@@ -285,6 +285,13 @@ class SalesView(ImportableMixin, ReadView):
         sale = self.get_object()
         return Response(sale_history.history(sale, money=sale_amounts_visible(request, sale)))
 
+    @action(detail=True, methods=['get'])
+    def flow(self, request, pk=None):
+        from .services import doc_flow
+
+        sale = self.get_object()
+        return Response(doc_flow.sale_flow(request.user, sale, amounts_visible=sale_amounts_visible(request, sale)))
+
     @action(detail=True, methods=['get'], url_path='amendments')
     def amendment_history(self, request, pk=None):
         sale = self.get_object()

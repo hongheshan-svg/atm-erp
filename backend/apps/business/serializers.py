@@ -136,6 +136,7 @@ class ItemSerializer(serializers.ModelSerializer):
             'unit',
             'purchase_url',
             'safety_stock',
+            'lead_days',
             'is_active',
             'updated_at',
             'newer_revision',

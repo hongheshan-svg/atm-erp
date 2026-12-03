@@ -15,6 +15,7 @@ from .common import (
     audit,
     fields,
     identity,
+    integer,
     number,
     save,
     text,
@@ -196,6 +197,7 @@ def masterdata(actor, key, model, data, object_id=None):
             'drawing_revision',
             'purchase_url',
             'safety_stock',
+            'lead_days',
         }
         if model is Item
         else {
@@ -305,6 +307,7 @@ def masterdata(actor, key, model, data, object_id=None):
             'duplicate_reason',
             'purchase_url',
             'safety_stock',
+            'lead_days',
         }:
             if field in data or (not object_id and field in {'name', 'kind'}):
                 setattr(
@@ -322,6 +325,10 @@ def masterdata(actor, key, model, data, object_id=None):
         if 'safety_stock' in data:
             raw_ss = data['safety_stock']
             obj.safety_stock = 0 if raw_ss in (None, '') else number(raw_ss, 'safety_stock', 3)
+        if 'lead_days' in data:
+            obj.lead_days = (
+                0 if data['lead_days'] in (None, '') else integer(data, 'lead_days', 0, minimum=0, maximum=365)
+            )
         if 'is_active' in data:
             if not isinstance(data['is_active'], bool):
                 raise ValidationError({'is_active': '必须为布尔值。'})

@@ -1,11 +1,13 @@
 import hashlib
 import re
 import unicodedata
+from datetime import timedelta
 from decimal import Decimal
 from functools import cached_property
 
 from django.db.models import F, Max, Q, Sum
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
@@ -711,7 +713,30 @@ def _schedule_from_groups(groups):
     return pending_by_line, pending_by_item, promised_by_line, promised_by_item
 
 
+ORDER_SOON_DAYS = 7
+
+
+def order_plan(line, short_qty, today):
+    """按需求日期倒推采购：最晚下单日 = 需求日期 − 物料采购周期；只对还缺料的行给出紧急程度。
+
+    overdue：最晚下单日已过（或需求日期已过）仍缺料；soon：7 天内必须下单；ok：时间还宽裕；
+    空字符串：不缺料或没填需求日期。采购周期未设置（0）时最晚下单日就是需求日期。
+    """
+    lead = line.item.lead_days or 0
+    order_by = line.required_date - timedelta(days=lead) if line.required_date else None
+    urgency = ''
+    if short_qty > ZERO and order_by is not None:
+        days = (order_by - today).days
+        urgency = 'overdue' if days < 0 else 'soon' if days <= ORDER_SOON_DAYS else 'ok'
+    return {
+        'lead_days': lead,
+        'order_by': order_by.isoformat() if order_by else None,
+        'order_urgency': urgency,
+    }
+
+
 def demand(project):
+    today = timezone.localdate()
     result = []
     from .revision_chain import newer
 
@@ -787,6 +812,7 @@ def demand(project):
                 'shortage': str(short_qty),
                 'newer_revision': latest.get(line.item_id),
                 'last_received_date': received_on.get(line.item_id),
+                **order_plan(line, short_qty, today),
             }
         )
     return result

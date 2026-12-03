@@ -1,4 +1,5 @@
 import { codeField } from './shared'
+import { flowCommand } from './doc-flow'
 import { previewAction } from '../document-preview'
 import { all, read, download } from '../api'
 import { options } from '../catalog'
@@ -42,6 +43,7 @@ function salesBusinessActions(row: Row): string[] {
       '打印报价单',
       '交付与回款',
       '变更记录',
+      '关联单据',
       ...(canReadAll ? ['补充协议记录'] : []),
       ...(manager() || (can(['sales_manager']) && isOwn) ? ['修改需求说明'] : []),
       ...(manager() && !amountsHidden(row) ? ['签订补充协议'] : []),
@@ -256,6 +258,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
       onChange: { keys: ['cause'], run: async data => ({ shift_receivables: data.cause === 'customer' }) },
     }
   }
+  if (row && action === '关联单据') return flowCommand(`${path}${row.id}/flow/`)
   // 合同变更时间线：签约、更正、补充协议各算一版，工期、负责人、需求说明等变更只记录不加版本。
   if (action === '变更记录') {
     const info = await read(`${path}${row.id}/change-history/`)

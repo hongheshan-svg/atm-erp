@@ -1,4 +1,5 @@
 import { codeField } from './shared'
+import { flowCommand } from './doc-flow'
 import { materialDetails, warehouseLines } from './warehouse-lines'
 import { item } from './shared'
 import { project } from './shared'
@@ -127,7 +128,7 @@ export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'purchases') {
     const editable = canEditPurchase(r)
     const readableMoney = canReadPurchaseMoney(r)
-    a.push('查看明细', '处理记录')
+    a.push('查看明细', '关联单据', '处理记录')
     if (['approved', 'partial', 'received'].includes(r.status)) {
       a.push('质保记录')
       if (editable || warehouse()) a.push('登记采购质保', '处理采购质保')
@@ -320,6 +321,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const detail = await read(`${endpoint(resource)}${r.id}/`)
     return { title: name, path: `${endpoint(resource)}${r.id}/delivery-plan/`, fields: [optionalReason(undefined, '选填，如供应商确认的改期原因；不填按「更新到货计划」记录'), { ...rows('lines', '未完成明细', [{ key: 'id', label: '明细ID', hidden: true }, { ...t('item_name', '物料'), readonly: true }, date('due_date', '承诺到货日期')]), readonly: true }], initial: { lines: detail.lines.filter((l: Row) => Number(decimalDifference(l.quantity, l.received_quantity, l.cancelled_quantity)) > 0).map((l: Row) => ({ ...l, due_date: l.due_date || detail.due_date })) }, prepare: data => ({ ...(data.reason ? { reason: data.reason } : {}), expected_updated_at: detail.updated_at, lines: data.lines.map((l: Row) => ({ id: l.id, due_date: l.due_date })) }), notice: { type: 'info', text: '更新供应商承诺到货日期并留记录，不改变原应付期限。' } }
   }
+  if (name === '关联单据') return flowCommand(`${endpoint(resource)}${r.id}/flow/`)
   if (name === '变更单价') {
     const form = await read(`${endpoint(resource)}${r.id}/amend/`)
     const lines = form.lines as Row[]
