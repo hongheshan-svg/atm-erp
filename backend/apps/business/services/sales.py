@@ -1,4 +1,4 @@
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -308,7 +308,10 @@ def unsign_problems(sale, project, entries):
     for entry in entries:
         net = finance.paid(entry)
         if net:
-            result.append(f'收款节点「{entry.title}」已登记收款 {net} 元，请财务先冲销收款，再撤销签约。')
+            result.append(
+                f'收款节点「{entry.title}」已登记收款 {net} 元；合同内容填错请用「更正合同」原地修改（已收款保留），'
+                '整份合同作废才需财务先冲销收款再撤销签约'
+            )
         statements = list(entry.reconciliations.exclude(status='void').values_list('code', flat=True))
         if statements:
             result.append(f'收款节点「{entry.title}」已有对账单 {"、".join(statements)}，请财务先作废对账单。')
@@ -368,6 +371,230 @@ def unsign(actor, key, sale_id, data):
         return audit(user, 'sale.unsign', sale, reason=reason, project=project.pk, receivables=voided, **previous)
 
     return action(actor, key, 'sale.unsign', sale_id, data, execute, project_first=True, roles=MANAGERS)
+
+
+CORRECTABLE_PROJECT = {'active', 'delivering', 'warranty'}
+
+
+def contract_entries(project, *, lock=False):
+    """签约生成的合同收款节点（不含售后服务费等任务账款），按顺序。"""
+    queryset = Entry.objects.filter(project=project, kind='receivable', task__isnull=True, cancelled=False)
+    return list((queryset.select_for_update() if lock else queryset).order_by('pk'))
+
+
+def entry_facts(entry):
+    """节点上已经发生的事实：净收款、未作废发票、未作废对账单金额；更正后的节点金额不能低于其中最大值。"""
+    paid = finance.paid(entry)
+    invoiced = (
+        Invoice.objects.filter(entry=entry, voided_at__isnull=True).aggregate(total=Sum('amount'))['total'] or ZERO
+    )
+    reconciled = entry.reconciliations.exclude(status='void').aggregate(total=Sum('approved_amount'))['total'] or ZERO
+    return {'paid': paid, 'invoiced': invoiced, 'reconciled': reconciled}
+
+
+def entry_floor(entry, facts):
+    return entry.credit_amount + max(facts['paid'], facts['invoiced'], facts['reconciled'], ZERO)
+
+
+def correction(actor, sale_id):
+    """更正合同表单：当前合同信息和每个收款节点已发生的收款、开票、对账，用来提示改到多少为止。"""
+    sale = lookup(SalesOrder, sale_id)
+    require_role(actor, MANAGERS)
+    require_sale(actor, sale)
+    if sale.status != 'signed' or not sale.project_id:
+        raise Conflict('只有已签约的合同可以更正。')
+    require_project(actor, sale.project, MANAGERS)
+    rows = []
+    for entry in contract_entries(sale.project):
+        facts = entry_facts(entry)
+        rows.append(
+            {
+                'entry': entry.pk,
+                'title': entry.title,
+                'amount': str(entry.amount),
+                'due_date': entry.due_date.isoformat(),
+                'trigger': entry.trigger,
+                'trigger_days': entry.trigger_days,
+                'paid': f'{facts["paid"]:.2f}',
+                'invoiced': f'{facts["invoiced"]:.2f}',
+                'reconciled': f'{facts["reconciled"]:.2f}',
+                'minimum': f'{entry_floor(entry, facts):.2f}',
+            }
+        )
+    return {
+        'contract_number': sale.contract_number or '',
+        'date': sale.contract_date.isoformat() if sale.contract_date else None,
+        'contract_amount': str(sale.contract_amount),
+        'updated_at': sale.updated_at.isoformat(),
+        'amended': sale.amendments.exists(),
+        'project_status': sale.project.status,
+        'milestones': rows,
+    }
+
+
+def correct(actor, key, sale_id, data):
+    """更正合同（反审改单）：合同号、签约日期、金额和收款节点填错时原地修改，已收款、发票、对账留在原节点。
+
+    只拦会推翻已发生事实的那一处：节点改到低于已收 / 已开票 / 已对账金额，删掉已有这些记录的节点，
+    签约日晚于已登记的工时或发货，以及已签补充协议（之后的金额变化继续走补充协议）。
+    """
+
+    def execute(user, sale):
+        fields(data, {'expected_updated_at', 'reason', 'contract_number', 'date', 'milestones'})
+        state(sale, {'signed'})
+        project = sale.project
+        if project.status not in CORRECTABLE_PROJECT:
+            raise Conflict('项目已结束，合同不能再更正。')
+        version = data.get('expected_updated_at')
+        try:
+            expected = parse_datetime(version) if isinstance(version, str) else None
+        except ValueError:
+            expected = None
+        if expected is None:
+            raise ValidationError({'expected_updated_at': '请提供打开表单时的记录版本。'})
+        if expected != sale.updated_at:
+            raise Conflict('合同已更新，请刷新后重新更正。')
+        reason = text(data, 'reason', maximum=500)
+        problems = []
+
+        number = text(data, 'contract_number', default='', maximum=80) or None
+        if number and SalesOrder.all_objects.filter(contract_number=number).exclude(pk=sale.pk).exists():
+            raise ValidationError({'contract_number': '合同编号已使用。'})
+        date = event_date(data, 'date')
+        from django.db.models import Min
+
+        from ..models import TimeEntry
+
+        earliest = [
+            value
+            for value in (
+                project.deliveries.aggregate(first=Min('shipped_date'))['first'],
+                TimeEntry.objects.filter(task__project=project).aggregate(first=Min('date'))['first'],
+            )
+            if value
+        ]
+        if earliest and date > min(earliest):
+            problems.append(f'签约日期不能晚于已登记的工时或发货日期（最早 {min(earliest)}），请核对签约日期。')
+
+        entries = {entry.pk: entry for entry in contract_entries(project, lock=True)}
+        amended = sale.amendments.exists()
+        prepared, seen = [], set()
+        for row in rows(data, 'milestones'):
+            if not isinstance(row, dict):
+                raise ValidationError({'milestones': '收款节点格式不正确。'})
+            pk = row.get('entry')
+            values = finance.milestone_values({key: value for key, value in row.items() if key != 'entry'})
+            if pk not in (None, ''):
+                pk = identity(pk, 'entry')
+                if pk not in entries or pk in seen:
+                    raise ValidationError({'milestones': '收款节点已变化，请刷新后重新更正。'})
+                seen.add(pk)
+            prepared.append((entries.get(pk) if pk else None, values))
+        if not prepared:
+            raise ValidationError({'milestones': '请至少保留一个收款节点。'})
+        total = sum((values['amount'] for _, values in prepared), ZERO)
+
+        changes, removed = [], []
+        for entry, values in prepared:
+            if entry is None:
+                if amended:
+                    problems.append('本合同已签补充协议，新增收款请继续用补充协议。')
+                changes.append({'entry': None, 'after': {key: str(value) for key, value in values.items()}})
+                continue
+            facts = entry_facts(entry)
+            floor = entry_floor(entry, facts)
+            if values['amount'] < floor:
+                done = '、'.join(
+                    f'{label} {facts[key]:.2f} 元'
+                    for key, label in (('paid', '已收款'), ('invoiced', '已开票'), ('reconciled', '已对账'))
+                    if facts[key]
+                )
+                problems.append(
+                    f'收款节点「{entry.title}」{done}，金额不能改到 {floor:.2f} 元以下；'
+                    '多出的差额请放到其他节点，或请财务先处理对应收款、发票。'
+                )
+            if amended and values['amount'] != entry.amount:
+                problems.append(f'本合同已签补充协议，收款节点「{entry.title}」的金额请继续用补充协议调整。')
+            before = {
+                'title': entry.title,
+                'amount': str(entry.amount),
+                'due_date': entry.due_date.isoformat(),
+                'trigger': entry.trigger,
+                'trigger_days': entry.trigger_days,
+            }
+            after = {**before, **{key: str(value) for key, value in values.items()}}
+            after['trigger_days'] = values['trigger_days']
+            if after != before:
+                changes.append({'entry': entry.pk, 'before': before, 'after': after})
+        for pk, entry in entries.items():
+            if pk in seen:
+                continue
+            facts = entry_facts(entry)
+            if any(facts.values()):
+                problems.append(
+                    f'收款节点「{entry.title}」已有收款、发票或对账记录，不能删除；可以改名称、日期或金额（不低于已发生金额）。'
+                )
+            if amended:
+                problems.append('本合同已签补充协议，不能删除收款节点。')
+            removed.append(entry)
+        # 合同金额 = 各节点金额减去已有抵减；签过补充协议的合同金额由协议决定，这里不改。
+        kept_credit = sum((entry.credit_amount for entry in entries.values() if entry.pk in seen), ZERO)
+        new_amount = sale.contract_amount if amended else total - kept_credit
+        sale_invoices = (
+            Invoice.objects.filter(sale=sale, voided_at__isnull=True).aggregate(total=Sum('amount'))['total'] or ZERO
+        )
+        if sale_invoices > new_amount:
+            problems.append(f'本合同已开票 {sale_invoices:.2f} 元，合同金额不能低于已开票金额。')
+        if problems:
+            raise Conflict('不能这样更正：' + '；'.join(dict.fromkeys(problems)))
+
+        before_sale = {
+            'contract_number': sale.contract_number,
+            'date': sale.contract_date.isoformat() if sale.contract_date else None,
+            'contract_amount': str(sale.contract_amount),
+        }
+        date_changed = date != sale.contract_date
+        for entry, values in prepared:
+            if entry is None:
+                save(Entry(project=project, kind='receivable', planned_date=values['due_date'], **values), user)
+                continue
+            rule_changed = (values['trigger'], values['trigger_days']) != (entry.trigger, entry.trigger_days)
+            for key, value in values.items():
+                setattr(entry, key, value)
+            # 起算方式或签约日变了：已起算的到期日按新规则重新计算。
+            if rule_changed or (date_changed and entry.trigger == 'signed'):
+                entry.triggered_on = None
+            save(entry, user)
+        for entry in removed:
+            entry.credit_amount, entry.cancelled = entry.amount, True
+            save(entry, user)
+        sale.contract_number = number
+        sale.contract_date = date
+        if not amended:
+            sale.contract_amount = sale.quote_amount = new_amount
+            sale.original_contract_amount = new_amount
+        after_sale = {
+            'contract_number': sale.contract_number,
+            'date': date.isoformat(),
+            'contract_amount': str(sale.contract_amount),
+        }
+        if before_sale == after_sale and not changes and not removed:
+            raise ValidationError('合同内容没有修改。')
+        save(sale, user)
+        finance.sync_triggers(user, project)
+        return audit(
+            user,
+            'sale.correct',
+            sale,
+            reason=reason,
+            project=project.pk,
+            before=before_sale,
+            after=after_sale,
+            milestones=changes,
+            removed=[{'entry': entry.pk, 'title': entry.title, 'amount': str(entry.amount)} for entry in removed],
+        )
+
+    return action(actor, key, 'sale.correct', sale_id, data, execute, project_first=True, roles=MANAGERS)
 
 
 def budget_from_estimate(user, sale, project):

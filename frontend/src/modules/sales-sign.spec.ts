@@ -4,6 +4,7 @@ import { primaryActions } from '../row-actions'
 import { receivableDueText, salesColumns, salesCommand } from './sales'
 import type { Row } from '../types'
 import { user } from '../session'
+import { read } from '../api'
 
 vi.mock('../api', () => ({ read: vi.fn(), all: vi.fn(async () => [{ id: 1, name: '张工', roles: ['manager'] }]), download: vi.fn(), write: vi.fn() }))
 
@@ -97,5 +98,20 @@ describe('销售列表与签约对话框', () => {
     expect(actionNames('sales', { id: 6, status: 'signed', manager: 9 })).toEqual(['查看明细', '打印报价单', '交付与回款', '补充协议记录', '附件'])
     user.value = { id: 8, roles: ['sales_manager'] }
     expect(actionNames('sales', { id: 5, status: 'signed', manager: 8 })).toEqual(['查看明细', '打印报价单', '交付与回款', '附件'])
+  })
+
+  it('更正合同：已收款节点带原节点标识提交，可新增节点；调整工期按原因切换收款顺延默认值', async () => {
+    const signed = { id: 9, status: 'signed', manager: 1, name: '焊接机', code: 'S1', can_correct: true, can_delay: true, can_unsign: true }
+    expect(actionNames('sales', signed)).toEqual(expect.arrayContaining(['更正合同', '调整工期', '工期调整记录', '撤销签约']))
+    vi.mocked(read).mockResolvedValueOnce({ contract_number: 'HT-1', date: '2026-10-01', contract_amount: '100.00', updated_at: 'v1', amended: false, milestones: [{ entry: 5, title: '预付款', amount: '100.00', due_date: '2026-10-20', trigger: '', trigger_days: 0, paid: '34000.00', invoiced: '0.00', reconciled: '0.00', minimum: '34000.00' }] })
+    const correct = await salesCommand(signed, '更正合同')
+    expect(correct.initial!.milestones[0].facts).toContain('已收 34,000.00')
+    const payload = correct.prepare!({ ...correct.initial, reason: '金额填错', milestones: [{ ...correct.initial!.milestones[0], amount: '40000' }, { title: '验收款', amount: '80000', trigger: '', due_date: '2026-12-20' }] })
+    expect(payload.milestones).toEqual([{ entry: 5, title: '预付款', amount: '40000', due_date: '2026-10-20' }, { title: '验收款', amount: '80000', due_date: '2026-12-20' }])
+    expect(payload.expected_updated_at).toBe('v1')
+    vi.mocked(read).mockResolvedValueOnce({ due_date: '2026-12-31', totals: { customer: 0, internal: 0 }, can_internal: false, results: [] })
+    const delay = await salesCommand(signed, '调整工期')
+    expect(delay.fields.find(field => field.key === 'cause')!.options).toHaveLength(1)
+    expect(await delay.onChange!.run({ cause: 'internal' }, 'cause')).toEqual({ shift_receivables: false })
   })
 })

@@ -47,6 +47,8 @@ class SalesSerializer(serializers.ModelSerializer):
     amounts_visible = serializers.SerializerMethodField()
     can_transfer = serializers.SerializerMethodField()
     can_unsign = serializers.SerializerMethodField()
+    can_correct = serializers.SerializerMethodField()
+    can_delay = serializers.SerializerMethodField()
     can_upload_documents = serializers.SerializerMethodField()
     estimate_total = serializers.SerializerMethodField()
     estimated_margin = serializers.SerializerMethodField()
@@ -95,6 +97,8 @@ class SalesSerializer(serializers.ModelSerializer):
             'amounts_visible',
             'can_transfer',
             'can_unsign',
+            'can_correct',
+            'can_delay',
             'can_upload_documents',
         ]
 
@@ -103,6 +107,22 @@ class SalesSerializer(serializers.ModelSerializer):
 
     def get_can_transfer(self, sale):
         return sale.status == 'signed' and sales.may_transfer(self.context['request'].user, sale)
+
+    def get_can_correct(self, sale):
+        return (
+            sale.status == 'signed'
+            and sale.project_id is not None
+            and sale.project.status in sales.CORRECTABLE_PROJECT
+            and project_read_allowed(self.context['request'], sale.project_id, MANAGERS)
+        )
+
+    def get_can_delay(self, sale):
+        user = self.context['request'].user
+        if sale.status != 'signed' or sale.project_id is None or sale.project.status not in {'active', 'delivering'}:
+            return False
+        if has_role(user, {'sales_manager'}) and sale.manager_id == user.pk:
+            return True
+        return project_read_allowed(self.context['request'], sale.project_id, MANAGERS)
 
     def get_can_unsign(self, sale):
         # 只按岗位和项目状态预判是否显示按钮；收款、发票、发货等拦截在提交时逐条说明。
@@ -223,6 +243,20 @@ class SalesView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'])
     def sign(self, request, pk=None):
         return Response(sales.sign(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get', 'post'])
+    def delay(self, request, pk=None):
+        from .services import schedules
+
+        if request.method == 'GET':
+            return Response(schedules.history(request.user, self.get_object().pk))
+        return Response(schedules.delay(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get', 'post'])
+    def correct(self, request, pk=None):
+        if request.method == 'GET':
+            return Response(sales.correction(request.user, self.get_object().pk))
+        return Response(sales.correct(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['post'])
     def unsign(self, request, pk=None):

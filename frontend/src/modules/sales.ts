@@ -44,6 +44,8 @@ function salesBusinessActions(row: Row): string[] {
       ...(canReadAll ? ['补充协议记录'] : []),
       ...(manager() && !amountsHidden(row) ? ['签订补充协议'] : []),
       ...(manager() && row.can_transfer ? ['转交负责人'] : []),
+      ...(manager() && row.can_correct && !amountsHidden(row) ? ['更正合同'] : []),
+      ...(row.can_delay ? ['调整工期', '工期调整记录'] : []),
       ...(manager() && row.can_unsign ? ['撤销签约'] : []),
     ]
   }
@@ -191,6 +193,76 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     }
   if (action === '取消销售')
     return { title: action, path: `${path}${row.id}/cancel/`, fields: [reason] }
+  // 合同填错：原地更正合同号、日期、金额和收款节点，已收款、发票、对账留在原节点；只拦低于已发生金额的那一处。
+  if (action === '更正合同') {
+    const form = await read(`${path}${row.id}/correct/`)
+    const factText = (item: Row) => {
+      const parts = [['paid', '已收'], ['invoiced', '已开票'], ['reconciled', '已对账']].filter(([key]) => Number(item[key!])).map(([key, label]) => `${label} ${money(item[key!])}`)
+      return parts.length ? `${parts.join('，')}；金额不能低于 ${money(item.minimum)} 元，节点不能删除` : '尚无收款、发票或对账，可改可删'
+    }
+    return {
+      title: action,
+      path: `${path}${row.id}/correct/`,
+      subject: `${row.code} · ${row.name}`,
+      notice: { type: 'info', text: form.amended
+        ? '本合同已签补充协议：这里可更正合同号、签约日期和节点名称、日期；金额变化请继续用补充协议。'
+        : '合同号、签约日期、金额和收款节点填错时直接在这里改，合同金额按节点合计自动更新。已收款、已开票、已对账的节点保留原记录，只要求金额不低于已发生金额；新增节点直接加行，未发生任何记录的节点可以移除。整份合同作废才需要「撤销签约」。' },
+      fields: [
+        { key: 'contract_number', label: '合同编号', optional: true },
+        { key: 'date', label: '签约日期', type: 'date', hint: '不能晚于已登记的工时或发货日期。' },
+        { key: 'milestones', label: '收款节点', type: 'rows', dense: true, fields: [
+          { key: 'entry', label: '原节点', hidden: true, optional: true },
+          ...milestoneFields(true),
+          { key: 'facts', label: '已发生', type: 'textarea', displayOnly: true, readonly: true, visibleWhen: (item: Row) => Boolean(item.entry) },
+        ] },
+        { key: 'contract_total', label: '更正后合同金额', displayOnly: true, readonly: true, visibleWhen: () => !form.amended },
+        { ...reason, label: '更正原因', placeholder: '必填；如：合同金额应为 120 万，预付款比例填错' },
+      ],
+      initial: {
+        contract_number: form.contract_number,
+        date: form.date,
+        milestones: form.milestones.map((item: Row) => ({ entry: item.entry, title: item.title, amount: item.amount, trigger: item.trigger, trigger_days: item.trigger ? item.trigger_days : '', due_date: item.due_date, facts: factText(item) })),
+        contract_total: `${money(form.contract_amount)} 元`,
+      },
+      onChange: { keys: ['milestones'], run: async data => ({ contract_total: `${centsText(milestoneCents(data.milestones))} 元` }) },
+      prepare: data => ({
+        contract_number: data.contract_number,
+        date: data.date,
+        reason: data.reason,
+        expected_updated_at: form.updated_at,
+        milestones: milestoneRows((data.milestones || []).map(({ facts: _facts, entry, ...item }: Row) => (entry ? { ...item, entry } : item))),
+      }),
+    }
+  }
+  // 项目延误：客户原因由销售负责人或项目经理登记，我方原因只由项目经理登记；未完成任务和未收清的固定日期收款按需顺延。
+  if (action === '调整工期') {
+    const info = await read(`${path}${row.id}/delay/`)
+    const causes = [{ value: 'customer', label: '客户原因（客户推迟、图纸或场地未就绪等）' }, ...(info.can_internal ? [{ value: 'internal', label: '我方原因（设计、采购、装配延误等）' }] : [])]
+    return {
+      title: action,
+      path: `${path}${row.id}/delay/`,
+      subject: `${row.code} · ${row.name} · 当前交期 ${info.due_date || '未设'}`,
+      notice: { type: 'info', text: `累计延误：客户原因 ${info.totals.customer} 天，我方原因 ${info.totals.internal} 天。调整后通知项目经理和销售负责人，每次调整都记入「工期调整记录」。按发货、验收起算的收款节点随实际日期自动计算，不受影响。` },
+      fields: [
+        { key: 'cause', label: '延误原因', type: 'select', options: causes },
+        { key: 'due_date', label: '新的项目交期', type: 'date', hint: '按与客户确认或内部调整后的交期填写；与原交期相差的天数用于顺延任务和收款。' },
+        { key: 'shift_tasks', label: '未完成任务的计划日期按同样天数顺延', type: 'boolean' },
+        { key: 'shift_receivables', label: '未收清的固定日期收款节点一起顺延（避免显示逾期）', type: 'boolean', hint: '客户原因默认顺延；我方原因默认不动合同收款日，确与客户谈妥时再勾选。' },
+        { ...reason, label: '延误说明', placeholder: '必填；如：客户厂房改造推迟一个月进场' },
+      ],
+      initial: { cause: 'customer', due_date: info.due_date || '', shift_tasks: true, shift_receivables: true },
+      onChange: { keys: ['cause'], run: async data => ({ shift_receivables: data.cause === 'customer' }) },
+    }
+  }
+  if (action === '工期调整记录') {
+    const info = await read(`${path}${row.id}/delay/`)
+    return {
+      title: action, path: '', readonly: true, subject: `${row.code} · ${row.name}`,
+      notice: { type: 'info', text: `当前交期 ${info.due_date || '未设'}；累计延误：客户原因 ${info.totals.customer} 天，我方原因 ${info.totals.internal} 天。` },
+      initial: { lines: info.results.map((item: Row) => ({ ...item, created_at: String(item.created_at).slice(0, 10), change: `${item.before || '未设'} → ${item.after}（${item.days > 0 ? '+' : ''}${item.days} 天）`, moved: `任务 ${item.shifted} 项，收款节点 ${item.receivables} 个` })) },
+      fields: [{ key: 'lines', label: '调整记录', type: 'rows', fields: [{ key: 'created_at', label: '日期' }, { key: 'cause_label', label: '原因归属' }, { key: 'change', label: '交期变化' }, { key: 'moved', label: '一并顺延' }, { key: 'reason', label: '说明' }, { key: 'actor', label: '调整人' }] }],
+    }
+  }
   // 销售填错已签约合同：退回「已报价」，签约生成的应收作废，项目回到已报价；销售负责人修改后重新报价、签约，沿用原项目。
   if (action === '撤销签约')
     return {
@@ -198,7 +270,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
       path: `${path}${row.id}/unsign/`,
       subject: `${row.code} · ${row.name}`,
       fields: [{ ...reason, label: '撤销原因', placeholder: '必填；如：合同金额填错，应为 120 万' }],
-      notice: { type: 'warning', text: '撤销后签约生成的应收作废，项目暂停为「已报价」，销售负责人修改后重新报价、签约（沿用原项目编号、成员、BOM 与采购）。已收款、已开票、已对账、已发货或已签补充协议的合同不能撤销，系统会逐条提示先处理什么。' },
+      notice: { type: 'warning', text: '只在整份合同作废、需要重新报价签约时使用；金额、节点、合同号填错请用「更正合同」原地修改（已收款保留）。撤销后签约生成的应收作废，项目暂停为「已报价」，沿用原项目编号、成员、BOM 与采购。已收款、已开票、已对账、已发货或已签补充协议的合同不能撤销。' },
     }
   if (action !== '签约') throw new Error('不支持的销售操作。')
   const users = row.project ? [] : await all('/auth/directory/')
