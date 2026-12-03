@@ -155,6 +155,44 @@ class SalesTests(BusinessFixtures, TestCase):
             self.assertEqual(client.get(f'/api/business/{resource}/import-template/').status_code, 200)
         self.assertEqual(client.get('/api/business/projects/import-template/').status_code, 403)
 
+    def test_customer_records_hidden_from_purchasing_and_operation_roles(self):
+        from apps.business.models import Partner
+
+        both = Partner.objects.create(code='B1', name='客户兼供应商', kind='both')
+
+        def names(role):
+            rows = self.clients[role].get('/api/business/partners/?page_size=100').data['results']
+            return {row['name'] for row in rows}
+
+        for role in (
+            'purchaser',
+            'purchase_manager',
+            'warehouse',
+            'member',
+            'production_manager',
+            'mechanical_engineer',
+        ):
+            self.assertNotIn('客户', names(role), role)
+            self.assertTrue({'供应商', both.name} <= names(role), role)
+            self.assertEqual(
+                self.clients[role].get(f'/api/business/partners/{self.customer.pk}/').status_code, 404, role
+            )
+        for role in ('admin', 'manager', 'finance'):
+            self.assertTrue({'客户', '供应商', both.name} <= names(role), role)
+        self.assertEqual(names('sales_manager'), {'客户', both.name})
+        # 采购只维护供应商：不能新建客户、不能把供应商改成客户；供应商与双用途照常维护。
+        self.post('purchaser', 'partners/', {'name': '采购新建客户', 'kind': 'customer'}, status=403)
+
+        def patch(pk, data):
+            url = f'/api/business/partners/{pk}/'
+            key = str(uuid.uuid4())
+            return self.clients['purchaser'].patch(url, data, format='json', HTTP_IDEMPOTENCY_KEY=key).status_code
+
+        self.assertEqual(patch(self.supplier.pk, {'kind': 'customer'}), 403)
+        self.post('purchaser', 'partners/', {'name': '新供应商', 'kind': 'supplier'}, status=201)
+        self.assertEqual(patch(both.pk, {'contact': '张三'}), 200)
+        self.post('manager', 'partners/', {'name': '经理新建客户', 'kind': 'customer'}, status=201)
+
     def test_downgraded_sales_manager_cannot_replay_previous_supplier_or_assignment(self):
         from rest_framework.exceptions import PermissionDenied
 

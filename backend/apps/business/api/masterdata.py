@@ -2,6 +2,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from apps.core.permissions import (
+    CUSTOMER_READERS,
     ITEM_WRITERS,
     OPERATION_ROLES,
     PURCHASE_MONEY_READERS,
@@ -130,8 +131,10 @@ class PartnerView(MasterView):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        return (
-            queryset.filter(kind__in=['customer', 'both'])
-            if not has_role(self.request.user, OPERATION_ROLES)
-            else queryset
-        )
+        user = self.request.user
+        # 销售经理只看客户；采购、仓库等运营岗位看不到纯客户。两类都看的是管理员、总经理和财务。
+        if not has_role(user, CUSTOMER_READERS):
+            queryset = queryset.exclude(kind='customer')
+        if not has_role(user, OPERATION_ROLES):
+            queryset = queryset.filter(kind__in=['customer', 'both'])
+        return queryset

@@ -7,6 +7,7 @@ import type { Row } from '../types'
 import BusinessTable from './BusinessTable.vue'
 import ListPagination from './ListPagination.vue'
 import RemoteSelect from './RemoteSelect.vue'
+import { customerReader } from '../session'
 
 const props = defineProps<{ revision?: number }>()
 
@@ -66,7 +67,7 @@ void load()
       <div class="toolbar"><el-button :loading="loading" @click="load">刷新</el-button></div>
     </div>
     <form class="toolbar el-filters" @submit.prevent="submit">
-      <label class="el-picker"><span>客户</span><RemoteSelect v-model="customer" path="/business/partners/" label="按客户筛选设备" :accept="notSupplier" commit-on-select @update:model-value="submit" /></label>
+      <label v-if="customerReader()" class="el-picker"><span>客户</span><RemoteSelect v-model="customer" path="/business/partners/" label="按客户筛选设备" :accept="notSupplier" commit-on-select @update:model-value="submit" /></label>
       <select v-model="warrantyStatus" aria-label="按质保状态筛选" @change="submit">
         <option value="">全部质保状态</option>
         <option value="expiring_30">30 天内到期</option>
