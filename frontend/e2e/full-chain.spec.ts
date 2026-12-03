@@ -120,14 +120,16 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await fill(purchaser, '物料编码（留空自动生成）', 'CUSTOM-' + suffix)
   await submitDialog(purchaser)
   await purchaser.getByRole('tab', { name: '客户与供应商', exact: true }).click()
-  for (const [kind, name] of [
-    ['customer', names.customer],
-    ['supplier', names.supplier],
-  ]) {
-    await purchaser.getByRole('button', { name: '新增往来单位', exact: true }).click()
-    await fill(purchaser, '单位名称', name)
-    await dialog(purchaser).getByLabel('类型', { exact: true }).selectOption(kind)
-    await submitDialog(purchaser)
+  // 采购只建供应商；客户由销售经理建档（采购看不到纯客户资料）。
+  for (const [person, kind, name] of [
+    [purchaser, 'supplier', names.supplier],
+    [salesperson, 'customer', names.customer],
+  ] as const) {
+    if (person === salesperson) await salesperson.goto('/erp/masterdata?section=partners')
+    await person.getByRole('button', { name: '新增往来单位', exact: true }).click()
+    await fill(person, '单位名称', name)
+    await dialog(person).getByLabel('类型', { exact: true }).selectOption(kind)
+    await submitDialog(person)
   }
   await salesperson.goto('/erp/sales')
   await salesperson.getByRole('button', { name: '新建销售', exact: true }).click()
@@ -459,7 +461,8 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
     await reason(finance)
     await submitDialog(finance)
   }
-  expect(await read(manager, `business/projects/${id}/cost/`)).toEqual({
+  // 成本接口另含交付 / 售后分项，这里只核对合计口径。
+  expect(await read(manager, `business/projects/${id}/cost/`)).toMatchObject({
     materials: '500.00',
     labor: '400.00',
     expenses: '50.00',
