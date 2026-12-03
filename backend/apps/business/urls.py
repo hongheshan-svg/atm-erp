@@ -54,12 +54,13 @@ from .api.inventory import (
 )
 from .api.invoices import InvoiceAttachView, InvoiceImportView, InvoiceView, InvoiceVoidView
 from .api.masterdata import ItemView, PartnerView
-from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView
+from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
 from .api.module_purge import ModulePurgeView
 from .api.projects import ProjectView
 from .api.purchases import PurchaseView
 from .api.reconciliation import BankAccountView, BankMatchView, BankView, ReconciliationView, SupplierMonthlyView
 from .api.task_notices import TaskNoticeView
+from .api.vouchers import VoucherAccountView, VoucherView
 from .attachments import DocumentView
 from .reports import ReportsView
 from .sales import SalesView
@@ -104,6 +105,9 @@ urlpatterns = [
     path('module-purge/', ModulePurgeView.as_view()),
     path('material-tracking/', MaterialTrackingView.as_view()),
     path('material-tracking/export/', MaterialTrackingExportView.as_view()),
+    path('stock-summary/', StockSummaryView.as_view()),
+    path('vouchers/', VoucherView.as_view()),
+    path('vouchers/accounts/', VoucherAccountView.as_view()),
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     path('invoices/', InvoiceView.as_view()),
     path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),

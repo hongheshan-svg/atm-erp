@@ -25,3 +25,20 @@ class MaterialTrackingExportView(APIView):
         return material_tracking.export(
             request.user, request.query_params, request.query_params.get('file_format', 'csv')
         )
+
+
+class StockSummaryView(APIView):
+    """库存收发存汇总：期初、本期收入（按来源）、本期发出（按去向）、期末；file_format 时导出。"""
+
+    def get_throttles(self):
+        throttles = super().get_throttles()
+        return [*throttles, ExportThrottle()] if self.request.query_params.get('file_format') else throttles
+
+    def get(self, request):
+        from rest_framework.response import Response
+
+        from ..services import stock_summary
+
+        if request.query_params.get('file_format'):
+            return stock_summary.export(request.user, request.query_params, request.query_params['file_format'])
+        return Response(stock_summary.summary(request.user, request.query_params))

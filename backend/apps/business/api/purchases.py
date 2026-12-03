@@ -266,6 +266,12 @@ class PurchaseView(ImportableMixin, ReadView):
     def note(self, request, pk=None):
         return Response(purchase_amend.note(request.user, key(request), self.get_object().pk, request.data))
 
+    @action(detail=True, methods=['get'])
+    def flow(self, request, pk=None):
+        from ..services import doc_flow
+
+        return Response(doc_flow.purchase_flow(request.user, self.get_object()))
+
     @action(detail=True, methods=['get'], url_path='unapprove-check')
     def unapprove_check(self, request, pk=None):
         return Response(unapprove.check(request.user, self.get_object()))

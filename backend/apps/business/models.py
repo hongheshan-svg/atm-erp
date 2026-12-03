@@ -114,6 +114,8 @@ class Item(BaseModel):
     purchase_url = models.CharField(max_length=1000, blank=True, default='')
     # 标准件/常用耗材安全库存下限；大于 0 且全仓现存 + 补库在途低于该值时进入低库存预警池。
     safety_stock = quantity(validators=[MinValueValidator(0)])
+    # 采购周期（天）：从下单到到货通常要多少天，缺料时用「需求日期 − 采购周期」提示最晚下单日；0 表示未设置。
+    lead_days = models.PositiveSmallIntegerField(default=0)
     is_active = models.BooleanField(default=True)
 
     class Meta(BaseModel.Meta):

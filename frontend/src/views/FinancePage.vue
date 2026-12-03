@@ -10,6 +10,7 @@ import InvoicePanel from '../components/InvoicePanel.vue'
 import ExpenseClaimPanel from '../components/ExpenseClaimPanel.vue'
 import CompanyExpensePanel from '../components/CompanyExpensePanel.vue'
 import BankBatchReviewBar from '../components/BankBatchReviewBar.vue'
+import VoucherPanel from '../components/VoucherPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,6 +34,7 @@ const tabs = computed(() => [
   { key: 'invoices', label: '发票台账' },
   { key: 'expenses', label: '报销与公司费用' },
   ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行流水与认领', resources: ['bank-records', 'bank-accounts'] }] : []),
+  ...(can(['admin', 'finance', 'manager']) ? [{ key: 'vouchers', label: '凭证导出' }] : []),
 ])
 </script>
 <template>
@@ -98,6 +100,9 @@ const tabs = computed(() => [
           @changed="refresh"
         />
         <ResourcePanel resource="bank-accounts" title="本公司银行账户" :revision="revision" @changed="refresh" />
+      </template>
+      <template #vouchers>
+        <VoucherPanel :revision="revision" />
       </template>
     </ModuleTabs>
   </ModulePage>

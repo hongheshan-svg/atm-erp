@@ -81,6 +81,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
       select('part_type', '物料类别', choices(partTypes), true),
       { key: 'unit', label: '单位', initial: '件' },
       { key: 'safety_stock', label: '安全库存下限', initial: '0', optional: true, numeric: { scale: 3, min: 0 }, hint: '常备标准件/耗材设置大于 0 后，全仓在库低于下限时会在库存页与工作台预警补货。' },
+      { key: 'lead_days', label: '采购周期（天）', initial: '0', optional: true, numeric: { scale: 0, min: 0, max: 365 }, hint: '从下单到到货一般要多少天。BOM 缺料按「需求日期 − 采购周期」提示最晚下单日；0 表示未设置。' },
       { ...t('purchase_url', '购买链接', true), placeholder: 'https://…', hint: '网购件填写商品页链接；可直接粘贴淘宝、京东 App 里“分享 → 复制链接”得到的整段文字，系统只保存其中的链接。' },
       { ...t('duplicate_reason', '相同物料独立编码原因', true), hint: '名称或型号疑似重复时，先核对厂家完整型号；确认是不同物料后填写独立建码原因。' },
     ]
@@ -130,7 +131,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     fields: [...(await createCommand(resource)).fields.filter(f => f.key !== 'code').map(f => resource === 'items' && r.product_category && ['product_category', 'specification', 'drawing_number', 'drawing_revision'].includes(f.key) ? { ...f, readonly: true, displayOnly: true } : f), { key: 'is_active', label: '启用', type: 'boolean' }],
     // 选填文本清空后也提交空串，否则服务端按「未提交」保留原值；已编码物料的规格、图号、图档版本只读，不提交。
     prepare: data => resource === 'items'
-      ? { ...data, brand: data.brand ?? '', part_type: data.part_type ?? '', purchase_url: data.purchase_url ?? '', safety_stock: data.safety_stock === '' || data.safety_stock == null ? '0' : data.safety_stock, ...(r.product_category ? {} : { specification: data.specification ?? '', drawing_number: data.drawing_number ?? '', drawing_revision: data.drawing_revision ?? '' }) }
+      ? { ...data, brand: data.brand ?? '', part_type: data.part_type ?? '', purchase_url: data.purchase_url ?? '', safety_stock: data.safety_stock === '' || data.safety_stock == null ? '0' : data.safety_stock, lead_days: data.lead_days === '' || data.lead_days == null ? '0' : data.lead_days, ...(r.product_category ? {} : { specification: data.specification ?? '', drawing_number: data.drawing_number ?? '', drawing_revision: data.drawing_revision ?? '' }) }
       : partnerPayload({ ...data, contact: data.contact ?? '', phone: data.phone ?? '', address: data.address ?? '', tax_id: data.tax_id ?? '', bank_name: data.bank_name ?? '', bank_account: data.bank_account ?? '', invoice_type: data.invoice_type ?? '' }),
     // 前后端口径一致：已按产品编码类别编码的物料，类别、规格、图号、图档版本不可覆盖；另外被 BOM、采购、库存引用后，已有的单位、规格、图档也不能改写（由服务端校验）。
     ...(resource === 'items' && r.product_category ? { notice: { type: 'info' as const, text: '该物料已按产品编码类别编码：产品编码类别、规格、图号、图档版本不能在此修改；版本升级请新增物料编码并修订 BOM。物料一旦被 BOM、采购或库存引用，已有的单位、规格、图档也不能改写。' } } : {}),

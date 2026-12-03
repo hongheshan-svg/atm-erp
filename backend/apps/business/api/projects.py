@@ -296,6 +296,9 @@ class ProjectView(ImportableMixin, ReadView):
                 or Entry.objects.filter(project=project, kind='expense', updated_at__gt=project.forecast_at).exists()
                 or project.bom_lines.filter(updated_at__gt=project.forecast_at).exists()
             )
+        from ..services.performance import performance
+
+        report['performance'] = performance(project, report)
         return Response(report)
 
     @action(detail=True, methods=['post'], url_path='budget')
