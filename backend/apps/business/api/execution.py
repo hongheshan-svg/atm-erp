@@ -186,6 +186,23 @@ class TaskView(ImportableMixin, ReadView):
         )
 
 
+class DeliveryFilter(filters.FilterSet):
+    accepted = filters.BooleanFilter(field_name='accepted_date', lookup_expr='isnull', exclude=True)
+
+    class Meta:
+        model = Delivery
+        fields = ['project']
+
+
+class TimeFilter(filters.FilterSet):
+    date_from = filters.DateFilter(field_name='date', lookup_expr='gte')
+    date_to = filters.DateFilter(field_name='date', lookup_expr='lte')
+
+    class Meta:
+        model = TimeEntry
+        fields = ['task', 'task__project', 'user', 'date']
+
+
 class DeliveryView(ImportableMixin, ReadView):
     # 批次状态、安装人和验收负责人取自本批的安装、验收任务，一次预取。
     queryset = (
@@ -200,7 +217,16 @@ class DeliveryView(ImportableMixin, ReadView):
         .order_by('-id')
     )
     serializer_class = DeliverySerializer
-    filterset_fields = ['project']
+    filterset_class = DeliveryFilter
+    search_fields = [
+        'code',
+        'project__code',
+        'project__name',
+        'project__customer__name',
+        'serial_numbers',
+        'logistics_info',
+        'note',
+    ]
 
     def get_permissions(self):
         if self.action == 'ledger':
@@ -295,7 +321,15 @@ class TimeView(ImportableMixin, ReadView):
         'task__project__members'
     )
     serializer_class = TimeSerializer
-    filterset_fields = ['task', 'task__project', 'user', 'date']
+    filterset_class = TimeFilter
+    search_fields = [
+        'task__title',
+        'task__project__code',
+        'task__project__name',
+        'user__display_name',
+        'user__username',
+        'reason',
+    ]
 
     def get_permissions(self):
         if self.action == 'attendance_compare':

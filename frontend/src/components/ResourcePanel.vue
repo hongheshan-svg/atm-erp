@@ -34,7 +34,7 @@ import StatusBadge from './StatusBadge.vue'
 import RecordContext from './RecordContext.vue'
 import RemoteSelect from './RemoteSelect.vue'
 import { scopedImportProject } from '../utils/import-context'
-import { extraFilters, filterQuery, isOverdueCell, resourceFilters, searchableResources, sidePanelResources } from '../resource-ui'
+import { datedResources, extraFilters, filterQuery, isOverdueCell, resourceFilters, searchableResources, sidePanelResources } from '../resource-ui'
 import { today } from '../forms'
 import { actionGroup, actionGroups, primaryActions } from '../row-actions'
 import { flowFor } from '../flows'
@@ -120,7 +120,7 @@ const extraConfig = computed(() => extraFilters[props.resource] || [])
 const filterId = useId()
 const filtersOpen = ref(false)
 // 窄屏下筛选控件多于 2 个时收起，只留搜索框和「筛选 · N」；N 为已填写的筛选数。
-const datedResource = computed(() => ['audit', 'issue-slips'].includes(props.resource))
+const datedResource = computed(() => datedResources.includes(props.resource))
 const filterControls = computed(() => (props.resource === 'users' && filterConfig.value ? 1 : 0) + (['users', 'items', 'partners'].includes(props.resource) ? 1 : 0) + (props.resource === 'stocks' ? 1 : 0) + (['stocks', 'items'].includes(props.resource) ? 1 : 0) + (['purchases', 'entries'].includes(props.resource) ? 1 : 0) + (datedResource.value ? 2 : 0) + extraConfig.value.length)
 const collapsible = computed(() => mobile.value && filterControls.value > 2)
 const activeFilters = computed(() => [
@@ -705,6 +705,7 @@ async function inspect(row: Row) {
       <template v-if="datedResource"><input v-model="dateFrom" type="date" aria-label="开始日期" title="开始日期" /><input v-model="dateTo" type="date" aria-label="结束日期" title="结束日期" /></template>
       <template v-for="item in extraConfig" :key="item.key">
         <select v-if="item.kind === 'person'" v-model="extraValues[item.key]" :aria-label="`筛选${item.label}`" @change="searchRecords"><option value="">全部{{ item.label }}</option><option v-for="option in personOptions(item.roles)" :key="option.value" :value="String(option.value)">{{ option.label }}</option></select>
+        <select v-else-if="item.kind === 'select'" v-model="extraValues[item.key]" :aria-label="`筛选${item.label}`" @change="searchRecords"><option value="">全部{{ item.label }}</option><option v-for="(label, value) in item.options" :key="value" :value="value">{{ label }}</option></select>
         <select v-else-if="item.kind === 'sort'" v-model="extraValues[item.key]" :aria-label="item.label" @change="searchRecords"><option v-for="(label, value) in item.options" :key="value" :value="value">{{ label }}</option></select>
         <label v-else class="inline-check"><input type="checkbox" :checked="extraValues[item.key] === item.value" @change="extraValues[item.key] = ($event.target as HTMLInputElement).checked ? item.value! : ''; searchRecords()" />{{ item.label }}</label>
       </template>

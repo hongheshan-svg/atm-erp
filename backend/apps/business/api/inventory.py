@@ -173,6 +173,17 @@ class MoveView(ImportableMixin, ReadView):
     ).annotate(reversed=Exists(StockMove.objects.filter(source=OuterRef('pk'), kind='receipt_reversal')))
     serializer_class = MoveSerializer
     filterset_fields = ['project', 'partner', 'stock', 'kind', 'slip']
+    search_fields = [
+        'stock__item__code',
+        'stock__item__name',
+        'stock__item__drawing_number',
+        'project__code',
+        'project__name',
+        'partner__name',
+        'slip__code',
+        'reason',
+        'remark',
+    ]
 
     @action(detail=True, methods=['post'], url_path='return-material')
     def return_material(self, request, pk=None):
