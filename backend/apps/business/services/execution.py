@@ -388,22 +388,24 @@ def receivable_check(project):
 
 
 def install_ready(delivery):
-    """本批安装任务全部完成后才能登记验收。"""
+    """本批安装任务是否都已点完成（验收时未完成的会一并完成）。"""
     installs = delivery.tasks.filter(kind='install')
     return installs.exists() and not installs.exclude(status='done').exists()
 
 
 def acceptance_checks(project):
-    """交付中项目的批次进度：安装完成后才能登记验收（与验收动作同一规则）。"""
+    """交付中项目的批次进度：未点完成的安装任务随验收一并完成，安装一项只提示。"""
     pending = list(project.deliveries.filter(accepted_date__isnull=True).order_by('shipped_date', 'pk'))
     installing = [delivery for delivery in pending if not install_ready(delivery)]
     total = project.deliveries.count()
     return [
+        # 未完成的安装任务会在验收时一并完成，这里只提示、不拦截验收。
         check(
             'install',
             not installing,
             '批次安装',
-            f'{len(installing)} 批安装任务未完成' if installing else '已发货批次的安装任务均已完成',
+            f'{len(installing)} 批安装任务未点完成，验收时将一并完成' if installing else '已发货批次的安装任务均已完成',
+            blocking=False,
             target={'tab': 'tasks', 'phase': 'site'},
         ),
         check(
@@ -683,12 +685,16 @@ def complete_task(actor, key, task_id, data):
         require_confirmation(user, task)
 
     def execute(user, project, task):
-        fields(data, {'reason', 'completed_date', 'started_date'})
+        fields(data, {'reason', 'completed_date', 'started_date', 'hours', 'work'})
         state(task, {'open'})
         if task.kind == 'acceptance' or task.milestone in AUTOMATIC:
             raise Conflict('此节点由实际发货、安装或验收记录同步，请从对应业务办理，不能直接完成。')
         # 正常完成不需要「原因」：说明选填，缺省记为动作名，审计里仍有说明。
         reason = text(data, 'reason', default='') or '完成任务'
+        # 完成时可顺带登记本人工时（选填），日期取实际完成日期，省去再打开一次「登记工时」。
+        hours = data.get('hours')
+        if hours in (None, '') and data.get('work'):
+            raise ValidationError({'hours': '填写工作内容时请同时填写工时。'})
         if 'started_date' in data:
             if task.started_date:
                 raise Conflict('任务已记录开始日期，请刷新；更正日期需由有权限的任务管理者处理。')
@@ -699,6 +705,9 @@ def complete_task(actor, key, task_id, data):
         task.status, task.completed_at = 'done', timezone.now()
         save(task, user)
         result = audit(user, 'task.complete', task, reason=reason, completed_date=task.completed_date.isoformat())
+        if hours not in (None, ''):
+            time_data = {'hours': hours, 'date': task.completed_date.isoformat(), 'reason': data.get('work', '')}
+            result = {**result, 'time': record_time(user, project, task, time_data)}
         from .milestones import sync_milestones
 
         sync_milestones(user, project)
@@ -817,6 +826,47 @@ def reschedule_task(actor, key, task_id, data):
     return task_action(actor, key, 'task.reschedule', task_id, data, task_management_roles(source.kind), execute)
 
 
+def record_time(user, project, task, data):
+    """登记一条工时（单独登记或完成任务时顺带登记共用）；调用方已锁定项目和任务。"""
+    if task.milestone in AUTOMATIC:
+        raise Conflict('此节点是业务汇总，请在具体执行任务登记工时，避免重复计费。')
+    person_id = identity(data.get('user', user.pk), 'user')
+    # Keep daily totals/rates serialized without blocking actor/audit FK KEY SHARE
+    # checks when two people record each other's time in different projects.
+    person = get_object_or_404(User.objects.select_for_update(no_key=True), pk=person_id, is_active=True)
+    user.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
+    require_project(user, project, ALL_ROLES)
+    require_confirmation(user, task)
+    participant(project, person, 'user')
+    date = event_date(data)
+    if project.contract_date and date < project.contract_date:
+        raise ValidationError({'date': '工时日期不能早于项目签约日期。'})
+    hours = number(data.get('hours'), 'hours', positive=True)
+    recorded = TimeEntry.objects.filter(user=person, date=date).aggregate(total=Sum('hours'))['total'] or ZERO
+    if recorded + hours > 24:
+        raise Conflict('同一人员每天的净工时不能超过 24 小时。')
+    entry = save(
+        TimeEntry(
+            task=task,
+            user=person,
+            date=date,
+            hours=hours,
+            hourly_cost=person.hourly_cost,
+            cost=rounded(hours * person.hourly_cost),
+            # 工作内容选填，缺省记为动作名；更正、冲销工时仍须写明原因。
+            reason=text(data, 'reason', default='') or '登记工时',
+        ),
+        user,
+    )
+    return {
+        **audit(user, 'time.create', entry),
+        'task': task.pk,
+        'hours': str(entry.hours),
+        'date': entry.date.isoformat(),
+        'user_name': person.display_name or person.username,
+    }
+
+
 def log_time(actor, key, task_id, data):
     def authorize(user, task):
         require_confirmation(user, task)
@@ -826,41 +876,7 @@ def log_time(actor, key, task_id, data):
         if task.milestone in AUTOMATIC:
             raise Conflict('此节点是业务汇总，请在具体执行任务登记工时，避免重复计费。')
         state(task, {'open', 'done'})
-        person_id = identity(data.get('user', user.pk), 'user')
-        # Keep daily totals/rates serialized without blocking actor/audit FK KEY SHARE
-        # checks when two people record each other's time in different projects.
-        person = get_object_or_404(User.objects.select_for_update(no_key=True), pk=person_id, is_active=True)
-        user.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
-        require_project(user, project, ALL_ROLES)
-        authorize(user, task)
-        participant(project, person, 'user')
-        date = event_date(data)
-        if project.contract_date and date < project.contract_date:
-            raise ValidationError({'date': '工时日期不能早于项目签约日期。'})
-        hours = number(data.get('hours'), 'hours', positive=True)
-        recorded = TimeEntry.objects.filter(user=person, date=date).aggregate(total=Sum('hours'))['total'] or ZERO
-        if recorded + hours > 24:
-            raise Conflict('同一人员每天的净工时不能超过 24 小时。')
-        entry = save(
-            TimeEntry(
-                task=task,
-                user=person,
-                date=date,
-                hours=hours,
-                hourly_cost=person.hourly_cost,
-                cost=rounded(hours * person.hourly_cost),
-                # 工作内容选填，缺省记为动作名；更正、冲销工时仍须写明原因。
-                reason=text(data, 'reason', default='') or '登记工时',
-            ),
-            user,
-        )
-        return {
-            **audit(user, 'time.create', entry),
-            'task': task.pk,
-            'hours': str(entry.hours),
-            'date': entry.date.isoformat(),
-            'user_name': person.display_name or person.username,
-        }
+        return record_time(user, project, task, data)
 
     return task_action(actor, key, 'time.create', task_id, data, ALL_ROLES, execute, authorize_task=authorize)
 
@@ -1091,15 +1107,25 @@ def accept(actor, key, delivery_id, data):
         delivery = get_object_or_404(Delivery.objects.select_for_update(), pk=source.pk, project=project)
         if delivery.accepted_date:
             raise Conflict('此交付批次已经验收。')
-        if not install_ready(delivery):
+        installs = list(delivery.tasks.select_for_update().filter(kind='install'))
+        if not installs:
             raise Conflict('请先完成本批次的安装任务。')
         date = event_date(data)
         if date < delivery.shipped_date:
             raise ValidationError({'date': '验收日期不能早于交付日期。'})
-        if delivery.tasks.filter(kind='install', completed_date__gt=date).exists():
+        if any(task.status == 'done' and task.completed_date and task.completed_date > date for task in installs):
             raise ValidationError({'date': '验收日期不能早于本批安装的实际完成日期。'})
+        if any(task.status != 'done' and task.started_date and task.started_date > date for task in installs):
+            raise ValidationError({'date': '验收日期不能早于本批安装的实际开始日期。'})
         # 正向的日常登记说明选填，缺省记为动作名，审计里仍有说明。
         reason = text(data, 'reason', default='') or '交付验收'
+        # 客户验收即说明安装已完成：未点完成的安装任务随验收一并完成，完成日期取验收日期。
+        for task in installs:
+            if task.status == 'done':
+                continue
+            task.status, task.completed_at, task.completed_date = 'done', timezone.now(), date
+            save(task, user)
+            audit(user, 'task.complete', task, reason='随交付验收完成', completed_date=date.isoformat())
         delivery.accepted_date = date
         delivery.warranty_until = date + relativedelta(months=project.warranty_months)
         save(delivery, user)

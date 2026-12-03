@@ -317,3 +317,34 @@ it('换版待办：采购的换版改单待确认进采购单，旧版待处理�
   expect(Number(statusCol?.props('width'))).toBeGreaterThanOrEqual(132)
   wrapper.unmount()
 })
+
+it('待审批采购与到期任务可在工作台直接办理，状态已变化时转到原页面', async () => {
+  user.value = { id: 7, roles: ['manager'], display_name: '测试用户' }
+  const approval = { id: 31, code: 'PO-31', title: 'PO-31', project: 4, status: 'submitted' }
+  const task = { id: 41, title: '出图', project: 4, status: 'open', kind: 'design', due_date: day }
+  vi.mocked(read).mockImplementation(async (path: string) => {
+    if (path === '/business/workbench/') return { approvals: bucket([approval, { ...approval, id: 32, code: 'PO-32', title: 'PO-32', change_request: { id: 1 } }]), tasks: { ...bucket([task]), today_count: 1 } }
+    if (path === '/business/purchases/31/') return { ...approval }
+    if (path === '/business/tasks/41/') return { ...task }
+    throw new Error(`Unexpected read: ${path}`)
+  })
+  const business = await import('../business')
+  const names = vi.spyOn(business, 'actionNames').mockImplementation((resource: string) => (resource === 'purchases' ? ['批准采购'] : []))
+  const command = vi.spyOn(business, 'actionCommand').mockResolvedValue({ title: '批准采购', path: '/business/purchases/31/approve/', fields: [] })
+  const wrapper = await render()
+  // 带修改申请的采购不给快捷按钮，先到采购页处理申请。
+  expect(wrapper.find('[aria-label="批准PO-32"]').exists()).toBe(false)
+  await wrapper.get('[aria-label="批准PO-31"]').trigger('click')
+  await flushPromises()
+  expect(read).toHaveBeenCalledWith('/business/purchases/31/')
+  expect(command).toHaveBeenCalledWith('purchases', expect.objectContaining({ id: 31 }), '批准采购')
+  expect(document.body.textContent).toContain('批准采购')
+  // 任务已不能完成（如他人刚完成）：不弹对话框，转到原页面。
+  const push = vi.spyOn((wrapper.vm as any).$router, 'push')
+  await wrapper.get('[aria-label="完成出图"]').trigger('click')
+  await flushPromises()
+  expect(command).toHaveBeenCalledTimes(1)
+  expect(push).toHaveBeenCalledWith(expect.objectContaining({ path: '/projects/4' }))
+  names.mockRestore(); command.mockRestore()
+  wrapper.unmount()
+})

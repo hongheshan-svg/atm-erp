@@ -27,7 +27,9 @@ def revise(actor, key, project_id, data):
             raise ValidationError({'expected_revision': '请提供打开预算时的版本。'})
         if revision != project.budget_revision:
             raise Conflict('预算已更新，请刷新后重新编辑。')
-        reason = text(data, 'reason')
+        # 首次设置预算是建立基线，说明选填；之后每次调整都必须写明原因。
+        first = project.budget_materials is None
+        reason = (text(data, 'reason', default='') or '首次设置预算') if first else text(data, 'reason')
         before = {key: str(getattr(project, f'budget_{key}')) for key in CATEGORIES}
         values = {key: number(data.get(key), key) for key in CATEGORIES}
         if all(getattr(project, f'budget_{key}') == value for key, value in values.items()):

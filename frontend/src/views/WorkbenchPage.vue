@@ -9,10 +9,13 @@ import { today } from '../forms'
 import { can, operations, productionTaskKinds, user } from '../session'
 import TaskNotices from '../components/TaskNotices.vue'
 import RoleTaskGuide from '../components/RoleTaskGuide.vue'
+import ActionDialog from '../components/ActionDialog.vue'
+import { actionCommand, actionNames } from '../business'
+import { useRouter } from 'vue-router'
 import { message, requestKey } from '../utils/request'
 import { money } from '../utils/money'
 import { quantityText } from '../utils/quantity'
-import type { Row } from '../types'
+import type { Command, Row } from '../types'
 type Bucket = { count: number; page: number; results: Row[]; overdue_count?: number; overdue_total?: number; today_count?: number }
 const work = ref<Record<string, Bucket>>({})
 const loading = ref(false), initialized = ref(false), error = ref(''), updated = ref('')
@@ -192,6 +195,41 @@ function context(key: string, row: Row) {
   const party = key === 'sale_receivables' ? [row.partner_name, row.project_name].filter(Boolean).join(' · ') : ['handover_projects', 'kitting_projects', 'shortage_projects', 'low_stock', 'obsolete_parts', 'hr_approvals', 'hr_attendance_pending', 'hr_payroll_tasks', 'hr_lifecycle', 'expense_claims'].includes(key) ? (key === 'hr_approvals' ? row.project_name || '' : '') : row.project_name || row.supplier_name || row.customer_name || '—'
   return [party, amount(key, row)].filter(Boolean).join(' · ')
 }
+// 待办直接办理：审批、提交、完成任务在工作台弹出与列表页同一个操作对话框，不用先跳到模块里再找到这一行。
+// 打开前按 ID 重新读取完整记录并用模块自己的动作规则复核；当前不能办理（状态已变、无权限）就跳到原页面。
+const quickActions: Record<string, { resource: string; action: string; label: string }> = {
+  approvals: { resource: 'purchases', action: '批准采购', label: '批准' },
+  drafts: { resource: 'purchases', action: '提交采购', label: '提交' },
+  tasks: { resource: 'tasks', action: '完成任务', label: '完成' },
+  production_tasks: { resource: 'tasks', action: '完成任务', label: '完成' },
+  supervised_tasks: { resource: 'tasks', action: '完成任务', label: '完成' },
+}
+const router = useRouter()
+const command = ref<Command | null>(null)
+const opening = ref('')
+function quick(key: string, row: Row) {
+  const config = quickActions[key]
+  if (!config) return null
+  // 带修改申请的采购先处理申请，草稿只有被退回且说明了原因时也照常可提交；系统同步的验收节点不能直接完成。
+  if (key === 'approvals' && row.change_request) return null
+  if (config.resource === 'tasks' && (row.kind === 'acceptance' || row.system_managed || (row.status && row.status !== 'open'))) return null
+  return config
+}
+async function runQuick(key: string, row: Row) {
+  const config = quick(key, row)
+  if (!config || opening.value) return
+  opening.value = `${key}:${row.id}`
+  try {
+    const record = await read(`/business/${config.resource}/${row.id}/`)
+    if (!actionNames(config.resource, record).includes(config.action)) {
+      ElMessage.info('该事项状态已变化，已打开原页面处理。')
+      await router.push(target(key, row))
+      return
+    }
+    command.value = await actionCommand(config.resource, record, config.action)
+  } catch (e) { ElMessage.error(message(e)) }
+  finally { opening.value = '' }
+}
 const pushingWecom = ref(false)
 const wecomEnabled = ref(false)
 async function pushWecomReminders() {
@@ -246,13 +284,13 @@ onBeforeUnmount(() => { generation++ })
           <el-table-column v-if="!narrow" label="类型" min-width="110"><template #default="{ row: item }">{{ labels[item.key] }}</template></el-table-column>
           <el-table-column v-if="!narrow" label="截止 / 到期日期" width="135"><template #default="{ row: item }">{{ due(item.key, item.row) || '—' }}</template></el-table-column>
           <el-table-column label="状态" :width="narrow ? 108 : 132"><template #default="{ row: item }"><span class="work-status" :class="`tone-${item.tone}`">{{ item.text }}</span></template></el-table-column>
-          <el-table-column label="操作" width="60" fixed="right"><template #default="{ row: item }"><router-link :to="target(item.key, item.row)" :aria-label="`处理${title(item.key, item.row)}`">处理</router-link></template></el-table-column>
+          <el-table-column label="操作" :width="narrow ? 92 : 112" fixed="right"><template #default="{ row: item }"><span class="work-actions"><el-button v-if="quick(item.key, item.row)" size="small" type="primary" plain :loading="opening === `${item.key}:${item.row.id}`" :aria-label="`${quick(item.key, item.row)!.label}${title(item.key, item.row)}`" @click="runQuick(item.key, item.row)">{{ quick(item.key, item.row)!.label }}</el-button><router-link :to="target(item.key, item.row)" :aria-label="`处理${title(item.key, item.row)}`">{{ quick(item.key, item.row) ? '详情' : '处理' }}</router-link></span></template></el-table-column>
         </BusinessTable>
         <p v-else class="priority-empty muted">今天没有需要优先处理的事项</p>
       </section>
       <section v-if="work.tasks" class="panel work-ongoing" aria-labelledby="ongoing-heading">
         <header><h2 id="ongoing-heading">接下来的任务</h2><router-link :to="collection('tasks')">查看我的全部任务（{{ count('tasks') }}）</router-link></header>
-        <ul v-if="ongoing.length"><li v-for="task in ongoing" :key="task.id"><div><strong>{{ title('tasks', task) }}</strong><span>{{ task.project_name || '关联项目' }}</span><span>计划完成日期：{{ task.due_date || '未设置' }}</span></div><router-link :to="target('tasks', task)" :aria-label="`${taskAction(task)}${title('tasks', task)}`">{{ taskAction(task) }} →</router-link></li></ul>
+        <ul v-if="ongoing.length"><li v-for="task in ongoing" :key="task.id"><div><strong>{{ title('tasks', task) }}</strong><span>{{ task.project_name || '关联项目' }}</span><span>计划完成日期：{{ task.due_date || '未设置' }}</span></div><span class="work-actions"><el-button v-if="quick('tasks', task)" size="small" type="primary" plain :loading="opening === `tasks:${task.id}`" :aria-label="`完成${title('tasks', task)}`" @click="runQuick('tasks', task)">完成</el-button><router-link :to="target('tasks', task)" :aria-label="`${taskAction(task)}${title('tasks', task)}`">{{ taskAction(task) }} →</router-link></span></li></ul>
         <p v-else-if="count('tasks')" class="muted">紧急的任务已列在上方「今天要处理的」。</p>
         <p v-else class="muted">{{ emptyTaskNote }}</p>
       </section>
@@ -264,11 +302,14 @@ onBeforeUnmount(() => { generation++ })
         <p v-if="idleNote" class="muted work-idle">{{ idleNote }}</p>
       </section>
     </template>
+    <ActionDialog :command="command" @close="command = null" @saved="load" />
     <TaskNotices v-if="operations()" />
     <RoleTaskGuide v-if="!idle" />
   </div>
 </template>
 <style scoped>
+.work-actions { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.work-actions .el-button { margin: 0; }
 .work-refresh { display: flex; align-items: center; gap: 14px; color: var(--ink-4); font-size: 12px; }
 .work-main { display: flex; flex-direction: column; }
 .no-priority .work-ongoing { order: -1; }

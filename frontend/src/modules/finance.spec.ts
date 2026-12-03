@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { all, read } from '../api'
 import { defaults, payload } from '../forms'
 import { user } from '../session'
-import { actionCommand, columns } from './finance'
+import { actionCommand, columns, createCommand } from './finance'
 
 vi.mock('../api', () => ({ all: vi.fn(), read: vi.fn(), download: vi.fn() }))
 beforeEach(() => {
@@ -112,4 +112,13 @@ it('应收款到期日主行保持紧凑，起算触发条件放副行折行且�
   expect(due.flag?.(triggered)).toEqual({ text: '全部终验收', wrap: true })
   expect(due.flag?.({ due_date: '2026-12-19', trigger_label: '' })).toBeUndefined()
   expect(due.format?.({ due_date: null })).toBe('—')
+})
+
+it('登记费用可勾选已当场支付，一次提交费用和付款方式', async () => {
+  const command = await createCommand('entries', 3)
+  const unpaid: Record<string, any> = { ...defaults(command.fields, command.initial), title: '打车', amount: '86' }
+  expect(unpaid.paid).toBe(false)
+  expect(payload(command.fields, unpaid)).toEqual({ project: 3, title: '打车', amount: '86', paid: false, due_date: unpaid.due_date })
+  expect(payload(command.fields, { ...unpaid, paid: true, method: 'cash' })).toEqual({ project: 3, title: '打车', amount: '86', paid: true, due_date: unpaid.due_date, method: 'cash' })
+  expect(command.fields.filter(field => field.key === 'due_date').map(field => field.label)).toEqual(['付款到期日', '支付日期'])
 })

@@ -388,7 +388,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   }
   if (name === '验收') {
     fields = [date(), optionalNote('验收说明')]
-    if (r.stage === 'installing') gate = { blocked: '本批安装任务尚未全部完成。请先完成本批现场安装任务，再登记客户验收。', links: [{ label: '查看安装任务', path: readinessPath(r.project, { tab: 'tasks', phase: 'site' }) }] }
+    // 客户验收即说明安装已完成：未点完成的安装任务随验收一并完成，不再要求先去任务页逐个完成。
+    if (r.stage === 'installing') gate = { notice: { type: 'info', text: '本批安装任务尚未点完成，确认验收后将一并完成（完成日期取验收日期）。如需登记安装工时，可在任务页另行登记。' } }
   }
   if (name === '维护交付资料') {
     fields = [
@@ -404,6 +405,11 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   }
   if (['完成任务', '补录完成日期', '更正完成日期'].includes(name)) {
     fields = [{ ...date('completed_date', '实际完成日期'), hint: '填写实际完成当天，可补录过去的日期，不能填写未来日期；系统另行保留提交时间。' }, name === '完成任务' ? optionalNote('完成说明') : reason]
+    // 完成时顺带登记本人工时（选填），日期取实际完成日期；不填则与以前一样只完成任务。
+    if (name === '完成任务') fields.push(
+      { key: 'hours', label: '本次工时（选填）', optional: true, numeric: { scale: 2, min: 0.01, max: 24 }, placeholder: '如 3.5', hint: '填写后按实际完成日期为你登记工时，省去再点「登记工时」；替他人登记仍用「登记工时」。' },
+      { ...optionalNote('工作内容'), key: 'work', visibleWhen: (data: Row) => data.hours !== '' && data.hours != null },
+    )
     if (name === '完成任务' && !r.started_date) fields.unshift({ ...date('started_date', '实际开始日期', true), hint: '忘记点击开始任务时可在此补录；留空则暂不计算历时，不会用任务创建日期代替。' })
     initial = { completed_date: name === '完成任务' ? today() : r.completed_date || '' }
   }
@@ -446,7 +452,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     initial = { assignees: taskAssignees(r).filter(inScope) }
   }
   return { title: name, path, fields, initial, method, readonly, ...gate,
-    ...(['开始任务', '完成任务', '补录开始日期', '更正开始日期', '补录完成日期', '更正完成日期'].includes(name) ? { notice: { type: 'info' as const, text: '历时按自然日计算，包含开始和完成当天；同日完成为1天，未完成算至今天。仅统计任务进度，不自动生成工时或人工成本。' } } : {}),
+    ...(['开始任务', '完成任务', '补录开始日期', '更正开始日期', '补录完成日期', '更正完成日期'].includes(name) ? { notice: { type: 'info' as const, text: name === '完成任务' ? '历时按自然日计算，包含开始和完成当天；同日完成为1天。填写本次工时才会登记工时和人工成本。' : '历时按自然日计算，包含开始和完成当天；同日完成为1天，未完成算至今天。仅统计任务进度，不自动生成工时或人工成本。' } } : {}),
     ...(['补录开始日期', '更正开始日期'].includes(name) ? { prepare: (data: Row) => ({ ...data, expected_started_date: r.started_date || null }) } : {}),
     ...(['补录完成日期', '更正完成日期'].includes(name) ? { prepare: (data: Row) => ({ ...data, expected_completed_date: r.completed_date || null }) } : {}),
     // 选填项清空后也要提交空值，否则服务端按「未提交」保留原值：日期传 null，文本传空串，专业留空按阶段自动归属。

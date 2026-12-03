@@ -109,7 +109,7 @@ test('真实角色处理同料多单元、退回修改、隔离品、补充协�
   await purchaseDraft.getByLabel('付款到期日', { exact: true }).fill(businessDate(60))
   await purchaseDraft.getByLabel('交期', { exact: true }).fill(businessDate(60))
   await purchaseDraft.getByLabel('含税单价（元）', { exact: true }).fill('100')
-  const savePurchase = purchaseDraft.getByRole('button', { name: '保存采购草稿', exact: true })
+  const savePurchase = purchaseDraft.getByRole('button', { name: '只保存草稿', exact: true })
   await savePurchase.scrollIntoViewIfNeeded()
   await expect(purchaseDraft.getByLabel('供应商', { exact: true })).toHaveJSProperty('validationMessage', '')
   const purchaseSaved = purchaser.waitForResponse(r => r.url().endsWith('/api/business/purchases/') && r.request().method() === 'POST')

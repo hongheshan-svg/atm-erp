@@ -473,7 +473,6 @@ class MilestoneTests(ExecutionFixtures, TestCase):
         self.assertEqual(self.project.tasks.filter(milestone__in=AUTOMATIC, status='done').count(), 0)
         second = self.deliver(self.project, quantity=1)
         self.assertEqual(self.project.tasks.get(milestone='shipping_dispatch').status, 'done')
-        self.post('manager', f'deliveries/{second.pk}/accept/', {'date': '2026-09-09', 'reason': '未安装'}, status=409)
         install = second.tasks.get(kind='install')
         self.post(
             'manager',
