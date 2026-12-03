@@ -499,7 +499,7 @@ class MilestoneTests(ExecutionFixtures, TestCase):
         )
         kept = self.task(self.project, title='未删除')
         AuditLog.objects.create(actor=self.users['manager'], operation='record.delete', resource=f'task:{old.pk}')
-        import_module('apps.business.migrations.0044_task_milestone_release').release_removed(
+        import_module('apps.business.migrations.0045_release_removed_tasks').release_removed(
             apps, SimpleNamespace(connection=connection)
         )
         self.assertTrue(Task.all_objects.get(pk=old.pk).is_deleted)
