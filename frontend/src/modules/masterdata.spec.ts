@@ -6,7 +6,7 @@ import { installElementPlus } from '../plugins/elementPlus'
 import { write } from '../api'
 import { user } from '../session'
 import type { Command } from '../types'
-import { actionCommand, createCommand } from './masterdata'
+import { actionCommand, actionNames, createCommand } from './masterdata'
 
 vi.mock('../api', () => ({ write: vi.fn(), read: vi.fn(), all: vi.fn() }))
 
@@ -146,4 +146,15 @@ it('物料表单可填购买链接，编辑时清空也提交空串；列表按�
   const edit = await actionCommand('items', { id: 7, name: '膨胀螺栓', unit: 'PCS', purchase_url: 'https://item.taobao.com/item.htm?id=1' }, '编辑')
   expect(edit.prepare!({ name: '膨胀螺栓', unit: 'PCS' }).purchase_url).toBe('')
   expect(edit.prepare!({ name: '膨胀螺栓', unit: 'PCS', purchase_url: 'https://item.jd.com/1.html' }).purchase_url).toBe('https://item.jd.com/1.html')
+})
+
+it('采购只能新建和编辑供应商，客户由销售经理或总经理维护', async () => {
+  user.value = { id: 2, roles: ['purchaser'] }
+  const kinds = (await createCommand('partners')).fields.find(field => field.key === 'kind')!.options!.map(option => option.value)
+  expect(kinds).toEqual(['supplier', 'both'])
+  expect(actionNames('partners', { kind: 'customer' })).not.toContain('编辑')
+  expect(actionNames('partners', { kind: 'supplier' })).toContain('编辑')
+  user.value = { id: 3, roles: ['manager'] }
+  expect((await createCommand('partners')).fields.find(field => field.key === 'kind')!.options!.map(option => option.value)).toEqual(['customer', 'supplier', 'both'])
+  expect(actionNames('partners', { kind: 'customer' })).toContain('编辑')
 })

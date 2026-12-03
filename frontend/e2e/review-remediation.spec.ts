@@ -48,12 +48,17 @@ test('真实角色处理同料多单元、退回修改、隔离品、补充协�
   await fill(purchaser, '物料编码（留空自动生成）', `REVIEW${suffix}`)
   await submitDialog(purchaser)
   await purchaser.getByRole('tab', { name: '客户与供应商', exact: true }).click()
-  for (const kind of ['customer', 'supplier']) {
-    await purchaser.getByRole('button', { name: '新增往来单位', exact: true }).click()
-    await fill(purchaser, '单位名称', `${kind}${suffix}`)
-    await dialog(purchaser).getByLabel('类型', { exact: true }).selectOption(kind)
-    await submitDialog(purchaser)
-  }
+  // 采购只维护供应商：新增往来单位时没有「客户」类型，客户由总经理（或销售经理）建档。
+  await purchaser.getByRole('button', { name: '新增往来单位', exact: true }).click()
+  await fill(purchaser, '单位名称', `supplier${suffix}`)
+  await expect(dialog(purchaser).getByLabel('类型', { exact: true }).locator('option[value="customer"]')).toHaveCount(0)
+  await dialog(purchaser).getByLabel('类型', { exact: true }).selectOption('supplier')
+  await submitDialog(purchaser)
+  await manager.goto('/erp/masterdata?section=partners')
+  await manager.getByRole('button', { name: '新增往来单位', exact: true }).click()
+  await fill(manager, '单位名称', `customer${suffix}`)
+  await dialog(manager).getByLabel('类型', { exact: true }).selectOption('customer')
+  await submitDialog(manager)
   const name = `评审整改${suffix}`
   await manager.goto('/erp/sales')
   await manager.getByRole('button', { name: '新建销售', exact: true }).click()

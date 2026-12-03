@@ -23,6 +23,10 @@ OPERATION_ROLES = PURCHASE_READERS | {'member', 'production_manager'} | ENGINEER
 ALL_ROLES = OPERATION_ROLES | {'sales_manager', 'hr_admin'}
 SALES = MANAGERS | {'sales_manager'}
 SALES_READERS = MONEY_READERS | {'sales_manager'}
+# 纯客户资料（联系人、税号、开户行）只给销售与收款相关岗位：采购、仓库、工程和生产岗位看不到客户，
+# 只看供应商和「客户及供应商」；能新建、修改纯客户的是管理员、总经理和销售经理。
+CUSTOMER_READERS = SALES | FINANCE
+CUSTOMER_WRITERS = SALES
 GLOBAL_PROJECT_ROLES = {'admin', 'purchaser', 'purchase_manager', 'warehouse', 'finance'}
 # 没有项目归属的库存金额（库存结存、期初与盘点流水）汇总了各项目的采购成本：只对管理员、财务和采购岗位开放，
 # 外加获授权的总经理（见 can_read_stock_value）；普通项目经理只看负责或参与项目的金额，仓管不可见成本。

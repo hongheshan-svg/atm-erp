@@ -8,7 +8,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
-from apps.core.permissions import ITEM_WRITERS, PURCHASERS, has_role, require_role
+from apps.core.permissions import CUSTOMER_WRITERS, ITEM_WRITERS, PURCHASERS, has_role, require_role
 
 from ..models import Item, Partner, comparison_expression
 from .common import (
@@ -177,6 +177,13 @@ def masterdata(actor, key, model, data, object_id=None):
                 current and current.kind != 'customer'
             ):
                 raise PermissionDenied('销售经理只能维护纯客户资料。')
+        if model is Partner and not has_role(user, CUSTOMER_WRITERS):
+            # 采购岗位看不到纯客户：不能新建客户、改客户，也不能把供应商改成纯客户。
+            current = model.objects.select_for_update().get(pk=identity(object_id)) if object_id else None
+            if data.get('kind', current.kind if current else None) == 'customer' or (
+                current and current.kind == 'customer'
+            ):
+                raise PermissionDenied('采购岗位只能维护供应商资料，客户资料由销售经理或总经理维护。')
 
     allowed = {'name', 'is_active'} | (
         {

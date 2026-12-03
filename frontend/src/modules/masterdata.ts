@@ -13,7 +13,7 @@ import { choices } from './shared'
 import { buyer } from './shared'
 import { C } from './shared'
 import { endpoint } from './shared'
-import { materialEditor, partnerEditor, customerOnly } from '../session'
+import { materialEditor, partnerEditor, customerOnly, customerWriter } from '../session'
 import { termFields, termLabel } from './payment-terms'
 import { partTypeLabel, partTypes, productCategories } from '../product-categories'
 import { linkLabel, purchaseLink } from '../utils/links'
@@ -91,7 +91,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
       select(
         'kind',
         '类型',
-        choices(customerOnly() ? { customer: '客户' } : { customer: '客户', supplier: '供应商', both: '客户及供应商' }),
+        choices(customerOnly() ? { customer: '客户' } : customerWriter() ? { customer: '客户', supplier: '供应商', both: '客户及供应商' } : { supplier: '供应商', both: '客户及供应商' }),
       ),
       t('contact', '联系人', true),
       t('phone', '电话', true),
@@ -118,7 +118,7 @@ export function actionNames(resource: string, _r: Row): string[] {
   if (resource === 'items' && materialEditor()) a.push('编辑')
   if (resource === 'items') a.push('图纸附件')
   if (resource === 'items' && _r.drawing_number) a.push('版本记录')
-  if (resource === 'partners' && buyer()) a.push('编辑')
+  if (resource === 'partners' && buyer() && (_r.kind !== 'customer' || customerWriter())) a.push('编辑')
   if (resource === 'partners' && customerOnly() && _r.kind === 'customer') a.push('编辑')
   return a
 }
