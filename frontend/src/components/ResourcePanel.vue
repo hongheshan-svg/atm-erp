@@ -300,9 +300,11 @@ const shownColumns = computed(() => {
   const first = leading[props.resource] || []
   const rank = (key: string) => first.includes(key) ? first.indexOf(key) : first.length
   const sorted = columns[props.resource] ? visible.map((col, index) => ({ col, index })).sort((a, b) => rank(a.col.key) - rank(b.col.key) || a.index - b.index).map(item => item.col) : undefined
-  if (mobileTasks.value && sorted) return sorted.filter((col, index) => index === 0 || ['status', 'is_active'].includes(col.key) || (props.resource === 'moves' && col.key === 'kind'))
+  // 任务压缩显示时仍保留计划完成日期：排期是任务列表最常看的信息，登记工时、完成任务时也要对照。
+  const plan = (key: string) => props.resource === 'tasks' && key === 'due_date'
+  if (mobileTasks.value && sorted) return sorted.filter((col, index) => index === 0 || ['status', 'is_active'].includes(col.key) || plan(col.key) || (props.resource === 'moves' && col.key === 'kind'))
   // 右侧面板打开时列表只剩约 640px：只留名称列和状态，其余信息看右侧面板，不再把客户名、金额切成半截。
-  return compactList.value && sorted ? sorted.filter((col, index) => index === 0 || ['status', 'is_active'].includes(col.key)) : sorted
+  return compactList.value && sorted ? sorted.filter((col, index) => index === 0 || ['status', 'is_active'].includes(col.key) || plan(col.key)) : sorted
 })
 // 窄屏下被收进名称格副行的列（不含首列自己的合并副行，那些本来就显示在名称下面）。
 const hiddenColumns = computed(() => (columns[props.resource] || []).filter(col => {

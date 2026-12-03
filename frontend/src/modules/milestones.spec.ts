@@ -4,7 +4,7 @@ import { actionCommand, actionNames, columns, createCommand, projectDueFlag, rea
 import { addDays, backSchedule, daysUntil, milestoneTemplateCommand, taskSyncHint, taskElapsedLabel, taskVarianceLabel } from './milestones'
 import { today } from '../forms'
 import { user } from '../session'
-import { payload } from '../forms'
+import { defaults, payload } from '../forms'
 vi.mock('../api', () => ({ all: vi.fn(), read: vi.fn() }))
 const stages = ['design', 'purchase', 'assembly', 'test', 'shipping', 'site'].map(value => ({ value, label: value }))
 const nodes = [
@@ -297,4 +297,18 @@ it('发货安装人、验收人可搜索，本项目负责人和成员排在前�
   expect(installer.options!.map(option => option.label)).toEqual(['张经理 · 项目经理', '装配乙 · 本项目成员', '生产丙 · 本项目成员', '财务甲'])
   expect(command.fields.find(field => field.key === 'acceptor')!.searchable).toBe(true)
   expect(command.initial).toMatchObject({ installer: 4, acceptor: 1 })
+})
+
+it('登记工时可按连续多天合计填写，开关不提交，单日仍限 24 小时', async () => {
+  user.value = { id: 1, roles: ['manager'] }
+  const command = await actionCommand('tasks', { id: 4, project: 7, assignee: 1, kind: 'design', status: 'open', can_manage: true, can_confirm: true }, '登记工时')
+  const base = { ...defaults(command.fields, command.initial), user: 1, reason: '' }
+  const single = payload(command.fields, { ...base, hours: '8' })
+  expect(single).toMatchObject({ hours: '8', date: today() })
+  expect(single).not.toHaveProperty('start_date')
+  const range = command.prepare!(payload(command.fields, { ...base, multi: true, start_date: '2026-10-01', date: '2026-10-14', hours: '120' }))
+  expect(range).toMatchObject({ start_date: '2026-10-01', date: '2026-10-14', hours: '120' })
+  expect(range).not.toHaveProperty('multi')
+  const hours = command.fields.filter(field => field.key === 'hours')
+  expect(hours.map(field => field.numeric?.max ?? 24)).toEqual([24, 24 * 62])
 })
