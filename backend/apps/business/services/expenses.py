@@ -21,7 +21,7 @@ from apps.core.permissions import (
     require_role,
 )
 
-from ..models import CompanyExpense, Entry, ExpenseClaim, Payment, Project, Task
+from ..models import CompanyExpense, Entry, ExpenseClaim, HRRequest, Payment, Project, Task, TimeEntry
 from . import tabular
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, state, text
 
@@ -214,6 +214,7 @@ def serialize_claim(claim, user=None):
         'project': claim.project_id,
         'project_code': claim.project.code if claim.project_id else '',
         'project_name': claim.project.name if claim.project_id else '公司日常费用',
+        'project_basis': claim.project_basis,
         'task': claim.task_id,
         'task_title': claim.task.title if claim.task_id else '',
         'expense_date': str(claim.expense_date),
@@ -331,6 +332,86 @@ def _claim_scope(user, data):
     return project, task
 
 
+OPEN_PROJECTS = {'active', 'delivering', 'warranty'}
+
+
+def _project_label(project):
+    return f'{project.code} · {project.name}'
+
+
+def suggest_project(user, when):
+    """报销日期当天该员工最可能归属的项目：已批准出差申请 > 当天工时 > 当天在办任务，只取唯一结果。
+
+    返回 {'project', 'label', 'basis', 'candidates'}；多个候选时不替员工选，只列出候选。
+    """
+    allowed = Project.objects.filter(status__in=OPEN_PROJECTS)
+    if not has_role(user, ADMIN | FINANCE):
+        allowed = allowed.filter(Q(manager=user) | Q(members=user))
+    allowed_ids = set(allowed.values_list('pk', flat=True))
+    trips = list(
+        HRRequest.objects.filter(
+            applicant=user,
+            category=HRRequest.Category.BUSINESS_TRIP,
+            status=HRRequest.Status.APPROVED,
+            project_id__in=allowed_ids,
+            start_date__lte=when,
+        )
+        .filter(Q(actual_end_date__gte=when) | Q(actual_end_date__isnull=True, end_date__gte=when))
+        .select_related('project')
+        .order_by('-start_date', '-pk')
+    )
+    hours = list(
+        Project.objects.filter(
+            pk__in=TimeEntry.objects.filter(
+                user=user, date=when, reversal_of__isnull=True, hours__gt=0, task__project_id__in=allowed_ids
+            ).values('task__project')
+        )
+    )
+    working = Task.objects.filter(Q(assignee=user) | Q(co_assignees=user), project_id__in=allowed_ids).filter(
+        Q(status='open', started_date__lte=when) | Q(status='done', started_date__lte=when, completed_date__gte=when)
+    )
+    tasks = list(Project.objects.filter(pk__in=working.values('project')))
+    rules = (
+        (
+            {trip.project_id: trip.project for trip in trips},
+            lambda project: next(f'按出差申请 {trip.code} 自动带出' for trip in trips if trip.project_id == project.pk),
+        ),
+        ({project.pk: project for project in hours}, lambda project: f'按 {when} 当天登记的工时自动带出'),
+        ({project.pk: project for project in tasks}, lambda project: f'按 {when} 当天在办的任务自动带出'),
+    )
+    for found, basis in rules:
+        if len(found) == 1:
+            project = next(iter(found.values()))
+            return {'project': project.pk, 'label': _project_label(project), 'basis': basis(project), 'candidates': []}
+        if len(found) > 1:
+            candidates = sorted(found.values(), key=lambda project: project.code)
+            return {
+                'project': None,
+                'label': '',
+                'basis': '',
+                'candidates': [{'id': project.pk, 'label': _project_label(project)} for project in candidates],
+            }
+    return {'project': None, 'label': '', 'basis': '', 'candidates': []}
+
+
+def suggestion(user, params):
+    from datetime import date
+
+    try:
+        when = date.fromisoformat(str(params.get('date') or ''))
+    except ValueError as exc:
+        raise ValidationError({'date': '请提供费用发生日期（YYYY-MM-DD）。'}) from exc
+    return suggest_project(user, when)
+
+
+def project_basis(user, project, when):
+    """服务端判定归属项目来源，不信任客户端：与自动带出的项目一致记依据，否则记「本人选择」。"""
+    if project is None:
+        return ''
+    suggested = suggest_project(user, when)
+    return suggested['basis'] if suggested['project'] == project.pk else '本人选择'
+
+
 def create_claim(actor, key, data):
     fields(data, {'category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail', 'submit'})
     values = _claim_values(data)
@@ -345,6 +426,7 @@ def create_claim(actor, key, data):
                 applicant=user,
                 project=project,
                 task=task,
+                project_basis=project_basis(user, project, values['expense_date']),
                 status=status,
                 **values,
             ),
@@ -402,6 +484,8 @@ def edit_claim(actor, key, claim_id, data):
         before = _claim_snapshot(claim)
         for field, value in values.items():
             setattr(claim, field, value)
+        if project is None or project.pk != claim.project_id or values['expense_date'] != claim.expense_date:
+            claim.project_basis = project_basis(user, project, values['expense_date'])
         claim.project, claim.task = project, task
         after = _claim_snapshot(claim)
         if before == after:

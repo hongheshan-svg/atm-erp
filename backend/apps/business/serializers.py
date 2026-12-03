@@ -915,6 +915,7 @@ class TaskSerializer(serializers.ModelSerializer):
 
     can_manage = serializers.SerializerMethodField()
     can_cancel = serializers.SerializerMethodField()
+    can_remove = serializers.SerializerMethodField()
     can_reopen = serializers.SerializerMethodField()
     assignee_name = serializers.SerializerMethodField()
     assignees = serializers.SerializerMethodField()
@@ -966,6 +967,11 @@ class TaskSerializer(serializers.ModelSerializer):
             return obj.project_delivery_count
         return obj.project.deliveries.count()
 
+    def get_can_remove(self, obj):
+        from .services.deletions import task_owner
+
+        return obj.status == 'cancelled' and task_owner(self.context['request'].user, obj)
+
     def get_can_reopen(self, obj):
         if not (self.get_can_manage(obj) and obj.status in {'done', 'cancelled'} and self.can_change_service(obj)):
             return False
@@ -984,6 +990,7 @@ class TaskSerializer(serializers.ModelSerializer):
         fields = [
             'can_manage',
             'can_cancel',
+            'can_remove',
             'can_reopen',
             'id',
             'project',

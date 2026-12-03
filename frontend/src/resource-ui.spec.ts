@@ -28,6 +28,9 @@ describe('列表筛选参数', () => {
   it('「进行中」映射为待完成且已开始，其余选项仍是单个参数', () => {
     expect(filterQuery(resourceFilters.tasks, 'started')).toEqual({ status: 'open', started: 'true' })
     expect(filterQuery(resourceFilters.tasks, 'done')).toEqual({ status: 'done' })
-    expect(filterQuery(resourceFilters.tasks, '')).toEqual({})
+    // 「全部」默认不显示已取消的任务，「已取消」页签单独查看。
+    expect(filterQuery(resourceFilters.tasks, '')).toEqual({ hide_cancelled: 'true' })
+    expect(filterQuery(resourceFilters.tasks, 'cancelled')).toEqual({ status: 'cancelled' })
+    expect(filterQuery(resourceFilters.sales, '')).toEqual({})
   })
 })

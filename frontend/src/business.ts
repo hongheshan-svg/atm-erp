@@ -73,6 +73,12 @@ export function createCommand(resource: string, projectId?: number): Promise<Com
 export function actionNames(resource: string, row: Row) {
   return resource === 'sales' ? salesActions(row) : definition(resource).actionNames(resource, row)
 }
+// 列表加载后按资源补充附加信息（如银行流水的匹配建议），不影响列表接口本身的查询次数；失败时原样返回。
+export async function enrichRows(resource: string, rows: Row[]): Promise<Row[]> {
+  const module = owners[resource] ? (modules[owners[resource]] as { enrichRows?: (resource: string, rows: Row[]) => Promise<Row[]> }) : undefined
+  if (!module?.enrichRows) return rows
+  try { return await module.enrichRows(resource, rows) } catch { return rows }
+}
 export function actionCommand(resource: string, row: Row, name: string): Promise<Command> {
   return resource === 'sales'
     ? salesCommand(row, name)

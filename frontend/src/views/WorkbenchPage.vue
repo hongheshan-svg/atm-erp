@@ -31,6 +31,14 @@ const labels: Record<string, string> = {
   receipts: '待收货', drafts: '采购草稿', approved_purchases: '已批准待下单', shortage_projects: '缺料待采购项目', low_stock: '安全库存低位预警', revision_reviews: '换版改单待确认', contract_updates: '换版待重签合同', obsolete_parts: '旧版待处理',
   sale_receivables: '我的合同逾期应收', quoted_sales: '已报价待签约', sales: '我的销售订单',
 }
+// 行上的「类型」按这一行的实际情况显示：「到期收付 / 待退款」一类里，应收显示到期待收、应付显示到期待付，只有负余额才是待退款。
+function kindLabel(key: string, row: Row) {
+  if (key === 'settlements' && row.balance != null) {
+    if (Number(row.balance) < 0) return '待退款'
+    return row.kind === 'receivable' ? '到期待收' : '到期待付'
+  }
+  return labels[key]
+}
 const notes: Record<string, string> = {
   handover_projects: '本人负责的新项目，尽快排任务计划、建 BOM、设预算', kitting_projects: '在执行项目的真实物理齐套率（仅计已领+仓库合格在库）与采购交期晚于需求预警', expiring_warranties: '未来 60 天内质保到期的已交付设备，请提前联系客户安排质保巡检或续保', supervised_tasks: '按负责专业确认完成，并按人员和日期登记实际工时', tasks: '按计划推进项目任务', production_tasks: '参与项目的装配、调试、安装与售后任务，安排人员并跟进完成', overdue_purchases: '跟进超出承诺交期的未到货物料', approvals: '确认采购，衔接后续执行',
   prepayments: '按合同条款核准预付款', expense_claims: '及时审核员工费用报销或办理财务核付入账', hr_approvals: '及时审批历史人力行政申请', hr_attendance_pending: '完成企业微信月度考勤差异核销并锁账，供当月自动算薪', hr_payroll_tasks: '跟进月度工资表核算、财务个税复核与批准发放', hr_lifecycle: '30 天内到期的员工试用期转正与劳动合同续签提醒，请及时核对处理', settlements: '处理到期款项与退款', reconciliations: '核对差异，确认可结算额度',
@@ -280,8 +288,8 @@ onBeforeUnmount(() => { generation++ })
       <section class="panel work-priority" aria-labelledby="priority-heading">
         <header><h2 id="priority-heading">今天要处理的</h2><span class="muted">按逾期、今日到期、待审批排序，最多 7 项</span></header>
         <BusinessTable label="待办事项" v-if="priority.length" :data="priority" :numbered="!narrow" class="priority-table">
-          <el-table-column label="事项 / 关联项目" :min-width="narrow ? 150 : 220"><template #default="{ row: item }"><router-link :to="target(item.key, item.row)">{{ title(item.key, item.row) }}</router-link><small class="record-secondary">{{ narrow ? [labels[item.key], context(item.key, item.row)].filter(Boolean).join(' · ') : context(item.key, item.row) }}</small><small v-if="narrow && due(item.key, item.row)" class="record-secondary">{{ due(item.key, item.row) }}</small></template></el-table-column>
-          <el-table-column v-if="!narrow" label="类型" min-width="110"><template #default="{ row: item }">{{ labels[item.key] }}</template></el-table-column>
+          <el-table-column label="事项 / 关联项目" :min-width="narrow ? 150 : 220"><template #default="{ row: item }"><router-link :to="target(item.key, item.row)">{{ title(item.key, item.row) }}</router-link><small class="record-secondary">{{ narrow ? [kindLabel(item.key, item.row), context(item.key, item.row)].filter(Boolean).join(' · ') : context(item.key, item.row) }}</small><small v-if="narrow && due(item.key, item.row)" class="record-secondary">{{ due(item.key, item.row) }}</small></template></el-table-column>
+          <el-table-column v-if="!narrow" label="类型" min-width="110"><template #default="{ row: item }">{{ kindLabel(item.key, item.row) }}</template></el-table-column>
           <el-table-column v-if="!narrow" label="截止 / 到期日期" width="135"><template #default="{ row: item }">{{ due(item.key, item.row) || '—' }}</template></el-table-column>
           <el-table-column label="状态" :width="narrow ? 108 : 132"><template #default="{ row: item }"><span class="work-status" :class="`tone-${item.tone}`">{{ item.text }}</span></template></el-table-column>
           <el-table-column label="操作" :width="narrow ? 92 : 112" fixed="right"><template #default="{ row: item }"><span class="work-actions"><el-button v-if="quick(item.key, item.row)" size="small" type="primary" plain :loading="opening === `${item.key}:${item.row.id}`" :aria-label="`${quick(item.key, item.row)!.label}${title(item.key, item.row)}`" @click="runQuick(item.key, item.row)">{{ quick(item.key, item.row)!.label }}</el-button><router-link :to="target(item.key, item.row)" :aria-label="`处理${title(item.key, item.row)}`">{{ quick(item.key, item.row) ? '详情' : '处理' }}</router-link></span></template></el-table-column>

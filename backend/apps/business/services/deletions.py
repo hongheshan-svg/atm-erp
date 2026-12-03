@@ -19,13 +19,13 @@ from django.db import transaction
 from django.db.models import CharField, DecimalField, Exists, F, OuterRef, Q, QuerySet, Sum, Value
 from django.db.models.functions import Cast, Coalesce, Concat
 from django.utils import timezone
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from apps.accounts.models import User
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import AuditLog, Company, LedgerModel
-from apps.core.permissions import ADMIN, require_role
+from apps.core.permissions import ADMIN, can_manage_task, has_role, require_role
 
 from .. import models
 from . import banking, finance, reconciliation
@@ -566,12 +566,35 @@ def remove_one(user, request, key, resource, obj, reason, *, via=None, record=No
     return result
 
 
-def remove(request, key, data):
+def task_owner(user, task):
+    """项目经理或任务创建人可删除本项目里已取消的任务（填错后自行清理）；管理员不受此限。"""
+    if has_role(user, ADMIN):
+        return True
+    return (
+        task.status == 'cancelled'
+        and task.project.status in {'active', 'delivering', 'warranty'}
+        and can_manage_task(user, task)
+        and user.pk in {task.project.manager_id, task.created_by_id}
+    )
+
+
+def check_task_owner(user, task):
+    if task.status != 'cancelled':
+        raise Conflict('只能删除已取消的任务；填错的任务请先取消，或直接编辑更正。')
+    if not task_owner(user, task):
+        raise PermissionDenied('只能删除本人负责项目或本人创建的已取消任务；其他记录请联系管理员处理。')
+
+
+def remove(request, key, data, *, task_owners=False):
+    """批量删除。task_owners=True 时只处理项目任务，项目经理或创建人可删除本项目已取消的任务。"""
     actor = request.user
-    require_role(actor, ADMIN)
+    if not task_owners:
+        require_role(actor, ADMIN)
     if not isinstance(data, dict):
         raise ValidationError('请提交 JSON 对象。')
     fields(data, {'resource', 'ids', 'reason'})
+    if task_owners and data.get('resource') != 'tasks':
+        raise ValidationError({'resource': '这里只能删除项目任务。'})
     resource = data.get('resource')
     model, label = resource_definition(resource)
     ids = data.get('ids')
@@ -588,12 +611,16 @@ def remove(request, key, data):
             Company.objects.get_or_create(pk=1)
             Company.objects.select_for_update().get(pk=1)
         user.refresh_from_db()
-        require_role(user, ADMIN)
+        if not task_owners:
+            require_role(user, ADMIN)
 
     def execute(user):
         from .bom_import import message
 
         records = list(model.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+        if task_owners:
+            for task in records:
+                check_task_owner(user, task)
         if len(records) != len(ids):
             raise Conflict('部分记录不存在或已删除，请刷新列表后重新勾选。')
         if visible_rows(model.objects.filter(pk__in=ids)).count() != len(ids):

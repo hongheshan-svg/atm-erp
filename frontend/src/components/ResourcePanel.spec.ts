@@ -512,8 +512,8 @@ it.each([...removableResources].filter(resource => resource !== 'bom'))('%s全�
   await flushPromises()
   await wrapper.findAllComponents({ name: 'ElButton' }).find(button => button.text() === '选择筛选结果前1000项（跨页）')!.trigger('click')
   await flushPromises()
-  // 收付款默认「仅看未结」，跨页全选同样只选筛选结果。
-  expect(read).toHaveBeenLastCalledWith(endpoint(resource), { page: 5, page_size: 200, search: '', ...(resource === 'entries' ? { unsettled: 'true' } : {}) })
+  // 收付款默认「仅看未结」、任务默认不含已取消，跨页全选同样只选筛选结果。
+  expect(read).toHaveBeenLastCalledWith(endpoint(resource), { page: 5, page_size: 200, search: '', ...(resource === 'entries' ? { unsettled: 'true' } : {}), ...(resource === 'tasks' ? { hide_cancelled: 'true' } : {}) })
   expect(wrapper.get('[aria-label="测试记录批量选择"]').text()).toContain('已选 1000')
   wrapper.getComponent(ListPagination).vm.$emit('change', 2)
   await flushPromises()

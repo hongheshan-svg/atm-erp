@@ -85,6 +85,30 @@ def review(actor, key, bank_id, data):
     return bank_action(actor, key, 'bank.review', {'id': bank_id, 'data': data}, execute)
 
 
+def set_project(actor, key, bank_id, data):
+    """调整或清空银行流水的归属项目（自动标错或登记时选错）；已有生效匹配时须先撤销匹配。"""
+
+    def execute(user):
+        fields(data, {'project', 'reason'})
+        bank = BankRecord.objects.select_for_update().get(pk=bank_id)
+        if bank.void_reason:
+            raise Conflict('已作废的银行流水不能调整项目。')
+        raw = data.get('project')
+        project = None if raw in (None, '') else lookup(Project, raw, 'project')
+        if (project and project.pk) == bank.project_id:
+            raise ValidationError({'project': '归属项目没有变化。'})
+        # 与「作废误录」同一口径：还有任何净认领、匹配、退回或互转占用金额，就不能改项目。
+        if remaining(bank) != abs(bank.amount):
+            raise Conflict('此流水已有认领、匹配或退回关联，请先撤销后再调整项目。')
+        reason = text(data, 'reason', default='') or ('清空归属项目' if project is None else '调整归属项目')
+        before = bank.project_id
+        bank.project = project
+        save(bank, user)
+        return audit(user, 'bank.set-project', bank, before=before, after=bank.project_id, reason=reason)
+
+    return bank_action(actor, key, 'bank.set-project', {'id': bank_id, 'data': data}, execute)
+
+
 def batch_review(actor, key, data):
     """财务一次原子批量核实多条缺失户名银行流水的对方户名（如月度手续费、银行结息等）。"""
     from .bank_import import UNKNOWN
@@ -171,7 +195,7 @@ def duplicate_reference():
         raise
 
 
-def insert_record(user, data, *, import_evidence=None):
+def insert_record(user, data, *, import_evidence=None, suggest_ctx=None):
     """Validate and insert one bank record inside the caller's perform (transaction, authorization, receipt).
 
     Callers wrap it in duplicate_reference(). A signed bank import calls it once per new row under its single
@@ -223,6 +247,12 @@ def insert_record(user, data, *, import_evidence=None):
 
     # 账号未登记时补一条本公司账户；导入流水带着按文件格式识别出的银行，顺带补上开户行。
     register(user, account, (import_evidence or {}).get('source', {}).get('bank', ''))
+    # 对方户名或历史账号只对上唯一项目时直接标项目（不动钱）；认领、核销仍由财务确认。
+    from .bank_suggest import tag_project
+
+    # 新登记的流水还没有任何匹配，未匹配金额就是全额；导入时整批共用一个往来单位索引。
+    bank.net_remaining = abs(bank.amount)
+    tag_project(user, bank, suggest_ctx)
     return bank
 
 
