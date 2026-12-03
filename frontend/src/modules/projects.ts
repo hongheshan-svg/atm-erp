@@ -407,7 +407,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     fields = [{ ...date('completed_date', '实际完成日期'), hint: '填写实际完成当天，可补录过去的日期，不能填写未来日期；系统另行保留提交时间。' }, name === '完成任务' ? optionalNote('完成说明') : reason]
     // 完成时顺带登记本人工时（选填），日期取实际完成日期；不填则与以前一样只完成任务。
     if (name === '完成任务') fields.push(
-      { key: 'hours', label: '本次工时（选填）', optional: true, numeric: { scale: 2, min: 0.01, max: 24 }, placeholder: '如 3.5', hint: '填写后按实际完成日期为你登记工时，省去再点「登记工时」；替他人登记仍用「登记工时」。' },
+      { key: 'hours', label: '本次工时（选填）', optional: true, numeric: { scale: 2, min: 0.01, max: 24 * 62 }, placeholder: '如 3.5', hint: '填写后为你登记工时，省去再点「登记工时」；不超过 24 小时记在完成日期，超过时按实际开始至完成日期平均拆分到每天。替他人登记仍用「登记工时」。' },
       { ...optionalNote('工作内容'), key: 'work', visibleWhen: (data: Row) => data.hours !== '' && data.hours != null },
     )
     if (name === '完成任务' && !r.started_date) fields.unshift({ ...date('started_date', '实际开始日期', true), hint: '忘记点击开始任务时可在此补录；留空则暂不计算历时，不会用任务创建日期代替。' })
@@ -418,9 +418,20 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     initial = { started_date: name === '开始任务' ? today() : r.started_date || '' }
   }
   if (name === '登记工时') {
-    fields = [date(), t('hours', '工时'), optionalNote('工作内容'), personField(c, 'user', '人员', scope)]
+    // 画图、安装、调试常连续做很多天：勾选「连续多天」填开始、结束日期和合计工时，系统按天平均拆分，每天仍不超过 24 小时。
+    const multi = (data: Row) => data.multi === true
+    fields = [
+      { key: 'multi', label: '连续多天（按天平均拆分）', type: 'boolean', optional: true, hint: '合计工时超过一天时勾选，例如画图 120 小时分布在 10/01～10/14。' },
+      { ...date('start_date', '开始日期'), visibleWhen: multi },
+      { ...date(), visibleWhen: (data: Row) => !multi(data) },
+      { ...date('date', '结束日期'), initial: today(), visibleWhen: multi },
+      { ...t('hours', '工时'), visibleWhen: (data: Row) => !multi(data) },
+      { key: 'hours', label: '合计工时', numeric: { scale: 2, min: 0.01, max: 24 * 62 }, visibleWhen: multi, hint: '开始至结束日期内的合计小时数；按天平均拆分（含周末），每天不超过 24 小时，最长 62 天。只算工作日时请把日期段拆开登记。' },
+      optionalNote('工作内容'),
+      personField(c, 'user', '人员', scope),
+    ]
     // 原执行人若已被移出项目，就不预选一个注定被服务端拒绝的人。
-    initial = { user: taskAssignees(r).includes(user.value?.id) ? user.value?.id : inScope(r.assignee) ? r.assignee : '' }
+    initial = { multi: false, user: taskAssignees(r).includes(user.value?.id) ? user.value?.id : inScope(r.assignee) ? r.assignee : '' }
   }
   if (name === '更正工时') {
     fields = [
@@ -459,6 +470,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     ...(name === '重新分配' ? { prepare: (data: Row) => ({ ...data, discipline: data.discipline || '', due_date: data.due_date || null, ...(Object.prototype.hasOwnProperty.call(data, 'batch_no') ? { batch_no: data.batch_no === '' ? null : data.batch_no } : {}) }) } : {}),
     ...(name === '编辑项目' ? { prepare: (data: Row) => ({ ...data, requirements: data.requirements ?? '', due_date: data.due_date || null }) } : {}),
     ...(name === '编辑任务' ? { prepare: (data: Row) => ({ ...data, description: data.description ?? '' }) } : {}),
+    // 「连续多天」只是表单开关，不提交给服务端。
+    ...(name === '登记工时' ? { prepare: ({ multi: _multi, ...data }: Row) => data } : {}),
     ...(name === '编辑项目' && ['draft', 'quoted'].includes(r.status) ? { notice: { type: 'warning' as const, text: '历史未签约项目修改需求后将清除原报价，请到关联销售单重新报价并签约。' } } : {}),
   }
 }

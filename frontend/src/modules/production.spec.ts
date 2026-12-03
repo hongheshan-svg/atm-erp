@@ -47,7 +47,7 @@ describe('生产经理任务与售后权限', () => {
     expect(actionNames('tasks', row)).toEqual(['查看工时', '登记工时', '开始任务', '完成任务', '改计划日期', '重新分配', '编辑任务', '取消任务'])
     const command = await actionCommand('tasks', row, '登记工时')
     expect(command.fields.find(field => field.key === 'user')?.options).toEqual([{ value: 9, label: '装配员' }])
-    expect(command.initial).toEqual({ user: 9 })
+    expect(command.initial).toEqual({ multi: false, user: 9 })
     expect(command.fields.map(field => field.key)).not.toContain('hourly_cost')
     expect(actionNames('tasks', { ...row, can_manage: false, can_confirm: false })).toEqual(['查看工时'])
     expect(actionNames('tasks', { ...row, kind: 'design', can_manage: false, can_confirm: false })).toEqual(['查看工时'])

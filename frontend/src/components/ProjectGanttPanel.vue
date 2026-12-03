@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { read } from '../api'
 import { message } from '../utils/request'
 import BusinessTable from './BusinessTable.vue'
 import type { Row } from '../types'
+import { ganttHeight, ganttOption, workloadOption } from '../utils/project-charts'
+
+// ECharts 只在打开排期页时按需加载，不拖慢项目列表首屏。
+const EChart = defineAsyncComponent(() => import('./EChart.vue'))
 
 interface GanttPhase {
   key: string
@@ -84,6 +89,16 @@ const todayLeft = computed(() => {
   return `${pct.toFixed(2)}%`
 })
 
+const router = useRouter()
+const gantt = computed(() => (data.value?.projects.length ? ganttOption(data.value as unknown as Parameters<typeof ganttOption>[0]) : null))
+// 图只画手上有未完成任务的人；只有近期工时、没有在办任务的人看下方表格。
+const busy = computed(() => (data.value?.workload || []).filter(row => Number(row.open_tasks) > 0))
+const workload = computed(() => (busy.value.length ? workloadOption(busy.value) : null))
+function openProject(params: Record<string, unknown>) {
+  const project = data.value?.projects[Number(params.dataIndex)]
+  if (project && params.seriesName !== '起点') void router.push(`/projects/${project.id}`)
+}
+
 watch(() => props.revision, () => { void load() })
 watch(statusFilter, () => { void load() })
 onBeforeUnmount(() => { generation++ })
@@ -114,7 +129,9 @@ void load()
       <p v-else-if="loading && !data" class="muted">正在加载项目排期…</p>
       <p v-else-if="data && !data.projects.length" class="muted">当前筛选范围内没有项目。</p>
 
-      <div v-else-if="data" class="gantt-board">
+      <EChart v-if="gantt" :option="gantt" label="多项目排期甘特图：每个项目从开始到交期的横条，深色为已完成比例，红色为逾期或超期，竖线为今天" :height="ganttHeight(data!.projects.length)" class="gantt-chart" @select="openProject" />
+      <details v-if="data && data.projects.length" class="gantt-details"><summary>查看排期明细与阶段进度</summary>
+      <div class="gantt-board">
         <div class="gantt-axis">
           <span class="gantt-col-name">项目 / 交期</span>
           <div class="gantt-track-axis">
@@ -156,6 +173,7 @@ void load()
           </div>
         </div>
       </div>
+      </details>
     </section>
 
     <section v-if="data" class="panel" aria-label="工程师任务负荷">
@@ -166,7 +184,8 @@ void load()
         </div>
       </div>
       <p v-if="!data.workload.length" class="muted">当前所选项目暂无分配中的任务或近期工时记录。</p>
-      <BusinessTable v-else label="人员负荷表" :data="data.workload" :numbered="true" stripe>
+      <EChart v-if="workload" :option="workload" label="人员任务负荷：每人未完成任务数，红色为逾期任务" :height="56 + busy.length * 30" class="gantt-chart" />
+      <BusinessTable v-if="data.workload.length" label="人员负荷表" :data="data.workload" :numbered="true" stripe>
         <el-table-column label="人员" min-width="140">
           <template #default="{ row }">
             <strong>{{ row.name }}</strong>
@@ -194,6 +213,8 @@ void load()
 .gantt-head h2 { margin: 0 0 4px; font-size: 17px; }
 .gantt-head p { margin: 0; font-size: 13px; }
 .gantt-select { min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 13px; }
+.gantt-chart { margin-bottom: 12px; }
+.gantt-details summary { cursor: pointer; color: var(--brand-ink); font-size: 13px; margin: 4px 0 10px; }
 .gantt-board { display: flex; flex-direction: column; gap: 8px; overflow-x: auto; }
 .gantt-axis, .gantt-row { display: grid; grid-template-columns: 260px minmax(420px, 1fr); gap: 14px; align-items: center; }
 .gantt-axis { font-size: 12px; color: var(--ink-4); padding-bottom: 6px; border-bottom: 1px solid var(--line); }
