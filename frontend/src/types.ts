@@ -67,6 +67,8 @@ export type Command = {
   notice?: { type: 'warning' | 'info'; text: string }
   successNote?: (result: Row) => string
   prepare?: (data: Row) => Row
+  // 指定字段变化后（含打开时）调用 run，返回的键值合并回表单；用于按日期自动带出项目等联动。
+  onChange?: { keys: string[]; run: (data: Row, changed: string) => Promise<Row | void> }
   actions?: { label: string; run: () => void | Promise<void> }[]
   previewPath?: string
   flow?: Flow | null

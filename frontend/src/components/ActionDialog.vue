@@ -205,6 +205,25 @@ async function runAction(label: string) {
   const action = command.value?.actions?.find(item => item.label === label)
   if (action && await confirmLeave()) await action.run()
 }
+// 字段联动：监听 command.onChange.keys，变化后调用 run，把返回值合并回表单；过期的结果按代次丢弃。
+let linkGeneration = 0
+watch(
+  () => (props.command?.onChange ? props.command.onChange.keys.map(k => data.value[k]) : []),
+  async (now, before) => {
+    const link = props.command?.onChange
+    if (!link) return
+    const changed = link.keys.find((_, index) => !before || now[index] !== before[index]) || link.keys[0]!
+    const current = ++linkGeneration
+    try {
+      const patch = await link.run({ ...data.value }, changed)
+      if (!patch || current !== linkGeneration || props.command?.onChange !== link) return
+      // 打开时自动带出的值不算用户修改，关闭时不提示未保存。
+      const clean = !dirty.value
+      data.value = { ...data.value, ...patch }
+      if (clean) baseline.value = formSignature(data.value)
+    } catch { /* 联动只是辅助填写，失败不影响手工填写和提交。 */ }
+  },
+)
 const similarItems = ref<Row[]>([])
 watch(() => [props.command?.path, data.value.name, data.value.specification], async (_, __, onCleanup) => {
   similarItems.value = []

@@ -88,6 +88,7 @@ function claimFields(): Field[] {
       ...(hasProjectScope.value
         ? [
             remote('project', '归属项目（选填；留空归入公司日常费用）', '/business/projects/', { optional: true }),
+            { key: 'project_basis', label: '项目来源', displayOnly: true, readonly: true, optional: true, visibleWhen: (data: Row) => Boolean(data.project_basis) },
             remote('task', '关联任务（售后费用请选择售后任务以便拆算售后成本）', '/business/tasks/', { optional: true }),
           ]
         : []),
@@ -97,12 +98,41 @@ function claimFields(): Field[] {
 
 const filled = (data: Row) => Object.fromEntries(Object.entries(data).filter(([, v]) => v !== '' && v != null))
 
+// 按费用发生日期自动带出归属项目：已批准出差 > 当天工时 > 当天在办任务，唯一时自动填，多个时只提示候选。
+// 员工改选或清空后不再覆盖；改了日期且项目仍是自动带出的，按新日期重新带出。
+function projectLink(): Command['onChange'] {
+  let auto: unknown = null
+  return {
+    keys: ['expense_date', 'project'],
+    async run(data, changed) {
+      if (changed === 'project') {
+        if (data.project && data.project === auto) return
+        auto = null
+        return { project_basis: data.project ? '本人选择' : '' }
+      }
+      if (data.project && data.project !== auto) return
+      if (!data.expense_date) return
+      const found = await read('/business/expense-claims/suggest-project/', { date: data.expense_date })
+      if (found.project) {
+        auto = found.project
+        return { project: found.project, project_basis: found.basis }
+      }
+      auto = null
+      return {
+        project: '',
+        project_basis: found.candidates?.length ? `可能归属：${found.candidates.map((c: Row) => c.label).join('、')}（请选择）` : '',
+      }
+    },
+  }
+}
+
 function openCreate() {
   command.value = {
     title: '发起费用报销',
     path: '/business/expense-claims/',
     fields: claimFields(),
     initial: { ...(props.projectId ? { project: props.projectId } : {}) },
+    ...(hasProjectScope.value && !props.projectId ? { onChange: projectLink() } : {}),
     prepare: data => ({ ...filled(data), submit: true }),
     notice: { type: 'info', text: '提交后可立即点「票据附件」上传发票 PDF 或手机拍票照片；审批通过并经财务核付后自动计入项目或公司成本。' },
   }
@@ -132,12 +162,18 @@ function openSubmit(row: Row) {
   }
 }
 
+// 审批时看归属项目是自动带出、本人选择还是未关联，漏选的项目费用一眼可见。
+function projectSource(row: Row) {
+  if (!row.project) return '未关联项目'
+  return String(row.project_basis || '本人选择')
+}
+
 function openApprove(row: Row) {
   const selfReq = Boolean(row.self_requested)
   command.value = {
     title: `审核通过报销 · ${row.code}`,
     path: `/business/expense-claims/${row.id}/approve/`,
-    subject: `${row.applicant_name} · ${row.project_name} · ${row.title} · ¥ ${money(row.amount)}`,
+    subject: `${row.applicant_name} · ${row.project_name}（${projectSource(row)}） · ${row.title} · ¥ ${money(row.amount)}`,
     fields: [
       {
         key: 'reason',
@@ -279,6 +315,7 @@ void load()
         <template #default="{ row }">
           <span>{{ row.project_code ? `${row.project_code} · ${row.project_name}` : '公司日常费用' }}</span>
           <small v-if="row.task_title" class="record-secondary">任务：{{ row.task_title }}</small>
+          <small class="record-secondary">{{ projectSource(row) }}</small>
         </template>
       </el-table-column>
       <el-table-column label="金额（元）" width="110" align="right"><template #default="{ row }"><strong>{{ money(row.amount) }}</strong></template></el-table-column>
@@ -314,7 +351,7 @@ void load()
           <span class="claim-badge" :class="statusTone(row.status)">{{ row.status_label }}</span>
         </div>
         <p class="record-secondary">{{ row.code }} · {{ row.applicant_name }} · {{ row.expense_date }} · <strong>¥ {{ money(row.amount) }}</strong></p>
-        <p class="record-secondary">{{ row.project_code ? `${row.project_code} ${row.project_name}` : '公司日常费用' }}<template v-if="row.task_title"> · {{ row.task_title }}</template></p>
+        <p class="record-secondary">{{ row.project_code ? `${row.project_code} ${row.project_name}` : '公司日常费用' }}<template v-if="row.task_title"> · {{ row.task_title }}</template> · {{ projectSource(row) }}</p>
         <div class="claim-actions">
           <el-button size="small" plain @click="attachmentRow = row">票据附件 ({{ row.document_count || 0 }})</el-button>
           <el-button v-if="row.can_approve" size="small" type="primary" @click="openApprove(row)">审批通过</el-button>

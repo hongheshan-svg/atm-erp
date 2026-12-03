@@ -45,6 +45,16 @@ class ExpenseClaimView(PermissionMixin, APIView):
         return Response(expenses.create_claim(request.user, key(request), request.data), status=201)
 
 
+class ExpenseProjectSuggestionView(PermissionMixin, APIView):
+    """按费用发生日期给本人报销单推荐归属项目（出差申请、当天工时、在办任务）。"""
+
+    read_roles = ALL_ROLES
+    write_roles = ALL_ROLES
+
+    def get(self, request):
+        return Response(expenses.suggestion(request.user, request.query_params))
+
+
 class ExpenseClaimSubmitView(PermissionMixin, APIView):
     read_roles = ALL_ROLES
     write_roles = ALL_ROLES

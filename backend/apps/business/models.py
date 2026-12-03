@@ -1481,6 +1481,8 @@ class ExpenseClaim(BaseModel):
     category = models.CharField(max_length=20, choices=Category.choices, default=Category.TRAVEL)
     project = models.ForeignKey(Project, models.PROTECT, null=True, blank=True, related_name='expense_claims')
     task = models.ForeignKey(Task, models.PROTECT, null=True, blank=True, related_name='expense_claims')
+    # 归属项目的来源：按出差申请、当天工时或在办任务自动带出（写明依据），或「本人选择」；未关联项目时为空。
+    project_basis = models.CharField(max_length=120, blank=True, default='')
     expense_date = models.DateField()
     amount = money()
     title = models.CharField(max_length=150)

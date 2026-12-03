@@ -4,7 +4,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User
-from apps.business.models import BankRecord, Delivery, Entry, Payment, Task, TimeEntry
+from apps.business.models import BankRecord, Delivery, Entry, ExpenseClaim, HRRequest, Payment, Task, TimeEntry
 
 from .test_commercial_chain import TODAY, BusinessFixtures
 
@@ -164,3 +164,60 @@ class CancelledTaskRemovalTests(BusinessFixtures, TestCase):
     def ids(self, path, **params):
         data = self.get('manager', path, params)
         return {row['id'] for row in data.get('results', data)}
+
+
+class ExpenseProjectSuggestionTests(BusinessFixtures, TestCase):
+    """报销单按费用日期自动带出项目：出差申请 > 当天工时 > 在办任务；多个候选不替员工选。"""
+
+    def setUp(self):
+        self.setup_business()
+        self.first = self.active_project()
+        self.second = self.active_project()
+
+    def suggest(self, when='2026-09-03'):
+        return self.get('member', 'expense-claims/suggest-project/', {'date': when})
+
+    def claim(self, project=None, when='2026-09-03'):
+        data = {'category': 'travel', 'expense_date': when, 'amount': '100', 'title': '高铁', 'submit': False}
+        if project:
+            data['project'] = project.pk
+        return ExpenseClaim.objects.get(pk=self.post('member', 'expense-claims/', data, status=201)['id'])
+
+    def test_trip_then_time_then_tasks_and_basis_recorded_by_server(self):
+        member = self.users['member']
+        self.assertEqual(self.suggest(), {'project': None, 'label': '', 'basis': '', 'candidates': []})
+        # 两个项目都有在办任务：只列候选，不替员工选。
+        for project in (self.first, self.second):
+            Task.objects.create(
+                project=project, kind='design', title='设计', assignee=member, started_date='2026-09-01'
+            )
+        found = self.suggest()
+        self.assertIsNone(found['project'])
+        self.assertEqual({row['id'] for row in found['candidates']}, {self.first.pk, self.second.pk})
+        # 当天工时只在第二个项目：按工时带出。
+        task = self.second.tasks.get(title='设计')
+        TimeEntry.objects.create(task=task, user=member, date='2026-09-03', hours=Decimal('8'), reason='现场')
+        found = self.suggest()
+        self.assertEqual((found['project'], found['basis']), (self.second.pk, '按 2026-09-03 当天登记的工时自动带出'))
+        # 已批准的出差申请优先。
+        trip = HRRequest.objects.create(
+            code='HR-T1',
+            category='business_trip',
+            status='approved',
+            applicant=member,
+            project=self.first,
+            start_date='2026-09-02',
+            end_date='2026-09-05',
+            duration_days=Decimal('4'),
+            destination='苏州',
+            reason='现场调试',
+        )
+        found = self.suggest()
+        self.assertEqual((found['project'], found['basis']), (self.first.pk, f'按出差申请 {trip.code} 自动带出'))
+        # 出差结束后、当天没有工时：两个项目都有在办任务，只给候选。
+        self.assertIsNone(self.suggest('2026-09-06')['project'])
+        # 服务端记录来源：与带出一致记依据，改选记「本人选择」，不选为空。
+        self.assertEqual(self.claim(self.first).project_basis, f'按出差申请 {trip.code} 自动带出')
+        self.assertEqual(self.claim(self.second).project_basis, '本人选择')
+        self.assertEqual(self.claim().project_basis, '')
+        self.get('member', 'expense-claims/suggest-project/', {'date': 'bad'}, status=400)
