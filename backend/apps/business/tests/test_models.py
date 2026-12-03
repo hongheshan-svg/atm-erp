@@ -21,6 +21,23 @@ class ModelTests(TestCase):
         )
         self.item = Item.objects.create(code='MAT1', name='电机')
 
+    def test_new_migrations_do_not_mix_data_updates_with_schema_changes(self):
+        """PostgreSQL 在同一事务里先改数据（触发外键检查）再改表结构会报 pending trigger events，升级整体失败。
+
+        v1.8.67 的 0044 即因此在有已删除任务的库上升级失败；从 0044 起数据处理与结构调整分开成独立迁移。
+        """
+        from django.db import migrations as ops
+        from django.db.migrations.loader import MigrationLoader
+
+        loader = MigrationLoader(None, ignore_no_migrations=True)
+        for (app, name), migration in loader.disk_migrations.items():
+            if app != 'business' or int(name[:4]) < 44:
+                continue
+            data = any(isinstance(op, (ops.RunPython, ops.RunSQL)) for op in migration.operations)
+            schema = any(not isinstance(op, (ops.RunPython, ops.RunSQL)) for op in migration.operations)
+            with self.subTest(migration=name):
+                self.assertFalse(data and schema, '数据处理与表结构调整请拆成两个迁移')
+
     def test_member_scope_is_enforced(self):
         self.assertFalse(projects_for(self.member, Project.objects.all()).exists())
         with self.assertRaises(PermissionDenied):
