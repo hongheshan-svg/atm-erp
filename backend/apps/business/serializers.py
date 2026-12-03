@@ -424,6 +424,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
     created_at = serializers.DateTimeField(read_only=True)
     # 谁建的、谁提交的；回到草稿的单子另写明是退回、同意修改申请还是反审，谁、何时、为什么。
     created_by_name = PersonNameField(source='created_by')
+    first_approved_by_name = PersonNameField(source='first_approved_by')
     submitted_by_name = serializers.SerializerMethodField()
     returned_action = serializers.SerializerMethodField()
     returned_note = serializers.SerializerMethodField()
@@ -494,7 +495,13 @@ class PurchaseSerializer(serializers.ModelSerializer):
         return project_allowed(self.context['request'].user, obj.project, MANAGERS)
 
     def get_can_approve(self, obj):
-        return project_allowed(self.context['request'].user, obj.project, PURCHASE_APPROVERS)
+        user = self.context['request'].user
+        if obj.first_approved_by_id:
+            # 已过一级审批、待终审：只有经理或管理员，且一级审批人本人只有管理员可例外终审。
+            return project_allowed(user, obj.project, MANAGERS) and (
+                user.pk != obj.first_approved_by_id or has_role(user, {'admin'})
+            )
+        return project_allowed(user, obj.project, PURCHASE_APPROVERS)
 
     def get_can_edit_purchase(self, obj):
         return project_allowed(self.context['request'].user, obj.project, PURCHASERS)
@@ -530,6 +537,8 @@ class PurchaseSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseOrder
         fields = [
+            'first_approved_by_name',
+            'first_approved_at',
             'can_manage',
             'can_approve',
             'can_edit_purchase',

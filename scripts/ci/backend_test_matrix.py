@@ -18,6 +18,7 @@ TARGETS = {
         'apps.business.tests.test_sales',
         'apps.business.tests.test_contract_correct',
         'apps.business.tests.test_erp_insights',
+        'apps.business.tests.test_procurement_controls',
         'apps.business.tests.test_document_changes',
         'apps.business.tests.test_budgets',
         'apps.business.tests.test_commercial_chain',
@@ -100,6 +101,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
     ),
     'projects': (
+        'procurement_controls',
         'erp_insights',
         'list_filters',
         'document_preview',
@@ -152,6 +154,7 @@ MODULE_TESTS = {
         'audit_fixes',
     ),
     'purchases': (
+        'procurement_controls',
         'erp_insights',
         'bom_revision',
         'document_changes',
@@ -185,6 +188,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
     ),
     'inventory': (
+        'procurement_controls',
         'erp_insights',
         'list_filters',
         'material_tracking',
@@ -210,6 +214,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'finance': (
+        'procurement_controls',
         'erp_insights',
         'list_filters',
         'document_preview',
@@ -240,6 +245,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'masterdata': (
+        'procurement_controls',
         'erp_insights',
         'deletions',
         'module_purge',

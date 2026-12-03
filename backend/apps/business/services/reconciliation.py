@@ -14,6 +14,7 @@ from apps.core.permissions import FINANCE, MANAGERS, require_role
 from ..models import Document, Entry, Reconciliation
 from .approval import independent_approval
 from .common import ZERO, audit, fields, lookup, number, project_action, rounded, save, text
+from .procurement_rules import invoice_match
 
 
 def signed_number(value, key):
@@ -118,8 +119,15 @@ def snapshot(statement):
             ZERO,
         )
         data['received_net'] = received_value
+        match = invoice_match(
+            entry, ordered=entry.amount - entry.credit_amount, received=received_value, paid=baseline_paid
+        )
+        data['invoice_match'] = match
         if statement.kind == 'settlement':
             eligible = max(ZERO, min(remaining, received_value - baseline_paid))
+            if match['limit'] is not None:
+                # 付款前发票校验（拦截模式）：结算付款不超过已开票金额加容差；预付款不受此限。
+                eligible = min(eligible, match['limit'])
             if statement.settlement_month:
                 from .monthly import entry_totals
 
@@ -160,6 +168,8 @@ def economic_facts(data):
         'payments': {'reason'},
     }
     result = dict(data)
+    # 三单对照只作展示；拦截模式下的影响已体现在 eligible 里，旧对账单快照没有这一段也视为未变化。
+    result.pop('invoice_match', None)
     for section, keys in ignored.items():
         value = data.get(section)
         if isinstance(value, list):
@@ -181,6 +191,9 @@ def check_allowance(statement):
             if statement.entry.purchase_id and statement.kind == 'settlement'
             else ''
         )
+        match = statement.snapshot.get('invoice_match') or {}
+        if match.get('limit') is not None and statement.kind == 'settlement':
+            hint += f'已开票 ¥{match["invoiced"]}，按公司规则结算付款不能超过已开票金额，请先登记供应商发票。'
         raise Conflict({'approved_amount': f'核准金额超过可结算额度，当前可结算额度为 {eligible:.2f} 元。{hint}'})
 
 

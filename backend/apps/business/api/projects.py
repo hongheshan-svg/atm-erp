@@ -11,6 +11,7 @@ from apps.core.permissions import (
     MONEY_READERS,
     OPERATION_ROLES,
     PRODUCTION_MANAGERS,
+    PURCHASERS,
     projects_for,
     require_project,
     require_role,
@@ -94,6 +95,9 @@ class ProjectView(ImportableMixin, ReadView):
             self.write_roles = BOM_WRITERS
         elif self.action == 'service':
             self.write_roles = PRODUCTION_MANAGERS
+        elif self.action == 'unit_budgets':
+            self.read_roles = MONEY_READERS | PURCHASERS
+            self.write_roles = MANAGERS
         return super().get_permissions()
 
     # 列表排序只开放这几种；默认仍按创建倒序。交期为空的项目排在最后。
@@ -279,6 +283,16 @@ class ProjectView(ImportableMixin, ReadView):
                 for row in page
             ]
         )
+
+    @action(detail=True, methods=['get', 'post'], url_path='unit-budgets')
+    def unit_budgets(self, request, pk=None):
+        from ..services import unit_budgets
+
+        project = self.get_object()
+        if request.method == 'POST':
+            unit_budgets.revise(request.user, key(request), project.pk, request.data)
+            project.refresh_from_db()
+        return Response(unit_budgets.report(request.user, project))
 
     @action(detail=True, methods=['get'], url_path='cost-analysis')
     def cost_analysis(self, request, pk=None):

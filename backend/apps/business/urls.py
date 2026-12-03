@@ -56,6 +56,15 @@ from .api.invoices import InvoiceAttachView, InvoiceImportView, InvoiceView, Inv
 from .api.masterdata import ItemView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
 from .api.module_purge import ModulePurgeView
+from .api.procurement import (
+    InquiryActionView,
+    InquiryDetailView,
+    InquiryView,
+    PriceAgreementRemoveView,
+    PriceAgreementView,
+    ProcurementRuleView,
+    SupplierScorecardView,
+)
 from .api.projects import ProjectView
 from .api.purchases import PurchaseView
 from .api.reconciliation import BankAccountView, BankMatchView, BankView, ReconciliationView, SupplierMonthlyView
@@ -108,6 +117,13 @@ urlpatterns = [
     path('stock-summary/', StockSummaryView.as_view()),
     path('vouchers/', VoucherView.as_view()),
     path('vouchers/accounts/', VoucherAccountView.as_view()),
+    path('procurement-rules/', ProcurementRuleView.as_view()),
+    path('supplier-scorecard/', SupplierScorecardView.as_view()),
+    path('inquiries/', InquiryView.as_view()),
+    path('inquiries/<int:pk>/', InquiryDetailView.as_view()),
+    path('inquiries/<int:pk>/<str:name>/', InquiryActionView.as_view()),
+    path('price-agreements/', PriceAgreementView.as_view()),
+    path('price-agreements/<int:pk>/remove/', PriceAgreementRemoveView.as_view()),
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     path('invoices/', InvoiceView.as_view()),
     path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),

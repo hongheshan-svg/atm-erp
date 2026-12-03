@@ -210,6 +210,8 @@ class Company(models.Model):
     wecom_base_url = models.CharField(max_length=255, blank=True, default='')
     # 凭证导出的科目对照（键见 business.services.vouchers.DEFAULT_ACCOUNTS），空表示使用默认科目。
     voucher_accounts = models.JSONField(default=dict, blank=True)
+    # 采购管控规则：二级审批金额线、付款发票校验、长周期件预留，见 business/services/procurement_rules.py。
+    procurement_rules = models.JSONField(default=dict, blank=True)
 
     class Meta:
         db_table = 'lean_company'

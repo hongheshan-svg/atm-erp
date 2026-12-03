@@ -9,6 +9,7 @@ import { money } from '../utils/money'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
 import CostSources from './CostSources.vue'
+import UnitBudgetPanel from './UnitBudgetPanel.vue'
 const showSources = ref(false)
 const amount = (value: unknown) => money(value, { placeholder: '未设置' })
 // contract 只在有金额权限时由项目页传入，用于指标带里的毛利；不传则不显示合同与毛利。
@@ -110,6 +111,7 @@ function estimate() {
       <p class="muted budget-basis">已承诺仅含已批准未收货采购；实际材料含退货价差。人工、费用仅计已有实际记录，未付款费用不重复计入承诺。累计采购净额另与材料预算比较，收货不会释放采购额度；以上不代表完工成本预测。</p>
       <div v-if="report.quote_estimate" class="budget-totals" data-testid="quote-estimate"><span>报价测算 <strong>{{ money(report.quote_estimate.total, { currency: true }) }}</strong></span><span v-for="row in report.quote_estimate.rows" :key="row.key">{{ row.label }} 测算 {{ money(row.estimate) }} / 实际 {{ money(row.actual) }}</span><span v-if="report.quote_estimate.margin != null">测算毛利率 <strong>{{ report.quote_estimate.margin }}%</strong></span></div>
       <div class="budget-totals"><span>预计剩余材料 {{ money(report.remaining_materials, { placeholder: '未估算' }) }}</span><span>预计剩余人工 {{ money(report.remaining_labor, { placeholder: '未估算' }) }}</span><span>预计剩余费用 {{ money(report.remaining_expenses, { placeholder: '未估算' }) }}</span><strong :class="{ 'budget-overrun': report.configured && report.forecast_total != null && Number(report.forecast_total) > Number(report.budget_total) }">预计完工成本 {{ money(report.forecast_total, { placeholder: '未完整估算' }) }}</strong><el-button v-if="manager() && canManage !== false && ['active', 'delivering', 'warranty'].includes(status)" @click="estimate" :disabled="Boolean(error)">更新完工估算</el-button></div>
+      <UnitBudgetPanel :project-id="projectId" :revision="revision" :can-edit="manager() && canManage !== false && ['active', 'delivering', 'warranty'].includes(status)" />
       <section v-if="perf" class="performance" aria-label="进度与成本表现" data-testid="project-performance">
         <h3>进度与成本表现</h3>
         <dl class="cost-metrics">

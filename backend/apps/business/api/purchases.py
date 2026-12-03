@@ -34,9 +34,9 @@ from .common import ImportableMixin, ReadView, key
 class PurchaseView(ImportableMixin, ReadView):
     read_roles = PURCHASE_READERS
     write_roles = PURCHASE_READERS
-    queryset = PurchaseOrder.objects.select_related('supplier', 'project', 'created_by').prefetch_related(
-        'lines__item', 'lines__bom_line', 'lines__revision__old_item', 'project__members'
-    )
+    queryset = PurchaseOrder.objects.select_related(
+        'supplier', 'project', 'created_by', 'first_approved_by'
+    ).prefetch_related('lines__item', 'lines__bom_line', 'lines__revision__old_item', 'project__members')
     serializer_class = PurchaseSerializer
     filterset_fields = ['project', 'supplier', 'status']
     search_fields = ['code', 'supplier__name', 'project__name']
@@ -240,7 +240,17 @@ class PurchaseView(ImportableMixin, ReadView):
         require_project(request.user, purchase.project, MONEY_READERS | PURCHASE_APPROVERS)
         report = budgets.purchase_visibility(request.user, budgets.purchase_check(purchase), purchase.project)
         # BOM 复核与预算快照分开返回：不进入 snapshot，超 BOM 只提示审批人，不改变预算拦截口径。
-        return Response({**report, **supply.bom_review(purchase)})
+        from ..services.procurement_rules import agreement_overruns, rules
+
+        # 二级审批金额线与协议价超出明细一并返回，审批对话框只读这一个接口。
+        return Response(
+            {
+                **report,
+                **supply.bom_review(purchase),
+                'second_approval_amount': rules()['second_approval_amount'],
+                'agreement_overruns': agreement_overruns(purchase),
+            }
+        )
 
     @action(detail=True, methods=['post'], url_path='approve-over-budget')
     def approve_over_budget(self, request, pk=None):

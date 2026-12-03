@@ -124,8 +124,10 @@ async function fetchPriceHistory(itemId: number) {
 }
 function historySummary(itemId: number): string {
   const info = priceHistory.value[itemId]
-  if (!info || !info.count) return ''
-  return `历史价：最近 ¥${info.last_price}（¥${info.min_price} ~ ¥${info.max_price}，近 ${info.count} 单）`
+  if (!info || (!info.count && !info.agreements?.length)) return ''
+  const agreements = ((info.agreements || []) as Row[]).map(row => `${row.supplier_name} 协议价 ¥${row.unit_price}`).join('；')
+  if (!info.count) return agreements
+  return `历史价：最近 ¥${info.last_price}（¥${info.min_price} ~ ¥${info.max_price}，近 ${info.count} 单）${agreements ? `；${agreements}` : ''}`
 }
 function add(row: Row) {
   if (selected.value.includes(row.bom_line) || !eligible(row)) return
@@ -320,13 +322,13 @@ async function save(submit = false) {
             <p v-if="!chosen.length" class="draft-empty">在 BOM 选料区勾选有缺料的物料，采购明细会显示在这里。</p>
             <div v-for="group in groups" :key="group.item" class="draft-group" :class="{ 'draft-group-multi': group.multi }" :role="group.multi ? 'group' : undefined" :aria-label="group.multi ? `物料组 ${group.first.item_code}` : undefined">
               <div v-if="group.multi" class="draft-group-head">
-                <div class="draft-group-title"><strong>{{ group.first.item_name }}</strong><small>{{ group.first.item_code }} · {{ group.rows.length }} 个单元 · 合计 {{ group.quantity }} {{ group.first.unit }}</small><small v-if="group.first.specification" class="draft-spec" :title="group.first.specification">{{ group.first.specification }}</small><small v-if="historySummary(group.item)" class="price-history-hint">{{ historySummary(group.item) }} <button type="button" class="link-fill" :disabled="saving" @click="setGroupPrice(group.item, String(priceHistory[group.item]?.last_price || ''))">填入最近价</button></small></div>
+                <div class="draft-group-title"><strong>{{ group.first.item_name }}</strong><small>{{ group.first.item_code }} · {{ group.rows.length }} 个单元 · 合计 {{ group.quantity }} {{ group.first.unit }}</small><small v-if="group.first.specification" class="draft-spec" :title="group.first.specification">{{ group.first.specification }}</small><small v-if="historySummary(group.item)" class="price-history-hint">{{ historySummary(group.item) }} <button v-if="priceHistory[group.item]?.last_price" type="button" class="link-fill" :disabled="saving" @click="setGroupPrice(group.item, String(priceHistory[group.item]?.last_price || ''))">填入最近价</button></small></div>
                 <label>组含税单价（元）<input :value="groupPrice[group.item] ?? ''" inputmode="decimal" :aria-label="`${group.first.item_code} 组含税单价（元）`" placeholder="填一次，各单元同价" :disabled="saving" @input="setGroupPrice(group.item, ($event.target as HTMLInputElement).value)" /></label>
               </div>
               <div v-for="row in group.rows" :key="row.bom_line" class="draft-item" role="group" :aria-label="`采购明细 ${row.item_code} ${row.assembly_unit || ''}`">
                 <div class="draft-item-title"><div>
                   <strong v-if="group.multi">{{ row.assembly_unit || '未分单元' }}<small v-if="row.required_date" class="draft-due" :class="{ 'overdue-date': overdue(row) }">需求 {{ row.required_date }}</small></strong>
-                  <template v-else><strong>{{ row.item_name }}</strong><small>{{ row.item_code }} · {{ row.assembly_unit || '未分单元' }}</small><small v-if="row.specification || row.required_date"><span v-if="row.specification" class="draft-spec" :title="row.specification">{{ row.specification }}</span><span v-if="row.required_date" :class="{ 'overdue-date': overdue(row) }">{{ row.specification ? ' · ' : '' }}需求 {{ row.required_date }}</span></small><small v-if="historySummary(row.item)" class="price-history-hint">{{ historySummary(row.item) }} <button type="button" class="link-fill" :disabled="saving" @click="setRowPrice(row, String(priceHistory[row.item]?.last_price || ''))">填入最近价</button></small></template>
+                  <template v-else><strong>{{ row.item_name }}</strong><small>{{ row.item_code }} · {{ row.assembly_unit || '未分单元' }}</small><small v-if="row.specification || row.required_date"><span v-if="row.specification" class="draft-spec" :title="row.specification">{{ row.specification }}</span><span v-if="row.required_date" :class="{ 'overdue-date': overdue(row) }">{{ row.specification ? ' · ' : '' }}需求 {{ row.required_date }}</span></small><small v-if="historySummary(row.item)" class="price-history-hint">{{ historySummary(row.item) }} <button v-if="priceHistory[row.item]?.last_price" type="button" class="link-fill" :disabled="saving" @click="setRowPrice(row, String(priceHistory[row.item]?.last_price || ''))">填入最近价</button></small></template>
                 </div><el-button text :icon="Close" :aria-label="`移除 ${row.item_code} ${row.assembly_unit || ''}`" :disabled="saving" @click="remove(row.bom_line)" /></div>
                 <div class="draft-price-row" :class="{ 'draft-price-row-grouped': group.multi }"><label>数量<span><input v-model="row.quantity" inputmode="decimal" aria-label="采购数量" required :disabled="saving" /><small>{{ row.unit }}</small></span></label>
                   <label v-if="!group.multi">含税单价（元）<input :value="row.unit_price" inputmode="decimal" aria-label="含税单价（元）" placeholder="请填写" required :disabled="saving" @input="setRowPrice(row, ($event.target as HTMLInputElement).value)" /></label>

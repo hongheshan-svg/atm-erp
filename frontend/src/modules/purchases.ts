@@ -444,7 +444,14 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const historyEntries = await Promise.all(
       itemIds.map(async id => [id, await read(`/business/items/${id}/price-history/`, { limit: 5 }).catch(() => null)] as const),
     )
-    const priceHistoryMap = Object.fromEntries(historyEntries.filter(([, v]) => v && v.count > 0))
+    const priceHistoryMap = Object.fromEntries(historyEntries.filter(([, v]) => v && (v.count > 0 || v.agreements?.length)))
+    const amount = Number(check.purchase_amount ?? 0)
+    const tierLine = check.second_approval_amount ? Number(check.second_approval_amount) : null
+    // 二级审批：已过一级的显示一级审批人；达到金额线但尚未一级审批的，提示批准后还需经理终审。
+    const tierText = r.first_approved_by_name
+      ? `一级审批：${r.first_approved_by_name}（${String(r.first_approved_at || '').slice(0, 16).replace('T', ' ')}）。本单达到二级审批线，本次为经理终审。`
+      : tierLine !== null && amount >= tierLine ? `本单金额达到二级审批线 ¥${formatMoney(tierLine)}：你批准后为一级审批，还需另一位经理终审。` : ''
+    const overAgreement = Boolean(check.agreement_overruns?.length)
     const summary = check.scope === 'purchasing'
       ? `本单 ¥${formatMoney(check.purchase_amount)}；材料占用 ¥${formatMoney(check.materials_occupied)}；累计采购净额 ¥${formatMoney(check.purchase_net)}${check.configured ? `；材料预算 ¥${formatMoney(check.materials_budget)}` : ''}。`
       : `本单 ¥${formatMoney(check.purchase_amount)}；批准后实际＋在途 ¥${formatMoney(check.occupied_total)}；累计采购净额 ¥${formatMoney(check.purchase_net)}。`
@@ -453,16 +460,19 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const content = approvalContent(r, check, priceHistoryMap)
     if (check.over_budget) return {
       title: '超预算采购审批', path: `/business/purchases/${r.id}/approve-over-budget/`,
-      notice: { type: 'warning', text: `${check.warnings.join('；')}。${summary}${bomText}` },
+      notice: { type: 'warning', text: `${tierText}${check.warnings.join('；')}。${summary}${bomText}` },
       fields: [...content.fields, { ...reason, label: '超预算批准原因', type: 'textarea' }, { key: 'confirmed', label: '确认承担本次超预算采购', type: 'boolean', initial: false }],
       initial: content.initial,
       prepare: data => ({ reason: data.reason, confirmed: data.confirmed, expected_snapshot: check.snapshot }),
     }
     return {
-      title: name, path: `/business/purchases/${r.id}/approve/`, fields: [...content.fields, { ...reason, optional: true, hint: '申请人不可自行审批；管理员例外处理本人申请时必填。' }],
+      title: r.first_approved_by_name ? '采购终审' : name, path: `/business/purchases/${r.id}/approve/`,
+      fields: [...content.fields, overAgreement
+        ? { ...reason, label: '高于协议价的原因', type: 'textarea', hint: '有明细单价高于该供应商有效协议价，须写明原因。' }
+        : { ...reason, optional: true, hint: '申请人不可自行审批；管理员例外处理本人申请时必填。' }],
       initial: content.initial,
       prepare: data => (data.reason ? { reason: data.reason } : {}),
-      notice: { type: check.configured && !bomWarnings.length ? 'info' : 'warning', text: `${check.configured ? `预算检查通过。${summary}` : `项目未设置预算，本次批准不进行预算拦截。${summary}`}${bomText}` },
+      notice: { type: check.configured && !bomWarnings.length && !tierText && !overAgreement ? 'info' : 'warning', text: `${tierText}${check.configured ? `预算检查通过。${summary}` : `项目未设置预算，本次批准不进行预算拦截。${summary}`}${bomText}` },
     }
   }
   let path = endpoint(resource) + r.id + '/'
@@ -635,6 +645,9 @@ export function approvalContent(r: Row, check: Row, priceHistoryMap: Record<numb
         ? `⚠ 高于历史均价 +${diffPct}%（历史均价 ¥${hist.avg_price} / 最近 ¥${hist.last_price}）`
         : `历史最近 ¥${hist.last_price}（均价 ¥${hist.avg_price}）`
     }
+    // 同一供应商有效协议价：高于协议价时批准须写原因（后端同样拦截）。
+    const agreement = ((priceHistoryMap[Number(line.item)]?.agreements || []) as Row[]).find(row => Number(row.supplier) === Number(r.supplier))
+    if (agreement) histNote = `${Number(line.unit_price || 0) > Number(agreement.unit_price) ? '⚠ 高于协议价' : '协议价'} ¥${agreement.unit_price}${histNote ? `；${histNote}` : ''}`
     return [
       `${i + 1}. ${[line.item_code, line.item_name, line.specification].filter(Boolean).join(' · ')}`,
       ...(line.assembly_unit ? [line.assembly_unit] : []),
