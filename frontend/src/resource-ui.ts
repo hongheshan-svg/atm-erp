@@ -13,22 +13,31 @@ export const resourceFilters: Record<string, ResourceFilter> = {
   items: { key: 'part_type', label: '物料类别', options: partTypes },
   partners: { key: 'kind', label: '往来类型', options: { customer: '客户', supplier: '供应商', both: '客户及供应商' } },
   entries: { key: 'kind', label: '款项类型', options: { receivable: '应收', payable: '应付', expense: '费用' } },
+  payments: { key: 'direction', label: '收付方向', options: { in: '收款', out: '付款' } },
+  deliveries: { key: 'accepted', label: '验收状态', options: { false: '待验收', true: '已验收' } },
+  reconciliations: { key: 'status', label: '对账状态', options: { draft: '待确认', confirmed: '已确认', void: '已作废' } },
+  'bank-records': { key: 'state', label: '流水状态', options: { open: '待认领 / 匹配', review: '待核实户名', done: '已核对', void: '已作废' } },
+  documents: { key: 'category', label: '附件分类', options: { drawing: '图纸', contract: '合同', receipt: '结算凭证', delivery: '交付验收', other: '其他' } },
   moves: { key: 'kind', label: '流水类型', options: { opening: '期初', receipt: '采购收货', issue: '项目领料', return: '项目退料', purchase_return: '采购退货', receipt_reversal: '反审冲回', count: '盘点', scrap: '旧版报废', rework: '送修改制' } },
 }
 export function filterQuery(config: ResourceFilter | undefined, value: string): Record<string, string> {
   if (!config || !value) return {}
   return config.params?.[value] || { [config.key]: value }
 }
-// 搜索条上的附加筛选/排序（可选）：person = 从用户目录选一人，check = 勾选，sort = 排序下拉；值直接作为查询参数。
-export type ExtraFilter = { key: string; label: string; kind: 'person' | 'check' | 'sort'; roles?: string[]; value?: string; options?: Record<string, string> }
+// 搜索条上的附加筛选/排序（可选）：person = 从用户目录选一人，check = 勾选，sort = 排序下拉，select = 带「全部」的下拉；值直接作为查询参数。
+export type ExtraFilter = { key: string; label: string; kind: 'person' | 'check' | 'sort' | 'select'; roles?: string[]; value?: string; options?: Record<string, string> }
 export const extraFilters: Record<string, ExtraFilter[]> = {
   projects: [
     { key: 'manager', label: '负责人', kind: 'person', roles: ['manager', 'admin'] },
     { key: 'overdue', label: '只看有逾期', kind: 'check', value: 'true' },
     { key: 'ordering', label: '排序', kind: 'sort', options: { '': '默认排序', due_date: '计划交期最近', '-due_date': '计划交期最远', '-task_overdue': '逾期任务最多' } },
   ],
+  reconciliations: [{ key: 'kind', label: '对账类型', kind: 'select', options: { settlement: '业务对账', prepayment: '预付款核准', refund: '退款对账' } }],
+  time: [{ key: 'user', label: '人员', kind: 'person' }],
 }
-export const searchableResources = ['sales', 'projects', 'tasks', 'purchases', 'items', 'partners', 'documents', 'reconciliations', 'bank-records', 'users', 'stocks', 'entries', 'audit', 'issue-slips']
+export const searchableResources = ['sales', 'projects', 'tasks', 'purchases', 'items', 'partners', 'documents', 'reconciliations', 'bank-records', 'users', 'stocks', 'entries', 'audit', 'issue-slips', 'payments', 'deliveries', 'time', 'moves']
+// 带开始、结束日期筛选的列表（查询参数 date_from / date_to）。
+export const datedResources = ['audit', 'issue-slips', 'payments', 'time']
 // 项目与销售同一套：长表单（新建项目）占满工作区，短操作在右侧面板，不再单独弹居中对话框。
 export const sidePanelResources = ['projects', 'sales', 'purchases', 'items', 'partners', 'users', 'company', 'codes', 'audit', 'stocks', 'tasks', 'deliveries', 'entries', 'reconciliations', 'bank-records', 'payments']
 

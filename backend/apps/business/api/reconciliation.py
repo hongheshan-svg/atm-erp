@@ -298,6 +298,20 @@ class BankView(ReadView):
     # 「关联未认领款退回」要在同账户、同户名里找对应的银行支出；不开出来前端只能拉全量再过滤。
     filterset_fields = ['project', 'needs_review', 'account', 'counterparty']
     search_fields = ['account', 'reference', 'counterparty']
+    # 列表状态与前端「状态」列同一口径：作废 > 待核实户名 > 已核对（无未匹配金额）> 待认领。
+    STATES = {
+        'void': lambda q: q.exclude(void_reason=''),
+        'review': lambda q: q.filter(void_reason='', needs_review=True),
+        'done': lambda q: q.filter(void_reason='', needs_review=False, net_remaining=0),
+        'open': lambda q: q.filter(void_reason='', needs_review=False, net_remaining__gt=0),
+    }
+
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        state = self.request.query_params.get('state', '')
+        if state and state not in self.STATES:
+            raise ValidationError({'state': '未知的流水状态。'})
+        return self.STATES[state](queryset) if state else queryset
 
     def create(self, request):
         return Response(banking.create(request.user, key(request), request.data), status=201)

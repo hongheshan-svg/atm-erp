@@ -43,6 +43,7 @@ TARGETS = {
         'apps.business.tests.test_operational_review',
         'apps.business.tests.test_reconciliation',
         'apps.business.tests.test_bank_import',
+        'apps.business.tests.test_list_filters',
         'apps.business.tests.test_bank_identity',
         'apps.business.tests.test_system_reliability',
         'apps.business.tests.test_payment_terms',
@@ -93,6 +94,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
     ),
     'projects': (
+        'list_filters',
         'document_preview',
         'progress',
         'deletions',
@@ -173,6 +175,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
     ),
     'inventory': (
+        'list_filters',
         'material_tracking',
         'bom_revision',
         'deletions',
@@ -196,6 +199,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'finance': (
+        'list_filters',
         'document_preview',
         'progress',
         'deletions',

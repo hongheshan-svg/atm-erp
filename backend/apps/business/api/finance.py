@@ -1,5 +1,6 @@
-from django.db.models import Case, DecimalField, Exists, F, OuterRef, Sum, Value, When
+from django.db.models import Case, DecimalField, Exists, F, OuterRef, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
+from django_filters import rest_framework as filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -76,6 +77,23 @@ class EntryView(ImportableMixin, ReadView):
         return Response(finance.cancel_expense(request.user, key(request), self.get_object().pk, request.data))
 
 
+class PaymentFilter(filters.FilterSet):
+    # 与列表「收 / 付金额」同一口径（banking.cash_amount）：应收为正、应付与费用取反，按实际现金方向区分；
+    # 退款、冲销是负数金额，会落到相反方向。
+    direction = filters.ChoiceFilter(choices=[('in', '收款'), ('out', '付款')], method='by_direction')
+    date_from = filters.DateFilter(field_name='date', lookup_expr='gte')
+    date_to = filters.DateFilter(field_name='date', lookup_expr='lte')
+
+    class Meta:
+        model = Payment
+        fields = ['entry', 'entry__project', 'method', 'account']
+
+    def by_direction(self, queryset, name, value):
+        receivable = Q(entry__kind='receivable')
+        incoming = (receivable & Q(amount__gt=0)) | (~receivable & Q(amount__lt=0))
+        return queryset.filter(incoming) if value == 'in' else queryset.exclude(incoming)
+
+
 class PaymentView(ImportableMixin, ReadView):
     read_roles = MONEY_READERS
     write_roles = FINANCE
@@ -92,7 +110,17 @@ class PaymentView(ImportableMixin, ReadView):
     )
     serializer_class = PaymentSerializer
     # 银行匹配按结算方式和账户找候选流水；不开出来前端只能拉全量再过滤。
-    filterset_fields = ['entry', 'entry__project', 'method', 'account']
+    filterset_class = PaymentFilter
+    search_fields = [
+        'entry__title',
+        'entry__project__code',
+        'entry__project__name',
+        'entry__project__customer__name',
+        'entry__purchase__supplier__name',
+        'account',
+        'reference',
+        'reason',
+    ]
 
     @action(detail=True, methods=['post'], url_path='attach-evidence')
     def attach_evidence(self, request, pk=None):
