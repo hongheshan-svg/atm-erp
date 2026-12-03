@@ -68,6 +68,7 @@ class ItemView(MasterView):
 
         from ..models import PurchaseLine
         from ..services.common import ZERO, rounded
+        from ..services.procurement_rules import active_agreements
 
         require_role(request.user, PURCHASE_MONEY_READERS)
         item = self.get_object()
@@ -96,6 +97,15 @@ class ItemView(MasterView):
                 'min_price': f'{min(prices):.2f}' if prices else None,
                 'max_price': f'{max(prices):.2f}' if prices else None,
                 'avg_price': f'{rounded(sum(prices, ZERO) / Decimal(len(prices))):.2f}' if prices else None,
+                'agreements': [
+                    {
+                        'supplier': row.supplier_id,
+                        'supplier_name': row.supplier.name,
+                        'unit_price': f'{row.unit_price:.2f}',
+                        'valid_to': row.valid_to.isoformat() if row.valid_to else None,
+                    }
+                    for row in active_agreements([item.pk]).values()
+                ],
                 'records': [
                     {
                         'id': line.pk,

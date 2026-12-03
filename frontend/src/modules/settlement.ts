@@ -161,6 +161,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       ['确认人', d.confirmed_name], ['确认时间', dateTimeText(d.confirmed_at, '')], ['作废原因', d.void_reason],
       ...(s.monthly ? [['对账月份', s.monthly.month], ['月期初', s.monthly.opening], ['月收货', s.monthly.received], ['月退货', s.monthly.returned], ['月净付款', s.monthly.paid], ['月期末', s.monthly.closing]] : []),
       ...(s.purchase ? [['采购单', s.purchase.code], ['供应商', s.purchase.supplier], ['采购账期', termLabel(s.purchase)], ['收货净额', s.received_net]] : []),
+      // 三单对照（采购、收货、发票、已付）：按公司规则提示或限制结算付款。
+      ...(s.invoice_match && s.invoice_match.mode !== 'off' ? [['三单对照', `采购 ${s.invoice_match.ordered} / 收货 ${s.invoice_match.received} / 发票 ${s.invoice_match.invoiced} / 已付 ${s.invoice_match.paid}（${s.invoice_match.mode_label}）`], ...((s.invoice_match.warnings || []) as string[]).map(text => ['发票核对', text])] : []),
       ...(s.contract ? [['合同编号', s.contract.contract_number || ''], ['现行合同金额', s.contract.amount]] : []),
     ].map(([label, value]) => ({ label, value }))
     // 预付款核准只有项目经理或管理员能确认；财务看不到「确认对账」时说明原因。

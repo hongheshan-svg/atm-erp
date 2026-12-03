@@ -100,10 +100,14 @@ MODULES = (
     {
         'key': 'purchases',
         'label': '采购',
-        'description': '采购单、采购明细、归档采购合同版本及归属采购单的附件',
+        'description': '采购单、采购明细、询价比价单、供应商协议价、归档采购合同版本及归属采购单的附件',
         'cascades': ('inventory', 'finance'),
         'document_field': 'purchase_id',
         'tables': (
+            ('inquiry_quotes', '询价报价', models.InquiryQuote),
+            ('inquiry_lines', '询价明细', models.InquiryLine),
+            ('inquiries', '询价比价单', models.Inquiry),
+            ('price_agreements', '供应商协议价', models.PriceAgreement),
             ('purchase_contracts', '采购合同归档', models.PurchaseContractVersion),
             ('purchase_lines', '采购明细', models.PurchaseLine),
             ('purchases', '采购单', models.PurchaseOrder),
@@ -472,6 +476,10 @@ def purge(actor, key, data):
                     record_delete('inventory', label, _delete_table(cursor, model))
 
             if 'purchases' in cleared:
+                record_delete('purchases', '询价报价', _delete_table(cursor, models.InquiryQuote))
+                record_delete('purchases', '询价明细', _delete_table(cursor, models.InquiryLine))
+                record_delete('purchases', '询价比价单', _delete_table(cursor, models.Inquiry))
+                record_delete('purchases', '供应商协议价', _delete_table(cursor, models.PriceAgreement))
                 record_delete('purchases', '采购合同归档', _delete_table(cursor, models.PurchaseContractVersion))
                 docs = _delete_documents(cursor, 'purchase_id')
                 deleted_documents += docs

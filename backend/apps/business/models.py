@@ -199,6 +199,8 @@ class Project(BaseModel):
     remaining_materials = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     forecast_at = models.DateTimeField(null=True, blank=True)
     forecast_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    # BOM 单元预算 {单元名: 金额字符串}；只用于按单元对照采购占用，不参与采购审批拦截。
+    unit_budgets = models.JSONField(default=dict, blank=True)
     # 公共安全库存备库虚拟项目：用于承接标准件安全库存补货采购，不参与客户项目利润表。
     is_stock_pool = models.BooleanField(default=False)
 
@@ -349,6 +351,11 @@ class PurchaseOrder(BaseModel):
     # 供应商质保月数，按每批合格收货日起算；默认一年，与采购合同质保条款同一来源。
     warranty_months = models.PositiveSmallIntegerField(default=12)
     note = models.CharField(max_length=500, blank=True)
+    # 金额达到二级审批线时，第一位审批人先批，经理终审后才转为待收货；重新提交时清空。
+    first_approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+'
+    )
+    first_approved_at = models.DateTimeField(null=True, blank=True)
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_purchase'
@@ -1589,3 +1596,69 @@ class Document(BaseModel):
                 name='lean_document_one_owner',
             )
         ]
+
+
+class PriceAgreement(BaseModel):
+    """供应商协议价（框架协议 / 年度价格）：有效期内下单时提示，审批时高于协议价须写明原因。"""
+
+    supplier = models.ForeignKey(Partner, models.PROTECT, related_name='price_agreements')
+    item = models.ForeignKey(Item, models.PROTECT, related_name='price_agreements')
+    unit_price = money(validators=[MinValueValidator(0)])
+    valid_from = models.DateField()
+    valid_to = models.DateField(null=True, blank=True)
+    note = models.CharField(max_length=500, blank=True, default='')
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_price_agreement'
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(valid_to__isnull=True) | Q(valid_to__gte=F('valid_from')),
+                name='lean_price_agreement_dates',
+            ),
+            models.CheckConstraint(condition=Q(unit_price__gte=0), name='lean_price_agreement_price'),
+        ]
+
+
+class Inquiry(BaseModel):
+    """询价比价单：同一批需求向多家供应商询价，比价后选定一家生成采购草稿，比价依据留档。"""
+
+    class Status(models.TextChoices):
+        OPEN = 'open', '询价中'
+        AWARDED = 'awarded', '已定标'
+        CANCELLED = 'cancelled', '已取消'
+
+    project = models.ForeignKey(Project, models.PROTECT, related_name='inquiries')
+    title = models.CharField(max_length=150)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.OPEN)
+    due_date = models.DateField(null=True, blank=True)
+    note = models.CharField(max_length=500, blank=True, default='')
+    supplier = models.ForeignKey(Partner, models.PROTECT, null=True, blank=True, related_name='+')
+    purchase = models.ForeignKey(PurchaseOrder, models.PROTECT, null=True, blank=True, related_name='inquiries')
+    award_reason = models.CharField(max_length=500, blank=True, default='')
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_inquiry'
+
+
+class InquiryLine(BaseModel):
+    inquiry = models.ForeignKey(Inquiry, models.PROTECT, related_name='lines')
+    item = models.ForeignKey(Item, models.PROTECT)
+    bom_line = models.ForeignKey(BOMLine, models.PROTECT, null=True, blank=True)
+    quantity = quantity(validators=[MinValueValidator(Decimal('0.001'))])
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_inquiry_line'
+        constraints = [models.CheckConstraint(condition=Q(quantity__gt=0), name='lean_inquiry_line_quantity')]
+
+
+class InquiryQuote(BaseModel):
+    inquiry = models.ForeignKey(Inquiry, models.PROTECT, related_name='quotes')
+    line = models.ForeignKey(InquiryLine, models.PROTECT, related_name='quotes')
+    supplier = models.ForeignKey(Partner, models.PROTECT, related_name='+')
+    unit_price = money(validators=[MinValueValidator(0)])
+    lead_days = models.PositiveSmallIntegerField(null=True, blank=True)
+    note = models.CharField(max_length=500, blank=True, default='')
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_inquiry_quote'
+        constraints = [models.CheckConstraint(condition=Q(unit_price__gte=0), name='lean_inquiry_quote_price')]

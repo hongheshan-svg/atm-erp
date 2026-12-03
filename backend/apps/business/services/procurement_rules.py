@@ -1,0 +1,215 @@
+"""采购管控规则：按公司配置的二级审批金额线、付款前发票校验、长周期件预留，以及供应商协议价检查。
+
+规则存在 Company.procurement_rules（JSON），缺省值见 DEFAULTS：
+- second_approval_amount：采购单含税合计达到该金额时须两人审批，第二人须为经理或管理员；空为不启用。
+- invoice_match：结算付款时对照进项发票。off 不校验；warn 只在对账单上提示；block 付款不得超过
+  已开票金额加容差（预付款不受限）。invoice_tolerance 为容差金额。
+- reserve_lead_days：采购周期不少于该天数的物料按到货归属预留给原项目，挪用须采购经理或经理办理；0 为不启用。
+"""
+
+from decimal import Decimal, InvalidOperation
+
+from django.db import transaction
+from django.db.models import Q, Sum
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from apps.core.models import Company
+from apps.core.permissions import ADMIN, MANAGERS, MONEY_READERS, PURCHASE_APPROVERS, PURCHASERS, has_role, require_role
+
+from ..models import Invoice, Item, PriceAgreement
+from .common import ZERO, audit, fields
+
+DEFAULTS = {
+    'second_approval_amount': None,
+    'invoice_match': 'off',
+    'invoice_tolerance': '1.00',
+    'reserve_lead_days': 30,
+}
+MATCH_MODES = {'off': '不校验', 'warn': '只提示', 'block': '超出已开票金额不能付款'}
+READERS = PURCHASERS | MONEY_READERS
+
+
+def rules():
+    stored = Company.objects.filter(pk=1).values_list('procurement_rules', flat=True).first() or {}
+    return {**DEFAULTS, **{key: value for key, value in stored.items() if key in DEFAULTS}}
+
+
+def settings_view(user):
+    require_role(user, READERS)
+    return {**rules(), 'match_modes': MATCH_MODES, 'editable': has_role(user, ADMIN)}
+
+
+def decimal_value(data, key, *, allow_blank):
+    raw = data.get(key)
+    if raw in (None, '') and allow_blank:
+        return None
+    try:
+        value = Decimal(str(raw)).quantize(Decimal('0.01'))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValidationError({key: '请输入金额。'}) from exc
+    if value < ZERO or value > Decimal('9999999999'):
+        raise ValidationError({key: '金额须在 0 到 99 亿之间。'})
+    return value
+
+
+def save_settings(user, data):
+    """管理员修改采购管控规则；直接保存并写审计，之后提交的审批、付款、领料按新规则执行。"""
+    require_role(user, ADMIN)
+    fields(data, set(DEFAULTS))
+    amount = decimal_value(data, 'second_approval_amount', allow_blank=True)
+    if amount is not None and amount <= ZERO:
+        raise ValidationError({'second_approval_amount': '二级审批金额须大于 0；不启用请留空。'})
+    mode = data.get('invoice_match', 'off')
+    if mode not in MATCH_MODES:
+        raise ValidationError({'invoice_match': '发票校验方式不正确。'})
+    tolerance = decimal_value({'v': data.get('invoice_tolerance', '1.00')}, 'v', allow_blank=False)
+    try:
+        days = int(data.get('reserve_lead_days', 30) or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError({'reserve_lead_days': '请输入天数。'}) from exc
+    if not 0 <= days <= 365:
+        raise ValidationError({'reserve_lead_days': '天数须在 0 到 365 之间。'})
+    configured = {
+        'second_approval_amount': None if amount is None else str(amount),
+        'invoice_match': mode,
+        'invoice_tolerance': str(tolerance),
+        'reserve_lead_days': days,
+    }
+    with transaction.atomic():
+        company, _ = Company.objects.select_for_update().get_or_create(pk=1)
+        before = company.procurement_rules
+        company.procurement_rules = configured
+        company.save(update_fields=['procurement_rules'])
+        audit(user, 'company.procurement_rules', company, before=before, after=configured)
+    return settings_view(user)
+
+
+# ---- 二级审批 ----
+
+
+def second_approval_line(amount):
+    """采购合计达到二级审批线时返回该金额线，否则 None。"""
+    line = rules()['second_approval_amount']
+    if line in (None, ''):
+        return None
+    line = Decimal(str(line))
+    return line if amount >= line else None
+
+
+def check_second_approver(user, purchase, reason):
+    """终审：须为经理或管理员，且不能与一级审批人相同（管理员例外须写原因）。返回是否为管理员例外。"""
+    if not has_role(user, MANAGERS):
+        raise PermissionDenied('本单已过一级审批，金额达到二级审批线，须由经理终审。')
+    if user.pk != purchase.first_approved_by_id:
+        return False
+    if not has_role(user, ADMIN):
+        raise PermissionDenied('一级审批人不能再做终审，请交由其他经理审批。')
+    if not reason.strip():
+        raise ValidationError({'reason': '管理员同时做一级审批和终审，必须填写例外原因。'})
+    return True
+
+
+# ---- 付款发票校验 ----
+
+
+def invoiced_amount(entry):
+    """采购应付已收到的进项发票价税合计（不含作废）：挂在该款项或该采购单上的都算。"""
+    query = Q(entry=entry)
+    if entry.purchase_id:
+        query |= Q(purchase_id=entry.purchase_id)
+    return (
+        Invoice.objects.filter(query, direction='input', voided_at__isnull=True).aggregate(total=Sum('amount'))['total']
+        or ZERO
+    )
+
+
+def invoice_match(entry, *, ordered, received, paid):
+    """三单对照：采购（订货）、收货、发票、已付。返回展示信息与 block 模式下付款上限。"""
+    current = rules()
+    mode = current['invoice_match']
+    invoiced = invoiced_amount(entry)
+    tolerance = Decimal(str(current['invoice_tolerance']))
+    warnings = []
+    if invoiced > received + tolerance:
+        warnings.append(f'已开票 ¥{invoiced:.2f} 多于收货金额 ¥{received:.2f}，请核对是否多开或未收货。')
+    if received > invoiced + tolerance:
+        warnings.append(f'已收货 ¥{received:.2f}，发票只到 ¥{invoiced:.2f}，差 ¥{received - invoiced:.2f} 未开票。')
+    if invoiced > ordered + tolerance:
+        warnings.append(f'已开票 ¥{invoiced:.2f} 超过采购金额 ¥{ordered:.2f}。')
+    return {
+        'mode': mode,
+        'mode_label': MATCH_MODES[mode],
+        'ordered': f'{ordered:.2f}',
+        'received': f'{received:.2f}',
+        'invoiced': f'{invoiced:.2f}',
+        'paid': f'{paid:.2f}',
+        'tolerance': f'{tolerance:.2f}',
+        'warnings': warnings if mode != 'off' else [],
+        'limit': max(ZERO, invoiced + tolerance - paid) if mode == 'block' else None,
+    }
+
+
+# ---- 长周期件预留 ----
+
+
+def reserved_release(user, item_id, shared, *, lead_days=None, days=None):
+    """挪用其他项目已到货的长周期物料：仓管只能看到提示，须采购经理或经理办理。
+
+    批量领料由调用方一次读出 lead_days（{物料: 天数}）与 days（预留天数），避免逐行查询。
+    """
+    if not shared:
+        return
+    if days is None:
+        days = int(rules()['reserve_lead_days'] or 0)
+    if not days:
+        return
+    if lead_days is None:
+        lead = Item.objects.filter(pk=item_id).values_list('lead_days', flat=True).first() or 0
+    else:
+        lead = lead_days.get(item_id, 0)
+    if lead < days or has_role(user, PURCHASE_APPROVERS):
+        return
+    projects = '、'.join(row['project'] for row in shared)
+    raise PermissionDenied(
+        f'该物料采购周期 {lead} 天，属长周期件，已到货部分预留给 {projects}；'
+        '挪用须由采购经理或经理办理，或先为本项目补采。'
+    )
+
+
+# ---- 协议价 ----
+
+
+def active_agreements(item_ids, *, on=None, supplier=None):
+    """有效期内的协议价，{(供应商, 物料): 协议}；同一供应商物料有多条时取最新生效的一条。"""
+    on = on or timezone.localdate()
+    query = PriceAgreement.objects.filter(item_id__in=item_ids, valid_from__lte=on).filter(
+        Q(valid_to__isnull=True) | Q(valid_to__gte=on)
+    )
+    if supplier is not None:
+        query = query.filter(supplier=supplier)
+    result = {}
+    for row in query.select_related('supplier').order_by('valid_from', 'pk'):
+        result[(row.supplier_id, row.item_id)] = row
+    return result
+
+
+def agreement_overruns(purchase):
+    """采购明细单价高于同一供应商有效协议价的行。"""
+    lines = list(purchase.lines.select_related('item'))
+    agreements = active_agreements(
+        {line.item_id for line in lines}, on=timezone.localdate(purchase.created_at), supplier=purchase.supplier_id
+    )
+    overruns = []
+    for line in lines:
+        agreement = agreements.get((purchase.supplier_id, line.item_id))
+        if agreement and line.unit_price > agreement.unit_price:
+            overruns.append(
+                {
+                    'item': line.item.code,
+                    'item_name': line.item.name,
+                    'unit_price': f'{line.unit_price:.2f}',
+                    'agreement_price': f'{agreement.unit_price:.2f}',
+                }
+            )
+    return overruns

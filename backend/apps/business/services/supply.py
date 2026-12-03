@@ -13,6 +13,7 @@ from apps.core.api import Conflict
 from apps.core.models import AuditLog, CodeRule
 from apps.core.periods import check_dates
 from apps.core.permissions import (
+    MANAGERS,
     PURCHASE_APPROVERS,
     PURCHASERS,
     WAREHOUSE,
@@ -45,6 +46,7 @@ from .common import (
     text,
 )
 from .payment_terms import terms
+from .procurement_rules import agreement_overruns, check_second_approver, second_approval_line
 from .purchase_changes import pending_requests, require_no_request
 
 
@@ -352,6 +354,113 @@ def bom_review(purchase):
     return {'bom_warnings': warnings, 'bom_lines': notes, 'over_bom_reason': reason}
 
 
+def build_purchase(user, project, data, *, replenish=False):
+    """新建采购单的校验与落库（已在项目锁和动作回执的事务里）：直接新建与询价定标共用。"""
+    fields(
+        data,
+        {
+            'project',
+            'is_stock_replenishment',
+            'supplier',
+            'due_date',
+            'payment_due_date',
+            'payment_term',
+            'payment_days',
+            'note',
+            'lines',
+            'from_demand',
+            'code',
+            'warranty_months',
+            'over_bom_reason',
+        },
+    )
+    state(project, {'active', 'delivering', 'warranty'})
+    over_bom_reason = text(data, 'over_bom_reason', default='')
+    supplier = lookup(Partner, data.get('supplier'), 'supplier', is_active=True, kind__in=['supplier', 'both'])
+    agreed = terms(data, supplier)
+    if agreed['payment_term'] != 'manual' and data.get('payment_due_date'):
+        raise ValidationError({'payment_due_date': '自动账期按实际收货计算，请清空指定付款日期。'})
+    from_demand = data.get('from_demand', False)
+    if not isinstance(from_demand, bool):
+        raise ValidationError({'from_demand': '必须为布尔值。'})
+    if replenish and from_demand:
+        raise ValidationError({'from_demand': '安全库存补货采购不关联项目 BOM 缺口。'})
+    prepared = {}
+    for row in rows(data):
+        fields(row, {'item', 'bom_line', 'quantity', 'unit_price', 'due_date'})
+        item_id = identity(row.get('item'), 'item')
+        bom_id = identity(row['bom_line'], 'bom_line') if row.get('bom_line') is not None else None
+        row_key = (item_id, bom_id)
+        if row_key in prepared:
+            raise ValidationError('同一采购单不能重复添加同一 BOM 行或未关联 BOM 的物料。')
+        prepared[row_key] = row
+    items = lock_items({item_id for item_id, _ in prepared})
+    gaps = {row['bom_line']: Decimal(row['shortage']) for row in demand(project)} if from_demand else {}
+    overruns = []
+    purchase = save(
+        PurchaseOrder(
+            code=CodeRule.generate_code('purchase', custom=text(data, 'code', default='', maximum=30)),
+            project=project,
+            supplier=supplier,
+            due_date=day(data, 'due_date'),
+            payment_due_date=day(data, 'payment_due_date') if data.get('payment_due_date') else None,
+            note=text(data, 'note', default=''),
+            warranty_months=integer(data, 'warranty_months', 12, minimum=1, maximum=120),
+            **agreed,
+        ),
+        user,
+    )
+    # BOM 行、已领与在途按物料一次读取；本单前面已保存的明细在内存里计入在途，与逐行查库结果相同。
+    supply, written = ItemSupply(project, items), []
+    for index, ((item_id, bom_id), row) in enumerate(prepared.items()):
+        if not items[item_id].is_active:
+            raise ValidationError('已停用物料不能新建采购。')
+        try:
+            qty = number(row.get('quantity'), 'quantity', 3, positive=True)
+            price = number(row.get('unit_price'), 'unit_price')
+        except ValidationError as exc:
+            raise ValidationError({'lines': {index: exc.detail}}) from exc
+        bom = None
+        if row.get('bom_line') is not None:
+            bom = supply.line(bom_id, item_id)
+            if bom is None:
+                # 不在本项目在用 BOM 里：与原来一样按单条查询返回 404。
+                bom = lookup(BOMLine, row['bom_line'], 'bom_line', project=project, item_id=item_id)
+                _, plan = allocation(bom.project_id, item_id=bom.item_id)
+            else:
+                plan = supply.plan(item_id, written)
+            check_line_limit(bom, qty, plan=plan)
+            pending, _ = supply.purchased(item_id, written)
+            if qty > max(ZERO, (supply.needed(item_id) or ZERO) - supply.issued(item_id) - pending):
+                raise Conflict('采购数量超过当前 BOM 剩余需求，请刷新后重新确认。')
+        if from_demand and (not bom or qty > gaps.get(bom.pk, ZERO)):
+            raise Conflict('采购数量超过当前缺口，请刷新需求后重试。')
+        if bom is None:
+            # 先于本行落库计算，本单前面已保存的同物料明细计入在途。
+            cover = supply_cover(supply, item_id, written)
+            overrun = None if cover is None else bom_overrun(project, items[item_id], qty, cover=cover)
+            if overrun:
+                overruns.append(overrun)
+        number(rounded(qty * price), 'line_amount')
+        line = save(
+            PurchaseLine(
+                purchase=purchase,
+                item=items[item_id],
+                bom_line=bom,
+                quantity=qty,
+                unit_price=price,
+                due_date=day(row, 'due_date') if row.get('due_date') else purchase.due_date,
+            ),
+            user,
+        )
+        written.append((purchase.status, line))
+    number(total(purchase), 'total_amount')
+    require_overrun_reason(overruns, over_bom_reason)
+    if overruns:
+        return audit(user, 'purchase.create', purchase, over_bom=overruns, over_bom_reason=over_bom_reason)
+    return audit(user, 'purchase.create', purchase)
+
+
 def create_purchase(actor, key, data):
     replenish = data.get('is_stock_replenishment', False) if isinstance(data, dict) else False
     if not isinstance(replenish, bool):
@@ -363,109 +472,7 @@ def create_purchase(actor, key, data):
         project_id = pool.pk
 
     def execute(user, project):
-        fields(
-            data,
-            {
-                'project',
-                'is_stock_replenishment',
-                'supplier',
-                'due_date',
-                'payment_due_date',
-                'payment_term',
-                'payment_days',
-                'note',
-                'lines',
-                'from_demand',
-                'code',
-                'warranty_months',
-                'over_bom_reason',
-            },
-        )
-        state(project, {'active', 'delivering', 'warranty'})
-        over_bom_reason = text(data, 'over_bom_reason', default='')
-        supplier = lookup(Partner, data.get('supplier'), 'supplier', is_active=True, kind__in=['supplier', 'both'])
-        agreed = terms(data, supplier)
-        if agreed['payment_term'] != 'manual' and data.get('payment_due_date'):
-            raise ValidationError({'payment_due_date': '自动账期按实际收货计算，请清空指定付款日期。'})
-        from_demand = data.get('from_demand', False)
-        if not isinstance(from_demand, bool):
-            raise ValidationError({'from_demand': '必须为布尔值。'})
-        if replenish and from_demand:
-            raise ValidationError({'from_demand': '安全库存补货采购不关联项目 BOM 缺口。'})
-        prepared = {}
-        for row in rows(data):
-            fields(row, {'item', 'bom_line', 'quantity', 'unit_price', 'due_date'})
-            item_id = identity(row.get('item'), 'item')
-            bom_id = identity(row['bom_line'], 'bom_line') if row.get('bom_line') is not None else None
-            row_key = (item_id, bom_id)
-            if row_key in prepared:
-                raise ValidationError('同一采购单不能重复添加同一 BOM 行或未关联 BOM 的物料。')
-            prepared[row_key] = row
-        items = lock_items({item_id for item_id, _ in prepared})
-        gaps = {row['bom_line']: Decimal(row['shortage']) for row in demand(project)} if from_demand else {}
-        overruns = []
-        purchase = save(
-            PurchaseOrder(
-                code=CodeRule.generate_code('purchase', custom=text(data, 'code', default='', maximum=30)),
-                project=project,
-                supplier=supplier,
-                due_date=day(data, 'due_date'),
-                payment_due_date=day(data, 'payment_due_date') if data.get('payment_due_date') else None,
-                note=text(data, 'note', default=''),
-                warranty_months=integer(data, 'warranty_months', 12, minimum=1, maximum=120),
-                **agreed,
-            ),
-            user,
-        )
-        # BOM 行、已领与在途按物料一次读取；本单前面已保存的明细在内存里计入在途，与逐行查库结果相同。
-        supply, written = ItemSupply(project, items), []
-        for index, ((item_id, bom_id), row) in enumerate(prepared.items()):
-            if not items[item_id].is_active:
-                raise ValidationError('已停用物料不能新建采购。')
-            try:
-                qty = number(row.get('quantity'), 'quantity', 3, positive=True)
-                price = number(row.get('unit_price'), 'unit_price')
-            except ValidationError as exc:
-                raise ValidationError({'lines': {index: exc.detail}}) from exc
-            bom = None
-            if row.get('bom_line') is not None:
-                bom = supply.line(bom_id, item_id)
-                if bom is None:
-                    # 不在本项目在用 BOM 里：与原来一样按单条查询返回 404。
-                    bom = lookup(BOMLine, row['bom_line'], 'bom_line', project=project, item_id=item_id)
-                    _, plan = allocation(bom.project_id, item_id=bom.item_id)
-                else:
-                    plan = supply.plan(item_id, written)
-                check_line_limit(bom, qty, plan=plan)
-                pending, _ = supply.purchased(item_id, written)
-                if qty > max(ZERO, (supply.needed(item_id) or ZERO) - supply.issued(item_id) - pending):
-                    raise Conflict('采购数量超过当前 BOM 剩余需求，请刷新后重新确认。')
-            if from_demand and (not bom or qty > gaps.get(bom.pk, ZERO)):
-                raise Conflict('采购数量超过当前缺口，请刷新需求后重试。')
-            if bom is None:
-                # 先于本行落库计算，本单前面已保存的同物料明细计入在途。
-                cover = supply_cover(supply, item_id, written)
-                overrun = None if cover is None else bom_overrun(project, items[item_id], qty, cover=cover)
-                if overrun:
-                    overruns.append(overrun)
-            number(rounded(qty * price), 'line_amount')
-            line = save(
-                PurchaseLine(
-                    purchase=purchase,
-                    item=items[item_id],
-                    bom_line=bom,
-                    quantity=qty,
-                    unit_price=price,
-                    due_date=day(row, 'due_date') if row.get('due_date') else purchase.due_date,
-                ),
-                user,
-            )
-            written.append((purchase.status, line))
-        number(total(purchase), 'total_amount')
-        require_overrun_reason(overruns, over_bom_reason)
-        if overruns:
-            return audit(user, 'purchase.create', purchase, over_bom=overruns, over_bom_reason=over_bom_reason)
-        return audit(user, 'purchase.create', purchase)
+        return build_purchase(user, project, data, replenish=replenish)
 
     return project_action(actor, key, 'purchase.create', project_id, data, PURCHASERS, execute)
 
@@ -511,6 +518,7 @@ def submit(actor, key, purchase_id, data):
         if not purchase.lines.exists():
             raise ValidationError('采购单没有明细。')
         purchase.status = 'submitted'
+        purchase.first_approved_by, purchase.first_approved_at = None, None
         save(purchase, user)
         approvers = wecom.users_with_roles(PURCHASE_APPROVERS, exclude_ids={user.pk})
         wecom.notify_on_commit(
@@ -564,6 +572,40 @@ def approve(actor, key, purchase_id, data, *, override=False):
                 '请交由其他有权限的人员审批，管理员例外须填写原因。',
                 reason_required='管理员调整预算后批准本单，必须填写例外审批原因并保留审计。',
             )
+        overruns = agreement_overruns(purchase)
+        if overruns and not reason:
+            summary = '、'.join(
+                f'{row["item"]} ¥{row["unit_price"]}（协议价 ¥{row["agreement_price"]}）' for row in overruns
+            )
+            raise Conflict(f'以下明细高于供应商协议价：{summary}。请在审批说明里写明原因后再批准。')
+        amount = total(purchase)
+        tier = second_approval_line(amount)
+        second_exception = False
+        if tier is not None and purchase.first_approved_by_id is None:
+            # 达到二级审批线：第一位审批人只做一级审批，单据仍待批准，交经理终审。
+            purchase.first_approved_by, purchase.first_approved_at = user, timezone.now()
+            save(purchase, user)
+            finals = wecom.users_with_roles(MANAGERS, exclude_ids={user.pk})
+            wecom.notify_on_commit(
+                finals,
+                f'采购单待终审：{purchase.code}',
+                f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{amount:.2f}（达到二级审批线 ¥{tier:.2f}）\n一级审批：{user.display_name or user.username}',
+                f'/purchases?focus={purchase.pk}',
+            )
+            return audit(
+                user,
+                'purchase.approve_first',
+                purchase,
+                reason=reason or '一级审批',
+                tier=str(tier),
+                amount=str(amount),
+                over_budget=override,
+                self_approval=self_approval,
+                price_overruns=overruns,
+                budget_check=report,
+            )
+        if tier is not None:
+            second_exception = check_second_approver(user, purchase, reason)
         reason = reason or '批准采购'
         # 反审过的采购单已有一条作废的应付（一单一条）：重新批准时沿用它，按新金额重新起算。
         entry = Entry.objects.select_for_update().filter(purchase=purchase).first()
@@ -594,6 +636,14 @@ def approve(actor, key, purchase_id, data, *, override=False):
             budget_adjuster_approval=budget_adjuster_approval,
             budget_check=report,
             bom_check=bom_review(purchase),
+            price_overruns=overruns,
+            second_approval=None
+            if tier is None
+            else {
+                'tier': str(tier),
+                'first_approved_by': purchase.first_approved_by_id,
+                'admin_exception': second_exception,
+            },
         )
 
     operation = 'purchase.approve_over_budget' if override else 'purchase.approve'
