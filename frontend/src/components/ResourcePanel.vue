@@ -278,6 +278,8 @@ function columnWidth(col: { key: string; format?: unknown }) {
   if (key === combinedKey.value || key === 'title' || key === 'name') return props.resource === 'tasks' ? 180 : props.resource === 'projects' ? 240 : 190
   if (key === 'status' && col.format) return 150
   if (key === 'payment_term') return 130
+  // 银行流水的账户列显示「中国工商银行 基本户 ****0379」，按开户行全称留足宽度。
+  if (props.resource === 'bank-records' && key === 'account') return 200
   if (key === 'is_active') return 80
   if (key === 'status') return 100
   if (key === 'unit') return 64

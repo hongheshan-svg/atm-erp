@@ -760,6 +760,19 @@ class Reconciliation(LedgerModel):
         constraints = [models.CheckConstraint(condition=Q(approved_amount__gt=0), name='lean_reconcile_positive')]
 
 
+class BankAccount(BaseModel):
+    """本公司的银行账户：账号对应开户行与简称，银行流水按账号显示「中国工商银行 基本户 ****0379」。"""
+
+    account = models.CharField(max_length=40, unique=True)
+    bank = models.CharField(max_length=20, blank=True, default='')
+    alias = models.CharField(max_length=50, blank=True, default='')
+    is_active = models.BooleanField(default=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_bank_account'
+        ordering = ['account']
+
+
 class BankRecord(LedgerModel):
     import_fingerprint = models.CharField(max_length=64, null=True, blank=True, unique=True)
     source = models.JSONField(default=dict, blank=True)

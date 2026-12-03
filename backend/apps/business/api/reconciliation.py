@@ -8,9 +8,10 @@ from rest_framework.views import APIView
 
 from apps.core.permissions import FINANCE, MANAGERS, MONEY_READERS, PURCHASE_MONEY_READERS, PermissionMixin
 
-from ..models import BankMatch, BankOffset, BankRecord, Reconciliation
+from ..bank_codes import BANKS, bank_label, masked
+from ..models import BankAccount, BankMatch, BankOffset, BankRecord, Reconciliation
 from ..serializers import person_name
-from ..services import bank_import, banking, reconciliation
+from ..services import bank_accounts, bank_import, banking, reconciliation
 from .common import ImportableMixin, ReadView, key
 
 
@@ -131,6 +132,8 @@ class BankSerializer(serializers.ModelSerializer):
     remaining_amount = serializers.SerializerMethodField()
     matches = serializers.SerializerMethodField()
     returns = serializers.SerializerMethodField()
+    bank_label = serializers.SerializerMethodField()
+    account_label = serializers.SerializerMethodField()
 
     def get_returns(self, obj):
         cached = getattr(obj, 'list_returns' if obj.amount > 0 else 'list_return_sources', None)
@@ -158,6 +161,21 @@ class BankSerializer(serializers.ModelSerializer):
 
     def get_remaining_amount(self, obj):
         return str(banking.remaining(obj))
+
+    def _accounts(self):
+        # 一次请求只查一次账户表：列表每行按账号取开户行和简称。
+        if '_bank_accounts' not in self.context:
+            self.context['_bank_accounts'] = {a.account: a for a in BankAccount.objects.all()}
+        return self.context['_bank_accounts']
+
+    def get_bank_label(self, obj):
+        known = self._accounts().get(obj.account)
+        return bank_label(known.bank if known and known.bank else (obj.source or {}).get('bank', ''))
+
+    def get_account_label(self, obj):
+        known = self._accounts().get(obj.account)
+        bank = known.bank if known and known.bank else (obj.source or {}).get('bank', '')
+        return bank_accounts.describe(obj.account, bank, known.alias if known else '', registered=known is not None)
 
     def get_matches(self, obj):
         def _target_label(rec):
@@ -206,6 +224,8 @@ class BankSerializer(serializers.ModelSerializer):
             'remaining_amount',
             'date',
             'account',
+            'account_label',
+            'bank_label',
             'reference',
             'counterparty',
             'reason',
@@ -229,6 +249,46 @@ def bank_list(queryset):
         Prefetch('returned_funds', queryset=returns, to_attr='list_returns'),
         Prefetch('return_sources', queryset=returns, to_attr='list_return_sources'),
     )
+
+
+class BankAccountSerializer(serializers.ModelSerializer):
+    bank_label = serializers.SerializerMethodField()
+    label = serializers.SerializerMethodField()
+    masked = serializers.SerializerMethodField()
+
+    def get_bank_label(self, obj):
+        return bank_label(obj.bank) or '开户行待补'
+
+    def get_label(self, obj):
+        return bank_accounts.describe(obj.account, obj.bank, obj.alias)
+
+    def get_masked(self, obj):
+        return masked(obj.account)
+
+    class Meta:
+        model = BankAccount
+        fields = ['id', 'account', 'bank', 'bank_label', 'alias', 'is_active', 'label', 'masked']
+
+
+class BankAccountView(ReadView):
+    """本公司银行账户：财务维护账号对应的开户行与简称。"""
+
+    read_roles = write_roles = FINANCE
+    queryset = BankAccount.objects.all()
+    serializer_class = BankAccountSerializer
+    filterset_fields = ['is_active', 'bank']
+    search_fields = ['account', 'alias']
+
+    def create(self, request):
+        return Response(bank_accounts.save_account(request.user, key(request), request.data), status=201)
+
+    def partial_update(self, request, pk=None):
+        return Response(bank_accounts.save_account(request.user, key(request), request.data, self.get_object().pk))
+
+    @action(detail=False, methods=['get'])
+    def banks(self, request):
+        """开户银行目录（下拉用）。"""
+        return Response([{'value': code, 'label': label} for code, label in BANKS.items()])
 
 
 class BankView(ReadView):

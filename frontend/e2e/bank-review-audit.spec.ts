@@ -38,7 +38,8 @@ function xlsx(rows: string[][]) {
 }
 
 const dialog = (page: Page) => page.getByRole('dialog')
-const row = (page: Page, reference: string) => page.locator('.el-table__body tr:visible').filter({ hasText: reference })
+// 同页下方还有「本公司银行账户」列表，也显示账号；只在银行流水列表里找行。
+const row = (page: Page, reference: string) => page.getByRole('region', { name: '银行流水与认领', exact: true }).locator('.el-table__body tr:visible').filter({ hasText: reference })
 async function action(page: Page, reference: string, name: string) {
   await openRowAction(page, row(page, reference), name)
   await expect(dialog(page)).toBeVisible()

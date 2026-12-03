@@ -127,13 +127,14 @@ MODULES = (
     {
         'key': 'finance',
         'label': '收付款',
-        'description': '应收应付与费用、收付款流水、补录凭证、业务对账单、发票台账、员工报销单及附件、公司费用及银行流水',
+        'description': '应收应付与费用、收付款流水、补录凭证、业务对账单、发票台账、员工报销单及附件、公司费用、银行流水及本公司银行账户',
         'cascades': (),
         'document_field': 'expense_claim_id',
         'tables': (
             ('bank_matches', '银行匹配', models.BankMatch),
             ('bank_offsets', '银行退回登记', models.BankOffset),
             ('bank_records', '银行流水', models.BankRecord),
+            ('bank_accounts', '本公司银行账户', models.BankAccount),
             ('expense_claims', '员工报销单', models.ExpenseClaim),
             ('invoices', '发票台账', models.Invoice),
             ('company_expenses', '公司日常费用', models.CompanyExpense),
@@ -433,6 +434,7 @@ def purge(actor, key, data):
                     ('银行匹配', models.BankMatch),
                     ('银行退回登记', models.BankOffset),
                     ('银行流水', models.BankRecord),
+                    ('本公司银行账户', models.BankAccount),
                     ('员工报销单', models.ExpenseClaim),
                     ('发票台账', models.Invoice),
                     ('公司日常费用', models.CompanyExpense),

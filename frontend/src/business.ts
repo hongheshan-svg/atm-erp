@@ -29,6 +29,7 @@ const owners: Record<string, keyof typeof modules> = {
   entries: 'finance',
   payments: 'finance',
   reconciliations: 'settlement',
+  'bank-accounts': 'settlement',
   'bank-records': 'settlement',
   'hr-requests': 'hr',
   items: 'masterdata',

@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { all, read } from '../api'
 import { user } from '../session'
 import { actionCommand as paymentCommand } from './finance'
-import { actionCommand as settlementCommand, actionNames, createLabel, reconciliationCommand } from './settlement'
+import { actionCommand as settlementCommand, actionNames, columns, createCommand, createLabel, reconciliationCommand } from './settlement'
 import { draftKey, loadDraft, saveDraft } from '../form-experience'
 import { purchaseFields } from './purchases'
 import { defaults, fieldIssues, payload } from '../forms'
@@ -172,4 +172,23 @@ it('余额和名称相同的两笔款项，对账草稿仍按款项身份隔离'
   saveDraft(draftKey(first, 1), first, { reason: '仅适用第一笔款项' })
   expect(loadDraft(draftKey(second, 1), second)).toBeNull()
   expect(loadDraft(draftKey(first, 1), first)?.reason).toBe('仅适用第一笔款项')
+})
+
+it('本公司银行账户：新增时个人卡可留空开户行按卡头识别，编辑时开户行必选；流水按账号显示开户行', async () => {
+  vi.mocked(read).mockResolvedValue([{ value: 'ICBC', label: '中国工商银行' }, { value: 'HZB', label: '杭州银行' }])
+  expect(createLabel('bank-accounts')).toBe('新增银行账户')
+  const create = await createCommand('bank-accounts')
+  expect(create.fields.map(field => field.key)).toEqual(['account', 'bank', 'alias'])
+  expect(create.fields.find(field => field.key === 'bank')).toMatchObject({ optional: true })
+  expect(actionNames('bank-accounts', { id: 3 })).toEqual(['编辑'])
+  const edit = await settlementCommand('bank-accounts', { id: 3, account: '6222021234567890123', bank: '', alias: '', is_active: true }, '编辑')
+  expect(edit).toMatchObject({ path: '/business/bank-accounts/3/', method: 'patch' })
+  expect(edit.fields.map(field => field.key)).toEqual(['bank', 'alias', 'is_active'])
+  expect(edit.fields[0]).toMatchObject({ optional: false })
+  const account = columns['bank-records']!.find(column => column.key === 'account')!
+  expect(account.format!({ account: '123456789', account_label: '杭州银行 一般户 ****6789' })).toBe('杭州银行 一般户 ****6789')
+  // 登记流水：已登记账号作为候选，仍可输入新账号。
+  vi.mocked(all).mockResolvedValue([{ account: '6222021234567890123', label: '中国工商银行 ****0123' }])
+  const record = await createCommand('bank-records')
+  expect(record.fields.find(field => field.key === 'account')).toMatchObject({ suggestions: ['6222021234567890123'] })
 })
