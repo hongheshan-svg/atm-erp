@@ -1,7 +1,9 @@
 from decimal import Decimal
 
 from django.test import TestCase
+from rest_framework.test import APIClient
 
+from apps.accounts.models import User
 from apps.business.models import BankRecord, Delivery, Entry, Payment, Task, TimeEntry
 
 from .test_commercial_chain import TODAY, BusinessFixtures
@@ -95,3 +97,70 @@ class ListFilterTests(BusinessFixtures, TestCase):
         self.assertEqual(self.ids('finance', 'bank-records/', state='void'), {void_id})
         self.assertEqual(self.ids('finance', 'bank-records/', state='done'), set())
         self.get('finance', 'bank-records/', {'state': 'bogus'}, status=400)
+
+
+class CancelledTaskRemovalTests(BusinessFixtures, TestCase):
+    """项目经理或任务创建人清理本项目已取消的任务；列表「全部」默认不显示已取消。"""
+
+    def setUp(self):
+        self.setup_business()
+        self.project = self.active_project()
+
+    def task(self, title, role='manager'):
+        task_id = self.post(
+            role,
+            'tasks/',
+            {'project': self.project.pk, 'kind': 'design', 'title': title, 'assignee': self.users['member'].pk},
+            status=201,
+        )['id']
+        return Task.objects.get(pk=task_id)
+
+    def test_project_manager_removes_cancelled_tasks_and_list_hides_them(self):
+        wrong, logged, keep = self.task('填错的任务'), self.task('已登记工时'), self.task('正常任务')
+        TimeEntry.objects.create(task=logged, user=self.users['member'], date=TODAY, hours=Decimal('16'), reason='画图')
+        for task in (wrong, logged):
+            self.post('manager', f'tasks/{task.pk}/cancel/', {'reason': '填错'})
+        listed = {row['id']: row for row in self.get('manager', 'tasks/', {'project': self.project.pk})['results']}
+        self.assertTrue(listed[wrong.pk]['can_remove'])
+        self.assertFalse(listed[keep.pk]['can_remove'])
+        visible = self.ids('tasks/', project=self.project.pk, hide_cancelled='true')
+        self.assertNotIn(wrong.pk, visible)
+        self.assertIn(keep.pk, visible)
+        self.assertEqual(self.ids('tasks/', project=self.project.pk, status='cancelled'), {wrong.pk, logged.pk})
+        # 未取消的任务不能这样删；整批不删。
+        self.post(
+            'manager',
+            'tasks/remove-cancelled/',
+            {'resource': 'tasks', 'ids': [wrong.pk, keep.pk], 'reason': '清理'},
+            status=409,
+        )
+        # 不是本项目经理、也不是创建人的管理角色不能删。
+        other = User.objects.create_user(username='manager2', role='manager')
+        client = APIClient()
+        client.force_authenticate(other)
+        response = client.post(
+            '/api/business/tasks/remove-cancelled/',
+            {'resource': 'tasks', 'ids': [wrong.pk], 'reason': '清理'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='other-manager',
+        )
+        self.assertIn(response.status_code, {403, 404}, response.data)
+        self.post(
+            'member', 'tasks/remove-cancelled/', {'resource': 'tasks', 'ids': [wrong.pk], 'reason': '清理'}, status=403
+        )
+        self.post(
+            'manager', 'tasks/remove-cancelled/', {'resource': 'partners', 'ids': [1], 'reason': '清理'}, status=400
+        )
+        result = self.post(
+            'manager',
+            'tasks/remove-cancelled/',
+            {'resource': 'tasks', 'ids': [wrong.pk, logged.pk], 'reason': '任务填错，已取消'},
+        )
+        self.assertEqual(result['count'], 2)
+        self.assertEqual(self.ids('tasks/', project=self.project.pk, status='cancelled'), set())
+        # 已登记工时的任务移入已删除记录，工时保留。
+        self.assertTrue(TimeEntry.objects.filter(task_id=logged.pk, hours=Decimal('16')).exists())
+
+    def ids(self, path, **params):
+        data = self.get('manager', path, params)
+        return {row['id'] for row in data.get('results', data)}

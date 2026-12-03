@@ -196,6 +196,8 @@ export function actionNames(resource: string, r: Row): string[] {
       if (!['install', 'acceptance'].includes(r.kind) && (r.can_cancel ?? (manager() && r.status === 'open'))) a.push('取消任务')
       if (r.kind !== 'acceptance' && (r.can_reopen ?? (manager() && r.status !== 'open'))) a.push('重开任务')
     }
+    // 项目经理或创建人可删除本项目已取消的任务（可一次多选）；管理员另有批量管理。
+    if (r.can_remove) a.push('删除任务')
   }
   if (resource === 'deliveries' && manager() && r.can_accept !== false && !r.accepted_date) a.push('验收')
   if (
@@ -268,6 +270,18 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const detail = await read(`/business/deliveries/${r.id}/`)
     const demand = await read(`/business/projects/${r.project}/demand/`)
     return { title: name, path: '', readonly: true, notice: { type: 'info', text: detail.material_requirements == null ? '历史批次沿用当时按设备数量比例交付的规则，未补造物料快照。' : '本批实际核对的配套数量；退料检查会保留已交付用量。' }, initial: { lines: (detail.material_requirements || []).map((line: Row) => ({ ...line, item_name: demand.lines.find((item: Row) => item.item === line.item)?.item_name || `物料${line.item}` })) }, fields: [{ key: 'lines', label: '配套物料', type: 'rows', fields: [t('item_name', '物料'), t('quantity', '配套数量')] }] }
+  }
+  if (name === '删除任务') {
+    const cancelled = (await all('/business/tasks/', { project: r.project, status: 'cancelled' })).filter((task: Row) => task.can_remove)
+    const choices = (cancelled.some((task: Row) => task.id === r.id) ? cancelled : [r, ...cancelled])
+      .map((task: Row) => ({ value: task.id, label: `${task.title}${task.assignee_name ? ` · ${task.assignee_name}` : ''}` }))
+    return {
+      title: '删除已取消的任务', subject: String(r.title || ''), path: '/business/tasks/remove-cancelled/',
+      notice: { type: 'warning', text: '只能删除本项目已取消的任务，可多选一次删除。已登记过工时的任务移入已删除记录留痕，工时记录保留，不影响人工成本。' },
+      fields: [{ key: 'ids', label: '要删除的任务', type: 'multi', searchableMulti: true, options: choices }, { ...reason, label: '删除原因' }],
+      initial: { ids: [r.id], reason: '任务填错，已取消' },
+      prepare: (data: Row) => ({ resource: 'tasks', ids: data.ids, reason: data.reason }),
+    }
   }
   // 只有真正要选人的操作才取人员名单；任务行只带项目 ID，缺成员名单时补读一次项目。
   const needsPeople = ['编辑项目', '发货', '登记售后', '登记工时', '重新分配', '重开任务'].includes(name)

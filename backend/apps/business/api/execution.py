@@ -34,9 +34,14 @@ class TaskFilter(filters.FilterSet):
     supervisor = filters.NumberFilter(method='filter_supervisor')
     # 「进行中」只是未完成任务里已记录实际开始日期的那部分，不新增状态值。
     started = filters.BooleanFilter(method='filter_started')
+    # 任务列表「全部」默认不显示已取消的任务；「已取消」页签用 status=cancelled 单独查看。
+    hide_cancelled = filters.BooleanFilter(method='filter_hide_cancelled')
     # 项目处于执行中、交付中或已验收（与 TaskSerializer.can_confirm 的项目状态口径一致）：
     # 主管代录工时入口按它取任务，不会因草稿、报价项目的任务排在前面而误判没有可确认任务。
     project_open = filters.BooleanFilter(method='filter_project_open')
+
+    def filter_hide_cancelled(self, queryset, name, value):
+        return queryset.exclude(status='cancelled') if value else queryset
 
     def filter_started(self, queryset, name, value):
         return queryset.filter(status='open', started_date__isnull=not value)
@@ -97,6 +102,11 @@ class TaskView(ImportableMixin, ReadView):
 
     def create(self, request):
         return Response(execution.create_task(request.user, key(request), request.data), status=201)
+
+    @action(detail=False, methods=['post'], url_path='remove-cancelled')
+    def remove_cancelled(self, request):
+        """项目经理或任务创建人删除本项目已取消的任务（管理员的批量删除仍走 deletions）。"""
+        return Response(deletions.remove(request, key(request), request.data, task_owners=True))
 
     @action(detail=False, methods=['get'], url_path='milestone-template')
     def milestone_template(self, request):

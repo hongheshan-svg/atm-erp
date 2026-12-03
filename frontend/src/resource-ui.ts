@@ -2,14 +2,15 @@ import { roleLabels } from './session'
 import { partTypes } from './product-categories'
 // Only expose filters implemented by the corresponding list API.
 // `params`：个别选项需要带多个查询参数（如「进行中」= 待完成且已开始），没有时就是 { [key]: 选项值 }。
-export type ResourceFilter = { key: string; label: string; options: Record<string, string>; params?: Record<string, Record<string, string>> }
+// `allParams`：选「全部」时附带的查询参数（如任务列表默认不显示已取消）。
+export type ResourceFilter = { key: string; label: string; options: Record<string, string>; params?: Record<string, Record<string, string>>; allParams?: Record<string, string> }
 export const resourceFilters: Record<string, ResourceFilter> = {
   users: { key: 'role', label: '用户角色', options: roleLabels },
   stocks: { key: 'item__part_type', label: '物料类别', options: partTypes },
   sales: { key: 'status', label: '销售状态', options: { draft: '草稿', quoted: '已报价', signed: '已签约', cancelled: '已取消' } },
   projects: { key: 'status', label: '项目状态', options: { active: '执行中', delivering: '交付中', warranty: '已验收', closed: '已结项', cancelled: '已取消' } },
   purchases: { key: 'status', label: '采购状态', options: { draft: '草稿', submitted: '待批准', approved: '待收货', partial: '部分收货', received: '已收货', cancelled: '已取消' } },
-  tasks: { key: 'status', label: '任务状态', options: { open: '待完成', started: '进行中', done: '已完成' }, params: { started: { status: 'open', started: 'true' } } },
+  tasks: { key: 'status', label: '任务状态', options: { open: '待完成', started: '进行中', done: '已完成', cancelled: '已取消' }, params: { started: { status: 'open', started: 'true' } }, allParams: { hide_cancelled: 'true' } },
   items: { key: 'part_type', label: '物料类别', options: partTypes },
   partners: { key: 'kind', label: '往来类型', options: { customer: '客户', supplier: '供应商', both: '客户及供应商' } },
   entries: { key: 'kind', label: '款项类型', options: { receivable: '应收', payable: '应付', expense: '费用' } },
@@ -21,7 +22,8 @@ export const resourceFilters: Record<string, ResourceFilter> = {
   moves: { key: 'kind', label: '流水类型', options: { opening: '期初', receipt: '采购收货', issue: '项目领料', return: '项目退料', purchase_return: '采购退货', receipt_reversal: '反审冲回', count: '盘点', scrap: '旧版报废', rework: '送修改制' } },
 }
 export function filterQuery(config: ResourceFilter | undefined, value: string): Record<string, string> {
-  if (!config || !value) return {}
+  if (!config) return {}
+  if (!value) return config.allParams || {}
   return config.params?.[value] || { [config.key]: value }
 }
 // 搜索条上的附加筛选/排序（可选）：person = 从用户目录选一人，check = 勾选，sort = 排序下拉，select = 带「全部」的下拉；值直接作为查询参数。
