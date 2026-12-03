@@ -542,6 +542,10 @@ def remove_one(user, request, key, resource, obj, reason, *, via=None, record=No
         else:
             obj.updated_by = user
             obj.save(update_fields=['is_active', 'updated_by', 'updated_at'])
+    elif mode == 'archive' and isinstance(obj, models.Task) and obj.milestone:
+        # 移入已删除记录的任务（含工时、交付关联）仍留在库里：释放它占用的里程碑节点，便于重新创建；原节点记在删除快照里。
+        models.Task.objects.filter(pk=obj.pk).update(milestone='')
+        obj.milestone = ''
     elif mode == 'archive' and isinstance(obj, models.Project):
         cascaded, kept = remove_children(user, request, key, obj, reason)
         if cascaded:

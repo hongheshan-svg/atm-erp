@@ -450,6 +450,24 @@ class MilestoneTests(ExecutionFixtures, TestCase):
         self.apply([{'kind': 'site', 'title': '客户培训', 'assignee': self.users['member'].pk}])
         self.assertEqual(self.project.tasks.get(milestone='').title, '客户培训')
 
+    def test_cancelled_or_removed_node_can_be_created_again_but_not_reopened_twice(self):
+        row = {**self.rows(['design_3d'])[0], 'project': self.project.pk}
+        first = self.post('manager', 'tasks/', row, status=201)
+        self.post('manager', f'tasks/{first["id"]}/cancel/', {'reason': '执行人填错'})
+        # 已取消的节点不再占用：项目经理可以重新新建同一节点。
+        second = self.post('manager', 'tasks/', row, status=201)
+        self.post('manager', f'tasks/{first["id"]}/reopen/', {'reason': '误取消'}, status=409)
+        # 已开始过的任务取消后删除，只移入已删除记录、仍留在库里：删除时释放节点，可以再新建。
+        Task.objects.filter(pk=second['id']).update(started_date='2026-09-01')
+        self.post('manager', f'tasks/{second["id"]}/cancel/', {'reason': '再次填错'})
+        self.post(
+            'manager', 'tasks/remove-cancelled/', {'resource': 'tasks', 'ids': [second['id']], 'reason': '填错清理'}
+        )
+        self.assertEqual(Task.objects.get(pk=second['id']).milestone, '')
+        self.post('manager', f'tasks/{first["id"]}/reopen/', {'reason': '恢复原任务'})
+        self.post('manager', 'tasks/', row, status=409)
+        self.assertEqual(self.project.tasks.exclude(status='cancelled').get(milestone='design_3d').pk, first['id'])
+
     def test_actual_deliveries_drive_summary_nodes_and_shipping_gates_remain(self):
         self.apply()
         for task in self.project.tasks.exclude(milestone__in=AUTOMATIC).exclude(milestone='purchase_other'):
