@@ -438,8 +438,10 @@ class ExecutionTests(ExecutionFixtures, TestCase):
         task = self.task(project)
         end = date.fromisoformat(TODAY)
         start = end - timedelta(days=2)
-        if hasattr(project, 'sale'):
-            type(project.sale).objects.filter(pk=project.sale.pk).update(contract_date=start - timedelta(days=30))
+        self.assertGreater(project.contract_date, start)
+        self.post('manager', f'projects/{project.pk}/edit/', {'kickoff_date': start.isoformat(), 'reason': '前期设计'})
+        project.refresh_from_db()
+        self.assertEqual((project.kickoff_date, project.contract_date), (start, end))
         before = TimeEntry.objects.count()
         base = {'user': self.users['manager'].pk, 'start_date': start.isoformat(), 'date': TODAY}
         # 开始晚于结束、超过最长天数、合计不足每天 0.01 小时都拒绝，不留半截记录。
@@ -549,10 +551,12 @@ class ExecutionTests(ExecutionFixtures, TestCase):
         task = self.task(project)
         time_id = self.time(task, '3')['id']
         User.objects.filter(pk=self.users['member'].pk).update(hourly_cost=100)
-        changed_id = self.post('manager', f'time/{time_id}/amend/', {'hours': '2', 'date': TODAY, 'reason': '更正'})[
+        actual = (project.contract_date - timedelta(days=1)).isoformat()
+        changed_id = self.post('manager', f'time/{time_id}/amend/', {'hours': '2', 'date': actual, 'reason': '更正'})[
             'id'
         ]
-        self.assertEqual(TimeEntry.objects.get(pk=changed_id).cost, Decimal('100'))
+        changed = TimeEntry.objects.get(pk=changed_id)
+        self.assertEqual((str(changed.date), changed.cost), (actual, Decimal('100')))
         self.assertEqual(sum(TimeEntry.objects.values_list('hours', flat=True)), Decimal('2'))
         self.assertEqual(sum(TimeEntry.objects.values_list('cost', flat=True)), Decimal('100'))
         self.post(

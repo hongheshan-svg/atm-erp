@@ -70,8 +70,7 @@ class TransferTests(BusinessFixtures, TestCase):
             project=project, title='结构设计', kind='design', discipline='mechanical', assignee=engineer
         )
         today = date.fromisoformat(TODAY)
-        # 签约日即 TODAY，工时日期不能更早。
-        rows = [[str(task.pk), engineer.username, str(today + timedelta(days=i)), '1', '设计'] for i in range(3)]
+        rows = [[str(task.pk), engineer.username, str(today - timedelta(days=i)), '1', '设计'] for i in range(3)]
         preview = self.preview('time', rows, role='mechanical_engineer')
         self.assertTrue(preview.data['can_import'], preview.data)
         with (

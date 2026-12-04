@@ -854,15 +854,13 @@ def record_time(user, project, task, data):
     participant(project, person, 'user')
     date = event_date(data)
     # 画图、安装、调试常连续做很多天：给了开始日期就把合计工时按天平均拆到开始至结束（date）的每一天，
-    # 每天仍各自校验 24 小时上限、签约日期和锁账，成本按各天入账。
+    # 每天仍各自校验 24 小时上限和锁账，成本按各天入账。
     start = event_date(data, 'start_date') if data.get('start_date') not in (None, '') else date
     if start > date:
         raise ValidationError({'start_date': '开始日期不能晚于结束日期。'})
     days = (date - start).days + 1
     if days > MAX_TIME_RANGE_DAYS:
         raise ValidationError({'start_date': f'一次最多按 {MAX_TIME_RANGE_DAYS} 天拆分登记，请分段登记。'})
-    if project.contract_date and start < project.contract_date:
-        raise ValidationError({'start_date' if days > 1 else 'date': '工时日期不能早于项目签约日期。'})
     hours = number(data.get('hours'), 'hours', positive=True)
     cents = int((hours * 100).to_integral_value())
     if cents < days:
@@ -933,8 +931,6 @@ def amend_time(actor, key, entry_id, data):
         if hours > 24:
             raise ValidationError({'hours': '工时不能超过 24 小时。'})
         date = event_date(data)
-        if project.contract_date and date < project.contract_date:
-            raise ValidationError({'date': '工时日期不能早于项目签约日期。'})
         recorded = TimeEntry.objects.filter(user=person, date=date).aggregate(total=Sum('hours'))['total'] or ZERO
         if recorded - (source.hours if source.date == date else ZERO) + hours > 24:
             raise Conflict('更正后同一人员当天净工时超过 24 小时。')

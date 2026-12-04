@@ -47,7 +47,7 @@ def timeline(user, params):
     project_rows = []
     for p in projects:
         p_tasks = by_project.get(p.pk, [])
-        start = p.contract_date or p.created_at.date()
+        start = p.kickoff_date or min([p.created_at.date()] + [t.started_date for t in p_tasks if t.started_date])
         due = p.due_date
         if not due:
             task_dues = [t.due_date for t in p_tasks if t.due_date]
@@ -70,6 +70,7 @@ def timeline(user, params):
             if p_end < p_start:
                 p_end = p_start
             p_done = sum(1 for t in phase_tasks if t.status == 'done')
+            all_dates.extend([p_start, p_end])
             phases.append(
                 {
                     'key': phase_key,

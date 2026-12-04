@@ -99,8 +99,6 @@ def submit_draft(actor, key, data):
             raise Conflict('此节点是业务汇总，请在具体执行任务填报工时。')
         participant(project, user, 'user')
         work_date = event_date(data)
-        if project.contract_date and work_date < project.contract_date:
-            raise ValidationError({'date': '工时日期不能早于项目签约日期。'})
         hours = number(data.get('hours'), 'hours', positive=True)
         if hours > 24:
             raise ValidationError({'hours': '单条工时不能超过 24 小时。'})
