@@ -43,6 +43,7 @@ def project_snapshot(project):
         'manager': project.manager_id,
         'members': sorted(project.members.values_list('pk', flat=True)),
         'requirements': project.requirements,
+        'kickoff_date': project.kickoff_date.isoformat() if project.kickoff_date else None,
         'due_date': project.due_date.isoformat() if project.due_date else None,
         'equipment_quantity': project.equipment_quantity,
         'warranty_months': project.warranty_months,
@@ -88,6 +89,7 @@ def edit_project(actor, key, project_id, data):
                 'manager',
                 'members',
                 'requirements',
+                'kickoff_date',
                 'due_date',
                 'equipment_quantity',
                 'warranty_months',
@@ -145,6 +147,8 @@ def edit_project(actor, key, project_id, data):
                 setattr(
                     project, field, text(data, field, maximum=maximum, default='' if field == 'requirements' else None)
                 )
+        if 'kickoff_date' in data:
+            project.kickoff_date = day(data, 'kickoff_date', optional=True)
         if 'due_date' in data:
             project.due_date = day(data, 'due_date', optional=True)
         if 'equipment_quantity' in data:

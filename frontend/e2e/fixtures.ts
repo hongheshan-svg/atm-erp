@@ -95,10 +95,15 @@ export async function login(page: Page, username: string, password: string) {
 
 // 从登录页提交账号密码，返回登录接口的最终响应；被限流时核对页面提示，按 Retry-After 等待后重新提交。
 // status 为预期结果：200 时等进入工作台，其余（如 401）登记为预期的控制台错误并等页面显示错误提示。
-export async function loginThroughForm(page: Page, username: string, password: string, status = 200) {
+export async function loginThroughForm(page: Page, username: string, password: string, status = 200, rememberPassword = false) {
   await page.goto('/erp/login')
   await page.getByLabel('用户名', { exact: true }).fill(username)
   await page.getByLabel('密码', { exact: true }).fill(password)
+  if (rememberPassword) {
+    const checkbox = page.getByRole('checkbox', { name: '在此设备保存密码' })
+    await expect(checkbox).not.toBeChecked()
+    await checkbox.check()
+  }
   if (status >= 400) expectHttpError(page, '/api/auth/login/', status)
   for (let attempt = 0; attempt < 3; attempt++) {
     const stopExpecting = expectHttpError(page, '/api/auth/login/', 429)

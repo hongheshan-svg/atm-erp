@@ -4,6 +4,7 @@ import { useNarrow } from '../utils/media'
 import { useRoute, useRouter } from 'vue-router'
 import { read } from '../api'
 import { login, wecomLogin } from '../session'
+import { ElMessage } from 'element-plus'
 import { message } from '../utils/request'
 import { View, Hide } from '@element-plus/icons-vue'
 import automation from '../assets/login-automation.jpg'
@@ -17,14 +18,34 @@ const password = ref('')
 const error = ref('')
 const busy = ref(false)
 const passwordVisible = ref(false)
+const rememberPassword = ref(false)
+
+// PasswordCredential is available in Chromium. Other password managers recognize the named form fields.
+type BrowserPassword = new (data: { id: string; password: string }) => Credential
+async function offerPasswordSave(id: string, secret: string) {
+  const Password = (window as Window & { PasswordCredential?: BrowserPassword }).PasswordCredential
+  if (!window.isSecureContext || !Password || !navigator.credentials?.store) {
+    ElMessage.info('请使用浏览器的保存密码提示。若未出现，请检查密码管理器设置和本站 HTTPS 证书。')
+    return
+  }
+  try {
+    await navigator.credentials.store(new Password({ id, password: secret }))
+  } catch {
+    ElMessage.info('浏览器未保存密码，可在浏览器密码管理器中为本站添加账号。')
+  }
+}
 const wecomEnabled = ref(false)
 const wecomAuthorizeUrl = ref('')
 
 async function submit() {
+  if (busy.value) return
   busy.value = true
   error.value = ''
+  const id = username.value
+  const secret = password.value
   try {
-    await login(username.value, password.value)
+    await login(id, secret)
+    if (rememberPassword.value) void offerPasswordSave(id, secret)
     await router.replace('/workbench')
   } catch (e) {
     error.value = message(e)
@@ -79,20 +100,23 @@ onMounted(async () => {
       <h1>欢迎登录</h1>
       <p class="muted">使用管理员分配的账号登录</p>
       <el-alert v-if="route.query.setup === 'complete'" title="首次配置完成，请使用新密码登录。" type="success" :closable="false" />
-      <form @submit.prevent="submit">
+      <form method="post" @submit.prevent="submit">
         <el-alert v-if="error" :title="error" type="error" role="alert" :closable="false" /><label
           class="field"
-          ><span>用户名</span><input v-model="username" required autocomplete="username" placeholder="请输入用户名" /></label
+          ><span>用户名</span><input v-model="username" name="username" required autocomplete="username" placeholder="请输入用户名" /></label
         ><label class="field"
           ><span>密码</span
           ><span class="password-control"><input
             v-model="password"
+            name="password"
             aria-label="密码"
             required
             :type="passwordVisible ? 'text' : 'password'"
             placeholder="请输入密码"
             autocomplete="current-password" /><button type="button" :aria-label="passwordVisible ? '隐藏密码' : '显示密码'" :aria-pressed="passwordVisible" @click="passwordVisible = !passwordVisible"><el-icon><component :is="passwordVisible ? Hide : View" /></el-icon></button></span></label
-        ><el-button type="primary" native-type="submit" :loading="busy">登录</el-button>
+        >
+        <label class="remember-password"><input v-model="rememberPassword" type="checkbox" />在此设备保存密码</label>
+        <el-button type="primary" native-type="submit" :loading="busy">登录</el-button>
         <el-button v-if="wecomEnabled" plain style="margin-left: 0; margin-top: 10px" :disabled="busy" @click="startWecomLogin">企业微信扫码登录</el-button>
       </form>
       <p class="login-help">账号由管理员分配，如需帮助请联系管理员。</p>
@@ -115,8 +139,9 @@ onMounted(async () => {
 .login-card > .muted { font-size: 16px; margin-bottom: clamp(16px, 5vh, 48px); }
 .login-card .field { margin: clamp(14px, 3vh, 28px) 0; font-size: 15px; gap: clamp(6px, 1.2vh, 12px); }
 /* 44px floor keeps the touch target usable however short the viewport gets. */
-.login-card input { min-height: clamp(44px, 6.5vh, 56px); }
+.login-card .field input { min-height: clamp(44px, 6.5vh, 56px); }
 .login-card form > .el-button { height: clamp(44px, 6.5vh, 56px); font-size: 18px; }
+.remember-password { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; cursor: pointer; }
 .login-help { margin-top: clamp(12px, 2.4vh, 22px); text-align: center; font-size: 13px; color: var(--mute); line-height: 1.7; }
 .password-control { position: relative; display: block; }
 .password-control input { padding-right: 48px; }
@@ -130,9 +155,14 @@ onMounted(async () => {
   .login-brand .brand-mark { width: 40px; height: 40px; font-size: 26px; }
   .login-brand h1 { font-size: clamp(20px, 3.8vh, 24px); margin: clamp(4px, 1vh, 8px) 0; }
   .login-brand > p { font-size: 14px; margin: clamp(6px, 1.6vh, 14px) 0 0; }
+  .login-card .field { margin: 12px 0; }
+  .login-help { margin: 10px 0; }
   .login-brand img { display: none; }
   .login-card { width: min(460px, calc(100% - 48px)); margin: clamp(4px, 1.5vh, 12px) auto; }
   .login-card h1 { font-size: clamp(22px, 4vh, 28px); }
   .login-card > .muted { margin-bottom: clamp(12px, 3vh, 24px); }
+}
+@media (max-width: 760px) and (max-height: 680px) {
+  .login-brand > p { display: none; }
 }
 </style>

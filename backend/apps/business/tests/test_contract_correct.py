@@ -39,6 +39,22 @@ class ContractCorrectionTests(Signed, TestCase):
             status=status,
         )
 
+    def test_precontract_design_time_allows_later_contract_date(self):
+        sale, project = self.signed()
+        task = Task.objects.create(project=project, kind='design', title='方案设计', assignee=project.manager)
+        work_date = (sale.contract_date - timedelta(days=3)).isoformat()
+        self.post('manager', f'tasks/{task.pk}/time/', {'hours': '4', 'date': work_date})
+        corrected = sale.contract_date - timedelta(days=1)
+        entry = Entry.objects.get(project=project, kind='receivable')
+        self.correct(
+            sale,
+            [{'entry': entry.pk, 'title': '合同款', 'amount': '100', 'due_date': TODAY}],
+            date=corrected.isoformat(),
+        )
+        sale.refresh_from_db()
+        self.assertEqual(sale.contract_date, corrected)
+        self.assertEqual(str(task.time_entries.get().date), work_date)
+
     def test_paid_node_is_corrected_in_place_and_contract_amount_follows(self):
         sale, project = self.signed()
         entry = Entry.objects.get(project=project, kind='receivable')

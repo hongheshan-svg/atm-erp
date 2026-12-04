@@ -436,7 +436,7 @@ def correct(actor, key, sale_id, data):
     """更正合同（反审改单）：合同号、签约日期、金额和收款节点填错时原地修改，已收款、发票、对账留在原节点。
 
     只拦会推翻已发生事实的那一处：节点改到低于已收 / 已开票 / 已对账金额，删掉已有这些记录的节点，
-    签约日晚于已登记的工时或发货，以及已签补充协议（之后的金额变化继续走补充协议）。
+    签约日晚于已登记的发货，以及已签补充协议（之后的金额变化继续走补充协议）。
     """
 
     def execute(user, sale):
@@ -463,18 +463,9 @@ def correct(actor, key, sale_id, data):
         date = event_date(data, 'date')
         from django.db.models import Min
 
-        from ..models import TimeEntry
-
-        earliest = [
-            value
-            for value in (
-                project.deliveries.aggregate(first=Min('shipped_date'))['first'],
-                TimeEntry.objects.filter(task__project=project).aggregate(first=Min('date'))['first'],
-            )
-            if value
-        ]
-        if earliest and date > min(earliest):
-            problems.append(f'签约日期不能晚于已登记的工时或发货日期（最早 {min(earliest)}），请核对签约日期。')
+        first_delivery = project.deliveries.aggregate(first=Min('shipped_date'))['first']
+        if first_delivery and date > first_delivery:
+            problems.append(f'签约日期不能晚于已登记的发货日期（最早 {first_delivery}），请核对签约日期。')
 
         entries = {entry.pk: entry for entry in contract_entries(project, lock=True)}
         amended = sale.amendments.exists()

@@ -110,9 +110,12 @@ class P2SearchGanttWarehouseOpsTests(BusinessFixtures, TestCase):
         project = self.active_project()
         self._create_design_task(project, due_date=timezone.localdate() - timedelta(days=2))
 
+        kickoff = (project.contract_date - timedelta(days=14)).isoformat()
+        self.post('manager', f'projects/{project.pk}/edit/', {'kickoff_date': kickoff, 'reason': '提前启动设计'})
         data = self.get('manager', 'projects/gantt/')
         self.assertTrue(any(p['id'] == project.pk for p in data['projects']))
         proj_row = next(p for p in data['projects'] if p['id'] == project.pk)
+        self.assertEqual(proj_row['start'], kickoff)
         self.assertGreaterEqual(proj_row['task_overdue'], 1)
         self.assertTrue(len(proj_row['phases']) >= 1)
         self.assertTrue(any(w['open_tasks'] >= 1 for w in data['workload']))
@@ -124,7 +127,7 @@ class P2SearchGanttWarehouseOpsTests(BusinessFixtures, TestCase):
     def test_time_self_drafts_batch_confirm_reject_and_attendance_compare(self):
         project = self.active_project()
         task = self._create_design_task(project)
-        today = timezone.localdate()
+        today = project.contract_date - timedelta(days=1)
         self.users['member'].hourly_cost = Decimal('150.00')
         self.users['member'].save(update_fields=['hourly_cost'])
 

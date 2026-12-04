@@ -37,3 +37,17 @@ test('登录页在常见窗口尺寸下完整显示，不需要滚动', async ({
     expect(inputHeight, `${width}x${height} 密码输入框应保持可点击高度`).toBeGreaterThanOrEqual(44)
   }
 })
+
+test('勾选保存密码后只将验证成功的账号交给浏览器', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.credentials, 'store', {
+      value: async (credential: Credential) => {
+        document.documentElement.dataset.savedLogin = credential.id
+      },
+    })
+  })
+  await loginThroughForm(page, 'admin', 'incorrect-test-password', 401, true)
+  await expect(page.locator('html')).not.toHaveAttribute('data-saved-login', 'admin')
+  await loginThroughForm(page, 'admin', process.env.E2E_ADMIN_PASSWORD!, 200, true)
+  await expect(page.locator('html')).toHaveAttribute('data-saved-login', 'admin')
+})

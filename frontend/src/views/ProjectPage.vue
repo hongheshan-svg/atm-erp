@@ -179,6 +179,9 @@ onMounted(load)
         <small>设备数量</small><strong>{{ project.equipment_quantity }} 台</strong>
       </div>
       <div>
+        <small>项目启动日期</small><strong>{{ project.kickoff_date || '未设置' }}</strong>
+      </div>
+      <div>
         <small>计划交期</small><strong :class="{ 'project-late': dueFlag }">{{ project.due_date || '未设置' }}</strong><span v-if="dueFlag" class="project-late">{{ dueFlag }}</span>
       </div>
       <div>

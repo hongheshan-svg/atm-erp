@@ -261,6 +261,7 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
             'has_sale',
             'task_supervisors',
             'supervisor_revision',
+            'kickoff_date',
             'status',
             'requirements',
             'due_date',

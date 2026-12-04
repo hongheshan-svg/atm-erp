@@ -15,6 +15,7 @@ export const projectFields = (c: Catalog): Field[] => [
   // 成员决定谁能看到项目、被派工和当专业主管：用可搜索的多选，单击即可增减，不会误清空原有成员。
   { key: 'members', label: '项目成员', type: 'multi', searchableMulti: true, optional: true, options: options(c.users) },
   t('requirements', '需求说明', true),
+  { ...date('kickoff_date', '项目启动日期', true), hint: '按项目排期填写，可早于销售签约日期。' },
   date('due_date', '计划交期', true),
   { ...qty, key: 'equipment_quantity', label: '设备数量', initial: 1 },
   { key: 'warranty_months', label: '质保月数', initial: 12 },

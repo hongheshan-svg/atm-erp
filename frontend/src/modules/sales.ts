@@ -213,7 +213,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
         : '合同号、签约日期、金额和收款节点填错时直接在这里改，合同金额按节点合计自动更新。已收款、已开票、已对账的节点保留原记录，只要求金额不低于已发生金额；新增节点直接加行，未发生任何记录的节点可以移除。整份合同作废才需要「撤销签约」。' },
       fields: [
         { key: 'contract_number', label: '合同编号', optional: true },
-        { key: 'date', label: '签约日期', type: 'date', hint: '不能晚于已登记的工时或发货日期。' },
+        { key: 'date', label: '签约日期', type: 'date', hint: '不能晚于已登记的发货日期。' },
         { key: 'milestones', label: '收款节点', type: 'rows', dense: true, fields: [
           { key: 'entry', label: '原节点', hidden: true, optional: true },
           ...milestoneFields(true),
@@ -314,7 +314,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     title: '签约',
     path: `${path}${row.id}/sign/`,
     fields: [
-      { key: 'date', label: '签约日期', type: 'date', initial: today(), hint: '已发生的签约事实，不能晚于今天；签约日晚于实际登记工时、发货的日期会阻断这些操作。' },
+      { key: 'date', label: '签约日期', type: 'date', initial: today(), hint: '填写实际签约日期，不能晚于今天。项目前期设计可按签约前的实际日期登记。' },
       { key: 'contract_number', label: '合同编号（按签署合同填写）', optional: true },
       ...(!row.project
         ? [
