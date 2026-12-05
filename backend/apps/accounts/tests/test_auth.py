@@ -5,7 +5,7 @@ from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
-from rest_framework_simplejwt.tokens import AccessToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from apps.accounts.models import User
 from apps.core.models import AuditLog, Company
@@ -623,6 +623,45 @@ class AuthenticationTests(TestCase):
         user.set_password('Changed-Only-For-Test-982')
         user.save(update_fields=['is_active', 'password'])
         self.assertEqual(self.client.post('/api/auth/refresh/', {'refresh': token}).status_code, 401)
+
+    def test_remember_login_extends_refresh_lifetime_and_still_revokes(self):
+        default_tokens = self.login('member')
+        default_refresh = RefreshToken(default_tokens['refresh'])
+        default_access = AccessToken(default_tokens['access'])
+        self.assertEqual(default_refresh['exp'] - default_refresh['iat'], int(timedelta(hours=12).total_seconds()))
+        self.assertEqual(default_access['exp'] - default_access['iat'], int(timedelta(minutes=15).total_seconds()))
+
+        remember_response = self.client.post(
+            '/api/auth/login/',
+            {'username': 'member', 'password': PASSWORD, 'remember': True},
+            format='json',
+        )
+        self.assertEqual(remember_response.status_code, 200, remember_response.data)
+        remember_refresh = RefreshToken(remember_response.data['refresh'])
+        remember_access = AccessToken(remember_response.data['access'])
+        self.assertEqual(remember_refresh['exp'] - remember_refresh['iat'], int(timedelta(days=30).total_seconds()))
+        self.assertEqual(remember_access['exp'] - remember_access['iat'], int(timedelta(minutes=15).total_seconds()))
+
+        # 长期刷新令牌可正常续期，且退出后立即吊销。
+        self.assertEqual(
+            self.client.post(
+                '/api/auth/refresh/', {'refresh': remember_response.data['refresh']}, format='json'
+            ).status_code,
+            200,
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {remember_response.data["access"]}')
+        self.assertEqual(
+            self.client.post(
+                '/api/auth/logout/', {'refresh': remember_response.data['refresh']}, format='json'
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.post(
+                '/api/auth/refresh/', {'refresh': remember_response.data['refresh']}, format='json'
+            ).status_code,
+            401,
+        )
 
     @override_settings(APP_ENVIRONMENT='production')
     def test_malformed_refresh_requests_share_invalid_bucket(self):

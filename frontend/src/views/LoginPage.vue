@@ -4,8 +4,8 @@ import { useNarrow } from '../utils/media'
 import { useRoute, useRouter } from 'vue-router'
 import { read } from '../api'
 import { login, wecomLogin } from '../session'
-import { ElMessage } from 'element-plus'
 import { message } from '../utils/request'
+import { localStore } from '../utils/storage'
 import { View, Hide } from '@element-plus/icons-vue'
 import automation from '../assets/login-automation.jpg'
 import { version } from '../../package.json'
@@ -13,25 +13,28 @@ import { version } from '../../package.json'
 const stacked = useNarrow('(max-width: 760px)')
 const router = useRouter()
 const route = useRoute()
-const username = ref('')
+const REMEMBERED_USERNAME = 'remembered_username'
+const REMEMBER_LOGIN = 'remember_login'
+const username = ref(localStore.get(REMEMBERED_USERNAME) || '')
 const password = ref('')
 const error = ref('')
 const busy = ref(false)
 const passwordVisible = ref(false)
-const rememberPassword = ref(false)
+const keepSignedIn = ref(localStore.get(REMEMBER_LOGIN) !== '0')
 
-// PasswordCredential is available in Chromium. Other password managers recognize the named form fields.
+// Chromium（Chrome / Edge）在 HTTPS 下支持 PasswordCredential 显式写入密码管理器；
+// 内网 HTTP 下依赖标准登录表单（autocomplete + pushState 跳转）触发浏览器自带保存密码提示。
 type BrowserPassword = new (data: { id: string; password: string }) => Credential
-async function offerPasswordSave(id: string, secret: string) {
+async function offerBrowserPasswordSave(id: string, secret: string) {
   const Password = (window as Window & { PasswordCredential?: BrowserPassword }).PasswordCredential
-  if (!window.isSecureContext || !Password || !navigator.credentials?.store) {
-    ElMessage.info('请使用浏览器的保存密码提示。若未出现，请检查密码管理器设置和本站 HTTPS 证书。')
-    return
-  }
+  if (!window.isSecureContext || !Password || !navigator.credentials?.store) return
   try {
-    await navigator.credentials.store(new Password({ id, password: secret }))
+    await Promise.race([
+      navigator.credentials.store(new Password({ id, password: secret })),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ])
   } catch {
-    ElMessage.info('浏览器未保存密码，可在浏览器密码管理器中为本站添加账号。')
+    // 浏览器密码管理器受用户设置或策略控制，保存失败不阻断正常登录。
   }
 }
 const wecomEnabled = ref(false)
@@ -41,12 +44,18 @@ async function submit() {
   if (busy.value) return
   busy.value = true
   error.value = ''
+  // 提交前恢复 type="password"，确保 Chrome / Edge 能按密码字段识别本次登录。
+  passwordVisible.value = false
   const id = username.value
   const secret = password.value
+  const remember = keepSignedIn.value
   try {
-    await login(id, secret)
-    if (rememberPassword.value) void offerPasswordSave(id, secret)
-    await router.replace('/workbench')
+    await login(id, secret, remember)
+    localStore.set(REMEMBER_LOGIN, remember ? '1' : '0')
+    if (remember) localStore.set(REMEMBERED_USERNAME, id)
+    else localStore.remove(REMEMBERED_USERNAME)
+    await offerBrowserPasswordSave(id, secret)
+    await router.push('/workbench')
   } catch (e) {
     error.value = message(e)
   } finally {
@@ -100,10 +109,10 @@ onMounted(async () => {
       <h1>欢迎登录</h1>
       <p class="muted">使用管理员分配的账号登录</p>
       <el-alert v-if="route.query.setup === 'complete'" title="首次配置完成，请使用新密码登录。" type="success" :closable="false" />
-      <form method="post" @submit.prevent="submit">
+      <form method="post" action="/erp/login" @submit.prevent="submit">
         <el-alert v-if="error" :title="error" type="error" role="alert" :closable="false" /><label
           class="field"
-          ><span>用户名</span><input v-model="username" name="username" required autocomplete="username" placeholder="请输入用户名" /></label
+          ><span>用户名</span><input v-model="username" type="text" name="username" required autocomplete="username" placeholder="请输入用户名" /></label
         ><label class="field"
           ><span>密码</span
           ><span class="password-control"><input
@@ -115,7 +124,7 @@ onMounted(async () => {
             placeholder="请输入密码"
             autocomplete="current-password" /><button type="button" :aria-label="passwordVisible ? '隐藏密码' : '显示密码'" :aria-pressed="passwordVisible" @click="passwordVisible = !passwordVisible"><el-icon><component :is="passwordVisible ? Hide : View" /></el-icon></button></span></label
         >
-        <label class="remember-password"><input v-model="rememberPassword" type="checkbox" />在此设备保存密码</label>
+        <label class="remember-password"><input v-model="keepSignedIn" type="checkbox" />保持登录（30 天）</label>
         <el-button type="primary" native-type="submit" :loading="busy">登录</el-button>
         <el-button v-if="wecomEnabled" plain style="margin-left: 0; margin-top: 10px" :disabled="busy" @click="startWecomLogin">企业微信扫码登录</el-button>
       </form>

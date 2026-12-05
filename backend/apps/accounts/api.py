@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
-from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer, TokenRefreshSerializer
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
@@ -57,8 +57,23 @@ class LoginThrottle(SimpleRateThrottle):
         return peer
 
 
+class LoginSerializer(TokenObtainPairSerializer):
+    remember = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        remember = attrs.pop('remember', False)
+        data = super().validate(attrs)
+        if remember:
+            refresh = self.get_token(self.user)
+            refresh.set_exp(lifetime=settings.REMEMBER_REFRESH_TOKEN_LIFETIME)
+            data['refresh'] = str(refresh)
+            data['access'] = str(refresh.access_token)
+        return data
+
+
 class LoginView(TokenObtainPairView):
     throttle_classes = [LoginThrottle]
+    serializer_class = LoginSerializer
 
 
 class WeComConfigView(APIView):

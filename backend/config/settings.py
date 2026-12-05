@@ -104,6 +104,7 @@ SIMPLE_JWT = {
     'CHECK_REVOKE_TOKEN': True,
     'UPDATE_LAST_LOGIN': False,
 }
+REMEMBER_REFRESH_TOKEN_LIFETIME = timedelta(days=30)
 CORS_ALLOWED_ORIGINS = [v.strip() for v in os.environ.get('CORS_ALLOWED_ORIGINS', '').split(',') if v.strip()]
 CORS_EXPOSE_HEADERS = ['X-Request-ID']
 LANGUAGE_CODE = 'zh-hans'
