@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import BusinessTable from './BusinessTable.vue'
 import { download, read, write } from '../api'
+import { today } from '../forms'
 import { can } from '../session'
 import { money } from '../utils/money'
 import { message, requestKey } from '../utils/request'
@@ -11,11 +12,9 @@ import type { Row } from '../types'
 // 凭证草稿：把收付款、收货 / 领料 / 退货、销项发票、公司费用按规则生成借贷平衡的凭证，导出后在金蝶、用友等财务软件里导入。
 // 本系统不记账、不过账；科目对照可按本公司科目表修改（财务、管理员）。
 const props = defineProps<{ revision?: number }>()
-const today = new Date()
-const pad = (value: number) => String(value).padStart(2, '0')
-const iso = (value: Date) => `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
-const start = ref(iso(new Date(today.getFullYear(), today.getMonth(), 1)))
-const end = ref(iso(today))
+const currentDay = today()
+const start = ref(`${currentDay.slice(0, 7)}-01`)
+const end = ref(currentDay)
 const data = ref<Row | null>(null)
 const loading = ref(false)
 const error = ref('')
