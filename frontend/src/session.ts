@@ -68,9 +68,10 @@ window.addEventListener('erp-session-replaced', () => window.location.replace(im
 export async function loadUser() {
   user.value = await read('/auth/me/')
 }
-export async function login(username: string, password: string) {
+export async function login(username: string, password: string, remember = false) {
   resetSession()
-  const tokens = await write('/auth/login/', { username, password }, requestKey())
+  const payload = remember ? { username, password, remember: true } : { username, password }
+  const tokens = await write('/auth/login/', payload, requestKey())
   resetSession(tokens.access, tokens.refresh)
   await loadUser()
 }

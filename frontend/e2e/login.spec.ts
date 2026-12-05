@@ -38,7 +38,7 @@ test('登录页在常见窗口尺寸下完整显示，不需要滚动', async ({
   }
 })
 
-test('勾选保存密码后只将验证成功的账号交给浏览器', async ({ page }) => {
+test('登录成功后记住用户名、延长免登并把验证通过的账号交给浏览器密码管理器', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator.credentials, 'store', {
       value: async (credential: Credential) => {
@@ -48,6 +48,17 @@ test('勾选保存密码后只将验证成功的账号交给浏览器', async ({
   })
   await loginThroughForm(page, 'admin', 'incorrect-test-password', 401, true)
   await expect(page.locator('html')).not.toHaveAttribute('data-saved-login', 'admin')
-  await loginThroughForm(page, 'admin', process.env.E2E_ADMIN_PASSWORD!, 200, true)
+  expect(await page.evaluate(() => localStorage.getItem('remembered_username'))).toBeNull()
+
+  const ok = await loginThroughForm(page, 'admin', process.env.E2E_ADMIN_PASSWORD!, 200, true)
+  expect(ok.request().postDataJSON()).toMatchObject({ username: 'admin', remember: true })
   await expect(page.locator('html')).toHaveAttribute('data-saved-login', 'admin')
+  expect(await page.evaluate(() => localStorage.getItem('remembered_username'))).toBe('admin')
+
+  // 重新打开登录页时自动填回上次记住的用户名；取消勾选后清除记住的用户名并改用普通免登。
+  await page.goto('/erp/login')
+  await expect(page.getByLabel('用户名', { exact: true })).toHaveValue('admin')
+  const plain = await loginThroughForm(page, 'admin', process.env.E2E_ADMIN_PASSWORD!, 200, false)
+  expect(plain.request().postDataJSON()).toEqual({ username: 'admin', password: process.env.E2E_ADMIN_PASSWORD! })
+  expect(await page.evaluate(() => localStorage.getItem('remembered_username'))).toBeNull()
 })

@@ -95,6 +95,7 @@ LABELS = {
     'quote_amount': '报价金额',
     'contract_amount': '合同金额',
     'contract_date': '签约日期',
+    'kickoff_date': '项目启动日期',
     'contract_number': '合同编号',
     'tax_id': '税号',
     'bank_name': '开户行',

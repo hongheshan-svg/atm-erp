@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import BusinessTable from './BusinessTable.vue'
 import { download, read } from '../api'
+import { today } from '../forms'
 import { quantityText } from '../utils/quantity'
 import { money } from '../utils/money'
 import { message } from '../utils/request'
@@ -9,11 +10,9 @@ import type { Row } from '../types'
 
 // 库存收发存汇总：期初 + 本期收入 − 本期发出 = 期末；收入按来源、发出按去向分类，金额只对能看库存成本的岗位显示。
 const props = defineProps<{ revision?: number }>()
-const today = new Date()
-const pad = (value: number) => String(value).padStart(2, '0')
-const iso = (value: Date) => `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
-const start = ref(iso(new Date(today.getFullYear(), today.getMonth(), 1)))
-const end = ref(iso(today))
+const currentDay = today()
+const start = ref(`${currentDay.slice(0, 7)}-01`)
+const end = ref(currentDay)
 const search = ref('')
 const data = ref<Row | null>(null)
 const loading = ref(false)
