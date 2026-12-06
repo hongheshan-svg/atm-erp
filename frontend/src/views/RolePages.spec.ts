@@ -38,8 +38,8 @@ it('库存从日常入口进入原采购收货，保留项目并覆盖部分收�
   await flushPromises()
   panel = wrapper.findComponent(ResourcePanel)
   expect(panel.props('params')).toEqual({ project: 7, status: 'partial' })
-  // 「采购收货」已是下方页签，日常入口不再重复：只剩领料、退料、按 BOM 领料。
-  expect(wrapper.get('[aria-label="日常库存操作"]').findAll('a').map(link => link.text())).toEqual(['项目领料', '项目退料', '按 BOM 领料'])
+  // 「采购收货」已是下方页签，日常入口不再重复：保留领料、退料、按 BOM 领料与扫码作业台。
+  expect(wrapper.get('[aria-label="日常库存操作"]').findAll('a').map(link => link.text())).toEqual(['项目领料', '项目退料', '按 BOM 领料', '扫码作业台'])
   await wrapper.get('[aria-label="日常库存操作"]').findAll('a')[1]!.trigger('click')
   await flushPromises()
   expect(router.currentRoute.value.query).toMatchObject({ project: '7', intent: 'return', section: 'moves' })
