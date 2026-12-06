@@ -159,6 +159,13 @@ class ProjectView(ImportableMixin, ReadView):
         require_project(request.user, project, MONEY_READERS)
         return Response(finance_summary(project))
 
+    @action(detail=True, methods=['get'], url_path='four-flow')
+    def four_flow(self, request, pk=None):
+        """项目「四流合一」进度视图（只读）：合同/发货/开票/回款 与 采购/收货/收票/付款。"""
+        from ..services.four_flow import project_four_flow
+
+        return Response(project_four_flow(request.user, self.get_object()))
+
     @action(detail=True, methods=['get'])
     def progress(self, request, pk=None):
         return Response(progress.summary(request.user, self.get_object(), request.query_params))
