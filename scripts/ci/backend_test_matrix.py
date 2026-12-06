@@ -67,6 +67,7 @@ TARGETS = {
         'apps.business.tests.test_four_flow',
         'apps.business.tests.test_purchase_expedite',
         'apps.business.tests.test_unit_templates_rollup',
+        'apps.business.tests.test_variance_borrowing',
     ),
     # 只是调度划分：整个模块都是多会话抢锁用例的放这里，CI（run_selected）不加 --parallel 串行执行。
     # 其他模块里零散的线程化 TransactionTestCase（对账、银行导入、删除、手工编号、里程碑、采购变更、审计回归）
@@ -138,6 +139,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
         'p2_search_gantt_warehouse_ops',
         'four_flow',
+        'variance_borrowing',
     ),
     'bom': (
         'erp_insights',
@@ -161,6 +163,7 @@ MODULE_TESTS = {
         'operational_review',
         'audit_fixes',
         'unit_templates_rollup',
+        'variance_borrowing',
     ),
     'purchases': (
         'ux_workspace',
