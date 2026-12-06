@@ -52,6 +52,10 @@ class PurchaseView(ImportableMixin, ReadView):
     def get_permissions(self):
         if self.action == 'drawing_bundle':
             self.read_roles = PURCHASERS | ENGINEERS | MANAGERS
+        elif self.action == 'consolidated_demand':
+            self.read_roles = PURCHASERS | PURCHASE_MONEY_READERS
+        elif self.action in {'batch_create', 'expedite_note'}:
+            self.write_roles = PURCHASERS
         return super().get_permissions()
 
     def get_queryset(self):
@@ -124,6 +128,35 @@ class PurchaseView(ImportableMixin, ReadView):
         data = {**(request.data if isinstance(request.data, dict) else {}), 'is_stock_replenishment': True}
         return Response(supply.create_purchase(request.user, key(request), data), status=201)
 
+    @action(detail=False, methods=['get'])
+    def expedite(self, request):
+        """按供应商聚合未到齐采购明细的催货看板（只读，不含单价与金额）。"""
+        from ..services import purchase_expedite
+
+        return Response(purchase_expedite.expedite_board(request.user, request.query_params))
+
+    @action(detail=True, methods=['post'], url_path='expedite')
+    def expedite_note(self, request, pk=None):
+        """登记供应商催货跟进记录（可选同步更新未到齐明细承诺交期）。"""
+        from ..services import purchase_expedite
+
+        result = purchase_expedite.record_expedite(request.user, key(request), self.get_object().pk, request.data)
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='consolidated-demand')
+    def consolidated_demand(self, request):
+        """跨项目 BOM 缺料汇总，供集中谈价与按项目批量生成采购单。"""
+        from ..services import purchase_expedite
+
+        return Response(purchase_expedite.consolidated_demand(request.user, request.query_params))
+
+    @action(detail=False, methods=['post'], url_path='batch-create')
+    def batch_create(self, request):
+        """跨项目合单采购：同事务按项目原子生成采购草稿并输出合并发单清单。"""
+        from ..services import purchase_expedite
+
+        return Response(purchase_expedite.batch_create(request.user, key(request), request.data), status=201)
+
     @action(detail=True, methods=['post'])
     def submit(self, request, pk=None):
         return Response(supply.submit(request.user, key(request), self.get_object().pk, request.data))
@@ -181,6 +214,7 @@ class PurchaseView(ImportableMixin, ReadView):
                 'purchase.revision_cancel',
                 'purchase.amend',
                 'purchase.note',
+                'purchase.expedite',
             ],
         ).select_related('actor')
         page = self.paginate_queryset(logs)
