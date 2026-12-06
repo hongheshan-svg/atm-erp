@@ -424,6 +424,8 @@ SHARED_PATHS = (
             'backend/apps/core/__init__.py',
             'backend/apps/business/migrations/',
             'backend/apps/core/migrations/',
+            # 拆分前的单文件 models.py：删除它的变更同样按共享核心覆盖。
+            'backend/apps/business/models.py',
             'backend/apps/business/models/',
             'backend/apps/business/serializers.py',
             'backend/apps/business/urls.py',
