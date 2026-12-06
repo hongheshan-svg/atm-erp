@@ -148,12 +148,18 @@ def related_label(model):
     )
 
 
+def declaration_order(relation):
+    """关联按业务模型的声明顺序检查，提示总是先报同一张单据，不随模型文件的导入顺序变化。"""
+    name = relation.related_model.__name__
+    return models.__all__.index(name) if name in models.__all__ else len(models.__all__)
+
+
 def references(obj, *, ignore=()):
     """First live relation still pointing at this record, named so it can be found; '' when unused.
 
     只看现行引用：已移除的附件、已删的草稿本身不能再处理，计入只会让记录永远删不掉。
     """
-    for relation in obj._meta.related_objects:
+    for relation in sorted(obj._meta.related_objects, key=declaration_order):
         model = relation.related_model
         if relation.many_to_many or model in (*ignore, models.TaskNotice):
             continue
