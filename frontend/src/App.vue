@@ -27,12 +27,12 @@ const route = useRoute()
 watch(() => route.fullPath, () => { menuOpen.value = false; closeDocumentPreview() })
 const router = useRouter()
 const currentModule = computed(() => navigation().find(item => route.path.startsWith('/' + item.key))?.label || '工作台')
-watch(user, (value) => {
+watch(user, (value, previous) => {
   closeDocumentPreview()
   searchOpen.value = false
   if (!value) {
     resetPreferences()
-    if (route.path !== '/login') void router.replace('/login')
+    if (previous && route.path !== '/login') void router.replace('/login')
   } else {
     void loadPreferences()
   }
