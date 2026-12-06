@@ -95,6 +95,13 @@ def company_overview(today=None):
         CompanyExpense.objects.filter(cancelled=False, date__year=today.year).aggregate(total=Sum('amount'))['total']
         or ZERO
     )
+    # 「税费社保」类公司费用常是社保、公积金扣款，与工资全口径里的企业社保公积金重叠；合计人工与费用时另列不相加。
+    ytd_tax_social = (
+        CompanyExpense.objects.filter(
+            cancelled=False, date__year=today.year, category=CompanyExpense.Category.TAX_SOCIAL
+        ).aggregate(total=Sum('amount'))['total']
+        or ZERO
+    )
 
     # 近 6 个月趋势：新签合同、客户回款、采购/费用付款、已发工资实发/全口径、公司运营费用
     months = []
@@ -123,15 +130,17 @@ def company_overview(today=None):
 
     payroll_net_by_m = {}
     payroll_emp_by_m = {}
+    # 与收付款同一现金口径：工资按实际发放日所在月份计入（缺发放日的历史工资表按所属月份）。
+    month_keys = {m[0] for m in months}
     for row in (
-        HRPayrollItem.objects.filter(
-            period__status=HRPayrollPeriod.Status.PAID, period__month__in=[m[0] for m in months]
-        )
-        .values('period__month')
+        HRPayrollItem.objects.filter(period__status=HRPayrollPeriod.Status.PAID)
+        .filter(Q(period__pay_date__gte=range_start) | Q(period__pay_date__isnull=True, period__month__in=month_keys))
+        .values('period__month', 'period__pay_date')
         .annotate(net=Sum('net_pay'), employer=Sum('employer_cost'))
     ):
-        payroll_net_by_m[row['period__month']] = row['net'] or ZERO
-        payroll_emp_by_m[row['period__month']] = row['employer'] or ZERO
+        key = row['period__pay_date'].strftime('%Y-%m') if row['period__pay_date'] else row['period__month']
+        payroll_net_by_m[key] = payroll_net_by_m.get(key, ZERO) + (row['net'] or ZERO)
+        payroll_emp_by_m[key] = payroll_emp_by_m.get(key, ZERO) + (row['employer'] or ZERO)
 
     comp_exp_by_m = {}
     for e_date, amt in CompanyExpense.objects.filter(cancelled=False, date__gte=range_start).values_list(
@@ -169,6 +178,7 @@ def company_overview(today=None):
         'latest_payroll': latest_payroll,
         'ytd_payroll_employer_cost': str(rounded(ytd_payroll_employer)),
         'ytd_company_expense': str(rounded(ytd_company_expense)),
+        'ytd_company_tax_social': str(rounded(ytd_tax_social)),
         'monthly_trend': trend,
     }
 

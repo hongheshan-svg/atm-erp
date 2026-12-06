@@ -427,6 +427,8 @@ def close_checks(project, *, lock=False):
     purchases = project.purchases.exclude(status__in=['received', 'cancelled']).count()
     entries = project.entries.select_for_update() if lock else project.entries.all()
     unsettled = sum(balance(entry) != 0 for entry in entries)
+    # 结项后报销不能再核付入项目成本：待审核、待核付的报销须先办结，不让员工的钱卡在已结项目上。
+    claims = project.expense_claims.filter(status__in=['submitted', 'approved']).count()
     return [
         check(
             'tasks',
@@ -459,6 +461,14 @@ def close_checks(project, *, lock=False):
             f'还有 {unsettled} 笔未结清或待退款' if unsettled else '款项均已结清',
             target={'tab': 'finance'},
             message='项目还有未结清款项或待退款。',
+        ),
+        check(
+            'expense_claims',
+            not claims,
+            '报销全部办结',
+            f'还有 {claims} 张报销待审核或待核付' if claims else '没有在途报销',
+            target={'tab': 'finance'},
+            message='项目还有待审核或待核付的报销，请先审批、核付或驳回。',
         ),
     ]
 

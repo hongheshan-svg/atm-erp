@@ -93,7 +93,7 @@ watch(pageSize, () => load())
         <div class="cockpit-kpi"><span>在手订单积压</span><strong>{{ money(data.company.backlog_amount, { currency: true }) }}</strong><small>{{ data.company.backlog_count }} 个在执行/交付项目</small></div>
         <div class="cockpit-kpi"><span>商机报价池</span><strong>{{ money(data.company.quoted_pipeline_amount, { currency: true }) }}</strong><small>{{ data.company.quoted_pipeline_count }} 张已报价待签约</small></div>
         <div class="cockpit-kpi"><span>库存总占用</span><strong>{{ money(data.company.stock_total_value, { currency: true }) }}</strong><small :class="{ 'report-risk': Number(data.company.stale_stock_value) > 0 }">90天未动呆滞 {{ money(data.company.stale_stock_value, { currency: true }) }}</small></div>
-        <div class="cockpit-kpi"><span>当年人工与公司费用</span><strong>{{ money(Number(data.company.ytd_payroll_employer_cost) + Number(data.company.ytd_company_expense), { currency: true }) }}</strong><small>人工全口径 {{ money(data.company.ytd_payroll_employer_cost) }} · 运营费用 {{ money(data.company.ytd_company_expense) }}</small></div>
+        <div class="cockpit-kpi"><span>当年人工与公司费用</span><strong>{{ money(Number(data.company.ytd_payroll_employer_cost) + Number(data.company.ytd_company_expense) - Number(data.company.ytd_company_tax_social || 0), { currency: true }) }}</strong><small>人工全口径 {{ money(data.company.ytd_payroll_employer_cost) }} · 运营费用 {{ money(Number(data.company.ytd_company_expense) - Number(data.company.ytd_company_tax_social || 0)) }}<template v-if="Number(data.company.ytd_company_tax_social || 0)"> · 税费社保 {{ money(data.company.ytd_company_tax_social) }} 另列（与工资社保可能重复，未相加）</template></small></div>
       </div>
       <details v-if="data.company.monthly_trend?.length" class="cockpit-trend">
         <summary>近 6 个月签单与现金收支趋势</summary>

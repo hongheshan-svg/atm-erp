@@ -13,6 +13,7 @@ from apps.business.models import (
     ContractAmendment,
     Document,
     Entry,
+    Invoice,
     Item,
     Payment,
     PurchaseOrder,
@@ -185,6 +186,35 @@ class ReviewRemediationTests(BusinessFixtures, TestCase):
         self.post('finance', f'entries/{entry.pk}/pay/', {**data, 'document': self.document('contract').pk}, status=404)
         self.post('finance', f'entries/{entry.pk}/pay/', {**data, 'method': 'unknown'}, status=400)
         self.assertEqual(self.clients['member'].get('/api/business/payments/').status_code, 403)
+
+    def test_amendment_cannot_drop_contract_below_invoiced(self):
+        sale = self.project.sale
+        entry = Entry.objects.get(project=self.project)
+        Invoice.objects.create(
+            direction=Invoice.Direction.OUTPUT,
+            invoice_number='OUT-AMEND',
+            invoice_date=timezone.localdate(),
+            amount=Decimal('9500.00'),
+            tax_amount=Decimal('1092.92'),
+            partner=sale.customer,
+            project=self.project,
+            sale=sale,
+        )
+        data = {
+            'expected_updated_at': sale.updated_at.isoformat(),
+            'reason': '补充协议减额',
+            'date': TODAY,
+            'document': self.document('contract').pk,
+            'amount': '9000',
+            'equipment_quantity': 1,
+            'warranty_months': 6,
+            'credits': [{'entry': entry.pk, 'amount': '1000'}],
+            'milestones': [],
+        }
+        response = self.post('manager', f'sales/{sale.pk}/amend/', data, status=409)
+        self.assertIn('已开票', str(response))
+        entry.refresh_from_db()
+        self.assertEqual(entry.credit_amount, 0)
 
     def test_contract_amendments_keep_original_and_create_refund_balance(self):
         sale = self.project.sale

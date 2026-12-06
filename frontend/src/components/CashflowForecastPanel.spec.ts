@@ -123,11 +123,17 @@ it('展示未来资金流入流出、逾期积压池、明细，并支持本地�
   expect(wrapper.text()).toContain('70,000.00')
   expect(wrapper.text()).toContain('15,000.00')
   expect(wrapper.text()).toContain('预付款')
-  // 默认扣减已逾期应付 5,000 且账面资金为 0 -> 第2周结余 -5,000 触发缺口预警
+  // 未填期初资金：只显示累计净现金流最低点 -5,000，不按资金缺口红色预警
+  expect(wrapper.text()).toContain('累计净现金流最低点')
+  expect(wrapper.text()).not.toContain('资金缺口预警')
+
+  const cashInput = wrapper.get('input[aria-label="账面可用资金测算"]')
+  // 填了期初资金仍不够覆盖时才是资金缺口
+  await cashInput.setValue('1000')
+  await flushPromises()
   expect(wrapper.text()).toContain('资金缺口预警')
 
   // 输入账面可用资金 100,000 后缺口消失，最低结余变为 95,000
-  const cashInput = wrapper.get('input[aria-label="账面可用资金测算"]')
   await cashInput.setValue('100000')
   await flushPromises()
   expect(wrapper.text()).toContain('最低模拟结余')

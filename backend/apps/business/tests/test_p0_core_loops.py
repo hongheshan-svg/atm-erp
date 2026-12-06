@@ -539,13 +539,21 @@ class P0CoreLoopsTests(BusinessFixtures, TestCase):
             {'category': 'utilities', 'title': '6月水电费', 'amount': '4200.00', 'date': TODAY, 'payee': '供电局'},
             status=201,
         )
+        # 社保扣款记成「税费社保」：单独返回，驾驶舱合计人工与费用时不与工资全口径重复相加
+        self.post(
+            'finance',
+            'company-expenses/',
+            {'category': 'tax_social', 'title': '6月社保', 'amount': '800.00', 'date': TODAY, 'payee': '社保中心'},
+            status=201,
+        )
 
         # 3. 经营驾驶舱 + 30/60/90 天资金预测 + 账龄 + 呆滞料金额
         _, project = self._create_signed_project('驾驶舱项目', '200000')
         report = self.get('admin', 'reports/')
         company_kpi = report['company']
         self.assertGreaterEqual(Decimal(company_kpi['backlog_amount']), Decimal('200000.00'))
-        self.assertEqual(Decimal(company_kpi['ytd_company_expense']), Decimal('4200.00'))
+        self.assertEqual(Decimal(company_kpi['ytd_company_expense']), Decimal('5000.00'))
+        self.assertEqual(Decimal(company_kpi['ytd_company_tax_social']), Decimal('800.00'))
         self.assertEqual(Decimal(company_kpi['ytd_payroll_employer_cost']), item.employer_cost)
         self.assertEqual(len(company_kpi['monthly_trend']), 6)
         proj_row = next(r for r in report['results'] if r['id'] == project.pk)

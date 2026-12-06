@@ -11,6 +11,7 @@ from rest_framework.test import APITestCase
 from apps.business.models import (
     CompanyExpense,
     Entry,
+    ExpenseClaim,
     HRPayrollItem,
     HRPayrollPeriod,
     Item,
@@ -193,3 +194,26 @@ class CashflowForecastTests(APITestCase):
         self.assertEqual(data['summary']['total_outflow'], '0.00')
         self.assertEqual(data['summary']['net_cashflow'], '0.00')
         self.assertGreaterEqual(len(data['weeks']), 9)
+
+    def test_approved_unpaid_expense_claims_count_as_first_week_outflow(self):
+        today = timezone.localdate()
+        ExpenseClaim.objects.create(
+            code='BX-CF-1',
+            applicant=self.finance,
+            expense_date=today,
+            amount=Decimal('680.00'),
+            title='现场差旅',
+            status=ExpenseClaim.Status.APPROVED,
+        )
+        ExpenseClaim.objects.create(
+            code='BX-CF-2',
+            applicant=self.finance,
+            expense_date=today,
+            amount=Decimal('99.00'),
+            title='尚未审批',
+            status=ExpenseClaim.Status.SUBMITTED,
+        )
+        data = forecast(self.admin, {'horizon': 30}, today=today)
+        self.assertEqual(data['summary']['total_outflow'], '680.00')
+        first = data['weeks'][0]
+        self.assertEqual([row['kind'] for row in first['items']], ['expense_claim'])

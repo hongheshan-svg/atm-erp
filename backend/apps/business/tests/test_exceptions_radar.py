@@ -168,6 +168,14 @@ class ExceptionRadarTests(APITestCase):
         self.assertGreaterEqual(res.data['high_count'], 4)
         self.assertEqual(res.data['total_count'], len(res.data['items']))
 
+    def test_draft_purchase_dates_are_not_supplier_commitments(self):
+        self.po_late.status = 'draft'
+        self.po_late.save(update_fields=['status'])
+        self.client.force_authenticate(self.admin)
+        res = self.client.get('/api/business/workbench/exceptions/')
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse([row for row in res.data['items'] if row['category'] == 'schedule_mismatch'])
+
     def test_non_money_roles_never_see_financial_exception_categories(self):
         # 仓管只能看交期倒挂与逾期未催采购，绝对不能看到四流缺口与超预算/低毛利
         self.client.force_authenticate(self.warehouse)

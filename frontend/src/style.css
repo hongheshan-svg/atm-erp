@@ -233,7 +233,15 @@ h3 {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
+  /* 深色侧栏配细的半透明滚动条，不出现系统白色滚动条。 */
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
 }
+.sidebar-navigation::-webkit-scrollbar { width: 6px; }
+.sidebar-navigation::-webkit-scrollbar-track { background: transparent; }
+.sidebar-navigation::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 3px; }
+.brand-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand-logo { width: 38px; height: 38px; flex-shrink: 0; object-fit: contain; border-radius: var(--r-soft); background: #fff; padding: 3px; }
 .brand {
   display: flex;
   align-items: center;
@@ -304,6 +312,9 @@ h3 {
 }
 .sidebar nav a:hover {
   background: var(--side-hover);
+}
+@media (max-height: 860px) {
+  .sidebar-note { display: none; }
 }
 .sidebar-note {
   margin-top: auto;
