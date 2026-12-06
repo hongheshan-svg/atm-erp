@@ -29,6 +29,7 @@ SALE_AMOUNTS = (
     'estimate_expenses',
     'estimate_total',
     'estimated_margin',
+    'estimate_bom',
 )
 
 
@@ -91,6 +92,7 @@ class SalesSerializer(serializers.ModelSerializer):
             'estimate_expenses',
             'estimate_total',
             'estimated_margin',
+            'estimate_bom',
             'estimated_by_name',
             'created_at',
             'updated_at',

@@ -69,6 +69,12 @@ from .api.projects import ProjectView
 from .api.purchases import PurchaseView
 from .api.reconciliation import BankAccountView, BankMatchView, BankView, ReconciliationView, SupplierMonthlyView
 from .api.task_notices import TaskNoticeView
+from .api.unit_templates import (
+    QuoteCostRollupView,
+    SaleEstimateBOMSaveView,
+    UnitTemplateDetailView,
+    UnitTemplateListView,
+)
 from .api.vouchers import VoucherAccountView, VoucherView
 from .attachments import DocumentView
 from .reports import ReportsView
@@ -117,6 +123,10 @@ urlpatterns = [
     path('stock-summary/', StockSummaryView.as_view()),
     path('vouchers/', VoucherView.as_view()),
     path('vouchers/accounts/', VoucherAccountView.as_view()),
+    path('unit-templates/', UnitTemplateListView.as_view()),
+    path('unit-templates/<int:pk>/', UnitTemplateDetailView.as_view()),
+    path('sales/estimate-rollup/', QuoteCostRollupView.as_view()),
+    path('sales/<int:pk>/save-estimate-bom/', SaleEstimateBOMSaveView.as_view()),
     path('procurement-rules/', ProcurementRuleView.as_view()),
     path('supplier-scorecard/', SupplierScorecardView.as_view()),
     path('inquiries/', InquiryView.as_view()),
