@@ -1,0 +1,195 @@
+"""未来 30/60/90 天资金滚动预测测试：覆盖权限隔离、应收/待触发/应付/在途采购/预付扣减/工资与固定费用估算。"""
+
+from datetime import date, timedelta
+from decimal import Decimal
+
+from dateutil.relativedelta import relativedelta
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from rest_framework.test import APITestCase
+
+from apps.business.models import (
+    CompanyExpense,
+    Entry,
+    HRPayrollItem,
+    HRPayrollPeriod,
+    Item,
+    Partner,
+    Payment,
+    Project,
+    PurchaseLine,
+    PurchaseOrder,
+)
+from apps.business.services.cashflow_forecast import forecast
+
+User = get_user_model()
+
+
+class CashflowForecastTests(APITestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(username='cf_admin', password='p', role='admin')
+        self.finance = User.objects.create_user(username='cf_fin', password='p', role='finance')
+        self.gm = User.objects.create_user(username='cf_gm', password='p', role='manager', management_reports=True)
+        self.manager = User.objects.create_user(
+            username='cf_mgr', password='p', role='manager', management_reports=False
+        )
+        self.purchaser = User.objects.create_user(username='cf_buy', password='p', role='purchaser')
+        self.warehouse = User.objects.create_user(username='cf_wh', password='p', role='warehouse')
+
+        self.customer = Partner.objects.create(code='CUS-CF', name='资金客户', kind='customer')
+        self.supplier = Partner.objects.create(code='SUP-CF', name='资金供应商', kind='supplier')
+        self.project = Project.objects.create(
+            code='PRJ-CF-01',
+            name='高速装配线',
+            customer=self.customer,
+            manager=self.manager,
+            status='active',
+            due_date=date(2026, 7, 1),
+        )
+        self.item = Item.objects.create(code='M-CF-01', name='精密模组', unit='套', part_type='standard')
+
+    def test_permissions_strictly_restricted_to_admin_finance_and_authorized_gm(self):
+        for allowed in (self.admin, self.finance, self.gm):
+            self.client.force_authenticate(allowed)
+            res = self.client.get('/api/business/entries/cashflow-forecast/', {'horizon': 30})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.data['horizon_days'], 30)
+
+        for denied in (self.manager, self.purchaser, self.warehouse):
+            self.client.force_authenticate(denied)
+            res = self.client.get('/api/business/entries/cashflow-forecast/', {'horizon': 30})
+            self.assertEqual(res.status_code, 403)
+
+    def test_invalid_horizon_returns_400(self):
+        self.client.force_authenticate(self.finance)
+        res = self.client.get('/api/business/entries/cashflow-forecast/', {'horizon': 45})
+        self.assertEqual(res.status_code, 400)
+
+    def test_rolling_forecast_aggregates_inflows_outflows_commitments_payroll_and_expenses(self):
+        today = date(2026, 6, 1)
+
+        # 1. 逾期应收 10,000（进入 overdue 池，不虚增未来周流入）
+        Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='逾期尾款',
+            amount=Decimal('10000.00'),
+            due_date=today - timedelta(days=5),
+        )
+        # 2. 第 1 周确定应收 50,000（已收 20,000 -> 剩余 30,000）
+        rec_ok = Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='预付款',
+            amount=Decimal('50000.00'),
+            due_date=today + timedelta(days=3),
+        )
+        Payment.objects.create(entry=rec_ok, amount=Decimal('20000.00'), date=today - timedelta(days=1), method='bank')
+
+        # 3. 第 2 周待触发里程碑预计应收 40,000
+        Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='发货款',
+            amount=Decimal('40000.00'),
+            due_date=today + timedelta(days=10),
+            trigger='shipment',
+            triggered_on=None,
+        )
+
+        # 4. 第 1 周项目费用应付 5,000 + 逾期项目费用 2,000
+        Entry.objects.create(
+            project=self.project,
+            kind='expense',
+            title='现场吊装费',
+            amount=Decimal('5000.00'),
+            due_date=today + timedelta(days=4),
+        )
+        Entry.objects.create(
+            project=self.project,
+            kind='expense',
+            title='逾期运费',
+            amount=Decimal('2000.00'),
+            due_date=today - timedelta(days=2),
+        )
+
+        # 5. 在途未收货采购单 25,000（货到现结 cash，预计第 2 周到货），且已预付 10,000 -> 未来仅计 15,000，不重复计算！
+        po = PurchaseOrder.objects.create(
+            code='PO-CF-01',
+            project=self.project,
+            supplier=self.supplier,
+            status='approved',
+            payment_term='cash',
+            payment_days=0,
+            due_date=today + timedelta(days=9),
+        )
+        PurchaseLine.objects.create(
+            purchase=po,
+            item=self.item,
+            quantity=Decimal('5.000'),
+            unit_price=Decimal('5000.00'),
+            due_date=today + timedelta(days=9),
+        )
+        po_entry = Entry.objects.create(
+            project=self.project,
+            purchase=po,
+            kind='payable',
+            title='采购单 PO-CF-01',
+            amount=Decimal('25000.00'),
+            due_date=today + timedelta(days=9),
+        )
+        Payment.objects.create(entry=po_entry, amount=Decimal('10000.00'), date=today, method='bank')
+
+        # 6. 上月已发工资基线：雇主全口径 30,000（发薪日 15 号）-> 2026-06-15 落在 30 天预测期内
+        prev_month = (today.replace(day=1) - relativedelta(months=1)).strftime('%Y-%m')
+        period = HRPayrollPeriod.objects.create(
+            month=prev_month,
+            status=HRPayrollPeriod.Status.PAID,
+            pay_date=date(2026, 5, 15),
+        )
+        HRPayrollItem.objects.create(
+            period=period,
+            employee=self.admin,
+            gross_pay=Decimal('25000.00'),
+            net_pay=Decimal('22000.00'),
+            employer_cost=Decimal('30000.00'),
+        )
+
+        # 7. 近 3 个月公司固定运营费用（前两个月分别 8,000 和 12,000 -> 均值 10,000，投影至 2026-06-25）
+        CompanyExpense.objects.create(
+            title='4月房租',
+            category='rent',
+            date=date(2026, 4, 10),
+            amount=Decimal('8000.00'),
+        )
+        CompanyExpense.objects.create(
+            title='5月房租',
+            category='rent',
+            date=date(2026, 5, 10),
+            amount=Decimal('12000.00'),
+        )
+
+        data = forecast(self.admin, {'horizon': 30}, today=today)
+        summary = data['summary']
+        self.assertEqual(summary['confirmed_inflow'], '30000.00')
+        self.assertEqual(summary['pending_inflow'], '40000.00')
+        self.assertEqual(summary['total_inflow'], '70000.00')
+        self.assertEqual(summary['payable_outflow'], '5000.00')
+        self.assertEqual(summary['committed_po_outflow'], '15000.00')
+        self.assertEqual(summary['payroll_outflow'], '30000.00')
+        self.assertEqual(summary['company_expense_outflow'], '10000.00')
+        self.assertEqual(summary['total_outflow'], '60000.00')
+        self.assertEqual(summary['net_cashflow'], '10000.00')
+        self.assertEqual(summary['conservative_net'], '-30000.00')
+        self.assertEqual(data['overdue']['receivable'], '10000.00')
+        self.assertEqual(data['overdue']['payable'], '2000.00')
+        self.assertEqual(data['assumptions']['payroll_monthly'], '30000.00')
+        self.assertEqual(data['assumptions']['company_expense_monthly'], '10000.00')
+        self.assertEqual(len(data['weeks']), 5)  # 30 days -> 5 rolling weeks
+
+    def test_empty_dataset_returns_zeroed_forecast(self):
+        data = forecast(self.finance, {'horizon': 60}, today=timezone.localdate())
+        self.assertEqual(data['summary']['total_inflow'], '0.00')
+        self.assertEqual(data['summary']['total_outflow'], '0.00')
+        self.assertEqual(data['summary']['net_cashflow'], '0.00')
+        self.assertGreaterEqual(len(data['weeks']), 9)

@@ -7,6 +7,7 @@ import ModuleTabs from '../components/ModuleTabs.vue'
 import { can, reports } from '../session'
 import FinanceTotals from '../components/FinanceTotals.vue'
 import FourFlowPanel from '../components/FourFlowPanel.vue'
+import CashflowForecastPanel from '../components/CashflowForecastPanel.vue'
 import InvoicePanel from '../components/InvoicePanel.vue'
 import ExpenseClaimPanel from '../components/ExpenseClaimPanel.vue'
 import CompanyExpensePanel from '../components/CompanyExpensePanel.vue'
@@ -31,6 +32,7 @@ const helpOpen = typeof window === 'undefined' || !window.matchMedia?.('(max-wid
 const tabs = computed(() => [
   { key: 'entries', label: '应收应付与费用', resources: ['entries'] },
   { key: 'four-flow', label: '四流合一进度' },
+  ...(can(['admin', 'finance']) || reports() ? [{ key: 'cashflow', label: '现金流预测' }] : []),
   { key: 'reconciliations', label: '付款与退款对账', resources: ['reconciliations'] },
   { key: 'payments', label: '收付款流水', resources: ['payments'] },
   { key: 'invoices', label: '发票台账' },
@@ -62,6 +64,9 @@ const tabs = computed(() => [
       </template>
       <template #four-flow>
         <FourFlowPanel mode="finance" :project-id="projectId" :revision="revision" />
+      </template>
+      <template #cashflow>
+        <CashflowForecastPanel :revision="revision" />
       </template>
       <template #reconciliations>
         <p class="muted">

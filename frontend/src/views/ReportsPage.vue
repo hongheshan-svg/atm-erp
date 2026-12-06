@@ -13,6 +13,7 @@ import { pageSize } from '../pagination'
 import ReportAttention from '../components/ReportAttention.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import ReportCharts from '../components/ReportCharts.vue'
+import CashflowForecastPanel from '../components/CashflowForecastPanel.vue'
 
 const data = ref<Row | null>(null)
 // 逾期账龄是全公司口径，与项目筛选无关：只在进入页面和点「刷新」时取，筛选不重复计算。
@@ -134,6 +135,7 @@ watch(pageSize, () => load())
     </section>
   </template>
   <ReportAttention />
+  <CashflowForecastPanel v-if="data?.company" :compact="true" />
 </template>
 <style scoped>
 .report-detail { padding: 12px 24px; line-height: 1.8; }
