@@ -202,7 +202,14 @@ def profile(user):
         'roles': sorted(roles(user)),
         'management_reports': user.management_reports,
         'setup_required': has_role(user, ADMIN) and Company.objects.filter(pk=1, setup_required=True).exists(),
+        # 侧栏品牌随登录资料一起返回，不为显示公司名称单独请求公司资料接口。
+        'company': brand(),
     }
+
+
+def brand():
+    company = Company.objects.filter(pk=1).only('name', 'logo').first()
+    return {'name': company.name if company else '', 'has_logo': bool(company and company.logo)}
 
 
 class MeView(APIView):
