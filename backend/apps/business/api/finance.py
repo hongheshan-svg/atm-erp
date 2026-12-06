@@ -62,6 +62,13 @@ class EntryView(ImportableMixin, ReadView):
         queryset = self.filter_queryset(self.get_queryset())
         return Response(finance.balances(queryset.exclude(amount=F('credit_amount') + F('net_paid'))))
 
+    @action(detail=False, methods=['get'], url_path='four-flow')
+    def four_flow(self, request):
+        """跨项目「四流合一」进度汇总与欠票/欠款差异项目清单。"""
+        from ..services.four_flow import portfolio_four_flow
+
+        return Response(portfolio_four_flow(request.user, request.query_params))
+
     @action(detail=False, methods=['post'])
     def expense(self, request):
         return Response(finance.expense(request.user, key(request), request.data), status=201)

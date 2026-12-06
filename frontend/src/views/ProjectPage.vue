@@ -21,6 +21,7 @@ import ProjectTaskSupervisors from '../components/ProjectTaskSupervisors.vue'
 import ProjectMilestones from '../components/ProjectMilestones.vue'
 import ProjectReadiness from '../components/ProjectReadiness.vue'
 import FinanceTotals from '../components/FinanceTotals.vue'
+import FourFlowPanel from '../components/FourFlowPanel.vue'
 import { revealActiveTab } from '../utils/tabs'
 import { localStore, sessionStore } from '../utils/storage'
 import { flowFor } from '../flows'
@@ -267,7 +268,7 @@ onMounted(load)
           :revision="revision"
           @changed="load" /></template></ModuleTabs></el-tab-pane
       ><el-tab-pane v-if="projectMoney" label="收付款" name="finance" lazy
-        ><FinanceTotals v-if="tab === 'finance'" project :project-id="id" :revision="revision" /><ModuleTabs :parent-tab="tab" v-if="tab === 'finance'" :tabs="financeTabs" :storage-key="`project-${id}-finance`"><template #entries><ResourcePanel
+        ><FinanceTotals v-if="tab === 'finance'" project :project-id="id" :revision="revision" /><FourFlowPanel v-if="tab === 'finance'" mode="project" :project-id="id" :revision="revision" /><ModuleTabs :parent-tab="tab" v-if="tab === 'finance'" :tabs="financeTabs" :storage-key="`project-${id}-finance`"><template #entries><ResourcePanel
           resource="entries"
           title="项目款项"
           :allow-create="['active', 'delivering', 'warranty'].includes(project.status)"
