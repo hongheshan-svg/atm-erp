@@ -118,7 +118,6 @@ watch(pageSize, () => load())
       <span v-for="amount in watchAmounts" :key="amount.key">{{ amount.label }} <strong>{{ money(data.summary[amount.key], { currency: true }) }}</strong></span>
     </section>
     <ReportCharts :data="data" :aging="aging" />
-    <CashflowForecastPanel v-if="data.company" :compact="true" />
     <section class="panel" aria-label="项目经营明细">
       <header class="panel-heading"><h2>项目经营明细 <span class="record-count">{{ data.count }}</span></h2><small class="muted">更新于 {{ new Date(data.generated_at).toLocaleString('zh-CN') }}</small></header>
       <BusinessTable label="项目经营明细" :row-offset="(data.page - 1) * pageSize" :numbered="!narrow" :max-height="pageSize > 20 ? 560 : undefined" :data="data.results" stripe empty-text="没有符合筛选条件的项目">
@@ -136,6 +135,7 @@ watch(pageSize, () => load())
     </section>
   </template>
   <ReportAttention />
+  <CashflowForecastPanel v-if="data?.company" :compact="true" />
 </template>
 <style scoped>
 .report-detail { padding: 12px 24px; line-height: 1.8; }

@@ -365,25 +365,26 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.cashflow-panel { display: flex; flex-direction: column; gap: 14px; margin-bottom: 16px; }
+.cashflow-panel { display: flex; flex-direction: column; gap: 14px; margin-bottom: 16px; min-width: 0; overflow: hidden; }
 .cashflow-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .cashflow-head h2 { margin: 0 0 4px; font-size: 16px; }
 .cashflow-head p { margin: 0; font-size: 13px; }
-.cashflow-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.cashflow-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 100%; }
 .cf-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
-.cf-kpi { padding: 12px 14px; border: 1px solid var(--surface-border); border-radius: 8px; background: var(--surface-alt, #f8fafc); display: flex; flex-direction: column; gap: 4px; }
+.cf-kpi { padding: 12px 14px; border: 1px solid var(--surface-border); border-radius: 8px; background: var(--surface-alt, #f8fafc); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .cf-kpi-alert { border-color: #fca5a5; background: #fef2f2; }
 .cf-kpi span { font-size: 12px; color: var(--ink-4); }
-.cf-kpi strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.cf-kpi strong { font-size: 20px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .cf-kpi small { font-size: 12px; color: var(--ink-4); line-height: 1.4; }
 .tone-in { color: #15803d; }
 .tone-out { color: var(--risk, #dc2626); }
 .cf-overdue { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-radius: 6px; background: #fffbeb; border: 1px solid #fde68a; font-size: 13px; }
-.cf-chart { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.cf-chart { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; overflow: hidden; }
 .cf-chart figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
 .cf-chart figcaption small { font-weight: 400; color: var(--ink-5); }
-.cf-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr); gap: 14px; align-items: start; }
-.cf-detail { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--panel); max-height: 400px; overflow-y: auto; }
+.cf-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.cf-weeks { min-width: 0; overflow-x: auto; }
+.cf-detail { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--panel); max-height: 400px; overflow-y: auto; min-width: 0; }
 .cf-detail-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 13px; }
 .cf-item-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .cf-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line-3); font-size: 12px; }
@@ -392,6 +393,9 @@ onBeforeUnmount(() => {
 .cf-item-main a { font-weight: 500; color: var(--brand-ink); }
 .cf-note { margin: 0; font-size: 12px; line-height: 1.5; }
 @media (max-width: 960px) {
-  .cf-grid { grid-template-columns: 1fr; }
+  .cf-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .cf-kpis { grid-template-columns: minmax(0, 1fr); }
 }
 </style>
