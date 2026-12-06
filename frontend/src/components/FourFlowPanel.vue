@@ -72,7 +72,7 @@ watch(() => [props.mode, props.projectId, props.revision], load, { immediate: tr
 <template>
   <section class="four-flow" aria-label="四流合一进度">
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
-    <template v-else-if="data">
+    <template v-else-if="data?.sales && data?.purchase">
       <div class="four-flow-grid" :aria-busy="loading">
         <article class="panel four-flow-card" aria-label="销售四流">
           <header class="four-flow-head">
