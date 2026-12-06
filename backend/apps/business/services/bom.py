@@ -36,6 +36,45 @@ PURCHASE_STATUS = dict(PurchaseOrder.Status.choices)
 # 项目到货口径：收货、采购退货、反审冲回，以及换版后旧版的报废和送修出库（已不在库，不再算项目的到货未领）。
 ARRIVAL_KINDS = ['receipt', 'purchase_return', 'receipt_reversal', 'scrap', 'rework']
 BOM_STATES = {'draft', 'quoted', 'active', 'delivering'}
+STALE_STOCK_DAYS = 90
+ALMOST_READY_LIMIT = 3
+
+
+def stale_stock_by_item(item_ids, days=STALE_STOCK_DAYS):
+    """按物料汇总超过 days 天无异动的在库余料（不含成本金额），供 BOM 与采购主动提醒复用。"""
+    if not item_ids:
+        return {}
+    now = timezone.now()
+    cutoff = now - timedelta(days=days)
+    rows_qs = (
+        Stock.objects.filter(item_id__in=list(item_ids), quantity__gt=ZERO)
+        .annotate(last_move_at=Max('moves__created_at'))
+        .values_list('item_id', 'quantity', 'location', 'last_move_at', 'updated_at')
+    )
+    summary = {}
+    for item_id, qty, location, last_move_at, updated_at in rows_qs:
+        last_at = last_move_at or updated_at
+        if not last_at or last_at > cutoff:
+            continue
+        idle_days = max(0, (now - last_at).days)
+        entry = summary.setdefault(
+            item_id,
+            {'quantity': ZERO, 'idle_days': 0, 'locations': []},
+        )
+        entry['quantity'] += qty
+        if idle_days > entry['idle_days']:
+            entry['idle_days'] = idle_days
+        loc = (location or '').strip()
+        if loc and loc not in entry['locations'] and len(entry['locations']) < 3:
+            entry['locations'].append(loc)
+    return {
+        item_id: {
+            'quantity': str(info['quantity']),
+            'idle_days': info['idle_days'],
+            'locations': info['locations'],
+        }
+        for item_id, info in summary.items()
+    }
 
 
 def incoming(project, item_id):
@@ -746,6 +785,7 @@ def demand(project):
     # 同图号在别的项目已换成新版：本项目仍用旧版的行标出来，由工程师决定是否跟着升版。
     latest = newer([line.item_id for line in lines])
     received_on = last_received(project, item_ids)
+    stale_map = stale_stock_by_item(item_ids)
     pending_by_line, pending_by_item, promised_by_line, promised_by_item = _schedule_from_groups(groups)
     for line in lines:
         entry = plan[line.pk]
@@ -812,17 +852,54 @@ def demand(project):
                 'shortage': str(short_qty),
                 'newer_revision': latest.get(line.item_id),
                 'last_received_date': received_on.get(line.item_id),
+                'stale_stock': stale_map.get(line.item_id),
                 **order_plan(line, short_qty, today),
             }
         )
     return result
 
 
+def _bottleneck_rank(row):
+    if row['kitting_status'] == 'shortage':
+        severity = 0
+    elif row['date_mismatch']:
+        severity = 1
+    elif row['kitting_status'] == 'quarantine':
+        severity = 2
+    else:
+        severity = 3
+    return (
+        severity,
+        row.get('required_date') or '9999-12-31',
+        -Decimal(row.get('shortage') or ZERO),
+        row.get('item_code') or '',
+    )
+
+
+def _bottleneck_payload(row, unit):
+    stale = row.get('stale_stock')
+    return {
+        'bom_line': row['bom_line'],
+        'assembly_unit': unit,
+        'item_code': row['item_code'],
+        'item_name': row['item_name'],
+        'specification': row.get('specification') or '',
+        'kitting_status': row['kitting_status'],
+        'shortage': row['shortage'],
+        'pending_quantity': row['pending_quantity'],
+        'required_date': row['required_date'],
+        'promised_due_date': row['promised_due_date'],
+        'date_mismatch': row['date_mismatch'],
+        'stale_quantity': stale['quantity'] if stale else None,
+    }
+
+
 def unit_kitting(lines):
-    """基于 demand() 结果按整机与装配单元统计真实物理齐套率、待检行数与交期冲突行数。"""
+    """基于 demand() 结果按整机与装配单元统计真实物理齐套率、卡脖子差料与可复用呆滞料。"""
     total = len(lines)
-    ready = issued_cnt = shortage_cnt = quarantine_cnt = mismatch_cnt = 0
+    ready = issued_cnt = shortage_cnt = quarantine_cnt = mismatch_cnt = stale_reusable = 0
     by_unit = {}
+    all_bottlenecks = []
     for row in lines:
         unit = row['assembly_unit'] or '未分单元'
         bucket = by_unit.setdefault(
@@ -835,12 +912,17 @@ def unit_kitting(lines):
                 'shortage_lines': 0,
                 'quarantine_lines': 0,
                 'mismatch_lines': 0,
+                'stale_reusable_lines': 0,
+                '_unready': [],
             },
         )
         bucket['total_lines'] += 1
         if row['physical_ready']:
             ready += 1
             bucket['ready_lines'] += 1
+        else:
+            bucket['_unready'].append(row)
+            all_bottlenecks.append((unit, row))
         if row['kitting_status'] == 'issued':
             issued_cnt += 1
             bucket['issued_lines'] += 1
@@ -853,11 +935,33 @@ def unit_kitting(lines):
         if row['date_mismatch']:
             mismatch_cnt += 1
             bucket['mismatch_lines'] += 1
+        if row.get('stale_stock') and row['kitting_status'] != 'issued':
+            stale_reusable += 1
+            bucket['stale_reusable_lines'] += 1
     units = []
+    ready_units = almost_ready_units = 0
     for bucket in by_unit.values():
+        unready = sorted(bucket.pop('_unready'), key=_bottleneck_rank)
+        missing = bucket['total_lines'] - bucket['ready_lines']
+        can_assemble = bucket['total_lines'] > 0 and missing == 0
+        almost_ready = 0 < missing <= ALMOST_READY_LIMIT
+        if can_assemble:
+            ready_units += 1
+        elif almost_ready:
+            almost_ready_units += 1
         pct = round(bucket['ready_lines'] / bucket['total_lines'] * 100, 1) if bucket['total_lines'] else 0.0
-        units.append({**bucket, 'kitting_pct': pct})
+        units.append(
+            {
+                **bucket,
+                'missing_lines': missing,
+                'can_assemble': can_assemble,
+                'almost_ready': almost_ready,
+                'kitting_pct': pct,
+                'bottlenecks': [_bottleneck_payload(row, bucket['assembly_unit']) for row in unready[:5]],
+            }
+        )
     units.sort(key=lambda u: (u['kitting_pct'], u['assembly_unit']))
+    all_bottlenecks.sort(key=lambda item: _bottleneck_rank(item[1]))
     return {
         'total_lines': total,
         'ready_lines': ready,
@@ -865,8 +969,12 @@ def unit_kitting(lines):
         'shortage_lines': shortage_cnt,
         'quarantine_lines': quarantine_cnt,
         'mismatch_lines': mismatch_cnt,
+        'stale_reusable_lines': stale_reusable,
+        'ready_units': ready_units,
+        'almost_ready_units': almost_ready_units,
         'kitting_pct': round(ready / total * 100, 1) if total else 0.0,
         'units': units,
+        'bottleneck_lines': [_bottleneck_payload(row, unit) for unit, row in all_bottlenecks[:8]],
     }
 
 

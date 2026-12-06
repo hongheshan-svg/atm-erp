@@ -76,11 +76,13 @@ class ItemView(MasterView):
         from decimal import Decimal
 
         from ..models import PurchaseLine
+        from ..services.bom import stale_stock_by_item
         from ..services.common import ZERO, rounded
         from ..services.procurement_rules import active_agreements
 
         require_role(request.user, PURCHASE_MONEY_READERS)
         item = self.get_object()
+        stale_stock = stale_stock_by_item([item.pk]).get(item.pk)
         raw_limit = request.query_params.get('limit', '5')
         try:
             limit = max(1, min(20, int(raw_limit)))
@@ -106,6 +108,7 @@ class ItemView(MasterView):
                 'min_price': f'{min(prices):.2f}' if prices else None,
                 'max_price': f'{max(prices):.2f}' if prices else None,
                 'avg_price': f'{rounded(sum(prices, ZERO) / Decimal(len(prices))):.2f}' if prices else None,
+                'stale_stock': stale_stock,
                 'agreements': [
                     {
                         'supplier': row.supplier_id,

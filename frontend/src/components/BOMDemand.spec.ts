@@ -722,3 +722,69 @@ it('canEditBom 异步到达后同步默认工作视图；用户手动切换后�
   expect((manual.get('input[type="radio"][value="purchase"]').element as HTMLInputElement).checked).toBe(true)
   manual.unmount()
 })
+
+it('展示装配单元齐套卡脖子看板并支持一键筛出未齐套行与呆滞料可复用提醒', async () => {
+  user.value = { roles: ['purchaser'] }
+  vi.mocked(read).mockResolvedValueOnce({
+    revision: 3,
+    kitting: {
+      total_lines: 3,
+      ready_lines: 1,
+      issued_lines: 0,
+      shortage_lines: 1,
+      quarantine_lines: 0,
+      mismatch_lines: 0,
+      stale_reusable_lines: 1,
+      ready_units: 1,
+      almost_ready_units: 1,
+      kitting_pct: 33.3,
+      units: [
+        {
+          assembly_unit: '上料单元',
+          total_lines: 1,
+          ready_lines: 1,
+          missing_lines: 0,
+          can_assemble: true,
+          almost_ready: false,
+          kitting_pct: 100,
+          bottlenecks: [],
+        },
+        {
+          assembly_unit: '检测单元',
+          total_lines: 2,
+          ready_lines: 0,
+          missing_lines: 2,
+          can_assemble: false,
+          almost_ready: true,
+          kitting_pct: 0,
+          bottlenecks: [
+            { bom_line: 2, item_code: 'M2', item_name: '缺料电机', kitting_status: 'shortage', shortage: '4', pending_quantity: '0', date_mismatch: false, stale_quantity: null },
+            { bom_line: 3, item_code: 'M3', item_name: '在途传感器', kitting_status: 'in_transit', shortage: '0', pending_quantity: '0', date_mismatch: false, stale_quantity: null },
+          ],
+        },
+      ],
+    },
+    lines: [
+      { bom_line: 1, item: 1, item_code: 'M1', item_name: '呆滞气缸', assembly_unit: '上料单元', quantity: '2', unit: '套', shortage: '0', physical_ready: true, kitting_status: 'ready', stale_stock: { quantity: '5.000', idle_days: 120, locations: ['A-01'] } },
+      { bom_line: 2, item: 2, item_code: 'M2', item_name: '缺料电机', assembly_unit: '检测单元', quantity: '4', unit: '台', shortage: '4', physical_ready: false, kitting_status: 'shortage', stale_stock: null },
+      { bom_line: 3, item: 3, item_code: 'M3', item_name: '在途传感器', assembly_unit: '检测单元', quantity: '3', unit: '只', shortage: '0', physical_ready: false, kitting_status: 'in_transit', stale_stock: null },
+    ],
+  })
+  const wrapper = mount(BOMDemand, {
+    props: { projectId: 1, status: 'active' },
+    global: { plugins: [ElementPlus], stubs: { RecordDeletionDialog: true, ActionDialog: true, BOMPurchasePicker: true, ImportFeedback: true, StaleStockPanel: true, RouterLink: true } },
+  })
+  await flushPromises()
+  expect(wrapper.get('[aria-label="物理齐套概览"]').text()).toContain('可开装 1 个单元')
+  expect(wrapper.get('[aria-label="物理齐套概览"]').text()).toContain('差 ≤3 项可开装 1 个单元')
+  expect(wrapper.get('[aria-label="呆滞料复用提醒"]').text()).toContain('1 行物料在库房有 90 天以上呆滞余料')
+  await wrapper.get('.kitting-board-toggle').trigger('click')
+  const board = wrapper.get('[aria-label="单元齐套与卡脖子看板"]')
+  expect(board.text()).toContain('上料单元')
+  expect(board.text()).toContain('可开装')
+  expect(board.text()).toContain('缺料电机')
+  await board.findAll('button').find(b => b.text().includes('筛出未齐套 2 行'))!.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[aria-label="BOM导出范围"]').text()).toContain('当前筛选 2 项')
+  wrapper.unmount()
+})
