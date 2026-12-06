@@ -89,6 +89,13 @@ class TaskView(ImportableMixin, ReadView):
         'co_assignees__display_name',
         'co_assignees__username',
     ]
+    sortable = {
+        'title': 'title',
+        'status': 'status',
+        'due_date': 'due_date',
+        'assignee_name': 'assignee__display_name',
+        'project_name': 'project__name',
+    }
 
     def get_queryset(self):
         queryset = super().get_queryset().filter(project__in=projects_for(self.request.user, Project.objects.all()))

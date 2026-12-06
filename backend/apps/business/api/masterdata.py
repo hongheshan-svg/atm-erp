@@ -50,6 +50,15 @@ class ItemView(MasterView):
         'product_category': ['exact'],
     }
     search_fields = ['code', 'name', 'specification', 'brand', 'drawing_number']
+    sortable = {
+        'code': 'code',
+        'name': 'name',
+        'specification': 'specification',
+        'brand': 'brand',
+        'drawing_number': 'drawing_number',
+        'unit': 'unit',
+        'is_active': 'is_active',
+    }
 
     def get_serializer_context(self):
         return {**super().get_serializer_context(), 'revision_hints': self.action in {'list', 'retrieve', 'similar'}}
@@ -138,6 +147,7 @@ class PartnerView(MasterView):
     queryset = Partner.objects.all()
     serializer_class = PartnerSerializer
     filterset_fields = ['is_active', 'kind']
+    sortable = {'code': 'code', 'name': 'name', 'kind': 'kind', 'contact': 'contact', 'is_active': 'is_active'}
 
     def get_queryset(self):
         queryset = super().get_queryset()

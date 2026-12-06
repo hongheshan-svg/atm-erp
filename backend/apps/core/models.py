@@ -354,3 +354,32 @@ class ActionReceipt(models.Model):
         constraints = [models.UniqueConstraint(fields=['actor', 'key'], name='lean_unique_action')]
         # 表格导入的预览和确认都按动作与内容指纹判断是否已导入；回执随每次写入增长，导入还逐行各写一条。
         indexes = [models.Index(fields=['operation', 'fingerprint'], name='lean_receipt_fingerprint')]
+
+
+class UserPreference(models.Model):
+    """个人界面偏好（保存的列表视图、列设置、主题、工作台布局），存在服务端，换电脑、换浏览器都跟着人走。"""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, models.CASCADE, related_name='preferences')
+    key = models.CharField(max_length=80)
+    value = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lean_user_preference'
+        constraints = [models.UniqueConstraint(fields=['user', 'key'], name='lean_user_preference_key')]
+
+
+class Comment(models.Model):
+    """单据评论：resource 与审计时间线同一标识（如 purchaseorder:12），可 @同事并推送企业微信。"""
+
+    resource = models.CharField(max_length=100)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='+')
+    body = models.TextField()
+    mentions = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'lean_comment'
+        ordering = ['id']
+        indexes = [models.Index(fields=['resource', 'id'], name='lean_comment_resource')]

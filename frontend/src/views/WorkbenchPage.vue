@@ -6,6 +6,7 @@ import { CircleCheck, List, Document, Box, Wallet, ArrowRight, Upload, Download 
 import { ElMessage, ElSkeleton } from 'element-plus'
 import { read, write } from '../api'
 import { today } from '../forms'
+import { dateTimeText } from '../utils/datetime'
 import { can, operations, productionTaskKinds, user } from '../session'
 import TaskNotices from '../components/TaskNotices.vue'
 import RoleTaskGuide from '../components/RoleTaskGuide.vue'
@@ -18,6 +19,7 @@ import { quantityText } from '../utils/quantity'
 import type { Command, Row } from '../types'
 type Bucket = { count: number; page: number; results: Row[]; overdue_count?: number; overdue_total?: number; today_count?: number }
 const work = ref<Record<string, Bucket>>({})
+const mentions = ref<Row[]>([])
 const loading = ref(false), initialized = ref(false), error = ref(''), updated = ref('')
 const day = ref(today())
 let generation = 0
@@ -269,6 +271,9 @@ async function load() {
     if (can(['admin', 'finance', 'manager'])) {
       read('/auth/wecom/config/').then(cfg => { if (current === generation) wecomEnabled.value = Boolean(cfg?.enabled) }).catch(() => {})
     }
+    read('/core/comments/mentions/').then(res => {
+      if (current === generation) mentions.value = Array.isArray(res?.results) ? res.results : []
+    }).catch(() => {})
   } catch (e) { if (current === generation) error.value = message(e) }
   finally { if (current === generation) loading.value = false }
 }
@@ -304,6 +309,20 @@ onBeforeUnmount(() => { generation++ })
       </section>
       </div>
       <!-- 没有任何其他待办时整块不显示，不留一个只写「当前没有其他待办」的空面板。 -->
+      <section v-if="mentions.length" class="panel work-mentions" aria-labelledby="mentions-heading">
+        <header><h2 id="mentions-heading">评论中提到我</h2><span class="muted">最近 30 天单据评论里 @ 你的记录</span></header>
+        <ul>
+          <li v-for="item in mentions" :key="item.id">
+            <div>
+              <strong>{{ item.author_name }}</strong>
+              <router-link v-if="item.path" :to="{ path: item.path, query: { tab: 'comments' } }">{{ item.code || item.resource }}</router-link>
+              <span v-else>{{ item.code || item.resource }}</span>
+              <time>{{ dateTimeText(item.created_at) }}</time>
+            </div>
+            <p>{{ item.body }}</p>
+          </li>
+        </ul>
+      </section>
       <section v-if="active.length" class="panel work-categories" aria-labelledby="categories-heading">
         <header><h2 id="categories-heading">其他待办</h2><span class="muted">点击进入对应的完整列表</span></header>
         <router-link v-for="key in active" :key="key" :to="collection(key)" class="work-category" :aria-label="`查看全部${labels[key]}`"><el-icon aria-hidden="true"><component :is="icons[key as keyof typeof icons]" /></el-icon><span><strong>{{ labels[key] }}</strong><small>{{ notes[key] }}</small></span><b>{{ count(key) }}</b><el-icon aria-hidden="true"><ArrowRight /></el-icon></router-link>
@@ -334,15 +353,21 @@ onBeforeUnmount(() => { generation++ })
 .work-ongoing li div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
 .work-ongoing li span { color: var(--ink-4); font-size: 13px; }
 .work-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 20px; }
-.work-metric { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px 20px; background: white; border: 1px solid var(--surface-border); border-radius: 8px; color: var(--ink-2); }
+.work-metric { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px 20px; background: var(--panel); border: 1px solid var(--surface-border); border-radius: 8px; color: var(--ink-2); }
 .work-metric strong { font-size: 32px; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .work-metric small { color: var(--ink-4); font-size: 12px; line-height: 1.5; }
 .workbench-page :is(button, a):focus-visible { outline: 3px solid var(--brand-ink); outline-offset: 3px; }
-.work-priority, .work-categories { padding: 0; overflow: hidden; }
+.work-priority, .work-categories, .work-mentions { padding: 0; overflow: hidden; }
 .priority-table { border-radius: 0; }
-.work-priority > header, .work-categories > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
-.work-priority h2, .work-categories h2 { margin: 0; font-size: 18px; }
-.work-priority > header > span, .work-categories > header > span { font-size: 12px; }
+.work-priority > header, .work-categories > header, .work-mentions > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.work-priority h2, .work-categories h2, .work-mentions h2 { margin: 0; font-size: 18px; }
+.work-priority > header > span, .work-categories > header > span, .work-mentions > header > span { font-size: 12px; }
+.work-mentions ul { list-style: none; margin: 0; padding: 0; }
+.work-mentions li { padding: 12px 20px; border-top: 1px solid var(--line-3); }
+.work-mentions li:first-child { border-top: 0; }
+.work-mentions li > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; font-size: 13px; }
+.work-mentions time { color: var(--ink-5); font-size: 12px; }
+.work-mentions p { margin: 6px 0 0; color: var(--ink-2); font-size: 14px; line-height: 1.5; }
 .work-status { display: inline-flex; flex-shrink: 0; padding: 4px 8px; border-radius: 5px; font-size: 12px; font-weight: 500; white-space: nowrap; }
 .tone-danger { color: var(--risk); }
 .tone-warning { color: var(--warn); }

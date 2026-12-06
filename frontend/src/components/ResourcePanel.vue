@@ -35,7 +35,10 @@ import StatusBadge from './StatusBadge.vue'
 import RecordContext from './RecordContext.vue'
 import RemoteSelect from './RemoteSelect.vue'
 import { scopedImportProject } from '../utils/import-context'
-import { datedResources, extraFilters, filterQuery, isOverdueCell, resourceFilters, searchableResources, sidePanelResources } from '../resource-ui'
+import { datedResources, extraFilters, filterQuery, isOverdueCell, recordPages, resourceFilters, searchableResources, sidePanelResources, sortableColumns } from '../resource-ui'
+import { preference, preferencesReady, setPreference } from '../preferences'
+import { overlayOpen, typing } from '../shortcuts'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { today } from '../forms'
 import { actionGroup, actionGroups, primaryActions } from '../row-actions'
 import { flowFor } from '../flows'
@@ -137,10 +140,86 @@ watch(() => props.resource, async () => {
 }, { immediate: true })
 const personOptions = (roles: string[] = []) => directory.value.filter(u => !roles.length || hasRoles(u, roles)).map(u => ({ value: u.id, label: String(u.display_name || u.username) }))
 const filterConfig = computed(() => resourceFilters[props.resource])
+const ordering = ref('')
 const filterParams = computed(() => ({
   ...filterQuery(filterConfig.value, filterValue.value),
   ...appliedExtra.value,
+  ...(ordering.value ? { ordering: ordering.value } : {}),
 }))
+// ── 表头排序：只对服务端能排的列开放；同一排序不重复请求。 ──
+const sortable = computed(() => new Set(sortableColumns[props.resource] || []))
+const table = ref<{ sort: (prop: string, order: string) => void; clearSort: () => void }>()
+function sortChange({ prop, order }: { prop: string; order: string | null }) {
+  const next = order && prop ? `${order === 'descending' ? '-' : ''}${prop}` : ''
+  if (next === ordering.value) return
+  ordering.value = next
+  page.value = 1
+  void load()
+}
+function syncSortIndicator() {
+  const value = ordering.value
+  if (!value) table.value?.clearSort()
+  else table.value?.sort(value.replace(/^-/, ''), value.startsWith('-') ? 'descending' : 'ascending')
+}
+// ── 列显示：个人隐藏的列，存服务端，换电脑也一样。首列（名称/编号）不能隐藏。 ──
+const columnKey = computed(() => `cols:${props.resource}`)
+const hiddenByUser = computed(() => new Set(preference<{ hidden?: string[] }>(columnKey.value, {}).hidden || []))
+const configurableColumns = computed(() => (columns[props.resource] || []).filter((col, index) => index > 0 && !secondaryKeys.value.has(col.key) && (!props.projectId || col.key !== 'project_name')))
+function toggleColumn(key: string, visible: boolean) {
+  const hidden = new Set(hiddenByUser.value)
+  if (visible) hidden.delete(key); else hidden.add(key)
+  setPreference(columnKey.value, { hidden: [...hidden] })
+}
+// ── 保存的视图：搜索词、筛选和排序一起存成命名视图，可设一个默认视图。 ──
+type SavedView = { name: string; default?: boolean; state: Row }
+const viewKey = computed(() => `views:${props.resource}`)
+const savedViews = computed(() => preference<SavedView[]>(viewKey.value, []))
+const currentView = ref('')
+function viewState(): Row {
+  return { search: search.value, filter: filterValue.value, enabled: enabledFilter.value, location: locationFilter.value, brand: brandFilter.value, unsettled: unsettled.value, from: dateFrom.value, to: dateTo.value, supplier: supplierActive.value ? supplierFilter.value : null, extra: { ...extraValues.value }, ordering: ordering.value }
+}
+function applyView(view: SavedView) {
+  const state = view.state || {}
+  search.value = String(state.search || ''); filterValue.value = String(state.filter || ''); enabledFilter.value = String(state.enabled || '')
+  locationFilter.value = String(state.location || ''); brandFilter.value = String(state.brand || ''); unsettled.value = Boolean(state.unsettled)
+  dateFrom.value = String(state.from || ''); dateTo.value = String(state.to || ''); extraValues.value = { ...blankExtra(), ...(state.extra || {}) }
+  ordering.value = String(state.ordering || '')
+  currentView.value = view.name
+  void nextTick(syncSortIndicator)
+  const supplier = state.supplier ?? undefined
+  // 供应商变化由它自己的 watch 触发查询，避免同一视图读两遍。
+  if (supplier !== supplierFilter.value) supplierFilter.value = supplier
+  else searchRecords()
+}
+async function saveView() {
+  try {
+    const { value } = await ElMessageBox.prompt('给当前的搜索、筛选和排序起个名字，例如「本月待收货」。', '保存为视图', { inputValue: currentView.value, inputValidator: (text: string) => Boolean(text.trim()) && text.trim().length <= 20 || '请输入 1~20 个字', confirmButtonText: '保存', cancelButtonText: '取消' })
+    const name = value.trim()
+    const rest = savedViews.value.filter(view => view.name !== name)
+    if (rest.length >= 20) { ElMessage.warning('每个列表最多保存 20 个视图，请先删除不用的。'); return }
+    const previous = savedViews.value.find(view => view.name === name)
+    setPreference(viewKey.value, [...rest, { name, default: previous?.default, state: viewState() }], 0)
+    currentView.value = name
+    ElMessage.success(`已保存视图「${name}」`)
+  } catch { /* 取消 */ }
+}
+function viewCommand(command: string) {
+  const [kind, ...rest] = command.split(':')
+  const name = rest.join(':')
+  const view = savedViews.value.find(item => item.name === name)
+  if (kind === 'apply' && view) applyView(view)
+  else if (kind === 'save') void saveView()
+  else if (kind === 'reset') { currentView.value = ''; ordering.value = ''; void nextTick(syncSortIndicator); resetFilters() }
+  else if (kind === 'default' && view) setPreference(viewKey.value, savedViews.value.map(item => ({ ...item, default: item.name === name ? !item.default : false })), 0)
+  else if (kind === 'delete' && view) { setPreference(viewKey.value, savedViews.value.filter(item => item.name !== name), 0); if (currentView.value === name) currentView.value = '' }
+}
+const defaultView = () => savedViews.value.find(view => view.default)
+const routeDriven = () => Boolean(route.query.focus || (props.resource === 'sales' && typeof route.query.search === 'string' && route.query.search))
+let defaultApplied = false
+watch(preferencesReady, ready => {
+  const view = defaultView()
+  if (ready && view && !defaultApplied && !routeDriven() && !appliedSearch.value) { defaultApplied = true; applyView(view) }
+})
 const sidePanel = computed(() => sidePanelResources.includes(props.resource))
 const compactList = computed(() => sidePanel.value && Boolean(command.value) && !wide.value && !mobile.value)
 const selectedId = ref<number | null>(null)
@@ -300,7 +379,7 @@ const leading: Record<string, string[]> = {
   entries: ['title', 'status', 'balance', 'partner_name'],
 }
 const shownColumns = computed(() => {
-  const visible = (columns[props.resource] || []).filter(col => (!props.projectId || col.key !== 'project_name') && !secondaryKeys.value.has(col.key))
+  const visible = (columns[props.resource] || []).filter((col, index) => (!props.projectId || col.key !== 'project_name') && !secondaryKeys.value.has(col.key) && (index === 0 || !hiddenByUser.value.has(col.key)))
   const first = leading[props.resource] || []
   const rank = (key: string) => first.includes(key) ? first.indexOf(key) : first.length
   const sorted = columns[props.resource] ? visible.map((col, index) => ({ col, index })).sort((a, b) => rank(a.col.key) - rank(b.col.key) || a.index - b.index).map(item => item.col) : undefined
@@ -484,7 +563,8 @@ watch(
     search.value = initialSearch()
     appliedSearch.value = search.value
     focused = ''
-    void load()
+    const view = preferencesReady.value && !routeDriven() ? defaultView() : undefined
+    if (view && !defaultApplied) { defaultApplied = true; applyView(view) } else void load()
   },
   { immediate: true },
 )
@@ -573,6 +653,35 @@ async function action(row: Row, name: string) {
     if (current === commandGeneration) error.value = message(e)
   } finally { if (current === commandGeneration) preparing.value = false }
 }
+// ── 键盘：↑↓/J K 移动当前行，Enter 打开，Shift+Enter 在单据页打开。只响应页面上第一个可见的列表。 ──
+const listEl = ref<HTMLElement>()
+const cursor = ref(-1)
+watch(records, () => { cursor.value = -1 })
+function listKeydown(event: KeyboardEvent) {
+  if (!active.value || event.metaKey || event.ctrlKey || event.altKey || typing(event) || overlayOpen() || !records.value.length) return
+  const first = Array.from(document.querySelectorAll<HTMLElement>('.resource-list')).find(node => node.offsetParent !== null)
+  if (!listEl.value || first !== listEl.value) return
+  const key = event.key
+  if (['ArrowDown', 'j', 'ArrowUp', 'k'].includes(key)) {
+    event.preventDefault()
+    const step = key === 'ArrowDown' || key === 'j' ? 1 : -1
+    cursor.value = Math.min(records.value.length - 1, Math.max(0, cursor.value + step))
+    void nextTick(() => listEl.value?.querySelector('.keyboard-row')?.scrollIntoView({ block: 'nearest' }))
+  } else if (key === 'Enter' && cursor.value >= 0) {
+    event.preventDefault()
+    const row = records.value[cursor.value]!
+    if (event.shiftKey && recordPages[props.resource]) void router.push(`${recordPages[props.resource]}/${row.id}`)
+    else void inspect(row)
+  }
+}
+window.addEventListener('keydown', listKeydown)
+onBeforeUnmount(() => window.removeEventListener('keydown', listKeydown))
+// 行首色条：逾期标红，待批准、有修改申请标黄。
+function rowTone(row: Row) {
+  if (summaryOverdue(row) || (props.resource === 'entries' && isOverdueCell('entries', 'due_date', row, day))) return 'row-tone-risk'
+  if (row.change_request || (props.resource === 'purchases' && row.status === 'submitted')) return 'row-tone-warn'
+  return ''
+}
 const flashId = ref<number | null>(null)
 let flashTimer: ReturnType<typeof setTimeout> | undefined
 onBeforeUnmount(() => clearTimeout(flashTimer))
@@ -611,6 +720,7 @@ async function viewSaved() {
   try { await inspect(await read(`${endpoint(record.resource)}${record.id}/`)) } catch (e) { error.value = message(e) }
 }
 function resetFilters() {
+  currentView.value = ''
   search.value = ''; filterValue.value = ''; enabledFilter.value = ''; locationFilter.value = ''; brandFilter.value = ''; unsettled.value = unsettledDefault; dateFrom.value = ''; dateTo.value = ''; extraValues.value = blankExtra()
   // 清空供应商由上面的 watch 触发查询；没有选供应商时才需要自己查。
   if (supplierFilter.value == null) searchRecords(); else supplierFilter.value = undefined
@@ -674,7 +784,7 @@ async function inspect(row: Row) {
 <template>
   <BOMPurchasePicker v-if="pickingBom && resource === 'purchases'" :project-id="projectId" @close="closeBom" @saved="savedBom" />
   <div v-else class="resource-workspace" :class="{ 'with-detail': sidePanel && command, 'wide-workspace': sidePanel && wide }">
-  <section class="panel resource-list" :aria-label="title">
+  <section ref="listEl" class="panel resource-list" :aria-label="title">
     <header class="panel-heading">
       <h2>
         {{ title }} <span class="record-count">{{ count }}</span>
@@ -691,6 +801,21 @@ async function inspect(row: Row) {
           createLabel(resource)
         }}</el-button>
         <TransferTools v-if="!['users', 'company', 'codes', 'audit'].includes(resource)" :resource="resource" :allow-import="!['stocks', 'issue-slips'].includes(resource)" :path="endpoint(resource)" :project-id="scopedImportProject(params, projectId)" :params="{ ...params, ...filterParams, search: appliedSearch }" :table-columns="columns[resource]" @changed="saved" />
+        <el-dropdown v-if="searchableResources.includes(resource)" trigger="click" @command="viewCommand">
+          <el-button :type="currentView ? 'primary' : undefined" :plain="Boolean(currentView)">{{ currentView ? `视图：${currentView}` : '视图' }} ▾</el-button>
+          <template #dropdown><el-dropdown-menu class="saved-view-menu">
+            <li v-if="savedViews.length" class="action-group-label" role="presentation">我的视图</li>
+            <el-dropdown-item v-for="view in savedViews" :key="view.name" :command="`apply:${view.name}`">{{ view.name }}{{ view.default ? '（默认）' : '' }}</el-dropdown-item>
+            <el-dropdown-item command="save" :divided="savedViews.length > 0">保存当前搜索与筛选为视图…</el-dropdown-item>
+            <el-dropdown-item v-if="currentView" :command="`default:${currentView}`">{{ savedViews.find(v => v.name === currentView)?.default ? '取消默认' : '设为默认视图' }}</el-dropdown-item>
+            <el-dropdown-item v-if="currentView" :command="`delete:${currentView}`">删除视图「{{ currentView }}」</el-dropdown-item>
+            <el-dropdown-item v-if="currentView || ordering" command="reset" divided>恢复默认列表</el-dropdown-item>
+          </el-dropdown-menu></template>
+        </el-dropdown>
+        <el-popover v-if="configurableColumns.length > 1 && !mobileTasks" trigger="click" placement="bottom-end" :width="220">
+          <template #reference><el-button>列 ▾</el-button></template>
+          <div class="column-settings" role="group" aria-label="显示的列"><strong>显示的列</strong><label v-for="col in configurableColumns" :key="col.key" class="inline-check"><input type="checkbox" :checked="!hiddenByUser.has(col.key)" @change="toggleColumn(col.key, ($event.target as HTMLInputElement).checked)" />{{ col.label }}</label></div>
+        </el-popover>
         <el-button :icon="Refresh" aria-label="刷新列表" title="刷新列表" @click="load" />
         <el-button v-if="deletionAllowed" :type="batchMode ? 'primary' : undefined" :plain="batchMode" :aria-pressed="batchMode" :disabled="actionBusy" @click="setBatchMode(!batchMode)">{{ batchMode ? '退出批量管理' : '批量管理' }}</el-button>
       </div></Teleport>
@@ -734,12 +859,13 @@ async function inspect(row: Row) {
       <el-button type="danger" plain :disabled="!deletionSelection.length || loading || actionBusy || selectingAll" @click="openDeletion(deletionSelection)">批量删除{{ deletionSelection.length ? `（${deletionSelection.length}）` : '' }}</el-button>
       <el-button :disabled="actionBusy" @click="openDeletionHistory">已删除记录</el-button>
     </div>
-    <BusinessTable :label="title" :numbered="!mobileTasks" :row-offset="(page - 1) * pageSize" v-show="records.length || loading"
+ <BusinessTable ref="table" :label="title" :numbered="!mobileTasks" :row-offset="(page - 1) * pageSize" v-show="records.length || loading"
       v-loading="loading"
       :data="records"
       stripe
       row-key="id"
-      :row-class-name="({ row }: { row: Row }) => [row.id === selectedId ? 'selected-record' : '', row.id === flashId ? 'flash-record' : ''].join(' ').trim()"
+      :row-class-name="({ row, rowIndex }: { row: Row; rowIndex: number }) => [row.id === selectedId ? 'selected-record' : '', row.id === flashId ? 'flash-record' : '', rowIndex === cursor ? 'keyboard-row' : '', rowTone(row)].join(' ').trim()"
+      @sort-change="sortChange"
       empty-text="暂无记录"
       style="width: 100%"
     >
@@ -754,6 +880,9 @@ async function inspect(row: Row) {
       <el-table-column
         v-for="col in shownColumns"
         :key="col.key"
+        :prop="col.key"
+        :sortable="sortable.has(col.key) && !mobileTasks ? 'custom' : false"
+        :sort-orders="['ascending', 'descending', null]"
         :label="columnLabel(col)"
         :align="moneyKeys.has(col.key) ? 'right' : 'left'"
         :min-width="mobileTasks ? (col.key === shownColumns?.[0]?.key ? 130 : 84) : compactList && col.key !== shownColumns?.[0]?.key ? 110 : columnWidth(col)"
@@ -771,7 +900,7 @@ async function inspect(row: Row) {
           <span v-else-if="col.key === 'roles'" class="role-tags"><StatusBadge v-for="role in row.roles || [row.role]" :key="role" :value="role" :text="labels[role] || role" /></span>
           <span v-else-if="col.key === 'management_reports' && !reportRelevant(row)" class="muted" title="只有项目经理岗位（总经理）需要单独授权经营报表">—</span>
           <StatusBadge v-else-if="col.key === 'management_reports'" :value="row[col.key] || row.is_superuser || (row.roles || [row.role]).includes('admin')" :text="row.is_superuser || (row.roles || [row.role]).includes('admin') ? '管理员默认' : row[col.key] ? '已授权' : '未授权'" />
-          <button v-else-if="sidePanel && col.key === shownColumns?.[0]?.key" class="record-link" :disabled="actionBusy" @click="inspect(row)">{{ col.format ? col.format(row) : cell(row, col.key) }}</button>
+          <span v-else-if="sidePanel && col.key === shownColumns?.[0]?.key" class="record-link-wrap"><button class="record-link" :disabled="actionBusy" @click="inspect(row)">{{ col.format ? col.format(row) : cell(row, col.key) }}</button><router-link v-if="recordPages[resource]" class="record-open" :to="`${recordPages[resource]}/${row.id}`" :aria-label="`在单据页打开 ${row.code || ''}`" title="在单据页打开">↗</router-link></span>
           <span v-else-if="isOverdueCell(resource, col.key, row, day)" class="overdue-cell">{{ cell(row, col.key) }}<strong class="overdue-flag">{{ col.flag?.(row)?.text || '已逾期' }}</strong></span>
           <span v-else :title="col.tip?.(row) ?? (col.format ? col.format(row) : undefined)">{{ col.format ? col.format(row) : cell(row, col.key) }}</span><template v-for="secondary in pairs[col.key]" :key="secondary"><small v-if="secondaryText(row, secondary)" class="record-secondary">{{ secondaryText(row, secondary) }}</small></template><small v-if="col.flag?.(row) && !isOverdueCell(resource, col.key, row, day)" :class="[col.flag(row)!.risk ? 'overdue-flag' : 'record-secondary', { 'flag-wrap': col.flag(row)!.wrap }]">{{ col.flag(row)!.text }}</small><small v-if="col.key === shownColumns?.[0]?.key" class="mobile-row-summary"><span v-for="(line, index) in mobileSummary(row)" :key="index"><template v-for="(part, i) in line.split(' · ')" :key="i"><template v-if="i"> · </template><em v-if="overdueText(row) && part === overdueText(row)" class="summary-overdue">{{ part }}</em><template v-else>{{ part }}</template></template></span></small><small v-if="col.key === shownColumns?.[0]?.key && (mobileLinks(row).length || mobileNote(row))" class="mobile-row-summary mobile-row-links"><template v-for="(link, index) in mobileLinks(row)" :key="index"><template v-if="index"> · </template><router-link v-if="link.to" :to="link.to" @click.stop>{{ link.text }}</router-link><template v-else>{{ link.text }}</template></template><span v-if="mobileNote(row)">{{ mobileNote(row) }}</span></small><el-button v-if="mobileTasks && col.key === shownColumns?.[0]?.key && primaryAction(row)" class="mobile-primary-action" type="primary" size="small" :disabled="actionBusy" @click="action(row, primaryAction(row)!)">{{ actionLabel(row, primaryAction(row)!) }}</el-button></template
         >
@@ -808,11 +937,19 @@ async function inspect(row: Row) {
     <RecordDeletionDialog v-if="deletionAllowed && (deleting || deletionHistory)" :resource="resource" :title="title" :rows="deleting || undefined" :project-id="scopedImportProject(params, projectId)" @close="deleting = null; deletionHistory = false" @saved="deleted" @open="openRemoved" />
   </section>
   <TaskTimeRecords v-if="timeTask" :task-id="timeTask" @close="timeTask = null" />
-  <ActionDialog ref="actionDialog" :command="command" @replace="command = $event" :inline="sidePanel" @busy="actionBusy = $event" @close="closeCommand" @saved="saved"><template #context><RecordContext v-if="selectedRow && (['stocks', 'entries'].includes(resource) || (['sales', 'purchases'].includes(resource) && actionNames(resource, selectedRow).includes('附件')))" :resource="resource" :record="selectedRow" @attachments="action(selectedRow!, '附件')" /></template></ActionDialog>
+  <ActionDialog ref="actionDialog" :command="command" @replace="command = $event" :inline="sidePanel" @busy="actionBusy = $event" @close="closeCommand" @saved="saved"><template #context><p v-if="selectedRow && recordPages[resource]" class="record-page-link"><router-link :to="`${recordPages[resource]}/${selectedRow.id}`">在单据页打开（明细、关联单据、评论、处理记录集中一页）→</router-link></p><RecordContext v-if="selectedRow && (['stocks', 'entries'].includes(resource) || (['sales', 'purchases'].includes(resource) && actionNames(resource, selectedRow).includes('附件')))" :resource="resource" :record="selectedRow" @attachments="action(selectedRow!, '附件')" /></template></ActionDialog>
   </div>
 </template>
 
 <style scoped>
+.column-settings { display: grid; gap: 6px; }
+.column-settings strong { font-size: 13px; margin-bottom: 2px; }
+.record-link-wrap { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; }
+.record-open { font-size: 12px; color: var(--ink-5); opacity: 0; transition: opacity .15s; }
+.resource-list :deep(tr:hover) .record-open, .record-open:focus-visible { opacity: 1; color: var(--brand-ink); }
+.record-page-link { margin: 16px 0 0; font-size: 13px; }
+.resource-list :deep(.keyboard-row > td.el-table__cell) { background: var(--brand-wash-2) !important; }
+.resource-list :deep(.keyboard-row > td.el-table__cell:first-child) { box-shadow: inset 3px 0 0 var(--brand) !important; }
 .record-batch-selection { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
 .task-confirm-note { margin: 0 0 10px; font-size: 13px; color: var(--el-text-color-secondary); }
 .resource-list :deep(.flash-record > td.el-table__cell) { background: var(--brand-wash) !important; transition: background .4s; }

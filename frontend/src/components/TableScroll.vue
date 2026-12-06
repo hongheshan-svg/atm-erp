@@ -69,11 +69,11 @@ onBeforeUnmount(() => { resize?.disconnect(); mutation?.disconnect(); viewport?.
 .table-scroll-tools .el-button + .el-button { margin-left: 0; }
 @media (max-width: 600px) { .table-scroll-tools .el-button { min-height: 40px; } }
 .table-scroll :deep(.el-scrollbar__bar.is-horizontal) { height: 12px; bottom: 2px; }
-.table-scroll :deep(.el-scrollbar__bar.is-horizontal .el-scrollbar__thumb) { background: #64748b; opacity: .8; }
+.table-scroll :deep(.el-scrollbar__bar.is-horizontal .el-scrollbar__thumb) { background: var(--ink-5); opacity: .8; }
 .table-scroll :deep([data-table-scroll]) { max-width: 100%; overflow-x: auto; }
 .table-scroll :deep([data-table-scroll]::-webkit-scrollbar) { height: 0; width: 12px; }
 .table-scroll :deep([data-table-scroll]::-webkit-scrollbar-track) { background: #eef2f7; }
-.table-scroll :deep([data-table-scroll]::-webkit-scrollbar-thumb) { background: #64748b; border-radius: 6px; border: 2px solid #eef2f7; }
+.table-scroll :deep([data-table-scroll]::-webkit-scrollbar-thumb) { background: var(--ink-5); border-radius: 6px; border: 2px solid var(--canvas); }
 /* 窄屏固定列会遮住数据；保留整张表的横向查看空间。 */
 .table-scroll-narrow :deep(.el-table-fixed-column--left),
 .table-scroll-narrow :deep(.el-table-fixed-column--right) { position: static !important; box-shadow: none !important; }

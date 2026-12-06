@@ -13,12 +13,14 @@ export const router = createRouter({
     { path: '/workbench', component: () => import('./views/WorkbenchPage.vue') },
     { path: '/reports', component: () => import('./views/ReportsPage.vue') },
     { path: '/sales', component: () => import('./views/SalesPage.vue') },
+    { path: '/sales/:id(\\d+)', component: () => import('./views/RecordPage.vue') },
     { path: '/sales/statement-print', component: () => import('./views/StatementPrintPage.vue') },
     { path: '/sales/:id/quote-print', component: () => import('./views/QuotePrintPage.vue') },
     { path: '/projects', component: () => import('./views/ProjectsPage.vue') },
     { path: '/bom', component: () => import('./views/BOMPage.vue') },
     { path: '/tracking', component: () => import('./views/MaterialTrackingPage.vue') },
     { path: '/purchases', component: () => import('./views/PurchasesPage.vue') },
+    { path: '/purchases/:id(\\d+)', component: () => import('./views/RecordPage.vue') },
     { path: '/purchases/statement-print', component: () => import('./views/StatementPrintPage.vue') },
     // 能看采购单不等于能预览合同（仓管）：路由与「预览采购合同」入口用同一判定，不让人进页面再被服务端拒绝。
     { path: '/purchases/:id/contract', component: () => import('./views/PurchaseContractPage.vue'), meta: { allowed: contractReader } },
@@ -59,7 +61,7 @@ const pageTitles: Record<string, string> = {
 }
 export function pageTitle(path: string) {
   const [section, id, child] = path.split('/').filter(Boolean)
-  const name = section === 'projects' && id === 'deliveries' ? '发货与验收单' : section === 'projects' && id ? '项目详情' : section === 'sales' && child === 'quote-print' ? '客户报价单' : section === 'purchases' && child === 'contract' ? '采购合同' : section === 'purchases' && child === 'receipt-print' ? '采购入库单' : id === 'statement-print' ? '正式对账函' : section === 'inventory' && id === 'issue-slips' ? '领料单' : pageTitles[section || ''] || ''
+  const name = section === 'projects' && id === 'deliveries' ? '发货与验收单' : section === 'projects' && id ? '项目详情' : section === 'sales' && child === 'quote-print' ? '客户报价单' : section === 'purchases' && child === 'contract' ? '采购合同' : section === 'purchases' && child === 'receipt-print' ? '采购入库单' : ['sales', 'purchases'].includes(section || '') && id && /^\d+$/.test(id) && !child ? `${section === 'sales' ? '销售' : '采购'}单` : id === 'statement-print' ? '正式对账函' : section === 'inventory' && id === 'issue-slips' ? '领料单' : pageTitles[section || ''] || ''
   return name ? `${name} · 项目 ERP` : '项目 ERP'
 }
 // 只在换页面时改：页签切换只改查询参数，不能把项目页已换上的项目名称冲掉。

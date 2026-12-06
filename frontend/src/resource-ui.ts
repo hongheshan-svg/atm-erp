@@ -53,3 +53,17 @@ export function isOverdueCell(resource: string, key: string, row: Record<string,
   if (resource === 'projects' && key === 'due_date') return ['active', 'delivering'].includes(String(row.status))
   return false
 }
+// 可点表头排序的列，与后端各列表的 sortable 一一对应（其余列由前端计算或合并显示，服务端不能排序）。
+export const sortableColumns: Record<string, string[]> = {
+  purchases: ['code', 'supplier_name', 'project_name', 'status', 'payment_due_date'],
+  sales: ['code', 'name', 'customer_name', 'status'],
+  entries: ['title', 'project_name', 'due_date', 'kind'],
+  stocks: ['item_code', 'item_name', 'specification', 'brand', 'location', 'quantity', 'last_received_date'],
+  items: ['code', 'name', 'specification', 'brand', 'drawing_number', 'unit', 'is_active'],
+  partners: ['code', 'name', 'kind', 'contact', 'is_active'],
+  tasks: ['title', 'status', 'due_date', 'assignee_name', 'project_name'],
+  'issue-slips': ['code', 'project_name', 'created_at', 'recipient'],
+}
+// 有独立单据页的资源：列表里可「在单据页打开」。
+export const recordPages: Record<string, string> = { purchases: '/purchases', sales: '/sales' }
+

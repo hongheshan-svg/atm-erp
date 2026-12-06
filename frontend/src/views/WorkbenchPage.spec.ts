@@ -231,7 +231,7 @@ it('刷新期间禁止重复请求，过期响应不会覆盖最新数据', asyn
   await flushPromises()
   resolve({ ...data(), bank_records: bucket([{ id: 4, counterparty: '过期结果', amount: 1, remaining_amount: 1, needs_review: true }]) })
   await flushPromises()
-  expect(read).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(read).mock.calls.filter(([path]) => path === '/business/workbench/')).toHaveLength(2)
   expect(wrapper.text()).toContain('最新结果')
   expect(wrapper.text()).not.toContain('过期结果')
   wrapper.unmount()
@@ -346,5 +346,35 @@ it('待审批采购与到期任务可在工作台直接办理，状态已变化�
   expect(command).toHaveBeenCalledTimes(1)
   expect(push).toHaveBeenCalledWith(expect.objectContaining({ path: '/projects/4' }))
   names.mockRestore(); command.mockRestore()
+  wrapper.unmount()
+})
+
+it('工作台展示评论中提到我的单据并直达评论页签，无记录时不显示空面板', async () => {
+  vi.mocked(read).mockImplementation(async (path: string) => {
+    if (path === '/business/workbench/') return data()
+    if (path === '/core/comments/mentions/') {
+      return {
+        results: [
+          {
+            id: 9,
+            resource: 'purchaseorder:12',
+            code: 'PO-2026-0012',
+            path: '/purchases/12',
+            author_name: '采购员甲',
+            body: '供应商已确认本周五发货',
+            created_at: '2026-12-06T08:00:00+08:00',
+          },
+        ],
+      }
+    }
+    return {}
+  })
+  const wrapper = await render()
+  const section = wrapper.get('.work-mentions')
+  expect(section.text()).toContain('评论中提到我')
+  expect(section.text()).toContain('采购员甲')
+  expect(section.text()).toContain('PO-2026-0012')
+  expect(section.text()).toContain('供应商已确认本周五发货')
+  expect(section.get('a').attributes('href')).toContain('/purchases/12?tab=comments')
   wrapper.unmount()
 })

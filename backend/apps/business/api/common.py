@@ -1,3 +1,4 @@
+from django.db.models import F
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -62,6 +63,20 @@ EXPORT_EXCLUDED = {
 class ReadView(PermissionMixin, viewsets.ReadOnlyModelViewSet):
     parser_classes = [JSONParser]
     write_roles = OPERATION_ROLES
+    # 列表点表头排序：{前端列名: ORM 路径}。只认登记过的列，空值排最后，同值按编号倒序保持分页稳定。
+    sortable = {}
+
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        ordering = str(self.request.query_params.get('ordering') or '')
+        if not ordering or not self.sortable or self.action not in {'list', 'export'}:
+            return queryset
+        column = ordering.removeprefix('-')
+        if column not in self.sortable:
+            raise ValidationError({'ordering': '这一列不支持排序。'})
+        expression = F(self.sortable[column])
+        expression = expression.desc(nulls_last=True) if ordering.startswith('-') else expression.asc(nulls_last=True)
+        return queryset.order_by(expression, '-pk')
 
     def get_queryset(self):
         queryset = super().get_queryset()

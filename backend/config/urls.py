@@ -10,6 +10,7 @@ from apps.accounts.api import (
     WeComConfigView,
 )
 from apps.core.ota import AgentView, RestartView, UpgradeView
+from apps.core.preferences import CommentRecallView, CommentView, MentionView, PreferenceItemView, PreferenceView
 from apps.core.setup import SetupView
 from apps.core.views import (
     AuditTimelineView,
@@ -44,6 +45,11 @@ urlpatterns = [
     path('api/core/company/logo/', CompanyLogoView.as_view()),
     path('api/core/backup-status/', BackupStatusView.as_view()),
     path('api/core/audit/timeline/', AuditTimelineView.as_view()),
+    path('api/core/comments/', CommentView.as_view()),
+    path('api/core/comments/mentions/', MentionView.as_view()),
+    path('api/core/comments/<int:pk>/recall/', CommentRecallView.as_view()),
+    path('api/auth/preferences/', PreferenceView.as_view()),
+    path('api/auth/preferences/<str:key>/', PreferenceItemView.as_view()),
     path('api/health/', health),
     path('api/auth/login/', LoginView.as_view()),
     path('api/auth/wecom/config/', WeComConfigView.as_view()),

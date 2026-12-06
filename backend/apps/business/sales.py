@@ -158,6 +158,13 @@ class SalesView(ImportableMixin, ReadView):
     read_roles = SALES_READERS
     write_roles = SALES
     search_fields = ['code', 'name', 'customer__name', 'contract_number']
+    sortable = {
+        'code': 'code',
+        'name': 'name',
+        'customer_name': 'customer__name',
+        'status': 'status',
+        'created_at': 'created_at',
+    }
     filterset_fields = ['status', 'customer', 'manager', 'project']
 
     def get_queryset(self):

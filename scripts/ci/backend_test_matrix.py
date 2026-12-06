@@ -18,6 +18,7 @@ TARGETS = {
         'apps.business.tests.test_sales',
         'apps.business.tests.test_contract_correct',
         'apps.business.tests.test_erp_insights',
+        'apps.business.tests.test_ux_workspace',
         'apps.business.tests.test_procurement_controls',
         'apps.business.tests.test_document_changes',
         'apps.business.tests.test_budgets',
@@ -80,6 +81,7 @@ TARGETS = {
 # concurrency 同时匹配 core 与 business 的并发用例。
 MODULE_TESTS = {
     'sales': (
+        'ux_workspace',
         'erp_insights',
         'document_preview',
         'progress',
@@ -101,6 +103,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
     ),
     'projects': (
+        'ux_workspace',
         'procurement_controls',
         'erp_insights',
         'list_filters',
@@ -154,6 +157,7 @@ MODULE_TESTS = {
         'audit_fixes',
     ),
     'purchases': (
+        'ux_workspace',
         'procurement_controls',
         'erp_insights',
         'bom_revision',
@@ -188,6 +192,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
     ),
     'inventory': (
+        'ux_workspace',
         'procurement_controls',
         'erp_insights',
         'list_filters',
@@ -214,6 +219,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'finance': (
+        'ux_workspace',
         'procurement_controls',
         'erp_insights',
         'list_filters',
@@ -245,6 +251,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'masterdata': (
+        'ux_workspace',
         'procurement_controls',
         'erp_insights',
         'deletions',
@@ -264,6 +271,7 @@ MODULE_TESTS = {
         'payment_terms',
     ),
     'accounts': (
+        'ux_workspace',
         'deletions',
         'module_purge',
         'auth',

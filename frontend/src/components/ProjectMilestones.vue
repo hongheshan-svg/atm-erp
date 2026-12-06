@@ -72,18 +72,18 @@ async function generate() {
 .milestones { margin-bottom: 8px; padding: 6px 12px; }
 .milestone-strip { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
 .milestone-strip h2 { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; white-space: nowrap; }
-.milestone-help { width: 18px; height: 18px; padding: 0; border: 1px solid var(--field-line); border-radius: 50%; background: #fff; color: var(--mute); font-size: 12px; line-height: 16px; cursor: help; }
+.milestone-help { width: 18px; height: 18px; padding: 0; border: 1px solid var(--field-line); border-radius: 50%; background: var(--panel); color: var(--mute); font-size: 12px; line-height: 16px; cursor: help; }
 .milestone-help:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .phase-grid { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 640px; min-width: 0; }
-.phase-card { flex: 1 1 auto; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; padding: 4px 9px; border: 1px solid var(--surface-border); border-radius: 6px; background: #fff; color: inherit; text-align: left; cursor: pointer; font: inherit; min-width: 0; }
+.phase-card { flex: 1 1 auto; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; padding: 4px 9px; border: 1px solid var(--surface-border); border-radius: 6px; background: var(--panel); color: inherit; text-align: left; cursor: pointer; font: inherit; min-width: 0; }
 .phase-card strong { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .phase-card span, .phase-card small { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .phase-card span { color: var(--text-secondary, #546583); }
-.phase-card.selected { border-color: #2563eb; background: #eff6ff; }
+.phase-card.selected { border-color: var(--brand); background: var(--brand-wash); }
 .phase-card.late { border-left: 3px solid var(--risk); }
-.phase-all { flex: none; padding: 4px 10px; border: 1px solid var(--surface-border); border-radius: 6px; background: #fff; color: var(--mute); font: inherit; font-size: 12px; cursor: pointer; }
-.phase-all.selected { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
-.phase-all:focus-visible, .phase-card:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.phase-all { flex: none; padding: 4px 10px; border: 1px solid var(--surface-border); border-radius: 6px; background: var(--panel); color: var(--mute); font: inherit; font-size: 12px; cursor: pointer; }
+.phase-all.selected { border-color: var(--brand); background: var(--brand-wash); color: var(--brand-ink); }
+.phase-all:focus-visible, .phase-card:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .overdue { color: var(--risk); font-weight: 600; }
 .shipped { color: var(--mute); }
 .milestone-actions { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }

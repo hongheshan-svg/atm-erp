@@ -42,6 +42,12 @@ class EntryView(ImportableMixin, ReadView):
     serializer_class = EntrySerializer
     filterset_fields = ['project', 'kind', 'cancelled']
     search_fields = ['title', 'project__name', 'project__code']
+    sortable = {
+        'title': 'title',
+        'project_name': 'project__name',
+        'due_date': 'due_date',
+        'kind': 'kind',
+    }
 
     def get_queryset(self):
         queryset = super().get_queryset()
