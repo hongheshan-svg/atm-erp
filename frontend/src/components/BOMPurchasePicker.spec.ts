@@ -414,4 +414,16 @@ describe('BOM 并排选料与采购草稿', () => {
     expect(plain.emitted('saved')).toHaveLength(1)
     expect(document.body.textContent).toContain('PO000080')
   })
+
+  it('采购选料与草稿主动提示库房 90 天以上呆滞余料并支持筛选', async () => {
+    demand[0] = { ...demand[0], stale_stock: { quantity: '6.000', idle_days: 105, locations: ['C-03'] } }
+    const wrapper = await picker()
+    expect(wrapper.get('[aria-label="采购呆滞料提醒"]').text()).toContain('1 行物料在库房有 90 天以上呆滞余料')
+    expect(wrapper.text()).toContain('呆滞可用 6 · 闲置 105 天')
+    await wrapper.findAll('input[aria-label="选择 2199000001"]')[0]!.setValue(true)
+    await flushPromises()
+    expect(draft(wrapper).text()).toContain('库房呆滞可用 6 件（闲置 105 天 · 库位 C-03），采购前建议确认先领用')
+    await wrapper.get('[aria-label="采购呆滞料提醒"] button').trigger('click')
+    expect(wrapper.findAll('.el-table__body input[type="checkbox"]')).toHaveLength(1)
+  })
 })

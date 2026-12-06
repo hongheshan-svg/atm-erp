@@ -816,3 +816,86 @@ class BOMQueryBudgetTests(BusinessFixtures, TestCase):
         )
         self.assertIn('在途 6.000，还可采购 0', str(denied))
         self.assertFalse(PurchaseOrder.objects.filter(project=project).exists())
+
+    def test_unit_kitting_bottlenecks_and_stale_stock_alerts(self):
+        """装配单元齐套看板区分可开装/差≤3项与卡脖子顺序，BOM 需求与核价参考主动附带 90 天呆滞料且不泄露成本。"""
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        project = self.active_project()
+        stale_item = Item.objects.create(code='STALE1', name='呆滞气缸', part_type='standard', unit='套')
+        fresh_item = Item.objects.create(code='FRESH1', name='新购导轨', part_type='standard', unit='根')
+        short_item = Item.objects.create(code='SHORT1', name='缺料电机', part_type='standard', unit='台')
+        transit_item = Item.objects.create(code='TRANS1', name='在途传感器', part_type='standard', unit='只')
+
+        self.post(
+            'admin',
+            'stocks/opening/',
+            {'item': stale_item.pk, 'quantity': '5', 'unit_cost': '88.00', 'location': 'A-01', 'reason': '期初呆滞'},
+        )
+        self.post(
+            'admin',
+            'stocks/opening/',
+            {'item': fresh_item.pk, 'quantity': '3', 'unit_cost': '50.00', 'location': 'B-02', 'reason': '近期入库'},
+        )
+        old_time = timezone.now() - timedelta(days=120)
+        stale_stock_obj = Stock.objects.get(item=stale_item)
+        Stock.objects.filter(pk=stale_stock_obj.pk).update(updated_at=old_time)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f'UPDATE {connection.ops.quote_name(StockMove._meta.db_table)} SET created_at = %s WHERE stock_id = %s',
+                [old_time, stale_stock_obj.pk],
+            )
+
+        BOMLine.objects.create(project=project, item=stale_item, quantity=2, assembly_unit='上料单元')
+        BOMLine.objects.create(project=project, item=fresh_item, quantity=2, assembly_unit='检测单元')
+        BOMLine.objects.create(project=project, item=short_item, quantity=4, assembly_unit='检测单元')
+        transit_bom = BOMLine.objects.create(project=project, item=transit_item, quantity=3, assembly_unit='检测单元')
+
+        po = self.post(
+            'purchaser',
+            'purchases/',
+            {
+                'project': project.pk,
+                'supplier': self.supplier.pk,
+                'due_date': TODAY,
+                'from_demand': True,
+                'lines': [{'item': transit_item.pk, 'bom_line': transit_bom.pk, 'quantity': '3', 'unit_price': '10'}],
+            },
+            status=201,
+        )['id']
+        self.post('purchaser', f'purchases/{po}/submit/')
+        self.post('manager', f'purchases/{po}/approve/')
+
+        resp = self.clients['purchaser'].get(f'/api/business/projects/{project.pk}/demand/')
+        self.assertEqual(resp.status_code, 200)
+        kitting = resp.data['kitting']
+        self.assertEqual(kitting['ready_units'], 1)
+        self.assertEqual(kitting['almost_ready_units'], 1)
+        self.assertEqual(kitting['stale_reusable_lines'], 1)
+        units = {u['assembly_unit']: u for u in kitting['units']}
+        self.assertTrue(units['上料单元']['can_assemble'])
+        self.assertEqual(units['上料单元']['bottlenecks'], [])
+        self.assertTrue(units['检测单元']['almost_ready'])
+        self.assertEqual(units['检测单元']['missing_lines'], 2)
+        # 卡脖子顺序：缺料排在在途之前。
+        self.assertEqual(
+            [b['item_code'] for b in units['检测单元']['bottlenecks']],
+            ['SHORT1', 'TRANS1'],
+        )
+
+        lines_by_code = {row['item_code']: row for row in resp.data['lines']}
+        stale_info = lines_by_code['STALE1']['stale_stock']
+        self.assertIsNotNone(stale_info)
+        self.assertEqual(stale_info['quantity'], '5.000')
+        self.assertGreaterEqual(stale_info['idle_days'], 119)
+        self.assertEqual(stale_info['locations'], ['A-01'])
+        self.assertNotIn('value', stale_info)
+        self.assertNotIn('unit_cost', stale_info)
+        self.assertIsNone(lines_by_code['FRESH1']['stale_stock'])
+
+        ph = self.clients['purchaser'].get(f'/api/business/items/{stale_item.pk}/price-history/')
+        self.assertEqual(ph.status_code, 200)
+        self.assertEqual(ph.data['stale_stock']['quantity'], '5.000')
+        self.assertEqual(ph.data['stale_stock']['locations'], ['A-01'])

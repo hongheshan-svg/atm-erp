@@ -32,9 +32,20 @@ const lines = ref<Row[]>([]), selected = ref<number[]>([])
 const edits = ref<Record<number, Row>>({})
 const search = ref(''), brands = ref<string[]>([]), units = ref<string[]>([]), types = ref<string[]>([]), categories = ref<string[]>([])
 const sortBy = ref<'date' | 'shortage' | 'unit'>('date')
-const shortageOnly = ref(Boolean(props.shortageOnly)), page = ref(1), loading = ref(false), saving = ref(false), error = ref('')
+const shortageOnly = ref(Boolean(props.shortageOnly)), staleOnly = ref(false), page = ref(1), loading = ref(false), saving = ref(false), error = ref('')
 const moreFilters = ref(false)
 const activeFilters = computed(() => brands.value.length + units.value.length + types.value.length + categories.value.length)
+const staleLineCount = computed(() => lines.value.filter(row => Boolean(row.stale_stock)).length)
+watch(staleLineCount, count => { if (!count) staleOnly.value = false })
+function staleInfo(row: Row): Row | null {
+  return (row.stale_stock || priceHistory.value[Number(row.item)]?.stale_stock || null) as Row | null
+}
+function staleWarningText(row: Row): string {
+  const s = staleInfo(row)
+  if (!s) return ''
+  const locs = Array.isArray(s.locations) && s.locations.length ? ` · 库位 ${s.locations.join('、')}` : ''
+  return `库房呆滞可用 ${qty(s.quantity)} ${row.unit || ''}（闲置 ${s.idle_days} 天${locs}），采购前建议确认先领用`
+}
 // 结果被筛过却看不见条件会造成漏采，凡有生效的筛选项就默认展开「更多筛选」。
 watch(activeFilters, count => { if (count) moreFilters.value = true }, { immediate: true })
 const recovery = ref<{ label: string; path: string }[]>([])
@@ -61,6 +72,7 @@ const filtered = computed(() => lines.value.filter(row =>
   (!types.value.length || types.value.includes(row.part_type || '')) &&
   (!categories.value.length || categories.value.includes(row.product_category || '')) &&
   (!shortageOnly.value || Number(row.shortage) > 0) &&
+  (!staleOnly.value || Boolean(row.stale_stock)) &&
   [row.item_code, row.item_name, row.specification, row.drawing_number].join(' ').toLowerCase().includes(search.value.trim().toLowerCase()),
 ))
 const todayText = today()
@@ -169,7 +181,7 @@ function handleRowClick(row: Row, column?: { label?: string; type?: string }) {
 }
 function jumpToDraft() { draftPane.value?.scrollIntoView({ block: 'start', behavior: 'smooth' }) }
 function jumpToMaterials() { materialsPane.value?.scrollIntoView({ block: 'start', behavior: 'smooth' }) }
-watch([search, brands, units, types, categories, shortageOnly, sortBy, pageSize], () => { page.value = 1 }, { deep: true })
+watch([search, brands, units, types, categories, shortageOnly, staleOnly, sortBy, pageSize], () => { page.value = 1 }, { deep: true })
 watch(effectiveTerm, term => { if (term !== 'manual') form.value.payment_due_date = ''; if (term !== 'custom') form.value.payment_days = '' })
 watch([effectiveTerm, () => Math.min(chosen.value.length, 3), () => groups.value.some(group => group.multi)], async () => { await nextTick(); fitDraft() })
 let generation = 0, supplierGeneration = 0
@@ -200,7 +212,7 @@ watch(() => form.value.supplier, async value => {
 })
 watch(project, async () => {
   clearSelection(); lines.value = []; projectInfo.value = undefined
-  search.value = ''; brands.value = []; units.value = []; types.value = []; categories.value = []; shortageOnly.value = false
+  search.value = ''; brands.value = []; units.value = []; types.value = []; categories.value = []; shortageOnly.value = false; staleOnly.value = false
   moreFilters.value = false
   form.value = freshForm(); key = requestKey(); signature = ''
   await load()
@@ -280,6 +292,7 @@ async function save(submit = false) {
         <div class="purchase-filters">
           <label class="material-search">搜索物料<div><el-icon><Search /></el-icon><input v-model="search" aria-label="搜索 BOM 物料" placeholder="编码、名称、规格、图号" :disabled="disabled" /></div></label>
           <label class="inline-check"><input v-model="shortageOnly" type="checkbox" :disabled="disabled" />仅看缺料 <span class="record-count">{{ lines.filter(row => Number(row.shortage) > 0).length }}</span></label>
+          <label v-if="staleLineCount" class="inline-check"><input v-model="staleOnly" type="checkbox" :disabled="disabled" />有呆滞料 <span class="record-count">{{ staleLineCount }}</span></label>
           <el-button class="more-filters-toggle" :class="{ 'has-filters': activeFilters }" aria-controls="purchase-more-filters" :aria-expanded="moreFilters" :aria-label="activeFilters ? `更多筛选，已选 ${activeFilters} 个条件` : '更多筛选'" @click="moreFilters = !moreFilters">更多筛选<span v-if="activeFilters">&nbsp;·&nbsp;{{ activeFilters }}</span></el-button>
           <label class="sort-select">排序<select v-model="sortBy" aria-label="选料排序" :disabled="disabled"><option value="date">需求日期（早→晚）</option><option value="shortage">缺料（多→少）</option><option value="unit">单元 → 物料编码</option></select></label>
           <el-button text :icon="Refresh" :disabled="disabled || !project" @click="load">刷新缺料</el-button>
@@ -290,11 +303,15 @@ async function save(submit = false) {
           <label>类别<ElSelect v-model="types" multiple collapse-tags collapse-tags-tooltip clearable aria-label="筛选类别" placeholder="全部类别" :disabled="disabled"><ElOption v-for="value in options('part_type')" :key="value" :value="value" :label="partTypeLabel(value)" /></ElSelect></label>
           <label>产品编码类别<ElSelect v-model="categories" multiple collapse-tags clearable aria-label="筛选产品编码类别" placeholder="全部编码类别" :disabled="disabled"><ElOption v-for="value in options('product_category')" :key="value" :value="value" :label="productCategories[value] || '未分类'" /></ElSelect></label>
         </div>
+        <div v-if="staleLineCount" class="purchase-stale-banner" role="status" aria-label="采购呆滞料提醒">
+          <span>本项目有 <strong>{{ staleLineCount }}</strong> 行物料在库房有 90 天以上呆滞余料，下单前建议核实是否先领用消耗。</span>
+          <button type="button" class="link-fill" @click="staleOnly = !staleOnly">{{ staleOnly ? '查看全部物料' : '仅看有呆滞料' }}</button>
+        </div>
         <div class="purchase-selection"><span role="status" aria-label="BOM 选择状态">已选 <strong>{{ selected.length }}</strong> 项 · 筛选结果 {{ filtered.length }} 项</span><el-button text :disabled="disabled || !filtered.some(eligible)" @click="selectFiltered">全选筛选结果</el-button><el-button text :disabled="disabled || !selected.length" @click="clearSelection">清空选择</el-button><el-button text class="mobile-jump" :disabled="!chosen.length" @click="jumpToDraft">采购草稿 ↓</el-button></div>
         <BusinessTable label="采购选料" :numbered="false" v-loading="loading" :data="visible" row-key="bom_line" :max-height="560" :row-class-name="({ row }: { row: Row }) => selected.includes(row.bom_line) ? 'selected-bom-row' : ''" :empty-text="project ? '没有符合条件的物料，请调整筛选条件' : '请先选择采购项目'" @row-click="handleRowClick">
           <el-table-column label="选择" width="44"><template #default="{ row }"><input class="material-checkbox" type="checkbox" :aria-label="`选择 ${row.item_code}`" :checked="selected.includes(row.bom_line)" :disabled="disabled || !eligible(row)" @change="toggle(row)" /></template></el-table-column>
           <el-table-column type="expand" width="28"><template #default="{ row }"><dl class="material-details"><div v-for="(label, field) in { drawing_number: '图号', drawing_revision: '图档版本', application_date: '申请日期', applicant: '申请人', issued: '已领', unit: '计量单位' }" :key="field"><dt>{{ label }}</dt><dd>{{ field === 'issued' ? qty(row[field]) : row[field] || '—' }}</dd></div><div><dt>类别</dt><dd>{{ partTypeLabel(row.part_type) }}</dd></div><div><dt>产品编码类别</dt><dd>{{ productCategories[row.product_category] || '未分类' }}</dd></div><div><dt>其他项目待领</dt><dd>{{ Number(row.other_demand) > 0 ? `${qty(row.other_demand)} · ${row.other_projects} 个在执行项目` : '—' }}</dd></div></dl></template></el-table-column>
-          <el-table-column label="物料" min-width="150"><template #default="{ row }"><strong class="material-name">{{ row.item_name }}</strong><small v-if="row.is_active === false"> 已停用</small><a v-if="purchaseLink(row.purchase_url)" class="material-link" :href="purchaseLink(row.purchase_url)" target="_blank" rel="noopener noreferrer" :title="purchaseLink(row.purchase_url)">{{ linkLabel(purchaseLink(row.purchase_url)) }} ↗</a><small class="material-code material-spec" :title="[row.item_code, row.specification].filter(Boolean).join(' · ')">{{ [row.item_code, row.specification].filter(Boolean).join(' · ') }}</small><small class="material-narrow" :class="{ 'overdue-date': overdue(row) }">缺 {{ qty(row.shortage) }}{{ row.required_date ? ` · 需 ${String(row.required_date).slice(5)}` : '' }}</small></template></el-table-column>
+          <el-table-column label="物料" min-width="150"><template #default="{ row }"><strong class="material-name">{{ row.item_name }}</strong><small v-if="row.is_active === false"> 已停用</small><a v-if="purchaseLink(row.purchase_url)" class="material-link" :href="purchaseLink(row.purchase_url)" target="_blank" rel="noopener noreferrer" :title="purchaseLink(row.purchase_url)">{{ linkLabel(purchaseLink(row.purchase_url)) }} ↗</a><small class="material-code material-spec" :title="[row.item_code, row.specification].filter(Boolean).join(' · ')">{{ [row.item_code, row.specification].filter(Boolean).join(' · ') }}</small><small v-if="row.stale_stock" class="stale-stock-hint" :title="staleWarningText(row)">呆滞可用 {{ qty(row.stale_stock.quantity) }} · 闲置 {{ row.stale_stock.idle_days }} 天</small><small class="material-narrow" :class="{ 'overdue-date': overdue(row) }">缺 {{ qty(row.shortage) }}{{ row.required_date ? ` · 需 ${String(row.required_date).slice(5)}` : '' }}</small></template></el-table-column>
           <el-table-column label="单元 / 品牌" min-width="92"><template #default="{ row }"><span>{{ row.assembly_unit || '未分单元' }}</span><small class="material-code">{{ row.brand || '—' }}</small></template></el-table-column>
           <el-table-column label="缺料" min-width="68" align="right" class-name="nowrap-col"><template #default="{ row }"><strong :class="Number(row.shortage) > 0 ? 'shortage-number' : 'muted'">{{ qty(row.shortage) }}</strong></template></el-table-column>
           <el-table-column label="需求" min-width="68" align="right" class-name="nowrap-col"><template #default="{ row }">{{ qty(row.quantity) }}</template></el-table-column>
@@ -322,13 +339,13 @@ async function save(submit = false) {
             <p v-if="!chosen.length" class="draft-empty">在 BOM 选料区勾选有缺料的物料，采购明细会显示在这里。</p>
             <div v-for="group in groups" :key="group.item" class="draft-group" :class="{ 'draft-group-multi': group.multi }" :role="group.multi ? 'group' : undefined" :aria-label="group.multi ? `物料组 ${group.first.item_code}` : undefined">
               <div v-if="group.multi" class="draft-group-head">
-                <div class="draft-group-title"><strong>{{ group.first.item_name }}</strong><small>{{ group.first.item_code }} · {{ group.rows.length }} 个单元 · 合计 {{ group.quantity }} {{ group.first.unit }}</small><small v-if="group.first.specification" class="draft-spec" :title="group.first.specification">{{ group.first.specification }}</small><small v-if="historySummary(group.item)" class="price-history-hint">{{ historySummary(group.item) }} <button v-if="priceHistory[group.item]?.last_price" type="button" class="link-fill" :disabled="saving" @click="setGroupPrice(group.item, String(priceHistory[group.item]?.last_price || ''))">填入最近价</button></small></div>
+                <div class="draft-group-title"><strong>{{ group.first.item_name }}</strong><small>{{ group.first.item_code }} · {{ group.rows.length }} 个单元 · 合计 {{ group.quantity }} {{ group.first.unit }}</small><small v-if="group.first.specification" class="draft-spec" :title="group.first.specification">{{ group.first.specification }}</small><small v-if="staleWarningText(group.first)" class="stale-stock-warn" role="status">{{ staleWarningText(group.first) }}</small><small v-if="historySummary(group.item)" class="price-history-hint">{{ historySummary(group.item) }} <button v-if="priceHistory[group.item]?.last_price" type="button" class="link-fill" :disabled="saving" @click="setGroupPrice(group.item, String(priceHistory[group.item]?.last_price || ''))">填入最近价</button></small></div>
                 <label>组含税单价（元）<input :value="groupPrice[group.item] ?? ''" inputmode="decimal" :aria-label="`${group.first.item_code} 组含税单价（元）`" placeholder="填一次，各单元同价" :disabled="saving" @input="setGroupPrice(group.item, ($event.target as HTMLInputElement).value)" /></label>
               </div>
               <div v-for="row in group.rows" :key="row.bom_line" class="draft-item" role="group" :aria-label="`采购明细 ${row.item_code} ${row.assembly_unit || ''}`">
                 <div class="draft-item-title"><div>
                   <strong v-if="group.multi">{{ row.assembly_unit || '未分单元' }}<small v-if="row.required_date" class="draft-due" :class="{ 'overdue-date': overdue(row) }">需求 {{ row.required_date }}</small></strong>
-                  <template v-else><strong>{{ row.item_name }}</strong><small>{{ row.item_code }} · {{ row.assembly_unit || '未分单元' }}</small><small v-if="row.specification || row.required_date"><span v-if="row.specification" class="draft-spec" :title="row.specification">{{ row.specification }}</span><span v-if="row.required_date" :class="{ 'overdue-date': overdue(row) }">{{ row.specification ? ' · ' : '' }}需求 {{ row.required_date }}</span></small><small v-if="historySummary(row.item)" class="price-history-hint">{{ historySummary(row.item) }} <button v-if="priceHistory[row.item]?.last_price" type="button" class="link-fill" :disabled="saving" @click="setRowPrice(row, String(priceHistory[row.item]?.last_price || ''))">填入最近价</button></small></template>
+                  <template v-else><strong>{{ row.item_name }}</strong><small>{{ row.item_code }} · {{ row.assembly_unit || '未分单元' }}</small><small v-if="row.specification || row.required_date"><span v-if="row.specification" class="draft-spec" :title="row.specification">{{ row.specification }}</span><span v-if="row.required_date" :class="{ 'overdue-date': overdue(row) }">{{ row.specification ? ' · ' : '' }}需求 {{ row.required_date }}</span></small><small v-if="staleWarningText(row)" class="stale-stock-warn" role="status">{{ staleWarningText(row) }}</small><small v-if="historySummary(row.item)" class="price-history-hint">{{ historySummary(row.item) }} <button v-if="priceHistory[row.item]?.last_price" type="button" class="link-fill" :disabled="saving" @click="setRowPrice(row, String(priceHistory[row.item]?.last_price || ''))">填入最近价</button></small></template>
                 </div><el-button text :icon="Close" :aria-label="`移除 ${row.item_code} ${row.assembly_unit || ''}`" :disabled="saving" @click="remove(row.bom_line)" /></div>
                 <div class="draft-price-row" :class="{ 'draft-price-row-grouped': group.multi }"><label>数量<span><input v-model="row.quantity" inputmode="decimal" aria-label="采购数量" required :disabled="saving" /><small>{{ row.unit }}</small></span></label>
                   <label v-if="!group.multi">含税单价（元）<input :value="row.unit_price" inputmode="decimal" aria-label="含税单价（元）" placeholder="请填写" required :disabled="saving" @input="setRowPrice(row, ($event.target as HTMLInputElement).value)" /></label>
@@ -390,6 +407,9 @@ async function save(submit = false) {
 .sort-select select { min-height: 38px; }
 .draft-spec { color: var(--ink-4); }
 .price-history-hint { color: var(--brand-ink); display: block; margin-top: 2px; }
+.stale-stock-hint { display: block; margin-top: 2px; font-size: 11px; color: var(--warn); font-weight: 500; }
+.stale-stock-warn { display: block; margin-top: 3px; padding: 3px 6px; border-radius: 4px; background: var(--warn-wash, var(--surface)); color: var(--warn); font-size: 11px; line-height: 1.45; }
+.purchase-stale-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; padding: 6px 10px; border: 1px solid var(--warn-line, var(--surface-border)); border-radius: 6px; background: var(--warn-wash, var(--surface)); font-size: 12px; color: var(--ink-2); }
 .link-fill { border: 0; background: transparent; color: var(--el-color-primary); cursor: pointer; padding: 0 2px; font-size: 11px; text-decoration: underline; }
 .purchase-materials :deep(.el-table .cell) { padding: 0 8px; }
 .purchase-materials :deep(.el-table__cell) { padding: 5px 0; }
@@ -443,7 +463,7 @@ async function save(submit = false) {
 .draft-own-price summary { cursor: pointer; }
 .draft-own-price label { display: grid; gap: 4px; margin: 6px 0; max-width: 180px; }
 .draft-line-error { grid-column: 1 / -1; font-size: 12px; margin: 8px 0 0; }
-.draft-footer { flex-shrink: 0; padding-top: 18px; background: white; display: grid; gap: 12px; }
+.draft-footer { flex-shrink: 0; padding-top: 18px; background: var(--panel); display: grid; gap: 12px; }
 .draft-total { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
 .draft-total strong { font-size: 14px; }
 .draft-total output { color: var(--el-color-primary); font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

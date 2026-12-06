@@ -97,9 +97,10 @@ const command = ref<Command | null>(null)
 const partsVersion = ref(0)
 const search = ref(''), brand = ref(''), unit = ref(''), partType = ref(''), shortageOnly = ref(view.value === 'purchase')
 // 草稿和待批采购照常扣减缺料（防止重复下单），但「仅看缺料」默认仍保留这些行，草稿被遗忘时还有人看得到。
-const includeUnapproved = ref(true), overdueOnly = ref(false), inactiveOnly = ref(false)
+const includeUnapproved = ref(true), overdueOnly = ref(false), inactiveOnly = ref(false), unreadyOnly = ref(false), staleOnly = ref(false)
+const kittingBoardOpen = ref(false)
 // 窄屏「筛选 · N」：N 为当前生效的筛选条件数（采购视图默认的「仅看缺料」也算）。
-const activeFilters = computed(() => [brand.value, unit.value, partType.value, shortageOnly.value, overdueOnly.value, inactiveOnly.value].filter(Boolean).length)
+const activeFilters = computed(() => [brand.value, unit.value, partType.value, shortageOnly.value, overdueOnly.value, inactiveOnly.value, unreadyOnly.value, staleOnly.value].filter(Boolean).length)
 // 已停用物料：不能采购、不能改数量，只能替换或移除；整页提示并在行内标出。
 const inactive = (line: Row) => line.is_active === false
 const UNASSIGNED = '\u0000'
@@ -118,7 +119,7 @@ const batch = useBatchSelection(deletionSelection, 'bom_line', () => deletionMax
 watch(batchVisible, allowed => { if (!allowed) { deletionSelection.value = []; deleting.value = null } })
 function openDeletion(rows: Row[]) { deleting.value = rows.map(row => ({ ...row, id: row.bom_line })) }
 // 决定当前看得到哪些行的条件；破坏性勾选随其中任一变化清空。
-const filterContext = [() => props.projectId, search, brand, unit, partType, shortageOnly, includeUnapproved, overdueOnly, inactiveOnly, view]
+const filterContext = [() => props.projectId, search, brand, unit, partType, shortageOnly, includeUnapproved, overdueOnly, inactiveOnly, unreadyOnly, staleOnly, view]
 watch(filterContext, () => { deletionSelection.value = []; deleting.value = null; deletionHistory.value = false })
 // 工程师的批量修订选择：与管理员的批量删除互斥，按稳定 BOM 行号跨页保留。
 const maintainSelection = ref<Row[]>([])
@@ -173,10 +174,27 @@ const sorters: Record<SortKey, (a: Row, b: Row) => number> = {
 function sortBy(key: SortKey) { if (sortKey.value === key) sortAsc.value = !sortAsc.value; else { sortKey.value = key; sortAsc.value = true } }
 const sortMark = (key: SortKey) => sortKey.value !== key ? '' : (key === 'shortage' ? !sortAsc.value : sortAsc.value) ? ' ↑' : ' ↓'
 const unitLabel = (value: string) => value === UNASSIGNED ? '未分单元' : value
+const staleReusable = (line: Row) => Boolean(line.stale_stock) && line.kitting_status !== 'issued'
+const staleTooltip = (line: Row) => {
+  const s = line.stale_stock
+  if (!s) return ''
+  const locs = Array.isArray(s.locations) && s.locations.length ? `，库位：${s.locations.join('、')}` : ''
+  return `库房有 ${qty(s.quantity)} ${line.unit || ''} 呆滞余料（已闲置 ${s.idle_days} 天${locs}），建议优先领用消耗`
+}
+const bottleneckStatusLabel: Record<string, string> = { shortage: '缺料', quarantine: '待检隔离', in_transit: '采购在途', ready: '已齐套', issued: '已领完' }
+const kittingUnits = computed<Row[]>(() => (demand.value.kitting?.units || []) as Row[])
+const staleReusableCount = computed(() => demand.value.lines.filter(staleReusable).length)
+watch(staleReusableCount, count => { if (!count) staleOnly.value = false })
+function focusUnitBottlenecks(assemblyUnit: string, onlyUnready: boolean) {
+  unit.value = assemblyUnit === '未分单元' ? UNASSIGNED : assemblyUnit
+  unreadyOnly.value = onlyUnready
+  if (onlyUnready) shortageOnly.value = false
+}
 const filtered = computed(() => demand.value.lines.filter((line: Row) =>
   (!brand.value || line.brand === brand.value) && (!unit.value || (unit.value === UNASSIGNED ? !line.assembly_unit : line.assembly_unit === unit.value)) &&
   (!partType.value || line.part_type === partType.value) && (!shortageOnly.value || Number(line.shortage) > 0 || (includeUnapproved.value && unapproved(line) > 0)) &&
   (!overdueOnly.value || Boolean(overdue(line))) && (!inactiveOnly.value || inactive(line)) &&
+  (!unreadyOnly.value || line.physical_ready === false) && (!staleOnly.value || staleReusable(line)) &&
   [line.item_code, line.item_name, line.specification, line.drawing_number, line.brand].join(' ').toLowerCase().includes(search.value.trim().toLowerCase()),
 ).sort((a: Row, b: Row) => (sortAsc.value ? 1 : -1) * sorters[sortKey.value](a, b)))
 // 单元齐套概览：每个单元多少行、缺几行、逾期几行，点一下就按该单元筛选。
@@ -274,8 +292,8 @@ const visibleLines = computed(() => filtered.value.slice((page.value - 1) * page
 // 换每页条数、搜索、筛选、排序、视图或项目才回到第 1 页（换项目时需求先清空，页码随之归 1）。
 watch(pageSize, () => { page.value = 1 })
 watch(() => demand.value.lines, () => { page.value = Math.min(page.value, Math.max(1, Math.ceil(filtered.value.length / pageSize.value))) })
-watch([search, brand, unit, partType, shortageOnly, includeUnapproved, overdueOnly, inactiveOnly, sortKey, sortAsc, view], () => { page.value = 1 })
-watch(() => props.projectId, () => { selected.value = []; demand.value = { lines: [] }; search.value = ''; brand.value = ''; unit.value = ''; partType.value = ''; shortageOnly.value = view.value === 'purchase'; overdueOnly.value = false; inactiveOnly.value = false; projectContext.value = null })
+watch([search, brand, unit, partType, shortageOnly, includeUnapproved, overdueOnly, inactiveOnly, unreadyOnly, staleOnly, sortKey, sortAsc, view], () => { page.value = 1 })
+watch(() => props.projectId, () => { selected.value = []; demand.value = { lines: [] }; search.value = ''; brand.value = ''; unit.value = ''; partType.value = ''; shortageOnly.value = view.value === 'purchase'; overdueOnly.value = false; inactiveOnly.value = false; unreadyOnly.value = false; staleOnly.value = false; kittingBoardOpen.value = false; projectContext.value = null })
 let generation = 0
 async function load() {
   // 破坏性勾选不跨数据刷新；采购勾选在读到新需求后按行剔除（见下）。
@@ -510,12 +528,50 @@ function saved() {
     </header>
     <div v-if="demand.kitting && demand.kitting.total_lines > 0" class="bom-kitting-bar" role="status" aria-label="物理齐套概览">
       <span>真实物理齐套率 <strong>{{ demand.kitting.kitting_pct }}%</strong>（{{ demand.kitting.ready_lines }}/{{ demand.kitting.total_lines }} 行已领或合格在库，不含在途与待检）</span>
+      <span v-if="demand.kitting.ready_units > 0" class="kitting-ready-pill">可开装 {{ demand.kitting.ready_units }} 个单元</span>
+      <span v-if="demand.kitting.almost_ready_units > 0" class="kitting-almost-pill">差 ≤3 项可开装 {{ demand.kitting.almost_ready_units }} 个单元</span>
       <span v-if="demand.kitting.quarantine_lines > 0" class="unapproved-inline">待检隔离 {{ demand.kitting.quarantine_lines }} 行</span>
       <span v-if="demand.kitting.mismatch_lines > 0" class="overdue-count">采购交期晚于需求 {{ demand.kitting.mismatch_lines }} 行</span>
+      <button v-if="kittingUnits.length" type="button" class="bom-link-button kitting-board-toggle" :aria-expanded="kittingBoardOpen" @click="kittingBoardOpen = !kittingBoardOpen">{{ kittingBoardOpen ? '收起单元齐套看板 ▴' : '单元齐套与卡脖子清单 ▾' }}</button>
     </div>
+    <section v-if="kittingBoardOpen && kittingUnits.length" class="bom-kitting-board" aria-label="单元齐套与卡脖子看板">
+      <article v-for="item in kittingUnits" :key="item.assembly_unit" class="kitting-unit-card" :class="{ 'is-ready': item.can_assemble, 'is-almost': item.almost_ready }">
+        <header class="kitting-unit-head">
+          <strong>{{ item.assembly_unit }}</strong>
+          <el-tag size="small" :type="item.can_assemble ? 'success' : item.almost_ready ? 'warning' : 'danger'">
+            {{ item.can_assemble ? '可开装' : item.almost_ready ? `差 ${item.missing_lines} 项可开装` : `差 ${item.missing_lines} 项` }}
+          </el-tag>
+        </header>
+        <div class="kitting-unit-meter">
+          <div class="kitting-unit-track"><span :style="{ width: `${Math.min(100, Math.max(0, Number(item.kitting_pct || 0)))}%` }" /></div>
+          <small>{{ item.kitting_pct }}%（{{ item.ready_lines }}/{{ item.total_lines }}）</small>
+        </div>
+        <ul v-if="item.bottlenecks?.length" class="kitting-bottlenecks">
+          <li v-for="b in item.bottlenecks" :key="b.bom_line">
+            <span class="kitting-b-name" :title="[b.item_code, b.item_name, b.specification].filter(Boolean).join(' · ')">{{ b.item_name }}</span>
+            <span class="kitting-b-meta">
+              <em :class="b.kitting_status === 'shortage' || b.date_mismatch ? 'is-risk' : 'is-warn'">
+                {{ b.kitting_status === 'shortage' ? `缺 ${qty(b.shortage)}` : b.date_mismatch ? `交期晚于需求（${b.promised_due_date}）` : b.kitting_status === 'quarantine' ? `待检 ${qty(b.pending_quantity)}` : bottleneckStatusLabel[b.kitting_status] || b.kitting_status }}
+              </em>
+              <em v-if="b.stale_quantity" class="is-stale">呆滞 {{ qty(b.stale_quantity) }}</em>
+            </span>
+          </li>
+        </ul>
+        <p v-else class="kitting-unit-ready-note">全部用料已领出或合格在库，可直接安排装配领料。</p>
+        <footer class="kitting-unit-foot">
+          <button type="button" class="bom-link-button" @click="focusUnitBottlenecks(item.assembly_unit, !item.can_assemble)">{{ item.can_assemble ? '查看本单元明细' : `筛出未齐套 ${item.missing_lines} 行` }}</button>
+        </footer>
+      </article>
+    </section>
     <div v-if="unitSummary.length > 1" class="bom-unit-summary" role="group" aria-label="单元齐套概览">
-      <button v-for="group in unitSummary" :key="group.unit" type="button" class="bom-unit-chip" :class="{ active: unit === group.unit }" :aria-pressed="unit === group.unit" @click="unit = unit === group.unit ? '' : group.unit"><strong>{{ unitLabel(group.unit) }}</strong><small><span class="bom-unit-rows">{{ group.rows }} 行 · </span><template v-if="group.hasKitting">齐套 {{ Math.round(group.ready / group.rows * 100) }}% · </template><span :class="{ 'shortage-number': group.short }">缺 {{ group.short }}</span><template v-if="group.mismatch"> · <span class="overdue-count">交期冲突 {{ group.mismatch }}</span></template><template v-else-if="group.overdue"> · <span class="overdue-count">逾期 {{ group.overdue }}</span></template></small></button>
+      <button v-for="group in unitSummary" :key="group.unit" type="button" class="bom-unit-chip" :class="{ active: unit === group.unit, 'is-ready': group.hasKitting && group.ready === group.rows }" :aria-pressed="unit === group.unit" @click="unit = unit === group.unit ? '' : group.unit"><strong>{{ unitLabel(group.unit) }}</strong><small><span class="bom-unit-rows">{{ group.rows }} 行 · </span><template v-if="group.hasKitting"><span v-if="group.ready === group.rows" class="kitting-ready-text">可开装</span><template v-else>齐套 {{ Math.round(group.ready / group.rows * 100) }}%</template> · </template><span :class="{ 'shortage-number': group.short }">缺 {{ group.short }}</span><template v-if="group.mismatch"> · <span class="overdue-count">交期冲突 {{ group.mismatch }}</span></template><template v-else-if="group.overdue"> · <span class="overdue-count">逾期 {{ group.overdue }}</span></template></small></button>
     </div>
+    <p v-if="staleReusableCount" class="bom-stale-note" role="status" aria-label="呆滞料复用提醒">
+      <el-tag size="small" type="warning">呆滞料可复用</el-tag>
+      <span>本项目有 <strong>{{ staleReusableCount }}</strong> 行物料在库房有 90 天以上呆滞余料，建议设计/采购优先确认领用消耗。</span>
+      <button type="button" class="bom-link-button" :aria-pressed="staleOnly" @click="staleOnly = !staleOnly">{{ staleOnly ? '显示全部' : '只看有呆滞料的行' }}</button>
+      <button v-if="stockReader()" type="button" class="bom-link-button" @click="staleDrawer = true">打开呆滞料池</button>
+    </p>
     <p v-if="inactiveCount" class="bom-inactive-note" role="status"><el-tag size="small" type="info">已停用</el-tag><span>{{ view === 'purchase' ? `${inactiveCount} 行物料已停用，不能采购；请联系工程师在 BOM 里替换为在用物料。` : `${inactiveCount} 行物料已停用，不能修改数量或采购；请在行尾「操作」用「替换物料」换成在用物料，或移除。` }}</span><button type="button" class="bom-link-button" :aria-pressed="inactiveOnly" @click="inactiveOnly = !inactiveOnly">{{ inactiveOnly ? '显示全部' : '只看这些行' }}</button></p>
     <BOMRevisionPanel v-if="demand.revision_changes" :project-id="projectId" :refresh="(revision ?? 0) + partsVersion" :can-edit-bom="canEditBom" :can-edit-purchase="canEditPurchase" :status="status" @command="value => { command = value }" />
     <div class="bom-demand-filters">
@@ -524,7 +580,7 @@ function saved() {
       <div :id="filterId" class="bom-filter-group" :class="{ 'is-collapsed': mobile && !filtersOpen }">
         <label><span class="visually-hidden">品牌</span><select v-model="brand" aria-label="筛选品牌"><option value="">全部品牌</option><option v-for="value in options('brand')" :key="value">{{ value }}</option></select></label><label><span class="visually-hidden">单元</span><select v-model="unit" aria-label="筛选单元"><option value="">全部单元</option><option v-for="value in options('assembly_unit')" :key="value">{{ value }}</option><option v-if="demand.lines.some((line: Row) => !line.assembly_unit)" :value="UNASSIGNED">未分单元</option></select></label><label><span class="visually-hidden">类别</span><select v-model="partType" aria-label="筛选类别"><option value="">全部类别</option><option v-for="(label, value) in partTypes" :key="value" :value="value">{{ label }}</option></select></label>
         <label v-if="mobile"><span class="visually-hidden">排序</span><select v-model="sortKey" aria-label="排序方式" @change="sortAsc = true"><option value="unit">按单元</option><option value="required_date">按需求日期</option><option value="shortage">按缺料（多的在前）</option></select></label>
-        <label class="shortage-toggle"><input v-model="shortageOnly" type="checkbox" />仅看缺料</label><label v-if="shortageOnly" class="shortage-toggle" title="草稿或待批准的采购已扣减缺料，勾选后这些行仍留在列表里"><input v-model="includeUnapproved" type="checkbox" />含待批采购</label><label class="shortage-toggle"><input v-model="overdueOnly" type="checkbox" />仅看逾期</label>
+        <label class="shortage-toggle"><input v-model="shortageOnly" type="checkbox" />仅看缺料</label><label v-if="shortageOnly" class="shortage-toggle" title="草稿或待批准的采购已扣减缺料，勾选后这些行仍留在列表里"><input v-model="includeUnapproved" type="checkbox" />含待批采购</label><label class="shortage-toggle"><input v-model="overdueOnly" type="checkbox" />仅看逾期</label><label v-if="unreadyOnly" class="shortage-toggle"><input v-model="unreadyOnly" type="checkbox" />仅看未齐套</label><label v-if="staleReusableCount" class="shortage-toggle"><input v-model="staleOnly" type="checkbox" />有呆滞料</label>
       </div>
     </div>
     <div v-if="batchVisible" class="bom-batch-selection" role="group" aria-label="BOM批量选择">
@@ -563,7 +619,7 @@ function saved() {
         <template #default="{ row }"><input type="checkbox" :aria-label="'选择BOM行 ' + row.item_code + ' ' + (row.assembly_unit || '')" :checked="maintain.has(row)" :disabled="busy || !maintain.selectable(row)" @change="maintain.toggle(row)" /></template>
       </el-table-column>
       <el-table-column v-if="purchaseSelecting" :label="mobile ? '' : '选择'" :width="mobile ? 40 : 44" fixed="left"><template #default="{ row }"><input type="checkbox" :aria-label="`选择 ${row.item_code} ${row.assembly_unit || ''}`" :checked="selected.includes(row.bom_line)" :disabled="busy || !eligible(row)" :title="purchaseBlocked(row)" @change="toggle(row)" /></template></el-table-column>
-      <el-table-column :label="mobile ? '物料' : '物料名称 / 编码'" :min-width="mobile ? 150 : 140" fixed="left"><template #default="{ row }"><strong>{{ row.item_name }}</strong><el-tag v-if="inactive(row)" size="small" type="info" class="bom-inactive-tag" :title="purchaseBlocked(row)">已停用</el-tag><el-tag v-else-if="row.newer_revision" size="small" type="warning" class="bom-inactive-tag" :title="`${newerText(row)}；本项目仍用旧版，需要时在「操作 → 升版」换成新版`">有新版 {{ row.newer_revision.drawing_revision || row.newer_revision.code }}</el-tag><small class="bom-item-code" :class="{ 'is-inline': !mobile }">{{ row.item_code }}</small><a v-if="purchaseLink(row.purchase_url)" class="bom-buy-link" :href="purchaseLink(row.purchase_url)" target="_blank" rel="noopener noreferrer" :title="`在新标签页打开购买链接：${purchaseLink(row.purchase_url)}`" :aria-label="`${row.item_name} 的${linkLabel(purchaseLink(row.purchase_url))}购买链接`" @click.stop>{{ linkLabel(purchaseLink(row.purchase_url)) }} ↗</a>
+      <el-table-column :label="mobile ? '物料' : '物料名称 / 编码'" :min-width="mobile ? 150 : 140" fixed="left"><template #default="{ row }"><strong>{{ row.item_name }}</strong><el-tag v-if="inactive(row)" size="small" type="info" class="bom-inactive-tag" :title="purchaseBlocked(row)">已停用</el-tag><el-tag v-else-if="row.newer_revision" size="small" type="warning" class="bom-inactive-tag" :title="`${newerText(row)}；本项目仍用旧版，需要时在「操作 → 升版」换成新版`">有新版 {{ row.newer_revision.drawing_revision || row.newer_revision.code }}</el-tag><el-tag v-if="staleReusable(row)" size="small" type="warning" class="bom-inactive-tag" :title="staleTooltip(row)">呆滞可用 {{ qty(row.stale_stock.quantity) }}</el-tag><small class="bom-item-code" :class="{ 'is-inline': !mobile }">{{ row.item_code }}</small><a v-if="purchaseLink(row.purchase_url)" class="bom-buy-link" :href="purchaseLink(row.purchase_url)" target="_blank" rel="noopener noreferrer" :title="`在新标签页打开购买链接：${purchaseLink(row.purchase_url)}`" :aria-label="`${row.item_name} 的${linkLabel(purchaseLink(row.purchase_url))}购买链接`" @click.stop>{{ linkLabel(purchaseLink(row.purchase_url)) }} ↗</a>
         <small v-if="mobile && view === 'purchase'" class="bom-mobile-summary"><span><b :class="{ 'shortage-number': Number(row.shortage) > 0 }">缺 {{ qty(row.shortage) }}</b> · <i>在途 {{ qty(approvedIncoming(row)) }}</i><em v-if="unapproved(row) > 0" class="unapproved-inline">（待批 {{ qty(row.unapproved) }}）</em> · <i>可用 {{ qty(row.available) }}</i></span><span>{{ row.assembly_unit || '未分单元' }}<template v-if="row.required_date"> · <i>需 {{ row.required_date }}</i></template><template v-if="row.last_received_date"> · <i>入库 {{ row.last_received_date }}</i></template></span><strong v-if="overdue(row)" :class="Number(row.shortage) > 0 ? 'overdue-flag' : 'overdue-flag pending'">{{ overdue(row) }}</strong></small>
         <small v-else-if="mobile" class="bom-mobile-summary"><span>{{ [row.specification, row.assembly_unit || '未分单元'].filter(Boolean).join(' · ') }}</span><span><i>需求 {{ qty(row.quantity) }}{{ row.unit ? ` ${row.unit}` : '' }}</i> · <b :class="{ 'shortage-number': Number(row.shortage) > 0 }">缺 {{ qty(row.shortage) }}</b><template v-if="row.required_date"> · <i>{{ row.required_date }}</i></template></span><strong v-if="overdue(row)" :class="Number(row.shortage) > 0 ? 'overdue-flag' : 'overdue-flag pending'">{{ overdue(row) }}</strong></small>
       </template></el-table-column>
@@ -685,7 +741,34 @@ function saved() {
 .bom-inactive-tag { margin-left: 6px; vertical-align: 1px; }
 .bom-buy-link { margin-left: 6px; font-size: 12px; font-weight: normal; white-space: nowrap; }
 .bom-inactive-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 0; font-size: 13px; color: var(--ink-3); }
+.bom-stale-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 0; padding: 6px 10px; border: 1px solid var(--warn-line, var(--surface-border)); border-radius: 6px; background: var(--warn-wash, var(--surface)); font-size: 13px; color: var(--ink-2); }
 .bom-link-button { border: 0; padding: 0; background: transparent; color: var(--brand); font: inherit; cursor: pointer; }
+.kitting-board-toggle { margin-left: auto; font-size: 12px; font-weight: 500; }
+.kitting-ready-pill { padding: 1px 8px; border-radius: 999px; background: var(--ok-wash); color: var(--ok); font-size: 12px; font-weight: 500; }
+.kitting-almost-pill { padding: 1px 8px; border-radius: 999px; background: var(--warn-wash); color: var(--warn); font-size: 12px; font-weight: 500; }
+.kitting-ready-text { color: var(--ok); font-weight: 600; }
+.bom-unit-chip.is-ready { border-color: var(--ok-line, var(--field-line)); }
+.bom-kitting-board { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin: 8px 0 10px; }
+.kitting-unit-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--surface-border); border-radius: 8px; background: var(--panel); }
+.kitting-unit-card.is-ready { border-color: var(--ok-line, var(--surface-border)); }
+.kitting-unit-card.is-almost { border-color: var(--warn-line, var(--surface-border)); }
+.kitting-unit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.kitting-unit-meter { display: flex; align-items: center; gap: 8px; }
+.kitting-unit-track { flex: 1; height: 6px; border-radius: 999px; background: var(--subtle-2); overflow: hidden; }
+.kitting-unit-track span { display: block; height: 100%; border-radius: 999px; background: var(--brand); }
+.kitting-unit-card.is-ready .kitting-unit-track span { background: var(--ok); }
+.kitting-unit-card.is-almost .kitting-unit-track span { background: var(--warn); }
+.kitting-unit-meter small { color: var(--mute); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kitting-bottlenecks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12px; }
+.kitting-bottlenecks li { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.kitting-b-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.kitting-b-meta { display: inline-flex; gap: 6px; flex-shrink: 0; white-space: nowrap; }
+.kitting-b-meta em { font-style: normal; font-size: 11px; }
+.kitting-b-meta .is-risk { color: var(--risk); font-weight: 500; }
+.kitting-b-meta .is-warn { color: var(--warn); }
+.kitting-b-meta .is-stale { color: var(--brand-ink); }
+.kitting-unit-ready-note { margin: 0; font-size: 12px; color: var(--ok); }
+.kitting-unit-foot { margin-top: auto; padding-top: 4px; border-top: 1px dashed var(--surface-border); font-size: 12px; }
 /* 单元名、其他项目待领不换行（单元列的 show-overflow-tooltip 负责省略和悬停全名）。 */
 .bom-demand-panel :deep(.bom-details-table :is(.bom-unit-cell, .bom-nowrap-cell) .cell) { white-space: nowrap; }
 .bom-filter-group { display: contents; }
