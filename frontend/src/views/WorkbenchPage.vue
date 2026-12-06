@@ -11,6 +11,7 @@ import { can, operations, productionTaskKinds, user } from '../session'
 import TaskNotices from '../components/TaskNotices.vue'
 import RoleTaskGuide from '../components/RoleTaskGuide.vue'
 import ActionDialog from '../components/ActionDialog.vue'
+import ExceptionRadarPanel, { type ExceptionRadarData } from '../components/ExceptionRadarPanel.vue'
 import { actionCommand, actionNames } from '../business'
 import { useRouter } from 'vue-router'
 import { message, requestKey } from '../utils/request'
@@ -20,6 +21,7 @@ import type { Command, Row } from '../types'
 type Bucket = { count: number; page: number; results: Row[]; overdue_count?: number; overdue_total?: number; today_count?: number }
 const work = ref<Record<string, Bucket>>({})
 const mentions = ref<Row[]>([])
+const exceptions = ref<ExceptionRadarData | null>(null)
 const loading = ref(false), initialized = ref(false), error = ref(''), updated = ref('')
 const day = ref(today())
 let generation = 0
@@ -274,6 +276,9 @@ async function load() {
     read('/core/comments/mentions/').then(res => {
       if (current === generation) mentions.value = Array.isArray(res?.results) ? res.results : []
     }).catch(() => {})
+    read('/business/workbench/exceptions/').then(res => {
+      if (current === generation && res && typeof res.total_count === 'number') exceptions.value = res as ExceptionRadarData
+    }).catch(() => {})
   } catch (e) { if (current === generation) error.value = message(e) }
   finally { if (current === generation) loading.value = false }
 }
@@ -289,6 +294,7 @@ onBeforeUnmount(() => { generation++ })
     <nav v-if="can(['admin', 'warehouse'])" class="panel warehouse-shortcuts" aria-label="日常库存入口"><span class="shortcut-label">日常库存</span><router-link to="/inventory?section=receipts&project=all"><el-icon aria-hidden="true"><Box /></el-icon>采购收货</router-link><router-link to="/inventory?section=stocks&intent=issue"><el-icon aria-hidden="true"><Upload /></el-icon>项目领料</router-link><router-link to="/inventory?section=moves&intent=return&project=all"><el-icon aria-hidden="true"><Download /></el-icon>项目退料</router-link><router-link to="/inventory?section=stocks&issue=bom&project=all"><el-icon aria-hidden="true"><List /></el-icon>按 BOM 领料</router-link></nav>
     <template v-if="initialized">
       <section v-if="metrics.length" class="work-overview" aria-label="待办概览"><div v-for="metric in metrics" :key="metric.label" class="work-metric" :class="metric.value ? `tone-${metric.tone}` : ''"><span>{{ metric.label }}</span><strong>{{ metric.value }}</strong><small>{{ metric.note }}</small></div></section>
+      <ExceptionRadarPanel :data="exceptions" :wecom-enabled="wecomEnabled" />
       <div class="work-main" :class="{ 'no-priority': !priority.length }">
       <section class="panel work-priority" aria-labelledby="priority-heading">
         <header><h2 id="priority-heading">今天要处理的</h2><span class="muted">按逾期、今日到期、待审批排序，最多 7 项</span></header>

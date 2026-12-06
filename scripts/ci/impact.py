@@ -184,6 +184,9 @@ MODULE_FILES = {
     'reports': (
         'reports',
         'workbench',
+        'exceptions_radar',
+        'send_daily_brief',
+        'ExceptionRadarPanel',
         'attention',
         'ReportsPage',
         'WorkbenchPage',
@@ -503,6 +506,8 @@ CHECK_ONLY = (
     # 开发依赖只在运行时依赖之外固定 Ruff 等工具版本；运行时依赖 requirements.txt/constraints.txt 仍走共享映射。
     'backend/requirements-dev.txt',
     'backend/apps/business/tests/__init__.py',
+    'backend/apps/business/management/__init__.py',
+    'backend/apps/business/management/commands/__init__.py',
     'backend/apps/core/tests/__init__.py',
     'frontend/eslint.config.js',
     'frontend/tsconfig.json',

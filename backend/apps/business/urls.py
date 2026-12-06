@@ -79,7 +79,13 @@ from .api.vouchers import VoucherAccountView, VoucherView
 from .attachments import DocumentView
 from .reports import ReportsView
 from .sales import SalesView
-from .workbench import GlobalSearchView, WorkbenchPushRemindersView, WorkbenchView
+from .workbench import (
+    GlobalSearchView,
+    WorkbenchExceptionsView,
+    WorkbenchPushDailyBriefView,
+    WorkbenchPushRemindersView,
+    WorkbenchView,
+)
 
 router = SimpleRouter()
 router.register('record-deletions', DeletionView, basename='record-deletions')
@@ -108,7 +114,9 @@ router.register('hr-requests', HRRequestView, basename='hr-requests')
 router.register('documents', DocumentView)
 urlpatterns = [
     path('workbench/', WorkbenchView.as_view()),
+    path('workbench/exceptions/', WorkbenchExceptionsView.as_view()),
     path('workbench/push-reminders/', WorkbenchPushRemindersView.as_view()),
+    path('workbench/push-daily-brief/', WorkbenchPushDailyBriefView.as_view()),
     path('search/', GlobalSearchView.as_view()),
     path('stocks/stocktakes/', StocktakeListView.as_view()),
     path('stocks/stocktakes/<int:batch_id>/', StocktakeDetailView.as_view()),
