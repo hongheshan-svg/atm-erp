@@ -424,7 +424,7 @@ SHARED_PATHS = (
             'backend/apps/core/__init__.py',
             'backend/apps/business/migrations/',
             'backend/apps/core/migrations/',
-            'backend/apps/business/models.py',
+            'backend/apps/business/models/',
             'backend/apps/business/serializers.py',
             'backend/apps/business/urls.py',
             'backend/apps/business/api/common.py',
