@@ -93,8 +93,8 @@ function printLabels() {
 .qr-svg { width: 88px; height: 88px; flex-shrink: 0; border: 1px solid #e2e8f0; }
 .qr-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
 .qr-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #0f172a; }
-.qr-name { font-weight: 600; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qr-spec { color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qr-name { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qr-spec { color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qr-loc { margin-top: 2px; font-weight: 600; color: #0f766e; }
 @media print {
   .qr-hint { display: none; }

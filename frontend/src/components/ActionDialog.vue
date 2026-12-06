@@ -34,6 +34,38 @@ const fields = ref<{ focusPath: (path: string) => Promise<void> }>()
 const attempted = ref(false), touched = ref<Set<string>>(new Set())
 const sharedConflicts = ref<SharedConflict[]>([])
 const serverIssues = ref<FieldIssue[]>([])
+// ── 分步填写 ──
+const step = ref(0)
+const steps = computed(() => {
+  const c = command.value
+  if (!c?.steps?.length || c.readonly) return []
+  const listed = new Set(c.steps.flatMap(item => item.keys))
+  const keys = c.fields.map(field => field.key)
+  const groups = c.steps.map((item, index) => ({ title: item.title, keys: item.keys.filter(key => keys.includes(key)).concat(index === c.steps!.length - 1 ? keys.filter(key => !listed.has(key)) : []) }))
+  return groups.filter(group => group.keys.length)
+})
+const lastStep = computed(() => !steps.value.length || step.value >= steps.value.length - 1)
+const stepFields = computed(() => {
+  const c = command.value
+  if (!c || !steps.value.length) return c?.fields || []
+  const keys = new Set(steps.value[step.value]?.keys || [])
+  return c.fields.filter(field => keys.has(field.key))
+})
+const stepOf = (path: string) => Math.max(0, steps.value.findIndex(group => group.keys.includes(path.split('.')[0]!)))
+function nextStep() {
+  const c = command.value
+  if (!c) return
+  const pending = fieldIssues(stepFields.value, data.value)
+  if (pending.length) { touched.value = new Set([...touched.value, ...pending.map(issue => issue.path)]); void nextTick(() => fields.value?.focusPath(pending[0]!.path)); return }
+  step.value = Math.min(steps.value.length - 1, step.value + 1)
+  void nextTick(() => { if (fieldsContainer.value) fieldsContainer.value.scrollTop = 0 })
+}
+function formKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    event.preventDefault()
+    if (lastStep.value) void submit(); else nextStep()
+  }
+}
 const issues = computed(() => command.value ? [...fieldIssues(command.value.fields, data.value).filter(issue => attempted.value || touched.value.has(issue.path)), ...serverIssues.value] : [])
 const issueMap = computed(() => Object.fromEntries(issues.value.map(issue => [issue.path, issue.message])))
 const baseline = ref(''), restored = ref<Row | null>(null)
@@ -270,7 +302,7 @@ watch(
   (c) => {
     if (c) {
       clearTimeout(draftTimer)
-      attempted.value = false; touched.value = new Set(); serverIssues.value = []
+      attempted.value = false; touched.value = new Set(); serverIssues.value = []; step.value = 0
       sharedConflicts.value = []
       preview.value = null
       data.value = defaults(c.fields, JSON.parse(JSON.stringify(c.initial || {})))
@@ -305,6 +337,9 @@ async function submit() {
     serverIssues.value = []
     serverIssues.value = Array.from(fieldsContainer.value?.querySelectorAll<HTMLInputElement>('input,select,textarea') || []).filter(input => input.validity?.customError).map(input => ({ path: input.closest<HTMLElement>('[data-field-path]')?.dataset.fieldPath || '', label: input.getAttribute('aria-label') || '', message: input.validationMessage })).filter(issue => issue.path)
     if (fieldIssues(c.fields, data.value).length || serverIssues.value.length) {
+      // 分步填写时跳回第一处有问题的步骤。
+      const first = [...fieldIssues(c.fields, data.value), ...serverIssues.value][0]
+      if (steps.value.length && first) step.value = stepOf(first.path)
       await nextTick(); if (fieldsContainer.value) fieldsContainer.value.scrollTop = 0
       return
     }
@@ -329,6 +364,7 @@ async function submit() {
     if (note) ElMessage({ type: 'warning', message: note, duration: 10000, showClose: true, grouping: true })
   } catch (e) {
     error.value = mapServerIssues(e) ? '' : message(e)
+    if (steps.value.length && serverIssues.value[0]) step.value = stepOf(serverIssues.value[0].path)
     const conflicts = (e as { response?: { data?: Row } })?.response?.data?.shared_conflicts
     sharedConflicts.value = Array.isArray(conflicts) ? conflicts : []
     recovery.value = usefulRecovery(e)
@@ -356,8 +392,9 @@ async function submit() {
     v-bind="dialogProps"
   >
     <header v-if="inline" class="detail-pane-heading"><h2 ref="panelHeading" tabindex="-1">{{ command?.title }}</h2><el-button :icon="Close" text :disabled="locked" aria-label="关闭详情" @click="requestClose" /></header>
-    <form v-if="command" class="action-form" novalidate @submit.prevent="submit">
+    <form v-if="command" class="action-form" novalidate @submit.prevent="lastStep ? submit() : nextStep()" @keydown="formKeydown">
       <div ref="fieldsContainer" class="action-fields">
+      <el-steps v-if="steps.length" class="form-steps" :active="step" finish-status="success" simple aria-label="填写步骤"><el-step v-for="(item, index) in steps" :key="item.title" :title="item.title" :class="{ 'is-clickable': index < step }" @click="index < step && (step = index)" /></el-steps>
       <div v-if="command.subject" class="record-headline"><strong>{{ command.subject }}</strong><StatusBadge v-if="command.initial?.status" :value="command.initial.status" /></div>
       <details v-if="command.flow" class="compact-flow"><summary>{{ command.flow.label }} · {{ command.flow.nodes[command.flow.current]?.label || command.flow.aborted?.label }} · 查看完整流程</summary><ProcessSteps class="record-flow" :flow="command.flow" /></details>
       <el-alert v-if="command.notice" :title="command.notice.text" :type="command.notice.type" :closable="false" show-icon />
@@ -367,7 +404,7 @@ async function submit() {
       <section v-if="command.blocked" class="action-blocker" role="status"><strong>先完成以下事项</strong><p>{{ command.blocked }}</p></section>
       <p v-for="link in command.links" :key="link.path"><el-button @click="follow(link.path)">{{ link.label }}</el-button></p>
       <section v-if="issues.length" class="field-issues" aria-label="填写问题汇总" role="alert"><strong>请修正以下 {{ issues.length }} 项，其他填写内容已保留：</strong><ul><li v-for="issue in issues" :key="issue.path"><button type="button" @click="fields?.focusPath(issue.path)">{{ issue.message }}</button></li></ul></section>
-      <FormFields v-if="!command.blocked" ref="fields" v-model="data" :fields="command.fields" :disabled="locked || command.readonly" :readonly="command.readonly" :issues="issueMap" :shared-conflicts="sharedConflicts" @touched="touch" @uploading="uploading = $event" />
+      <FormFields v-if="!command.blocked" ref="fields" v-model="data" :fields="stepFields" :disabled="locked || command.readonly" :readonly="command.readonly" :issues="issueMap" :shared-conflicts="sharedConflicts" @touched="touch" @uploading="uploading = $event" />
       <slot v-if="command.readonly" name="context" />
       <ProjectProgress v-if="command.readonly && command.progressProject" :project-id="command.progressProject" />
       <section v-if="similarItems.length" aria-label="相似物料">
@@ -413,8 +450,9 @@ async function submit() {
         <!-- 「稍后再填」只把已填内容留在本机浏览器，与业务上的「保存草稿」（服务端草稿单据）区分开。 -->
         <el-button v-if="dirty && currentDraftKey" :disabled="locked" title="已填内容只保留在本机浏览器，重新打开此操作可继续填写；不会提交，也不会生成草稿单据" @click="keepAndClose">稍后再填</el-button>
         <el-button :disabled="locked" @click="requestClose">{{ command.readonly ? '关闭' : '取消' }}</el-button
-        ><el-button v-if="!command.readonly && !command.blocked" type="primary" native-type="submit" :loading="locked"
-          >{{ submitText }}</el-button
+        ><el-button v-if="steps.length && step > 0" :disabled="locked" @click="step--">上一步</el-button
+        ><el-button v-if="!command.readonly && !command.blocked" type="primary" native-type="submit" :loading="locked" :title="lastStep ? '⌘Enter / Ctrl+Enter 提交' : undefined"
+          >{{ lastStep ? submitText : `下一步：${steps[step + 1]?.title}` }}</el-button
         >
       </div>
     </form>
@@ -422,6 +460,8 @@ async function submit() {
 </template>
 
 <style scoped>
+.form-steps { margin: 0 0 16px; }
+.form-steps :deep(.is-clickable) { cursor: pointer; }
 .compact-flow { margin: 0 0 16px; color: var(--ink-3); font-size: 13px; }
 .compact-flow summary { cursor: pointer; padding: 8px 0; }
 .field-issues, .draft-notice, .action-blocker { padding: 12px 16px; margin-bottom: 16px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--subtle-2); }

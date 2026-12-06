@@ -79,11 +79,11 @@ async function generate() {
 .phase-card strong { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .phase-card span, .phase-card small { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .phase-card span { color: var(--text-secondary, #546583); }
-.phase-card.selected { border-color: #2563eb; background: #eff6ff; }
+.phase-card.selected { border-color: var(--brand); background: var(--brand-wash); }
 .phase-card.late { border-left: 3px solid var(--risk); }
 .phase-all { flex: none; padding: 4px 10px; border: 1px solid var(--surface-border); border-radius: 6px; background: #fff; color: var(--mute); font: inherit; font-size: 12px; cursor: pointer; }
-.phase-all.selected { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
-.phase-all:focus-visible, .phase-card:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.phase-all.selected { border-color: var(--brand); background: var(--brand-wash); color: var(--brand-ink); }
+.phase-all:focus-visible, .phase-card:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .overdue { color: var(--risk); font-weight: 600; }
 .shipped { color: var(--mute); }
 .milestone-actions { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }

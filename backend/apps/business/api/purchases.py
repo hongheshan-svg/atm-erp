@@ -40,6 +40,14 @@ class PurchaseView(ImportableMixin, ReadView):
     serializer_class = PurchaseSerializer
     filterset_fields = ['project', 'supplier', 'status']
     search_fields = ['code', 'supplier__name', 'project__name']
+    sortable = {
+        'code': 'code',
+        'supplier_name': 'supplier__name',
+        'project_name': 'project__name',
+        'status': 'status',
+        'payment_due_date': 'payment_due_date',
+        'created_at': 'created_at',
+    }
 
     def get_permissions(self):
         if self.action == 'drawing_bundle':

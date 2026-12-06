@@ -276,10 +276,10 @@ async function confirm() {
   </div>
 </template>
 <style scoped>
-.import-quick-start { padding: 4px 16px; border: 1px solid #c6dbf5; border-radius: 8px; background: #f2f7ff; }
+.import-quick-start { padding: 4px 16px; border: 1px solid var(--brand-line); border-radius: 8px; background: var(--brand-wash-2); }
 .import-duplicate { padding: 12px; margin-bottom: 12px; border: 1px solid #e6a23c; border-radius: 8px; background: #fdf6ec; }
 .import-duplicate input { margin-right: 8px; }
-.import-notices { max-height: 160px; overflow: auto; padding: 4px 12px; margin-bottom: 12px; border: 1px solid #c6dbf5; border-radius: 8px; background: #f2f7ff; }
+.import-notices { max-height: 160px; overflow: auto; padding: 4px 12px; margin-bottom: 12px; border: 1px solid var(--brand-line); border-radius: 8px; background: var(--brand-wash-2); }
 .import-notices p { margin: 4px 0; }
 .bank-account-box { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; margin-bottom: 12px; border: 1px solid #d9e2ec; border-radius: 8px; background: #f8fafc; }
 .bank-account-box.bank-account-required { border-color: #e6a23c; background: #fdf6ec; }

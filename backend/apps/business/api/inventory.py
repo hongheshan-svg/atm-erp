@@ -56,6 +56,15 @@ class StockView(ImportableMixin, ReadView):
         'item__part_type': ['exact'],
     }
     search_fields = ['item__code', 'item__name', 'item__specification', 'item__brand']
+    sortable = {
+        'item_code': 'item__code',
+        'item_name': 'item__name',
+        'specification': 'item__specification',
+        'brand': 'item__brand',
+        'location': 'location',
+        'quantity': 'quantity',
+        'last_received_date': 'last_received_date',
+    }
 
     @action(detail=False, methods=['get'])
     def locations(self, request):
@@ -221,6 +230,7 @@ class IssueSlipView(ReadView):
         'moves__stock__item__code',
         'moves__stock__item__name',
     ]
+    sortable = {'code': 'code', 'project_name': 'project__name', 'created_at': 'created_at', 'recipient': 'recipient'}
 
     def get_serializer_class(self):
         return IssueSlipDetailSerializer if self.action == 'retrieve' else IssueSlipSerializer

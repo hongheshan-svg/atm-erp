@@ -155,7 +155,7 @@ textarea {
   border: 1px solid var(--field-line);
   border-radius: var(--r-field);
   padding: 8px 12px;
-  background: white;
+  background: var(--panel);
   color: var(--ink);
 }
 input::placeholder,
@@ -360,6 +360,9 @@ h3 {
   font-weight: 600;
   flex-shrink: 0;
 }
+.account-trigger { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px; border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; }
+.account-trigger:hover, .account-trigger:focus-visible { background: var(--subtle); outline: none; }
+.account-trigger > span[aria-hidden='true']:last-child { color: var(--ink-5); font-size: 11px; }
 .account-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .content {
   width: 100%;
@@ -383,7 +386,7 @@ h3 {
   margin: 0;
 }
 .panel {
-  background: #fff;
+  background: var(--panel);
   border: 1px solid var(--surface-border);
   border-radius: var(--r-field);
   padding: 20px;
@@ -820,7 +823,7 @@ button:focus-visible {
 /* 状态筛选与标题同排，省下一整行：ERP 列表的首屏应留给记录本身。 */
 .resource-status-tabs { display: flex; flex: 1 1 auto; min-width: 0; overflow-x: auto; gap: 4px; padding: 3px; margin: 0; background: var(--line-2); border-radius: var(--r-field); max-width: max-content; }
 .resource-status-tabs button { background: transparent; border: 0; border-radius: var(--r-ctl); padding: 5px 12px; color: var(--ink-3); cursor: pointer; white-space: nowrap; font-size: 13px; }
-.resource-status-tabs button[aria-pressed='true'] { color: var(--brand-ink); background: #fff; font-weight: 600; box-shadow: var(--shadow-card); }
+.resource-status-tabs button[aria-pressed='true'] { color: var(--brand-ink); background: var(--panel); font-weight: 600; box-shadow: var(--shadow-card); }
 /* 手机端：状态页签独占一行、放不下就换行，不再被截成半个字；按文字自然宽度左对齐排列，触控高度 36px。 */
 @media (max-width: 600px) {
   .resource-status-tabs { flex: 1 1 100%; flex-wrap: wrap; max-width: 100%; overflow-x: visible; }
@@ -836,7 +839,11 @@ button:focus-visible {
 .resource-search .remote-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .resource-search .remote-popup { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 30; }
 .inline-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
-.resource-search .inline-check input { width: 16px; height: 16px; accent-color: var(--brand); }
+.inline-check input[type='checkbox'] { width: 16px; height: 16px; margin: 0; accent-color: var(--brand); }
+.column-settings { display: grid; gap: 8px; padding: 2px 0; }
+.column-settings strong { font-size: 13px; color: var(--ink-3); padding-bottom: 4px; border-bottom: 1px solid var(--line-2); }
+.column-settings .inline-check { cursor: pointer; padding: 3px 4px; border-radius: var(--r-xs); }
+.column-settings .inline-check:hover { background: var(--subtle); }
 .record-link { border: 0; padding: 0; background: transparent; color: var(--brand); font-weight: 500; text-align: left; cursor: pointer; }
 /* 单行省略的单元格（show-overflow-tooltip）里，按钮和副行默认是独立的盒子，父级的省略号管不到它们，
    长名称会被硬切成半个字。让它们自己按宽度省略，完整内容在悬停提示里。 */
@@ -848,7 +855,7 @@ button:focus-visible {
 .record-secondary { display: block; font-size: 12px; color: var(--mute); margin-top: 5px; line-height: 1.5; }
 .role-tags { display: flex; gap: 4px; flex-wrap: wrap; }
 .el-table .selected-record > td.el-table__cell { background: var(--brand-wash) !important; }
-.detail-pane { position: sticky; top: 18px; min-width: 0; display: flex; flex-direction: column; max-height: calc(100dvh - 36px); background: #fff; border: 1px solid var(--surface-border); border-radius: var(--r-field); padding: 0 20px 20px; }
+.detail-pane { position: sticky; top: 18px; min-width: 0; display: flex; flex-direction: column; max-height: calc(100dvh - 36px); background: var(--panel); border: 1px solid var(--surface-border); border-radius: var(--r-field); padding: 0 20px 20px; }
 .detail-pane-heading { display: flex; align-items: center; justify-content: space-between; min-height: 64px; border-bottom: 1px solid var(--surface-border); margin-bottom: 18px; flex-shrink: 0; }
 .detail-pane-heading h2 { margin: 0; font-size: 18px; }
 .detail-pane .fields { gap: 18px; grid-template-columns: 1fr; }
@@ -995,3 +1002,46 @@ textarea:focus { border-color: var(--brand); }
   .slip-paper thead { display: table-header-group; }
   .slip-paper tr, .slip-signatures { break-inside: avoid; }
 }
+
+/* ── 深色模式：只换 token，组件样式不变。在“个人设置 → 外观”切换，跟随个人账号保存。 ── */
+html.dark {
+  color-scheme: dark;
+  --brand: #5b8def; --brand-ink: #8fb2ff; --brand-deep: #b5cdff; --brand-lift: #6d9bff; --brand-soft: #3d5f9e;
+  --brand-wash: #1a2a47; --brand-wash-2: #16233b; --brand-line: #2c4270; --brand-ring: #2a4170;
+  --notice-ink: #b7cdf7; --amount: #a9c7f2;
+  --ink: #e6ecf5; --ink-2: #cdd6e3; --ink-3: #b3bfcf; --ink-4: #9aa7b9; --ink-5: #8391a5; --ink-6: #75839a; --ink-7: #66748b; --ink-8: #56637a;
+  --mute: #9aa7b9;
+  --canvas: #0d1522; --panel: #152031; --subtle: #1a2638; --subtle-2: #182335; --disabled: #1d2838; --code-bg: #1c2a3e; --chip-bg: #22304a;
+  --line: #26344a; --line-2: #22304a; --line-3: #1f2c40; --field-line: #33445e; --check-line: #44577a; --step-line: #2e3e57; --soft-line: #2a3950; --quote-line: #3a4c68;
+  --ok: #4fd1a1; --ok-wash: #12322a; --ok-line: #1f5243;
+  --warn: #f0b45d; --warn-wash: #3a2a12; --warn-line: #5c4320;
+  --risk: #f4728f; --risk-wash: #3b1622; --risk-line: #5d2537;
+  --violet: #a5a7f5; --violet-wash: #24254a; --cyan: #7fc3f5; --cyan-wash: #13314a;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, .35); --shadow-modal: 0 28px 70px rgba(0, 0, 0, .55);
+  --el-color-primary: var(--brand);
+  --el-color-primary-light-3: #4a72c4; --el-color-primary-light-5: #39598f; --el-color-primary-light-7: #2a4170;
+  --el-color-primary-light-8: #22375e; --el-color-primary-light-9: var(--brand-wash); --el-color-primary-dark-2: #8fb2ff;
+  --el-color-danger: var(--risk); --el-color-error: var(--risk); --el-color-success: var(--ok); --el-color-warning: var(--warn);
+  --el-color-danger-light-9: var(--risk-wash); --el-color-success-light-9: var(--ok-wash); --el-color-warning-light-9: var(--warn-wash);
+  --el-bg-color: var(--panel); --el-bg-color-overlay: var(--panel); --el-bg-color-page: var(--canvas);
+  --el-fill-color-blank: var(--panel); --el-fill-color-light: var(--subtle); --el-fill-color-lighter: var(--subtle-2);
+  --el-text-color-primary: var(--ink); --el-text-color-regular: var(--ink-3); --el-text-color-secondary: var(--ink-4); --el-text-color-placeholder: var(--ink-7);
+  --el-border-color: var(--field-line); --el-border-color-light: var(--line); --el-border-color-lighter: var(--line-2);
+  --el-table-row-hover-bg-color: var(--brand-wash-2); --el-table-header-bg-color: var(--subtle);
+  --el-mask-color: rgba(5, 10, 18, .7);
+}
+html.dark body { background: var(--canvas); color: var(--ink); }
+
+/* ── 紧凑行高：财务、仓管一屏看更多行。 ── */
+html[data-density='compact'] .el-table .el-table__cell { padding: 3px 0; }
+html[data-density='compact'] .el-table { font-size: 13px; }
+html[data-density='compact'] .panel { padding: 14px 16px; margin-bottom: 12px; }
+
+/* ── 金额等宽对齐：右对齐的数字列按位对齐，一眼比大小。 ── */
+.el-table td.is-right .cell, .amount-text { font-variant-numeric: tabular-nums; }
+
+/* 列表首列状态色条：待处理、逾期一眼可见。 */
+.el-table .row-tone-risk > td.el-table__cell:first-child { box-shadow: inset 3px 0 0 var(--risk); }
+.el-table .row-tone-warn > td.el-table__cell:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+.el-table .row-tone-brand > td.el-table__cell:first-child { box-shadow: inset 3px 0 0 var(--brand); }
+
