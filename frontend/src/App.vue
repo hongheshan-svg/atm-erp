@@ -23,6 +23,10 @@ function accountCommand(command: string) {
 }
 const menuOpen = ref(false)
 const searchOpen = ref(false)
+// 快捷键提示按系统显示（Mac ⌘K，其他 Ctrl K）；触屏设备没有键盘，只显示「检索」。
+const searchHint = typeof navigator === 'undefined' || window.matchMedia?.('(pointer: coarse)').matches
+  ? ''
+  : /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? ' ⌘K' : ' Ctrl K'
 const route = useRoute()
 watch(() => route.fullPath, () => { menuOpen.value = false; closeDocumentPreview() })
 const router = useRouter()
@@ -77,7 +81,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
           <el-button class="mobile-menu-toggle" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">菜单</el-button>
           <div class="breadcrumb"><span>工作空间</span><span aria-hidden="true">/</span><strong>{{ currentModule }}</strong></div>
           <div class="account-menu">
-            <el-button size="small" plain aria-label="全局快捷检索" @click="searchOpen = true">检索 ⌘K</el-button>
+            <el-button size="small" plain aria-label="全局快捷检索" @click="searchOpen = true">检索{{ searchHint }}</el-button>
             <el-dropdown trigger="click" @command="accountCommand">
               <button type="button" class="account-trigger" aria-label="个人设置与退出"><span class="account-avatar" aria-hidden="true">{{ (user?.display_name || user?.username || 'P').slice(0, 1).toUpperCase() }}</span><span class="account-name">{{ user?.display_name || user?.username }}</span><span aria-hidden="true">▾</span></button>
               <template #dropdown><el-dropdown-menu>
