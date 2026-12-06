@@ -267,6 +267,8 @@ class SalesOrder(BaseModel):
     estimate_labor = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     estimate_expenses = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     estimated_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    # 售前报价 BOM 成本卷算快照（[{item, item_code, item_name, assembly_unit, quantity, unit_price, price_source}]），签约后可一键导入项目首版 BOM。
+    estimate_bom = models.JSONField(default=list, blank=True)
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_sales_order'
@@ -1663,3 +1665,36 @@ class InquiryQuote(BaseModel):
     class Meta(BaseModel.Meta):
         db_table = 'lean_inquiry_quote'
         constraints = [models.CheckConstraint(condition=Q(unit_price__gte=0), name='lean_inquiry_quote_price')]
+
+
+class UnitTemplate(BaseModel):
+    """标准装配单元（模组）BOM 积木库：沉淀成熟功能单元，供新项目按套数一键导入与售前报价成本卷算。"""
+
+    code = models.CharField(max_length=40, unique=True)
+    name = models.CharField(max_length=120)
+    category = models.CharField(max_length=60, blank=True, default='')
+    description = models.CharField(max_length=500, blank=True, default='')
+    source_project = models.ForeignKey(Project, models.SET_NULL, null=True, blank=True, related_name='+')
+    source_unit = models.CharField(max_length=100, blank=True, default='')
+    is_active = models.BooleanField(default=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_unit_template'
+
+
+class UnitTemplateLine(BaseModel):
+    template = models.ForeignKey(UnitTemplate, models.PROTECT, related_name='lines')
+    item = models.ForeignKey(Item, models.PROTECT)
+    quantity = quantity(validators=[MinValueValidator(Decimal('0.001'))])
+    note = models.CharField(max_length=300, blank=True, default='')
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_unit_template_line'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['template', 'item'],
+                condition=Q(is_deleted=False),
+                name='lean_live_unit_template_item',
+            ),
+            models.CheckConstraint(condition=Q(quantity__gt=0), name='lean_unit_template_qty_pos'),
+        ]

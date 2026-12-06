@@ -91,7 +91,16 @@ class ProjectView(ImportableMixin, ReadView):
     def get_permissions(self):
         if self.action == 'progress':
             self.read_roles = OPERATION_ROLES | {'sales_manager'}
-        if self.action in {'bom_change_preview', 'revise_bom', 'clone_bom', 'import_preview', 'bom_import_confirm'}:
+        if self.action in {
+            'bom_change_preview',
+            'revise_bom',
+            'clone_bom',
+            'import_preview',
+            'bom_import_confirm',
+            'save_unit_template',
+            'import_unit_template',
+            'import_quote_bom',
+        }:
             self.write_roles = BOM_WRITERS
         elif self.action == 'service':
             self.write_roles = PRODUCTION_MANAGERS
@@ -191,11 +200,14 @@ class ProjectView(ImportableMixin, ReadView):
 
         # 有换版记录时 BOM 页再读取「旧版待处理」，没有就不多发一次请求。
         changes = RevisionChange.objects.filter(project=project).count()
+        sale = getattr(project, 'sale', None)
+        has_quote_bom = bool(sale and not sale.is_deleted and sale.estimate_bom)
         return Response(
             {
                 'revision': bom.revision(project),
                 'lines': lines,
                 'revision_changes': changes,
+                'has_quote_bom': has_quote_bom,
                 'kitting': bom.unit_kitting(lines),
             }
         )
@@ -227,6 +239,27 @@ class ProjectView(ImportableMixin, ReadView):
         from ..services import engineering
 
         return Response(engineering.clone_bom(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path='save-unit-template')
+    def save_unit_template(self, request, pk=None):
+        from ..services import unit_templates
+
+        result = unit_templates.save_from_project(request.user, key(request), self.get_object().pk, request.data)
+        return Response(result, status=201)
+
+    @action(detail=True, methods=['post'], url_path='import-unit-template')
+    def import_unit_template(self, request, pk=None):
+        from ..services import unit_templates
+
+        return Response(
+            unit_templates.import_to_project(request.user, key(request), self.get_object().pk, request.data)
+        )
+
+    @action(detail=True, methods=['post'], url_path='import-quote-bom')
+    def import_quote_bom(self, request, pk=None):
+        from ..services import unit_templates
+
+        return Response(unit_templates.import_quote_bom(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['get'])
     def cost(self, request, pk=None):

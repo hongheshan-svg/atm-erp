@@ -94,6 +94,8 @@ MODULES = (
         'tables': (
             ('revision_dispositions', '换版处置记录', models.RevisionDisposition),
             ('revision_changes', '工程换版记录', models.RevisionChange),
+            ('unit_template_lines', '标准单元模板明细', models.UnitTemplateLine),
+            ('unit_templates', '标准单元模板', models.UnitTemplate),
             ('bom_lines', 'BOM 明细', models.BOMLine),
         ),
     },
@@ -489,6 +491,8 @@ def purge(actor, key, data):
 
             if 'bom' in cleared:
                 record_delete('bom', '工程换版记录', _delete_table(cursor, models.RevisionChange))
+                record_delete('bom', '标准单元模板明细', _delete_table(cursor, models.UnitTemplateLine))
+                record_delete('bom', '标准单元模板', _delete_table(cursor, models.UnitTemplate))
                 record_delete('bom', 'BOM 明细', _delete_table(cursor, models.BOMLine))
 
             if 'sales' in cleared:

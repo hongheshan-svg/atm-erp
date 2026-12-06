@@ -18,6 +18,7 @@ import ListPagination from './ListPagination.vue'
 import BOMPurchasePicker from './BOMPurchasePicker.vue'
 import BOMRevisionPanel from './BOMRevisionPanel.vue'
 import StaleStockPanel from './StaleStockPanel.vue'
+import UnitTemplateDialog from './UnitTemplateDialog.vue'
 import { pageSize } from '../pagination'
 import { partTypes, partTypeLabel, productCategories } from '../product-categories'
 import ImportFeedback from './ImportFeedback.vue'
@@ -216,6 +217,22 @@ const unitSummary = computed(() => {
   return [...groups.values()].sort((a, b) => (a.unit === UNASSIGNED ? 1 : 0) - (b.unit === UNASSIGNED ? 1 : 0) || collator.compare(a.unit, b.unit))
 })
 const staleDrawer = ref(false)
+const unitTemplatesOpen = ref(false)
+const importingQuoteBom = ref(false)
+const projectUnits = computed(() => [...new Set<string>(demand.value.lines.map((line: Row) => String(line.assembly_unit || '')))].sort())
+async function importQuoteBom() {
+  if (importingQuoteBom.value) return
+  importingQuoteBom.value = true
+  error.value = ''
+  try {
+    await write(`/business/projects/${props.projectId}/import-quote-bom/`, { expected_revision: demand.value.revision, skip_inactive: true }, requestKey())
+    saved()
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    importingQuoteBom.value = false
+  }
+}
 // 批量修订同为破坏性勾选：与批量删除同一组清空条件，另在批量修订入口隐藏时清空。
 watch([...filterContext, maintainVisible], () => { maintainSelection.value = [] })
 const inactiveCount = computed(() => demand.value.lines.filter(inactive).length)
@@ -498,6 +515,8 @@ function saved() {
         <el-button v-if="canMaintain && view === 'prepare'" type="primary" :disabled="busy" @click="start">维护 BOM</el-button>
         <el-button v-if="canMaintain" :disabled="busy" @click="openImport">导入 BOM</el-button>
         <el-button v-if="canMaintain" :disabled="busy" @click="openClone">克隆历史 BOM</el-button>
+        <el-button v-if="canMaintain" :disabled="busy" @click="unitTemplatesOpen = true">标准单元库</el-button>
+        <el-button v-if="canMaintain && demand.has_quote_bom" :loading="importingQuoteBom" :disabled="busy" @click="importQuoteBom">导入报价估算 BOM</el-button>
         <el-button v-if="stockReader()" :disabled="busy" @click="staleDrawer = true">查呆滞料</el-button>
         <router-link v-if="canIssue" class="el-button bom-issue-link" :to="{ path: '/inventory', query: { project: String(projectId), issue: 'bom' } }">按 BOM 领料</router-link>
         <el-dropdown :disabled="busy || deletionLoading || exporting || (!filtered.length && !exportSelection.length)" @command="exportRows">
@@ -660,6 +679,7 @@ function saved() {
       <StaleStockPanel compact />
       <template #footer><el-button @click="staleDrawer = false">关闭</el-button></template>
     </el-dialog>
+    <UnitTemplateDialog v-model="unitTemplatesOpen" :project-id="projectId" :revision="demand.revision" :units="projectUnits" @imported="saved" />
     <el-dialog v-if="changesOpen" :model-value="true" title="BOM 变更记录" class="bom-change-dialog bom-mobile-dialog" width="min(1100px, 94vw)" top="6vh" @update:model-value="changesOpen = false">
       <form class="bom-demand-filters" aria-label="筛选变更记录" @submit.prevent="loadChanges(1)">
         <label>物料或单元<input v-model="changeSearch" aria-label="搜索变更记录" placeholder="编码、名称或单元" /></label>
