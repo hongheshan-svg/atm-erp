@@ -34,6 +34,7 @@ from .common import (
 )
 from .execution import assigned_people, stage_cancel_block, task_action
 from .finance import balance
+from .rules import check, enforce
 
 
 def project_snapshot(project):
@@ -184,25 +185,61 @@ def edit_project(actor, key, project_id, data):
     return project_action(actor, key, 'project.edit', project_id, data, MANAGERS, execute)
 
 
+def cancel_checks(project, *, lock=False):
+    """取消项目的前置条件，顺序与取消时的校验一致；lock 只在实际取消时锁款项行。"""
+    deliveries = project.deliveries.count()
+    purchases = project.purchases.exclude(status__in=['received', 'cancelled']).count()
+    # Group every issued item, including lines removed from the current BOM.
+    used = (
+        project.stock_moves.filter(kind__in=['issue', 'return'])
+        .values('stock__item_id')
+        .annotate(total=Sum('quantity'))
+    )
+    unreturned = sum(row['total'] != ZERO for row in used)
+    entries = project.entries.select_for_update() if lock else project.entries.all()
+    unsettled = sum(balance(entry) != 0 for entry in entries if entry.kind in {'payable', 'expense'})
+    return [
+        check(
+            'deliveries',
+            not deliveries,
+            '尚未交付',
+            f'已有 {deliveries} 批交付，请通过售后处理' if deliveries else '没有交付记录',
+            target={'tab': 'deliveries'},
+            message='已有交付不能取消整个项目，请通过售后处理。',
+        ),
+        check(
+            'purchases',
+            not purchases,
+            '采购全部收货或取消',
+            f'还有 {purchases} 单未处理完成' if purchases else '采购均已收货或取消',
+            target={'tab': 'purchases'},
+            message='请先完成采购或取消未收余量。',
+        ),
+        check(
+            'materials',
+            not unreturned,
+            '领料全部退回',
+            f'还有 {unreturned} 种物料未退回' if unreturned else '没有未退回的领料',
+            target={'tab': 'bom'},
+            message='项目仍有未退回领料，请先完成退料。',
+        ),
+        check(
+            'payables',
+            not unsettled,
+            '应付与费用结清',
+            f'还有 {unsettled} 笔未结清或待退款' if unsettled else '应付与费用均已结清',
+            target={'tab': 'finance'},
+            message='请先结清采购、费用及其退款。',
+        ),
+    ]
+
+
 def cancel_project(actor, key, project_id, data):
     def execute(user, project):
         fields(data, {'reason'})
         state(project, {'draft', 'quoted', 'active'})
-        if project.deliveries.exists():
-            raise Conflict('已有交付不能取消整个项目，请通过售后处理。')
-        if project.purchases.exclude(status__in=['received', 'cancelled']).exists():
-            raise Conflict('请先完成采购或取消未收余量。')
-        # Group every issued item, including lines removed from the current BOM.
-        used = (
-            project.stock_moves.filter(kind__in=['issue', 'return'])
-            .values('stock__item_id')
-            .annotate(total=Sum('quantity'))
-        )
-        if any(row['total'] != ZERO for row in used):
-            raise Conflict('项目仍有未退回领料，请先完成退料。')
+        enforce(cancel_checks(project, lock=True))
         entries = list(project.entries.select_for_update())
-        if any(balance(entry) != 0 for entry in entries if entry.kind in {'payable', 'expense'}):
-            raise Conflict('请先结清采购、费用及其退款。')
         reason = text(data, 'reason')
         # 只作废仍有效的合同收款；撤销签约、更正删除时已作废的节点不属于本次取消，恢复项目时也不还原。
         voided = []

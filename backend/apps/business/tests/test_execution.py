@@ -17,6 +17,7 @@ from apps.business.models import (
     ExpenseClaim,
     Item,
     Project,
+    PurchaseOrder,
     SalesOrder,
     Stock,
     StockMove,
@@ -24,6 +25,7 @@ from apps.business.models import (
     TimeEntry,
 )
 from apps.business.services import execution
+from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt, AuditLog
 from apps.core.permissions import MONEY_READERS
 
@@ -896,6 +898,32 @@ class ProjectReadinessTests(ExecutionFixtures, TestCase):
 
     def items(self, result, group='ship'):
         return {item['key']: item for item in result[group]}
+
+    def test_cancel_checks_list_every_gap_and_match_cancel(self):
+        project = self.active_project()
+        items = self.items(self.readiness(project), 'cancel')
+        self.assertEqual(list(items), ['deliveries', 'purchases', 'materials', 'payables'])
+        self.assertTrue(all(item['ok'] for item in items.values()))
+        self.assertNotIn('message', items['purchases'])
+        PurchaseOrder.objects.create(
+            code='PO-CANCEL-1',
+            project=project,
+            supplier=self.supplier,
+            due_date=project.created_at.date(),
+            status='approved',
+        )
+        items = self.items(self.readiness(project), 'cancel')
+        self.assertFalse(items['purchases']['ok'])
+        self.assertEqual(items['purchases']['detail'], '还有 1 单未处理完成')
+        self.assertEqual(items['purchases']['target'], {'tab': 'purchases'})
+        denied = self.post('manager', f'projects/{project.pk}/cancel/', {'reason': '客户取消'}, status=409)
+        # 执行时报错原文与改造前一致
+        self.assertIn('请先完成采购或取消未收余量。', str(denied))
+        project.refresh_from_db()
+        self.assertEqual(project.status, 'active')
+        # 交付中及之后的项目不能取消，推进检查也不再返回取消项
+        force_status(project, 'delivering')
+        self.assertEqual(self.readiness(project)['cancel'], [])
 
     def test_ship_checks_list_every_gap_before_submitting_and_match_ship(self):
         project = self.active_project(equipment=2)

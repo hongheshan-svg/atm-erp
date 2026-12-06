@@ -55,6 +55,7 @@ from .common import (
     text,
 )
 from .finance import balance, split_balance
+from .rules import check, enforce, public
 from .task_supervision import can_confirm_task, default_discipline, discipline_value, notify_task, require_confirmation
 
 STAGES = ('design', 'assembly', 'test')
@@ -161,22 +162,6 @@ def save_new_task(user, values):
     return task
 
 
-def check(key, ok, label, detail, *, blocking=True, target=None, message=''):
-    """推进检查的一项。blocking 的项不满足时发货或结项会被服务端拒绝；非 blocking 只提示。
-
-    message 是动作被拒时的报错原文，只在服务端内部使用，不随推进检查返回。
-    """
-    return {
-        'key': key,
-        'ok': ok,
-        'label': label,
-        'detail': detail,
-        'blocking': blocking,
-        'target': target or {},
-        'message': message,
-    }
-
-
 def batch_scope_filter(project, *, batch_no=None, final=False):
     """本批发货应校验的任务范围：通用任务（batch_no 为空）及归属当前/更早批次的任务；最后一批须全部完成。"""
     if final:
@@ -268,9 +253,7 @@ def material_problem(line, previous, planned, final, issued):
 
 
 def completed_stage(project, kind, *, batch_no=None, final=False):
-    item = stage_check(project, kind, batch_no=batch_no, final=final)
-    if not item['ok']:
-        raise Conflict(item['message'])
+    enforce([stage_check(project, kind, batch_no=batch_no, final=final)])
 
 
 def ship_checks(project):
@@ -474,9 +457,13 @@ def close_checks(project, *, lock=False):
 
 
 def readiness(user, project):
-    """项目推进检查（只读）：发货、验收、结项前还差什么。规则与 ship/accept/close 共用同一组检查函数。"""
+    """项目推进检查（只读）：发货、验收、结项、取消前还差什么。规则与各动作共用同一组检查函数。"""
     require_project(user, project, MANAGERS)
-    result = {'status': project.status, 'ship': [], 'accept': [], 'close': []}
+    result = {'status': project.status, 'ship': [], 'accept': [], 'close': [], 'cancel': []}
+    if project.status in {'draft', 'quoted', 'active'}:
+        from .corrections import cancel_checks
+
+        result['cancel'] = cancel_checks(project)
     if project.status in {'active', 'delivering'} and shipped_quantity(project) < project.equipment_quantity:
         result['ship'] = ship_checks(project)
         if project_allowed(user, project, MONEY_READERS):
@@ -499,9 +486,8 @@ def readiness(user, project):
             result['close'].append(
                 check('banking', False, '对账单与银行款项', str(error.detail), target={'tab': 'finance'})
             )
-    for key in ('ship', 'accept', 'close'):
-        for item in result[key]:
-            item.pop('message', None)
+    for key in ('ship', 'accept', 'close', 'cancel'):
+        result[key] = public(result[key])
     return result
 
 
@@ -1040,9 +1026,7 @@ def ship(actor, key, project_id, data):
         final_batch = shipped + qty == project.equipment_quantity
         for stage in STAGES:
             completed_stage(project, stage, batch_no=next_batch, final=final_batch)
-        follow_up = follow_up_check(project, batch_no=next_batch, final=final_batch)
-        if not follow_up['ok']:
-            raise Conflict(follow_up['message'])
+        enforce([follow_up_check(project, batch_no=next_batch, final=final_batch)])
         bom = bom_totals(project)
         if not bom:
             raise Conflict('请先登记设备 BOM 并完成领料。')
@@ -1295,9 +1279,7 @@ def close(actor, key, project_id, data):
     def execute(user, project):
         fields(data, {'reason'})
         state(project, {'warranty'})
-        for item in close_checks(project, lock=True):
-            if not item['ok']:
-                raise Conflict(item['message'])
+        enforce(close_checks(project, lock=True))
         from .banking import check_close
 
         check_close(project, lock=True)
