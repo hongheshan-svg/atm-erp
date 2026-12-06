@@ -9,10 +9,14 @@ import { handleGlobalKey } from './shortcuts'
 import { navigation } from './navigation'
 import SystemUpgrade from './components/SystemUpgrade.vue'
 import { documentPreview, closeDocumentPreview } from './document-preview'
+import { useCompanyLogo } from './utils/logo'
 const DocumentPreview = defineAsyncComponent(() => import('./components/DocumentPreview.vue'))
 const GlobalSearchDialog = defineAsyncComponent(() => import('./components/GlobalSearchDialog.vue'))
 const ShortcutHelp = defineAsyncComponent(() => import('./components/ShortcutHelp.vue'))
 const helpOpen = ref(false)
+// 左上角品牌用「设置 → 公司资料」里的名称和 Logo（随登录资料 /auth/me/ 返回）；未填写时仍显示产品名。
+const { logoSrc, loadLogo } = useCompanyLogo()
+const companyName = computed(() => String(user.value?.company?.name || '').trim())
 const theme = computed<Theme>(() => ({ ...defaultTheme, ...preference<Partial<Theme>>('theme', {}) }))
 function setTheme(patch: Partial<Theme>) { setPreference('theme', { ...theme.value, ...patch }, 0) }
 function accountCommand(command: string) {
@@ -39,6 +43,7 @@ watch(user, (value, previous) => {
     if (previous && route.path !== '/login') void router.replace('/login')
   } else {
     void loadPreferences()
+    if (!previous || Boolean(previous.company?.has_logo) !== Boolean(value.company?.has_logo)) void loadLogo(Boolean(value.company?.has_logo))
   }
 }, { immediate: true })
 function onGlobalKeydown(e: KeyboardEvent) {
@@ -59,9 +64,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
       <button v-if="menuOpen" class="nav-backdrop" aria-label="关闭导航" @click="menuOpen = false" />
       <aside class="sidebar" :class="{ 'mobile-open': menuOpen }">
         <div class="sidebar-navigation">
-        <div class="brand">
-          <span class="brand-mark">P</span>
-          <div>项目 ERP<small>从需求到交付</small></div>
+        <div class="brand" :title="companyName || '项目 ERP'">
+          <img v-if="logoSrc" :src="logoSrc" alt="" class="brand-logo" />
+          <span v-else class="brand-mark">{{ (companyName || 'P').slice(0, 1) }}</span>
+          <div class="brand-text">{{ companyName || '项目 ERP' }}<small>{{ companyName ? '项目 ERP' : '从需求到交付' }}</small></div>
         </div>
         <SystemUpgrade @opened="menuOpen = false" />
         <nav aria-label="主导航">

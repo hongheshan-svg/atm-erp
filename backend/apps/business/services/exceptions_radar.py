@@ -60,7 +60,8 @@ def _schedule_mismatch_items(user):
     promised_line, promised_item = {}, {}
     for pid, bom_line_id, item_id, qty, received, cancelled, pending, line_due, po_due in (
         PurchaseLine.objects.filter(purchase__project_id__in=project_ids, purchase__is_deleted=False)
-        .exclude(purchase__status='cancelled')
+        # 草稿交期是采购还在填写的计划，不是供应商承诺，不参与交期倒挂。
+        .exclude(purchase__status__in=['cancelled', 'draft'])
         .values_list(
             'purchase__project_id',
             'bom_line_id',

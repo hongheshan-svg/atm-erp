@@ -1,5 +1,6 @@
 import io
 import uuid
+from datetime import date
 
 import openpyxl
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -342,6 +343,15 @@ class HRSettlementTests(BusinessFixtures, TestCase):
         self.assertEqual(item['attendance_deduction'], '1000.00')
         self.assertEqual(item['gross_pay'], '11500.00')
         self.assertEqual(item['net_pay'], '10200.00')
+        self.assertEqual(item['review_flags'], [])
+        # 当月中旬入职：工资表提示人事核对折算，金额不自动改
+        member.hire_date = date(2026, 8, 12)
+        member.save(update_fields=['hire_date'])
+        flags = self.get('hr_admin', 'hr-payroll/', {'month': '2026-08'})['rows'][0]['review_flags']
+        self.assertEqual(len(flags), 1)
+        self.assertIn('12 日入职', flags[0])
+        member.hire_date = None
+        member.save(update_fields=['hire_date'])
 
         # 未发放前员工看不到草稿工资条
         self.assertEqual(self.get('member', 'hr/my-overview/?year=2026')['payslips'], [])

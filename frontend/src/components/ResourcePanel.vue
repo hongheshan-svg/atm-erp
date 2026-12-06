@@ -79,6 +79,8 @@ const initialSearch = () => props.resource === 'sales' && typeof route.query.sea
 const search = ref(initialSearch())
 const appliedSearch = ref(search.value)
 const loading = ref(false)
+// 第一次读取返回前，计数、分页与空表提示都还没有意义：显示加载中，不显示「0 / 暂无记录 / 共 0 条」。
+const loaded = ref(false)
 const error = ref('')
 const command = ref<Command | null>(null)
 const actionDialog = ref<{ confirmLeave: () => Promise<boolean> }>()
@@ -552,7 +554,7 @@ async function load(preserveSelection: unknown = false) {
     }
     if (current === generation) error.value = message(e)
   } finally {
-    if (current === generation) loading.value = false
+    if (current === generation) { loading.value = false; loaded.value = true }
   }
 }
 watch(
@@ -787,7 +789,7 @@ async function inspect(row: Row) {
   <section ref="listEl" class="panel resource-list" :aria-label="title">
     <header class="panel-heading">
       <h2>
-        {{ title }} <span class="record-count">{{ count }}</span>
+        {{ title }} <span class="record-count">{{ loaded ? count : '…' }}</span>
       </h2>
       <div v-if="filterConfig && resource !== 'users'" class="resource-status-tabs" role="group" :aria-label="filterConfig.label">
         <button :aria-pressed="!filterValue" :disabled="actionBusy" @click="changeFilter('')">全部</button>
@@ -846,7 +848,7 @@ async function inspect(row: Row) {
     <section v-if="savedRecord" class="saved-result" role="status"><strong>{{ savedRecord.title }}</strong><span>{{ savedRecord.timeTask ? '可查看本次记录及任务累计工时。' : savedRecord.slip ? '可查看并打印领料单，交领料人签字。' : '下一步：查看结果并继续处理。' }}</span><el-button :type="savedRecord.slip ? 'primary' : undefined" @click="viewSaved">{{ savedRecord.timeTask ? '查看工时明细' : savedRecord.slip ? '查看 / 打印领料单' : '查看结果并继续' }}</el-button><el-button text aria-label="关闭结果提示" @click="savedRecord = null">关闭提示</el-button></section>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <p v-if="preparing" role="status">正在准备操作…</p>
-    <section v-if="!loading && !error && !records.length" class="empty-guidance" role="status"><strong>{{ onlyUnsettled ? '没有未结清的款项' : hasFilter ? '没有符合当前筛选条件的记录' : projectId ? '当前项目还没有此类记录' : `还没有${title}记录` }}</strong><p>{{ onlyUnsettled ? '已结清的款项默认不显示。' : hasFilter ? '可清除搜索和状态筛选后再查看。' : emptyHint || fallbackHint }}</p><el-button v-if="onlyUnsettled" @click="unsettled = false; searchRecords()">显示已结清款项</el-button><el-button v-else-if="hasFilter" @click="resetFilters">清除筛选</el-button><p v-else-if="!emptyHint && !hideContactHint && (!createLabel(resource) || !allowCreate)">可联系负责此业务的同事处理；你能查看的记录以当前账号权限为准。</p></section>
+    <section v-if="loaded && !loading && !error && !records.length" class="empty-guidance" role="status"><strong>{{ onlyUnsettled ? '没有未结清的款项' : hasFilter ? '没有符合当前筛选条件的记录' : projectId ? '当前项目还没有此类记录' : `还没有${title}记录` }}</strong><p>{{ onlyUnsettled ? '已结清的款项默认不显示。' : hasFilter ? '可清除搜索和状态筛选后再查看。' : emptyHint || fallbackHint }}</p><el-button v-if="onlyUnsettled" @click="unsettled = false; searchRecords()">显示已结清款项</el-button><el-button v-else-if="hasFilter" @click="resetFilters">清除筛选</el-button><p v-else-if="!emptyHint && !hideContactHint && (!createLabel(resource) || !allowCreate)">可联系负责此业务的同事处理；你能查看的记录以当前账号权限为准。</p></section>
     <div v-if="issuePicking && issueSelection.length" class="record-batch-selection issue-selection" role="group" aria-label="批量领料选择">
       <span>已选 <strong>{{ issueSelection.length }}</strong> 项物料（跨页、换搜索都保留），一次最多 {{ issueSelectionLimit }} 项</span>
       <el-button type="primary" :disabled="actionBusy || loading || preparing" @click="openIssueBatch">批量领料（{{ issueSelection.length }}）</el-button>
@@ -866,7 +868,7 @@ async function inspect(row: Row) {
       row-key="id"
       :row-class-name="({ row, rowIndex }: { row: Row; rowIndex: number }) => [row.id === selectedId ? 'selected-record' : '', row.id === flashId ? 'flash-record' : '', rowIndex === cursor ? 'keyboard-row' : '', rowTone(row)].join(' ').trim()"
       @sort-change="sortChange"
-      empty-text="暂无记录"
+      :empty-text="loaded ? '暂无记录' : '正在加载…'"
       style="width: 100%"
     >
       <el-table-column v-if="issuePicking" :label="mobileTasks ? '' : '选择'" :width="mobileTasks ? 40 : 44">
@@ -931,7 +933,7 @@ async function inspect(row: Row) {
         ></el-table-column
       >
     </BusinessTable>
-    <ListPagination :page="page" :total="count" :min-size="pageFloor" @change="page = $event; load(true)" />
+    <ListPagination v-if="loaded" :page="page" :total="count" :min-size="pageFloor" @change="page = $event; load(true)" />
     <AttachmentDialog v-if="attachmentRow" :owner="resource === 'sales' ? 'sale' : resource === 'items' ? 'item' : 'purchase'" :record="attachmentRow" @close="attachmentRow = null" />
     <DeliveryPunchDialog v-if="punchRow" :delivery="punchRow" :editable="punchRow.can_edit_metadata !== false" @close="punchRow = null" @changed="load(); emit('changed')" />
     <RecordDeletionDialog v-if="deletionAllowed && (deleting || deletionHistory)" :resource="resource" :title="title" :rows="deleting || undefined" :project-id="scopedImportProject(params, projectId)" @close="deleting = null; deletionHistory = false" @saved="deleted" @open="openRemoved" />

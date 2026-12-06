@@ -561,7 +561,7 @@ def update_payroll_item(actor, key, item_id, data):
             net_pay=str(item.net_pay),
             note=item.adjustment_note,
         )
-        return _serialize_payroll_item(item)
+        return {**_serialize_payroll_item(item), 'review_flags': payroll_review_flags(item)}
 
     return perform(
         actor=actor,
@@ -879,6 +879,22 @@ def reject_payroll(actor, key, data):
     )
 
 
+def payroll_review_flags(item):
+    """算薪后需要人事、财务人工核对的情况；只做提示，不改金额。"""
+    flags = []
+    hire = item.employee.hire_date
+    month = item.period.month
+    if hire and hire.strftime('%Y-%m') == month and hire.day > 1:
+        flags.append(f'本月 {hire.day} 日入职：基本工资按整月计，请核对考勤应出勤天数是否已按入职日折算。')
+    if item.period.run_type == HRPayrollPeriod.RunType.MONTHLY and not item.employee.is_active:
+        flags.append('该员工账号已停用：如为月中离职，请核对出勤天数与基本工资折算。')
+    deductions = item.social_security_personal + item.housing_fund_personal + item.income_tax + item.other_deduction
+    shortfall = deductions - item.gross_pay
+    if shortfall > ZERO_2:
+        flags.append(f'代扣合计超过应发 {shortfall:.2f} 元，实发按 0 计；差额请安排下月补扣或个人补缴。')
+    return flags
+
+
 def _serialize_payroll_item(item):
     return {
         'id': item.pk,
@@ -992,7 +1008,7 @@ def payroll_report(user, params):
         if period
         else []
     )
-    rows = [_serialize_payroll_item(item) for item in items]
+    rows = [{**_serialize_payroll_item(item), 'review_flags': payroll_review_flags(item)} for item in items]
 
     def sum_field(attr):
         return f'{sum((getattr(item, attr) for item in items), ZERO_2):.2f}'

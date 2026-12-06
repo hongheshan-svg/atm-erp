@@ -287,9 +287,11 @@ onMounted(load)
           :revision="revision"
           @changed="load" /></el-tab-pane></el-tabs
     ><ActionDialog :command="command" @close="command = null" @saved="load"
-  /></template>
+  /></template
+  ><!-- 首次读取项目前给出加载占位，不让整页空白。 --><el-skeleton v-else-if="!error" class="project-loading" :rows="8" animated aria-label="正在加载项目" />
 </template>
 <style scoped>
+.project-loading { padding: 24px; border: 1px solid var(--surface-border); border-radius: 8px; background: #fff; }
 .project-summary { gap: 0; border: 1px solid var(--surface-border); border-radius: 8px; overflow: hidden; background: #fff; padding: 18px 0; }
 .project-summary > div { border: 0; border-right: 1px solid var(--surface-border); border-radius: 0; box-shadow: none; padding: 0 22px; }
 .project-summary > div:last-child { border-right: 0; }

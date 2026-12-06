@@ -337,7 +337,7 @@ void loadPayroll()
           <div class="hrp-kpi"><span>发薪人数</span><strong>{{ report.totals.employee_count }} 人</strong><small>基于已锁定考勤底表</small></div>
           <div class="hrp-kpi"><span>税前应发合计</span><strong>¥ {{ money(report.totals.gross_pay_total) }}</strong><small>加班费 ¥{{ money(report.totals.overtime_pay_total) }} · 差补 ¥{{ money(report.totals.travel_allowance_total) }}</small></div>
           <div class="hrp-kpi"><span>考勤扣款合计</span><strong>-¥ {{ money(report.totals.attendance_deduction_total) }}</strong><small>事假/病假/旷工/违纪与微调</small></div>
-          <div class="hrp-kpi"><span>五险一金 / 个税</span><strong>¥ {{ money(Number(report.totals.social_security_total) + Number(report.totals.housing_fund_total)) }}</strong><small>当月个税 ¥ {{ money(report.totals.income_tax_total) }}</small></div>
+          <div class="hrp-kpi"><span>个人五险一金（另列个税）</span><strong>¥ {{ money(Number(report.totals.social_security_total) + Number(report.totals.housing_fund_total)) }}</strong><small>当月个税 ¥ {{ money(report.totals.income_tax_total) }}</small></div>
           <div class="hrp-kpi is-net"><span>最终实发总额</span><strong>¥ {{ money(report.totals.net_pay_total) }}</strong><small>批准发放后向员工开放本人只读工资条</small></div>
           <div v-if="report.totals.employer_cost_total != null" class="hrp-kpi"><span>企业全口径人工成本</span><strong>¥ {{ money(report.totals.employer_cost_total) }}</strong><small>含企业社保 ¥{{ money(report.totals.social_security_company_total) }} · 企业公积金 ¥{{ money(report.totals.housing_fund_company_total) }}</small></div>
         </div>
@@ -347,10 +347,11 @@ void loadPayroll()
         </p>
 
         <BusinessTable v-else-if="!narrow" label="月度工资明细表" :data="report.rows" :numbered="true" stripe>
-          <el-table-column label="员工" min-width="135">
+          <el-table-column label="员工" min-width="150">
             <template #default="{ row }">
               <strong>{{ row.employee_name }}</strong>
               <small class="record-secondary">{{ row.username }} · 应出勤 {{ row.scheduled_days }} 天</small>
+              <small v-for="flag in row.review_flags || []" :key="flag" class="hrp-flag" role="note">⚠ {{ flag }}</small>
             </template>
           </el-table-column>
           <el-table-column label="基本+津贴+补贴" min-width="130" align="right">
@@ -398,6 +399,7 @@ void loadPayroll()
               <strong class="hrp-net">实发 ¥ {{ money(row.net_pay) }}</strong>
             </div>
             <p class="record-secondary">应出勤 {{ row.scheduled_days }} 天（日薪 ¥{{ money(row.daily_wage) }}）· 税前 ¥{{ money(row.gross_pay) }}</p>
+            <p v-for="flag in row.review_flags || []" :key="flag" class="hrp-flag" role="note">⚠ {{ flag }}</p>
             <p class="record-secondary">加班费 ¥{{ money(row.overtime_pay) }} · 差补 ¥{{ money(row.travel_allowance) }} · 考勤扣 -¥{{ money(row.attendance_deduction) }} · 个税 -¥{{ money(row.income_tax) }}</p>
             <div class="hrp-actions">
               <el-button size="small" @click="detailItem = row">明细</el-button>
@@ -545,4 +547,5 @@ void loadPayroll()
   .hrp-field :deep(.el-date-editor input) { border: 0; box-shadow: none; padding: 0; min-height: 0; max-width: none; background: transparent; }
   .hrp-detail-grid { grid-template-columns: 1fr; }
 }
+.hrp-flag { display: block; margin-top: 4px; color: var(--el-color-warning-dark-2, #b45309); font-size: 12px; line-height: 1.5; }
 </style>

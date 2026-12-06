@@ -14,6 +14,7 @@ from apps.business.models import (
     BOMLine,
     Delivery,
     Entry,
+    ExpenseClaim,
     Item,
     Project,
     SalesOrder,
@@ -1016,12 +1017,25 @@ class ProjectReadinessTests(ExecutionFixtures, TestCase):
         result = self.readiness(project)
         self.assertEqual((result['ship'], result['accept']), ([], []))
         items = self.items(result, 'close')
-        self.assertEqual(list(items), ['tasks', 'deliveries', 'purchases', 'entries', 'banking'])
+        self.assertEqual(list(items), ['tasks', 'deliveries', 'purchases', 'entries', 'expense_claims', 'banking'])
         self.assertTrue(items['tasks']['ok'])
         self.assertTrue(items['deliveries']['ok'])
         self.assertFalse(items['entries']['ok'])
         self.assertEqual(items['entries']['detail'], '还有 1 笔未结清或待退款')
         self.assertTrue(items['banking']['ok'])
+        self.assertTrue(items['expense_claims']['ok'])
+        claim = ExpenseClaim.objects.create(
+            code='BX-CLOSE-1',
+            applicant=self.users['member'],
+            project=project,
+            expense_date=project.created_at.date(),
+            amount=Decimal('120.00'),
+            title='现场差旅',
+            status=ExpenseClaim.Status.APPROVED,
+        )
+        items = self.items(self.readiness(project), 'close')
+        self.assertEqual(items['expense_claims']['detail'], '还有 1 张报销待审核或待核付')
+        ExpenseClaim.objects.filter(pk=claim.pk).update(status=ExpenseClaim.Status.REJECTED)
         denied = self.post('manager', f'projects/{project.pk}/close/', {'reason': '尝试结项'}, status=409)
         self.assertIn('未结清款项', str(denied))
         project.members.add(self.users['production_manager'])

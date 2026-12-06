@@ -1,6 +1,6 @@
 """Append-only supplementary agreements; settlement adjustments reuse Entry."""
 
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import ValidationError
@@ -8,7 +8,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.api import Conflict
 from apps.core.permissions import MANAGERS
 
-from ..models import ContractAmendment, Document, Entry, SalesOrder
+from ..models import ContractAmendment, Document, Entry, Invoice, SalesOrder
 from .common import (
     ZERO,
     audit,
@@ -123,6 +123,15 @@ def amend(actor, key, sale_id, data):
                 save(entry, user)
             if total != -delta:
                 raise ValidationError('原合同款抵减合计必须等于合同减少金额。')
+            # 与合同更正同一口径：合同金额不能低于已开出的销项发票，须先红冲多开的发票。
+            invoiced = (
+                Invoice.objects.filter(sale=sale, voided_at__isnull=True).aggregate(total=Sum('amount'))['total']
+                or ZERO
+            )
+            if invoiced > amount:
+                raise Conflict(
+                    f'本合同已开票 {invoiced:.2f} 元，补充协议后的合同金额不能低于已开票金额；请先红冲或作废多开的发票。'
+                )
         elif milestones or credits:
             raise ValidationError('金额未变不能调整收款。')
         amendment = save(

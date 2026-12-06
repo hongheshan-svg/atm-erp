@@ -183,7 +183,8 @@ def visible_claims(user, queryset=None):
         return qs
     cond = Q(applicant=user)
     if has_role(user, MANAGERS):
-        cond |= Q(project__in=projects_for(user, Project.objects.all(), MANAGERS))
+        # 经理可审批不挂项目的公司报销（can_approve_claim），列表里也要看得到。
+        cond |= Q(project__in=projects_for(user, Project.objects.all(), MANAGERS)) | Q(project__isnull=True)
     if has_role(user, HR_ADMINS):
         cond |= Q(project__isnull=True)
     return qs.filter(cond).distinct()

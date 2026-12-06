@@ -23,6 +23,7 @@ from apps.core.permissions import ADMIN, FINANCE, has_role, reports_allowed
 from ..models import (
     CompanyExpense,
     Entry,
+    ExpenseClaim,
     HRPayrollItem,
     HRPayrollPeriod,
     PurchaseOrder,
@@ -424,6 +425,31 @@ def forecast(user, params=None, *, today=None):
                     'amount': amt,
                     'pending': True,
                     'path': f'/purchases/{po.pk}',
+                }
+            )
+
+    # 2b. 已审批、待财务核付的员工报销：随时要付，计入第一周的应付流出
+    first_bucket = locate_week(today)
+    if first_bucket is not None:
+        for claim in (
+            ExpenseClaim.objects.filter(status=ExpenseClaim.Status.APPROVED)
+            .select_related('applicant', 'project')
+            .order_by('expense_date', 'pk')
+        ):
+            first_bucket['payable_outflow'] += claim.amount
+            first_bucket['items'].append(
+                {
+                    'direction': 'out',
+                    'kind': 'expense_claim',
+                    'kind_label': '待核付报销',
+                    'due_date': today.isoformat(),
+                    'title': f'{claim.code} {claim.title}',
+                    'project': claim.project_id,
+                    'project_code': claim.project.code if claim.project_id else '',
+                    'partner_name': claim.applicant.display_name or claim.applicant.username,
+                    'amount': claim.amount,
+                    'pending': False,
+                    'path': '/finance?section=expenses',
                 }
             )
 

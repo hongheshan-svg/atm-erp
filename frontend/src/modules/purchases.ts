@@ -97,7 +97,8 @@ export const columns: Record<string, Column[]> = {
     C('supplier_name', '供应商'),
     // 含税合计按明细汇总；无单价权限（仓管）时显示「—」。
     { key: 'total', label: '含税合计（元）', format: row => purchaseTotal(row.lines || []) },
-    { key: 'payment_term', label: '采购账期', format: termLabel },
+    // 「指定付款日期」没填日期时按订单交期付款：直接写出实际到期日，不让人看到一个没有日期的「指定付款日期」。
+    { key: 'payment_term', label: '采购账期', format: row => ((row.payment_term || 'manual') === 'manual' && !row.payment_due_date && row.due_date ? `按交期付款 ${row.due_date}` : termLabel(row)) },
     {
       key: 'status', label: '状态 / 到货待检', format: receiptStatus,
       // 状态下面写退回原因（采购照着改）；谁、何时、哪种退回连同完整原因悬停可看。

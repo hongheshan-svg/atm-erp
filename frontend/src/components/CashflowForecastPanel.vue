@@ -111,6 +111,8 @@ const openingCash = computed(() => {
   return Number.isFinite(parsed) ? parsed : 0
 })
 
+const hasOpeningCash = computed(() => openingCashInput.value.trim() !== '')
+
 const overdueOutflowPressure = computed(() => {
   if (!data.value) return 0
   return Number(data.value.overdue.payable || 0) + Number(data.value.overdue.refund_out || 0)
@@ -275,10 +277,11 @@ onBeforeUnmount(() => {
           <strong :class="totalSimNet < 0 ? 'tone-out' : 'tone-in'">{{ money(totalSimNet, { currency: true }) }}</strong>
           <small>{{ conservativeMode ? '按保守口径（不含待触发节点）' : '按全口径（含待触发预计回款）' }}</small>
         </div>
-        <div class="cf-kpi" :class="{ 'cf-kpi-alert': lowestPoint.balance < 0 }">
-          <span>{{ lowestPoint.balance < 0 ? '资金缺口预警（最低点）' : '最低模拟结余' }}</span>
+        <!-- 没填期初资金时只是累计净现金流，负数不等于资金缺口，不按红色预警显示。 -->
+        <div class="cf-kpi" :class="{ 'cf-kpi-alert': hasOpeningCash && lowestPoint.balance < 0 }">
+          <span>{{ !hasOpeningCash ? '累计净现金流最低点' : lowestPoint.balance < 0 ? '资金缺口预警（最低点）' : '最低模拟结余' }}</span>
           <strong :class="lowestPoint.balance < 0 ? 'tone-out' : 'tone-in'">{{ money(lowestPoint.balance, { currency: true }) }}</strong>
-          <small>{{ lowestPoint.week ? `出现在 ${lowestPoint.week}` : '无缺口风险' }}</small>
+          <small>{{ !hasOpeningCash ? '填写期初可用资金后判断是否有缺口' : lowestPoint.week ? `出现在 ${lowestPoint.week}` : '无缺口风险' }}</small>
         </div>
       </div>
 
@@ -358,7 +361,9 @@ onBeforeUnmount(() => {
       <p class="muted cf-note">
         测算基准（截至 {{ data.as_of }}，人民币含税经营口径，账面资金测算仅作本地推演不落库）：
         工资按 {{ data.assumptions.payroll_source_month || '暂无历史工资表' }} 全口径人工 {{ money(data.assumptions.payroll_monthly, { currency: true }) }}/月（每月 {{ data.assumptions.payroll_pay_day }} 日）估算；
-        公司固定费用按近 {{ data.assumptions.company_expense_months }} 个月均值 {{ money(data.assumptions.company_expense_monthly, { currency: true }) }}/月估算。
+        <template v-if="Number(data.assumptions.company_expense_months)">公司固定费用按近 {{ data.assumptions.company_expense_months }} 个月均值 {{ money(data.assumptions.company_expense_monthly, { currency: true }) }}/月估算；</template>
+        <template v-else>近 3 个月没有公司费用记录，未估算固定费用；</template>
+        已审批待核付的报销计入第一周流出。
       </p>
     </template>
   </section>

@@ -85,8 +85,10 @@ class AuthenticationTests(TestCase):
             self.assertEqual(response.data['roles'], [role])
             self.assertEqual(
                 set(response.data),
-                {'id', 'username', 'display_name', 'role', 'roles', 'management_reports', 'setup_required'},
+                {'id', 'username', 'display_name', 'role', 'roles', 'management_reports', 'setup_required', 'company'},
             )
+            # 品牌信息只含公司名称和是否有 Logo，不带地址、税号、银行账户。
+            self.assertEqual(set(response.data['company']), {'name', 'has_logo'})
 
     def test_logout_revokes_access_and_refresh_tokens_for_owner_only(self):
         member_tokens = self.login('member')
