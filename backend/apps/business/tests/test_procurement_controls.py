@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from apps.business.models import BOMLine, Entry, Inquiry, Partner, PurchaseOrder, Stock
+from apps.business.models import BOMLine, Entry, Inquiry, Partner, PurchaseOrder, ReservationRelease, Stock
 
 from .test_commercial_chain import TODAY, BusinessFixtures
 
@@ -80,6 +80,14 @@ class TieredApprovalTests(ControlFixtures, TestCase):
             row['first_approved_by_name'], self.users['purchase_manager'].display_name or 'purchase_manager'
         )
         self.assertFalse(row['can_approve'])
+
+        # 工作台「待批准采购」与可否批准同一口径：一审人不再看到，能终审的经理看得到。
+        def pending(role):
+            data = self.get(role, 'workbench/', {'bucket': 'approvals'})
+            return [row['id'] for row in data['approvals']['results']]
+
+        self.assertNotIn(purchase.pk, pending('purchase_manager'))
+        self.assertIn(purchase.pk, pending('manager'))
         self.post('purchase_manager', f'purchases/{purchase.pk}/approve/', status=403)
         self.post('manager', f'purchases/{purchase.pk}/approve/')
         purchase.refresh_from_db()
@@ -190,6 +198,43 @@ class ReservationTests(ControlFixtures, TestCase):
         self.post('admin', 'stocks/issue/', payload)
         self.rules(reserve_lead_days=0)
         self.post('warehouse', 'stocks/issue/', payload)
+
+    def test_warehouse_issues_against_approved_release(self):
+        """采购经理批准挪用额度后，仓管可凭额度领用并逐次扣减；额度用完再次被拦。"""
+        self.item.lead_days = 45
+        self.item.save(update_fields=['lead_days'])
+        purchase = self.draft()
+        self.post('manager', f'purchases/{purchase.pk}/approve/')
+        self.receive(purchase)
+        other = self.active_project()
+        self.revise_bom(other, '3')
+        stock = Stock.objects.get(item=self.item)
+        payload = {'project': other.pk, 'stock': stock.pk, 'quantity': '1', 'reason': '急用', 'confirm_shared': True}
+        grant = {'project': other.pk, 'quantity': '2', 'reason': '原项目延期，先给急单'}
+        self.post('warehouse', f'stocks/{stock.pk}/release/', grant, status=403)
+        self.post('purchaser', f'stocks/{stock.pk}/release/', grant, status=403)
+        self.post('purchase_manager', f'stocks/{stock.pk}/release/', grant, status=201)
+        self.post('warehouse', 'stocks/issue/', payload)
+        self.post('warehouse', 'stocks/issue/', payload)
+        release = ReservationRelease.objects.get(item=self.item, project=other)
+        self.assertEqual((release.quantity, release.used_quantity), (Decimal('2.000'), Decimal('2.000')))
+        response = self.clients['warehouse'].post(
+            '/api/business/stocks/issue/', payload, format='json', HTTP_IDEMPOTENCY_KEY='r-over'
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertIn('批准挪用', str(response.data))
+
+    def test_release_rejected_for_short_lead_items(self):
+        purchase = self.draft()
+        self.post('manager', f'purchases/{purchase.pk}/approve/')
+        self.receive(purchase)
+        stock = Stock.objects.get(item=self.item)
+        self.post(
+            'manager',
+            f'stocks/{stock.pk}/release/',
+            {'project': self.project.pk, 'quantity': '1', 'reason': '试'},
+            status=409,
+        )
 
 
 class ScorecardTests(ControlFixtures, TestCase):

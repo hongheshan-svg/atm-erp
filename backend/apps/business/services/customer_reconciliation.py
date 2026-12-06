@@ -299,7 +299,7 @@ def export(user, params, file_format='xlsx'):
     body = []
     for row in rows:
         due = (
-            f'预计 {row["planned_date"] or row["due_date"] or "—"}（待{row["trigger_label"]} + {row["trigger_days"]} 天）'
+            f'预计 {row["due_date"] or row["planned_date"] or "—"}（待{row["trigger_label"]} + {row["trigger_days"]} 天）'
             if row['awaiting_trigger']
             else (row['due_date'] or '—')
         )

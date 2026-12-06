@@ -4,6 +4,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.accounts.models import User
 from apps.core.api import Conflict
+from apps.core.models import AuditLog
 from apps.core.permissions import (
     BOM_WRITERS,
     GLOBAL_PROJECT_ROLES,
@@ -203,20 +204,52 @@ def cancel_project(actor, key, project_id, data):
         if any(balance(entry) != 0 for entry in entries if entry.kind in {'payable', 'expense'}):
             raise Conflict('请先结清采购、费用及其退款。')
         reason = text(data, 'reason')
+        # 只作废仍有效的合同收款；撤销签约、更正删除时已作废的节点不属于本次取消，恢复项目时也不还原。
+        voided = []
         for entry in entries:
-            if entry.kind == 'receivable' and entry.task_id is None:
+            if entry.kind == 'receivable' and entry.task_id is None and not entry.cancelled:
                 entry.cancellation_credit = entry.credit_amount
                 entry.credit_amount, entry.cancelled = entry.amount, True
                 save(entry, user)
+                voided.append(entry.pk)
         for task in project.tasks.select_for_update().filter(status='open'):
             task.status = 'cancelled'
             save(task, user)
         before = project.status
         project.status, project.close_reason = 'cancelled', reason
         save(project, user)
-        return audit(user, 'project.cancel', project, before=before, reason=reason)
+        return audit(user, 'project.cancel', project, before=before, reason=reason, receivables=voided)
 
     return project_action(actor, key, 'project.cancel', project_id, data, MANAGERS, execute)
+
+
+def cancelled_receivables(project):
+    """本次取消项目作废的合同收款节点。
+
+    新的取消记录里写明了节点清单；旧记录没有清单时，取全部已作废节点，但排除撤销签约、更正删除时作废的节点，
+    这些节点不能随恢复项目复活。
+    """
+    log = (
+        AuditLog.objects.filter(operation='project.cancel', resource=f'project:{project.pk}')
+        .order_by('-created_at', '-pk')
+        .first()
+    )
+    if log and isinstance(log.detail.get('receivables'), list):
+        return log.detail['receivables']
+    all_cancelled = set(
+        project.entries.filter(kind='receivable', task__isnull=True, cancelled=True).values_list('pk', flat=True)
+    )
+    sale = SalesOrder.objects.filter(project=project).first()
+    if sale is None:
+        return list(all_cancelled)
+    voided_elsewhere = set()
+    for detail in AuditLog.objects.filter(
+        operation__in=['sale.unsign', 'sale.correct'], resource=f'salesorder:{sale.pk}'
+    ).values_list('detail', flat=True):
+        for row in (detail or {}).get('receivables', []) + (detail or {}).get('removed', []):
+            if isinstance(row, dict) and row.get('entry'):
+                voided_elsewhere.add(row['entry'])
+    return list(all_cancelled - voided_elsewhere)
 
 
 def reopen_project(actor, key, project_id, data):
@@ -229,7 +262,7 @@ def reopen_project(actor, key, project_id, data):
             sale = SalesOrder.objects.filter(project=project).first()
             project.status = sale.status if sale and sale.status in {'draft', 'quoted'} else 'active'
             for entry in project.entries.select_for_update().filter(
-                kind='receivable', task__isnull=True, cancelled=True
+                kind='receivable', task__isnull=True, cancelled=True, pk__in=cancelled_receivables(project)
             ):
                 credit = entry.cancellation_credit
                 if credit is None:

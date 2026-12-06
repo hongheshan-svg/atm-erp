@@ -4,21 +4,23 @@
 - second_approval_amount：采购单含税合计达到该金额时须两人审批，第二人须为经理或管理员；空为不启用。
 - invoice_match：结算付款时对照进项发票。off 不校验；warn 只在对账单上提示；block 付款不得超过
   已开票金额加容差（预付款不受限）。invoice_tolerance 为容差金额。
-- reserve_lead_days：采购周期不少于该天数的物料按到货归属预留给原项目，挪用须采购经理或经理办理；0 为不启用。
+- reserve_lead_days：采购周期不少于该天数的物料按到货归属预留给原项目，挪用须采购经理或经理办理，或由其「批准挪用」后仓管凭额度领用；0 为不启用。
 """
 
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from apps.core.api import Conflict
 from apps.core.models import Company
 from apps.core.permissions import ADMIN, MANAGERS, MONEY_READERS, PURCHASE_APPROVERS, PURCHASERS, has_role, require_role
 
-from ..models import Invoice, Item, PriceAgreement
-from .common import ZERO, audit, fields
+from ..models import Invoice, Item, PriceAgreement, ReservationRelease, Stock
+from .common import ZERO, audit, fields, number, project_action, save, text
 
 DEFAULTS = {
     'second_approval_amount': None,
@@ -153,8 +155,8 @@ def invoice_match(entry, *, ordered, received, paid):
 # ---- 长周期件预留 ----
 
 
-def reserved_release(user, item_id, shared, *, lead_days=None, days=None):
-    """挪用其他项目已到货的长周期物料：仓管只能看到提示，须采购经理或经理办理。
+def reserved_release(user, item_id, shared, *, lead_days=None, days=None, project=None, quantity=None):
+    """挪用其他项目已到货的长周期物料：采购经理或经理可直接办理；仓管须凭「批准挪用」额度办理，逐次扣减。
 
     批量领料由调用方一次读出 lead_days（{物料: 天数}）与 days（预留天数），避免逐行查询。
     """
@@ -170,11 +172,57 @@ def reserved_release(user, item_id, shared, *, lead_days=None, days=None):
         lead = lead_days.get(item_id, 0)
     if lead < days or has_role(user, PURCHASE_APPROVERS):
         return
+    if project is not None and quantity is not None and consume_release(user, item_id, project, quantity):
+        return
     projects = '、'.join(row['project'] for row in shared)
     raise PermissionDenied(
         f'该物料采购周期 {lead} 天，属长周期件，已到货部分预留给 {projects}；'
-        '挪用须由采购经理或经理办理，或先为本项目补采。'
+        '挪用须由采购经理或经理在「库存」中对该物料办理「批准挪用」后再领用，或先为本项目补采。'
     )
+
+
+def consume_release(user, item_id, project, quantity):
+    """按先批先用扣减本项目该物料的挪用批准额度；额度不足时不扣减，返回 False。"""
+    releases = list(
+        ReservationRelease.objects.select_for_update()
+        .filter(item_id=item_id, project=project, used_quantity__lt=F('quantity'))
+        .order_by('pk')
+    )
+    if sum((row.quantity - row.used_quantity for row in releases), ZERO) < quantity:
+        return False
+    left = quantity
+    for row in releases:
+        take = min(left, row.quantity - row.used_quantity)
+        row.used_quantity += take
+        left -= take
+        save(row, user)
+        if not left:
+            break
+    return True
+
+
+def grant_release(actor, key, stock_id, data):
+    """采购经理或经理批准某项目挪用该物料的预留到货，仓管凭此领用；额度按领用逐次扣减。"""
+    stock = get_object_or_404(Stock.objects.select_related('item'), pk=stock_id)
+
+    def execute(user, project):
+        fields(data, {'project', 'quantity', 'reason'})
+        if project.status not in {'active', 'delivering', 'warranty'}:
+            raise Conflict('项目未在执行中，不能批准挪用。')
+        days = int(rules()['reserve_lead_days'] or 0)
+        item = stock.item
+        if not days or (item.lead_days or 0) < days:
+            raise Conflict(
+                f'{item.name} 不属长周期预留件（采购周期 {item.lead_days or 0} 天），仓管可直接领用，无需批准。'
+            )
+        quantity = number(data.get('quantity'), 'quantity', 3, positive=True)
+        reason = text(data, 'reason', maximum=500)
+        release = save(ReservationRelease(item=item, project=project, quantity=quantity, reason=reason), user)
+        return audit(
+            user, 'stock.release', release, item=item.pk, project=project.pk, quantity=str(quantity), reason=reason
+        )
+
+    return project_action(actor, key, 'stock.release', data.get('project'), data, PURCHASE_APPROVERS, execute)
 
 
 # ---- 协议价 ----

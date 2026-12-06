@@ -258,6 +258,8 @@ export function actionNames(resource: string, r: Row): string[] {
   const a: string[] = []
   // 库存为 0 时不给「领料」：勾选框本来就不可选，按钮也不能让人填完整张领料单再被拒绝。
   if (resource === 'stocks' && warehouse()) a.push(...(issueSelectable(r) ? ['领料'] : []), '盘点')
+  // 长周期件预留：采购经理或经理批准某项目挪用的额度，仓管凭额度领用（管理员两者都能做）。
+  if (resource === 'stocks' && can(['admin', 'manager', 'purchase_manager'])) a.push('批准挪用')
   if (resource === 'issue-slips') a.push('查看 / 打印')
   if (resource === 'moves' && warehouse()) {
     if (r.kind === 'issue') a.push('退料')
@@ -275,6 +277,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   let prepare: Command['prepare']
   const routes: Record<string, string> = {
     盘点: 'count',
+    批准挪用: 'release',
     退料: 'return-material',
     采购退货: 'return-purchase',
   }
@@ -309,6 +312,13 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       expected_quantity: r.quantity,
       expected_updated_at: r.updated_at,
     })
+  }
+  if (name === '批准挪用') {
+    fields = [
+      { ...project(), hint: '要领用这批长周期件的项目；批准后仓管按额度领用，用完需重新批准。' },
+      { ...positiveQuantity, label: '批准挪用数量' },
+      { ...reason, label: '批准原因', hint: '如原项目延期、已安排补采；会留痕备查。' },
+    ]
   }
   if (name === '退料') fields = [positiveQuantity, reason]
   if (name === '采购退货') {

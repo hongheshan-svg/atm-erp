@@ -1622,6 +1622,26 @@ class PriceAgreement(BaseModel):
         ]
 
 
+class ReservationRelease(BaseModel):
+    """长周期件挪用批准：采购经理或经理批准某项目挪用其他项目已到货的预留物料，仓管凭批准领料并逐次扣减额度。"""
+
+    item = models.ForeignKey(Item, models.PROTECT, related_name='reservation_releases')
+    project = models.ForeignKey(Project, models.PROTECT, related_name='reservation_releases')
+    quantity = models.DecimalField(max_digits=14, decimal_places=3, validators=[MinValueValidator(0)])
+    used_quantity = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    reason = models.CharField(max_length=500)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_reservation_release'
+        constraints = [
+            models.CheckConstraint(condition=Q(quantity__gt=0), name='lean_reservation_release_quantity'),
+            models.CheckConstraint(
+                condition=Q(used_quantity__gte=0) & Q(used_quantity__lte=F('quantity')),
+                name='lean_reservation_release_used',
+            ),
+        ]
+
+
 class Inquiry(BaseModel):
     """询价比价单：同一批需求向多家供应商询价，比价后选定一家生成采购草稿，比价依据留档。"""
 

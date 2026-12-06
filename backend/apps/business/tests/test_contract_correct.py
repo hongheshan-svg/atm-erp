@@ -55,6 +55,58 @@ class ContractCorrectionTests(Signed, TestCase):
         self.assertEqual(sale.contract_date, corrected)
         self.assertEqual(str(task.time_entries.get().date), work_date)
 
+    def test_awaiting_node_expected_date_follows_correction(self):
+        """待起算节点改了预计日期后，客户对账单上的「预计收款日」跟着变。"""
+        sale, project = self.signed()
+        entry = Entry.objects.get(project=project, kind='receivable')
+        later = (date.fromisoformat(TODAY) + timedelta(days=40)).isoformat()
+        self.correct(
+            sale,
+            [
+                {
+                    'entry': entry.pk,
+                    'title': '验收款',
+                    'amount': '100',
+                    'due_date': later,
+                    'trigger': 'all_accepted',
+                    'trigger_days': 30,
+                }
+            ],
+        )
+        entry.refresh_from_db()
+        self.assertEqual((entry.triggered_on, str(entry.planned_date), str(entry.due_date)), (None, later, later))
+
+    def test_cancel_and_reopen_keeps_removed_and_unsigned_nodes_voided(self):
+        """取消再恢复项目只还原本次取消作废的节点；更正删除、撤销签约作废的节点不复活。"""
+        sale, project = self.signed()
+        entry = Entry.objects.get(project=project, kind='receivable')
+        self.correct(
+            sale,
+            [
+                {'entry': entry.pk, 'title': '预付款', 'amount': '60', 'due_date': TODAY},
+                {'title': '尾款', 'amount': '40', 'due_date': TODAY},
+            ],
+        )
+        tail = Entry.objects.get(project=project, kind='receivable', title='尾款')
+        self.correct(sale, [{'entry': entry.pk, 'title': '预付款', 'amount': '60', 'due_date': TODAY}])
+        self.post('manager', f'projects/{project.pk}/cancel/', {'reason': '客户暂停'})
+        self.post('manager', f'projects/{project.pk}/reopen/', {'reason': '客户恢复'})
+        live = set(
+            Entry.objects.filter(project=project, kind='receivable', cancelled=False).values_list('pk', flat=True)
+        )
+        self.assertEqual(live, {entry.pk})
+        entry.refresh_from_db()
+        self.assertEqual(entry.credit_amount, 0)
+
+        self.post('manager', f'sales/{sale.pk}/unsign/', {'reason': '合同重签'})
+        self.post('manager', f'projects/{project.pk}/cancel/', {'reason': '暂缓'})
+        self.post('manager', f'projects/{project.pk}/reopen/', {'reason': '继续报价'})
+        project.refresh_from_db()
+        self.assertEqual(project.status, 'quoted')
+        self.assertFalse(Entry.objects.filter(project=project, kind='receivable', cancelled=False).exists())
+        tail.refresh_from_db()
+        self.assertTrue(tail.cancelled)
+
     def test_paid_node_is_corrected_in_place_and_contract_amount_follows(self):
         sale, project = self.signed()
         entry = Entry.objects.get(project=project, kind='receivable')

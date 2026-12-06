@@ -123,6 +123,7 @@ MODULES = (
         'document_field': None,
         'tables': (
             ('purchase_warranties', '采购质保记录', models.PurchaseWarranty),
+            ('reservation_releases', '长周期件挪用批准', models.ReservationRelease),
             ('stocktake_lines', '盘点明细', models.StocktakeLine),
             ('stocktake_batches', '批量盘点单', models.StocktakeBatch),
             ('stock_moves', '库存流水', models.StockMove),
@@ -469,6 +470,7 @@ def purge(actor, key, data):
 
             if 'inventory' in cleared:
                 for label, model in (
+                    ('长周期件挪用批准', models.ReservationRelease),
                     ('盘点明细', models.StocktakeLine),
                     ('批量盘点单', models.StocktakeBatch),
                     ('库存流水', models.StockMove),

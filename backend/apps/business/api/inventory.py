@@ -28,7 +28,7 @@ from ..serializers import (
     MoveSerializer,
     StockSerializer,
 )
-from ..services import inventory, outsourcing, scan_ops, warehouse_ops
+from ..services import inventory, outsourcing, procurement_rules, scan_ops, warehouse_ops
 from ..services.common import live_receipts
 from .common import ImportableMixin, ReadView, key
 
@@ -137,6 +137,13 @@ class StockView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'])
     def count(self, request, pk=None):
         return Response(inventory.count(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'])
+    def release(self, request, pk=None):
+        """长周期件批准挪用：采购经理或经理给项目批准挪用额度，仓管凭额度领用。"""
+        return Response(
+            procurement_rules.grant_release(request.user, key(request), self.get_object().pk, request.data), status=201
+        )
 
 
 class StocktakeListView(PermissionMixin, APIView):

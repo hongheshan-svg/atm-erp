@@ -61,6 +61,8 @@ const returnedLabels: Record<string, string> = { 反审: '已反审，待修改'
 export function receiptStatus(row: Row): string {
   if (row.change_request) return '修改申请待处理'
   if (row.status === 'draft' && row.returned_action) return returnedLabels[row.returned_action] || '已退回，待修改'
+  // 两级审批：一级已批、等经理终审时写明一审人，工作台和列表不再只显示「待批准」。
+  if (row.status === 'submitted' && row.first_approved_by_name) return `待终审 · 一审 ${row.first_approved_by_name}`
   const pending = (row.lines || []).reduce((sum: bigint, line: Row) => sum + (toScaled(line.pending_quantity || '0', QUANTITY_SCALE) ?? 0n), 0n)
   if (!pending) return display(row.status)
   const arrivedOnly = !(row.lines || []).some((line: Row) => Number(line.received_quantity || 0) > 0)

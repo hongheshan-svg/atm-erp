@@ -27,7 +27,7 @@ const customerGroups = computed(() => {
 })
 const truncatedContracts = computed(() => Math.max(0, (Number(report.value?.count) || 0) - customerGroups.value.length))
 function customerDue(row: Row) {
-  if (row.awaiting_trigger) return `预计 ${row.planned_date || row.due_date || '—'}`
+  if (row.awaiting_trigger) return `预计 ${row.due_date || row.planned_date || '—'}`
   return row.due_date || '—'
 }
 const error = ref('')

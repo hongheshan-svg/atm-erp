@@ -135,7 +135,7 @@ async function exportStatement(fileFormat: 'xlsx' | 'csv') {
 }
 
 function duePrimary(row: Row) {
-  if (row.awaiting_trigger) return `预计 ${row.planned_date || row.due_date || '—'}`
+  if (row.awaiting_trigger) return `预计 ${row.due_date || row.planned_date || '—'}`
   return row.due_date || '—'
 }
 
