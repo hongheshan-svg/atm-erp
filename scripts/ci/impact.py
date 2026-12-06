@@ -126,6 +126,8 @@ MODULE_FILES = {
         'warehouse_ops',
         'StocktakePanel',
         'QRLabelDialog',
+        'scan_ops',
+        'WarehouseScanPanel',
         'corrections',
         'InventoryPage',
         'IssueSlipPage',

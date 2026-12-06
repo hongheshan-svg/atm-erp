@@ -28,7 +28,7 @@ from ..serializers import (
     MoveSerializer,
     StockSerializer,
 )
-from ..services import inventory, outsourcing, warehouse_ops
+from ..services import inventory, outsourcing, scan_ops, warehouse_ops
 from ..services.common import live_receipts
 from .common import ImportableMixin, ReadView, key
 
@@ -123,6 +123,11 @@ class StockView(ImportableMixin, ReadView):
     def outsource_balance(self, request):
         """外协厂商代管物料结存余额。"""
         return Response(outsourcing.balance(request.user, request.query_params))
+
+    @action(detail=False, methods=['get'], url_path='scan-resolve')
+    def scan_resolve(self, request):
+        """扫码作业台统一解析接口：支持系统二维码、物料/图号、采购单号、项目号与库位。"""
+        return Response(scan_ops.resolve_scan(request.user, request.query_params.get('code', '')))
 
     @action(detail=False, methods=['post'])
     def transfer(self, request):
