@@ -178,6 +178,7 @@ class Project(BaseModel):
     customer = models.ForeignKey(Partner, models.PROTECT, related_name='projects')
     manager = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='managed_projects')
     members = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name='projects', db_table='lean_project_member')
+    kickoff_date = models.DateField(null=True, blank=True)
     task_supervisors = models.JSONField(default=dict, blank=True)
     supervisor_revision = models.PositiveIntegerField(default=0)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)

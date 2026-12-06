@@ -3,6 +3,7 @@
 ## 手工编号与自动编号并行（2026-11-07）
 
 - 七类 CodeRule（item/partner/sale/project/purchase/delivery/reconciliation）的新增服务统一接受可选字符串 code；最多30字符，去首尾空白、拒绝不可见字符。非空按原文保存，不消耗计数；留空沿用自动规则，跳过包括软删除在内的已用编号。锁内检查全局唯一性，不自动改号，不支持通过普通编辑改号。
+- 项目新增和编辑接受可选的项目启动日期 `kickoff_date`，由项目经理独立维护，项目排期优先采用此日期。设计等前期任务的实际日期及工时可早于签约日，发货和补充协议继续按合同日期校验。
 - 销售签约接受可选 project_code，仅新建执行项目使用；已关联历史项目不得借签约改号。合同号仍为独立事实。
 - 往来单位、销售、项目、采购、交付导入在模板末尾追加本单编号列（采购其后另有超 BOM 采购原因列），兼容此前表头；物料沿用原编码列。采购同分组的自编单号必须一致。新增 reconciliations 导入仅允许财务/管理员创建草稿，沿用原款项范围、附件归属、额度、财务期间锁和原服务；不确认、不付款。
 - BOM十五列模板接受未使用的自编编码，须补名称/规格/单位，类别可选但选了仍校验图号与规格；已有编码只复用且校验补填资料。自动建料继续要求类别，仅完整身份相同才自动复用。预览回滚不占号，自编编号在预览直接显示；确认重新锁内校验。
@@ -106,7 +107,7 @@ BOM写入/读取新增 required_date、application_date（可空日期）、appl
 - 生产经理只在参与项目创建装配/调试任务，管理装配/调试/安装/售后派工、完成及团队工时。项目返回 `can_manage_production`、`can_register_service`；任务返回 `can_manage`、`can_cancel`、`can_reopen`；工时返回 `can_amend`，均按动作所需角色和项目范围计算。任务 `can_manage` 表示该任务的管理权限，不授予项目管理；项目原 `can_manage` 仍只表示项目管理。取消/重开还需符合阶段、交付与收费约束。角色撤销或移出项目后，幂等重放仍重新授权。
 - 账户前向迁移只扩充合法枚举与约束，不改变已有角色或数据，不新增 Role 表及权限树。首次安装团队、用户管理、角色筛选、目录、角色回显和多岗位授权均支持十一岗。
 
-`/api/auth/login/` 接收 username/password，返回 access/refresh；`refresh/` 接收 refresh；`me/` 返回 id、username、display_name、role、roles、management_reports；`directory/` 返回启用人员 id/display_name/role/roles 数组。`password/` 接收 old_password/new_password，修改后令牌撤销，重新登录。`logout/` POST 可带 `{refresh}`，不要求登录态有效：请求头 access 有效时吊销它，并只吊销同一账号的 refresh；access 缺失或已过期时直接吊销所带的有效 refresh；始终返回 200。吊销记录存缓存，到令牌原有效期为止。
+`/api/auth/login/` 接收 username/password 及可选 remember（默认 false，true 时 refresh 有效期延长至 30 天，access 保持 15 分钟），返回 access/refresh；`refresh/` 接收 refresh；`me/` 返回 id、username、display_name、role、roles、management_reports；`directory/` 返回启用人员 id/display_name/role/roles 数组。`password/` 接收 old_password/new_password，修改后令牌撤销，重新登录。`logout/` POST 可带 `{refresh}`，不要求登录态有效：请求头 access 有效时吊销它，并只吊销同一账号的 refresh；access 缺失或已过期时直接吊销所带的有效 refresh；始终返回 200。吊销记录存缓存，到令牌原有效期为止。
 
 `/api/auth/users/` 管理员 GET/POST，`users/{id}/` GET/PATCH：username、display_name、roles（兼容旧 role）、hourly_cost、is_active、password、management_reports。新增必填非空密码；管理员创建/重设密码及首次向导添加人员不限制密码长度、常见密码或字符组合。页面支持本地安全随机生成20位初始密码，也可手动设置；编辑时不提交密码则保留原密码。密码不回显、不入日志/审计，仅哈希存储。用户后续在“设置 → 我的账户”自行改密，仍校验原密码与新密码强度（至少12位等），所有密码校验提示固定中文，不新增强制改密流程。新增与修改沿用业务写入的幂等链路：必须带 Idempotency-Key（缺失 400），同一标识重试回放首次结果（新增仍返回 201 与同一用户，不再报用户名重复），数据不同返回 409；回执只保存加盐后的密码摘要，不存明文。不可移除最后管理员。management_reports 默认为 false，包含 manager 角色时允许设为 true；管理员自动可看经营报表。授权更正留审计，me 返回本人此开关，不接受用户自行更改。
 

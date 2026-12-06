@@ -20,7 +20,7 @@ vi.mock('../session', async importOriginal => ({
 }))
 const project = {
   id: 7, code: 'PRJ-7', name: '自动装配线', customer_name: '客户甲', manager_name: '张经理', status: 'active',
-  equipment_quantity: 12, due_date: '2099-12-20', warranty_months: 12, contract_amount: '2860000.00',
+  equipment_quantity: 12, kickoff_date: '2099-11-01', due_date: '2099-12-20', warranty_months: 12, contract_amount: '2860000.00',
   requirements: '第一行需求说明\n第二行需求说明',
 }
 // 子页签桩把每个具名插槽都渲染出来，便于检查页签内的入口。
@@ -60,6 +60,7 @@ it('remembers an expanded overview for the next visit', async () => {
   const first = await render()
   await button(first, '展开项目概览').trigger('click')
   expect(first.find('.project-summary').isVisible()).toBe(true)
+  expect(first.find('.project-summary').text()).toContain('项目启动日期2099-11-01')
   expect(first.find('.project-brief').exists()).toBe(false)
   expect(localStorage.getItem('project-overview')).toBe('expanded')
   first.unmount()

@@ -1,6 +1,6 @@
 import { cancelEditing } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, login } from './fixtures'
+import { test, expect, login, authenticate, businessDate, submitDialog } from './fixtures'
 
 test('设备需求提示、整数校验和多行输入适应桌面与移动端', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -40,4 +40,30 @@ test('设备需求提示、整数校验和多行输入适应桌面与移动端',
   await page.screenshot({ path: info.outputPath('industry-project-validation.png'), fullPage: true, animations: 'disabled' })
   await cancelEditing(dialog)
   expect(writes).toBe(0)
+})
+
+test('销售签单后项目经理可在原项目补填签约前的启动日期', async ({ page }, info) => {
+  const password = process.env.E2E_ADMIN_PASSWORD!
+  await login(page, 'admin', password)
+  const api = await authenticate(page.request, 'admin', password)
+  const me = await api.get('/api/auth/me/')
+  const customer = await api.post('/api/business/partners/', { name: `提前设计客户${Date.now()}`, kind: 'customer' })
+  const sale = await api.post('/api/business/sales/', { name: '提前设计设备', customer: customer.id, manager: me.id })
+  await api.post(`/api/business/sales/${sale.id}/quote/`, { amount: '100' }, 200)
+  const signed = businessDate()
+  const kickoff = businessDate(-7)
+  const { project } = await api.post(`/api/business/sales/${sale.id}/sign/`, {
+    date: signed, manager: me.id, milestones: [{ title: '合同款', amount: '100', due_date: signed }],
+  }, 200)
+  await page.goto(`/erp/projects/${project}`)
+  await page.getByRole('button', { name: '项目操作 ▾', exact: true }).click()
+  await page.getByRole('menuitem', { name: '编辑项目', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑项目', exact: true })
+  await dialog.getByLabel('项目启动日期', { exact: true }).fill(kickoff)
+  await dialog.getByLabel('原因 / 说明', { exact: true }).fill('补录方案设计实际启动日期')
+  await submitDialog(page, `business/projects/${project}/edit/`, 200)
+  await page.getByRole('button', { name: '展开项目概览', exact: true }).click()
+  await expect(page.locator('.project-summary')).toContainText(kickoff)
+  expect(await api.get(`/api/business/projects/${project}/`)).toMatchObject({ kickoff_date: kickoff, contract_date: signed })
+  await page.screenshot({ path: info.outputPath('project-kickoff.png'), animations: 'disabled' })
 })

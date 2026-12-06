@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { read } from '../api'
 import { login, wecomLogin } from '../session'
 import { message } from '../utils/request'
+import { localStore } from '../utils/storage'
 import { View, Hide } from '@element-plus/icons-vue'
 import automation from '../assets/login-automation.jpg'
 import { version } from '../../package.json'
@@ -12,20 +13,49 @@ import { version } from '../../package.json'
 const stacked = useNarrow('(max-width: 760px)')
 const router = useRouter()
 const route = useRoute()
-const username = ref('')
+const REMEMBERED_USERNAME = 'remembered_username'
+const REMEMBER_LOGIN = 'remember_login'
+const username = ref(localStore.get(REMEMBERED_USERNAME) || '')
 const password = ref('')
 const error = ref('')
 const busy = ref(false)
 const passwordVisible = ref(false)
+const keepSignedIn = ref(localStore.get(REMEMBER_LOGIN) !== '0')
+
+// Chromium（Chrome / Edge）在 HTTPS 下支持 PasswordCredential 显式写入密码管理器；
+// 内网 HTTP 下依赖标准登录表单（autocomplete + pushState 跳转）触发浏览器自带保存密码提示。
+type BrowserPassword = new (data: { id: string; password: string }) => Credential
+async function offerBrowserPasswordSave(id: string, secret: string) {
+  const Password = (window as Window & { PasswordCredential?: BrowserPassword }).PasswordCredential
+  if (!window.isSecureContext || !Password || !navigator.credentials?.store) return
+  try {
+    await Promise.race([
+      navigator.credentials.store(new Password({ id, password: secret })),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ])
+  } catch {
+    // 浏览器密码管理器受用户设置或策略控制，保存失败不阻断正常登录。
+  }
+}
 const wecomEnabled = ref(false)
 const wecomAuthorizeUrl = ref('')
 
 async function submit() {
+  if (busy.value) return
   busy.value = true
   error.value = ''
+  // 提交前恢复 type="password"，确保 Chrome / Edge 能按密码字段识别本次登录。
+  passwordVisible.value = false
+  const id = username.value
+  const secret = password.value
+  const remember = keepSignedIn.value
   try {
-    await login(username.value, password.value)
-    await router.replace('/workbench')
+    await login(id, secret, remember)
+    localStore.set(REMEMBER_LOGIN, remember ? '1' : '0')
+    if (remember) localStore.set(REMEMBERED_USERNAME, id)
+    else localStore.remove(REMEMBERED_USERNAME)
+    await offerBrowserPasswordSave(id, secret)
+    await router.push('/workbench')
   } catch (e) {
     error.value = message(e)
   } finally {
@@ -79,20 +109,23 @@ onMounted(async () => {
       <h1>欢迎登录</h1>
       <p class="muted">使用管理员分配的账号登录</p>
       <el-alert v-if="route.query.setup === 'complete'" title="首次配置完成，请使用新密码登录。" type="success" :closable="false" />
-      <form @submit.prevent="submit">
+      <form method="post" action="/erp/login" @submit.prevent="submit">
         <el-alert v-if="error" :title="error" type="error" role="alert" :closable="false" /><label
           class="field"
-          ><span>用户名</span><input v-model="username" required autocomplete="username" placeholder="请输入用户名" /></label
+          ><span>用户名</span><input v-model="username" type="text" name="username" required autocomplete="username" placeholder="请输入用户名" /></label
         ><label class="field"
           ><span>密码</span
           ><span class="password-control"><input
             v-model="password"
+            name="password"
             aria-label="密码"
             required
             :type="passwordVisible ? 'text' : 'password'"
             placeholder="请输入密码"
             autocomplete="current-password" /><button type="button" :aria-label="passwordVisible ? '隐藏密码' : '显示密码'" :aria-pressed="passwordVisible" @click="passwordVisible = !passwordVisible"><el-icon><component :is="passwordVisible ? Hide : View" /></el-icon></button></span></label
-        ><el-button type="primary" native-type="submit" :loading="busy">登录</el-button>
+        >
+        <label class="remember-password"><input v-model="keepSignedIn" type="checkbox" />保持登录（30 天）</label>
+        <el-button type="primary" native-type="submit" :loading="busy">登录</el-button>
         <el-button v-if="wecomEnabled" plain style="margin-left: 0; margin-top: 10px" :disabled="busy" @click="startWecomLogin">企业微信扫码登录</el-button>
       </form>
       <p class="login-help">账号由管理员分配，如需帮助请联系管理员。</p>
@@ -115,8 +148,9 @@ onMounted(async () => {
 .login-card > .muted { font-size: 16px; margin-bottom: clamp(16px, 5vh, 48px); }
 .login-card .field { margin: clamp(14px, 3vh, 28px) 0; font-size: 15px; gap: clamp(6px, 1.2vh, 12px); }
 /* 44px floor keeps the touch target usable however short the viewport gets. */
-.login-card input { min-height: clamp(44px, 6.5vh, 56px); }
+.login-card .field input { min-height: clamp(44px, 6.5vh, 56px); }
 .login-card form > .el-button { height: clamp(44px, 6.5vh, 56px); font-size: 18px; }
+.remember-password { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; cursor: pointer; }
 .login-help { margin-top: clamp(12px, 2.4vh, 22px); text-align: center; font-size: 13px; color: var(--mute); line-height: 1.7; }
 .password-control { position: relative; display: block; }
 .password-control input { padding-right: 48px; }
@@ -130,9 +164,14 @@ onMounted(async () => {
   .login-brand .brand-mark { width: 40px; height: 40px; font-size: 26px; }
   .login-brand h1 { font-size: clamp(20px, 3.8vh, 24px); margin: clamp(4px, 1vh, 8px) 0; }
   .login-brand > p { font-size: 14px; margin: clamp(6px, 1.6vh, 14px) 0 0; }
+  .login-card .field { margin: 12px 0; }
+  .login-help { margin: 10px 0; }
   .login-brand img { display: none; }
   .login-card { width: min(460px, calc(100% - 48px)); margin: clamp(4px, 1.5vh, 12px) auto; }
   .login-card h1 { font-size: clamp(22px, 4vh, 28px); }
   .login-card > .muted { margin-bottom: clamp(12px, 3vh, 24px); }
+}
+@media (max-width: 760px) and (max-height: 680px) {
+  .login-brand > p { display: none; }
 }
 </style>

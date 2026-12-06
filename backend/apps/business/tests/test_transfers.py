@@ -70,8 +70,7 @@ class TransferTests(BusinessFixtures, TestCase):
             project=project, title='结构设计', kind='design', discipline='mechanical', assignee=engineer
         )
         today = date.fromisoformat(TODAY)
-        # 签约日即 TODAY，工时日期不能更早。
-        rows = [[str(task.pk), engineer.username, str(today + timedelta(days=i)), '1', '设计'] for i in range(3)]
+        rows = [[str(task.pk), engineer.username, str(today - timedelta(days=i)), '1', '设计'] for i in range(3)]
         preview = self.preview('time', rows, role='mechanical_engineer')
         self.assertTrue(preview.data['can_import'], preview.data)
         with (
@@ -397,12 +396,14 @@ class TransferTests(BusinessFixtures, TestCase):
             self.assertEqual(self.clients['admin'].get('/api/business/items/export/').status_code, 400)
         # 导出排除仅用于前端按钮显隐和原始 JSON 快照的列，且不裸露未翻译的英文字段名。
         for path, forbidden in (
-            ('/api/business/projects/export/', ('can_manage', 'can_edit_bom', 'has_sale')),
+            ('/api/business/projects/export/', ('can_manage', 'can_edit_bom', 'has_sale', 'kickoff_date')),
             ('/api/business/purchases/export/', ('can_approve', 'change_request', 'revision_role', 'revision_pending')),
             ('/api/business/reconciliations/export/', ('snapshot', 'valid')),
             ('/api/business/documents/export/', ('download_url', 'original_name')),
         ):
             header = self.clients['admin'].get(path).content.decode('utf-8-sig').splitlines()[0]
+            if path == '/api/business/projects/export/':
+                self.assertIn('项目启动日期', header)
             for name in forbidden:
                 self.assertNotIn(name, header, (path, header))
 
