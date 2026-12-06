@@ -74,6 +74,8 @@ class UnitTemplatesAndQuoteRollupTests(BusinessFixtures, TestCase):
         )
 
     def test_quote_cost_rollup_cascade_save_and_import_to_project(self):
+        # 额外垫一个物料确保 i_agr.pk != self.supplier.pk，验证 (supplier_id, item_id) 协议价键解包正确
+        Item.objects.create(code='QR-PAD', name='占位物料', part_type='standard', unit='个')
         i_agr = Item.objects.create(code='QR-AGR', name='协议价导轨', part_type='standard', unit='根')
         i_po = Item.objects.create(code='QR-PO', name='历史价电机', part_type='standard', unit='台')
         i_stk = Item.objects.create(code='QR-STK', name='库存均价气缸', part_type='standard', unit='支')

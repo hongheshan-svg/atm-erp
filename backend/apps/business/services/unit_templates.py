@@ -353,7 +353,7 @@ def item_cost_lookup(item_ids):
 
     # 1. 有效协议价（同物料多家取最低有效协议价，便于保守成本卷算）
     agreements = active_agreements(ids)
-    for (item_id, _sup_id), agr in agreements.items():
+    for (_sup_id, item_id), agr in agreements.items():
         current = resolved.get(item_id)
         if current is None or agr.unit_price < current['unit_price']:
             resolved[item_id] = {'unit_price': agr.unit_price, 'price_source': 'agreement'}

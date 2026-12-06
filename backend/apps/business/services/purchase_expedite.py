@@ -358,7 +358,7 @@ def consolidated_demand(user, params):
                 'supplier_name': agr.supplier.name,
                 'unit_price': f'{agr.unit_price:.2f}',
             }
-            for (agr_item, _sup), agr in agreements.items()
+            for (_sup, agr_item), agr in agreements.items()
             if agr_item == item_id
         ]
         items_out.append(
