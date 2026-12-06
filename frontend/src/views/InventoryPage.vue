@@ -8,6 +8,7 @@ import LowStockPanel from '../components/LowStockPanel.vue'
 import OutsourcePanel from '../components/OutsourcePanel.vue'
 import StocktakePanel from '../components/StocktakePanel.vue'
 import StockSummaryPanel from '../components/StockSummaryPanel.vue'
+import WarehouseScanPanel from '../components/WarehouseScanPanel.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { can, purchaseReader } from '../session'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -18,6 +19,7 @@ const route = useRoute()
 const router = useRouter()
 const tabs = computed(() => [
   { key: 'stocks', label: '现有库存' },
+  { key: 'scan', label: '扫码作业台' },
   { key: 'stale', label: '呆滞料复用' },
   { key: 'low-stock', label: '低库存补货' },
   { key: 'outsource', label: '委外收发' },
@@ -75,6 +77,7 @@ function closeBomIssue() {
       <router-link :to="{ path: '/inventory', query: { section: 'stocks', intent: 'issue', project: projectId || 'all' } }">项目领料</router-link>
       <router-link :to="{ path: '/inventory', query: { section: 'moves', intent: 'return', project: projectId || 'all' } }">项目退料</router-link>
       <router-link :to="{ path: '/inventory', query: { section: 'stocks', issue: 'bom', project: projectId || 'all' } }">按 BOM 领料</router-link>
+      <router-link :to="{ path: '/inventory', query: { section: 'scan', project: projectId || 'all' } }">扫码作业台</router-link>
     </nav>
     <el-alert v-if="issueError" :title="`按 BOM 领料读取失败：${issueError}`" type="error" :closable="false" show-icon role="alert" />
     <section v-if="issuedSlip" class="saved-result" role="status"><strong>按 BOM 领料成功 · 领料单 {{ issuedSlip.code }}</strong><span>可查看并打印领料单，交领料人签字。</span><router-link class="el-button el-button--primary" :to="slipRoute(issuedSlip.id)">查看 / 打印领料单</router-link><el-button text aria-label="关闭结果提示" @click="issuedSlip = null">关闭提示</el-button></section>
@@ -85,7 +88,7 @@ function closeBomIssue() {
       title="现有库存"
       :allow-create="false"
       :revision="revision"
-      @changed="refresh" /><p v-if="can(['admin'])" class="muted">安装时的期初入库请到 <router-link to="/settings?section=initialization">管理员初始化</router-link>。</p></template><template #stale><StaleStockPanel :revision="revision" /></template><template #low-stock><LowStockPanel :revision="revision" @changed="refresh" /></template><template #outsource><OutsourcePanel :revision="revision" @changed="refresh" /></template><template #stocktake><StocktakePanel :revision="revision" @changed="refresh" /></template><template #summary><StockSummaryPanel :revision="revision" /></template><template #moves>
+      @changed="refresh" /><p v-if="can(['admin'])" class="muted">安装时的期初入库请到 <router-link to="/settings?section=initialization">管理员初始化</router-link>。</p></template><template #scan><WarehouseScanPanel :revision="revision" :project-id="projectId" @changed="refresh" /></template><template #stale><StaleStockPanel :revision="revision" /></template><template #low-stock><LowStockPanel :revision="revision" @changed="refresh" /></template><template #outsource><OutsourcePanel :revision="revision" @changed="refresh" /></template><template #stocktake><StocktakePanel :revision="revision" @changed="refresh" /></template><template #summary><StockSummaryPanel :revision="revision" /></template><template #moves>
       <div v-if="can(['admin', 'warehouse'])" class="toolbar" style="margin-bottom: 10px">
         <el-button type="primary" plain @click="openBatchReturn(projectId)">项目批量退料</el-button>
       </div>
