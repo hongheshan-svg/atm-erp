@@ -355,6 +355,20 @@ class ProjectView(ImportableMixin, ReadView):
         report['performance'] = performance(project, report)
         return Response(report)
 
+    @action(detail=True, methods=['get'], url_path='variance-analysis')
+    def variance_analysis(self, request, pk=None):
+        """项目超支归因与工程变更损失账（只读，限金额可读岗位）。"""
+        from ..services import variance_borrowing
+
+        return Response(variance_borrowing.project_variance(request.user, self.get_object()))
+
+    @action(detail=True, methods=['get'], url_path='bom-borrowing')
+    def bom_borrowing(self, request, pk=None):
+        """跨项目同料借调与在库替代料视图（只读，不含成本金额）。"""
+        from ..services import variance_borrowing
+
+        return Response(variance_borrowing.bom_borrowing(request.user, self.get_object(), request.query_params))
+
     @action(detail=True, methods=['post'], url_path='budget')
     def budget(self, request, pk=None):
         return Response(budgets.revise(request.user, key(request), self.get_object().pk, request.data))
