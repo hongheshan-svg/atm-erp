@@ -1,0 +1,134 @@
+import { beforeEach, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import CashflowForecastPanel from './CashflowForecastPanel.vue'
+import { read } from '../api'
+
+vi.mock('../api', () => ({ read: vi.fn() }))
+
+function makeRouter() {
+  return createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+  })
+}
+
+const sampleForecast = {
+  generated_at: '2026-06-01T09:00:00+08:00',
+  as_of: '2026-06-01',
+  horizon_days: 90,
+  summary: {
+    confirmed_inflow: '30000.00',
+    pending_inflow: '40000.00',
+    total_inflow: '70000.00',
+    payable_outflow: '10000.00',
+    committed_po_outflow: '20000.00',
+    payroll_outflow: '30000.00',
+    company_expense_outflow: '10000.00',
+    total_outflow: '70000.00',
+    net_cashflow: '0.00',
+    conservative_net: '-40000.00',
+    min_cumulative_net: '-30000.00',
+    min_cumulative_week: '第2周 (06/08-06/14)',
+  },
+  overdue: {
+    receivable: '15000.00',
+    payable: '5000.00',
+    refund_in: '0.00',
+    refund_out: '0.00',
+    items: [],
+  },
+  assumptions: {
+    payroll_monthly: '30000.00',
+    payroll_source_month: '2026-05',
+    payroll_pay_day: 15,
+    company_expense_monthly: '10000.00',
+    company_expense_months: 2,
+  },
+  weeks: [
+    {
+      index: 1,
+      label: '第1周 (06/01-06/07)',
+      start_date: '2026-06-01',
+      end_date: '2026-06-07',
+      confirmed_inflow: '30000.00',
+      pending_inflow: '0.00',
+      total_inflow: '30000.00',
+      payable_outflow: '10000.00',
+      committed_po_outflow: '0.00',
+      payroll_outflow: '0.00',
+      company_expense_outflow: '0.00',
+      total_outflow: '10000.00',
+      net_cashflow: '20000.00',
+      conservative_net: '20000.00',
+      cumulative_net: '20000.00',
+      cumulative_conservative: '20000.00',
+      items: [
+        {
+          direction: 'in',
+          kind: 'receivable',
+          kind_label: '应收回款',
+          due_date: '2026-06-03',
+          title: '预付款',
+          project: 1,
+          project_code: 'PRJ-01',
+          partner_name: '甲客户',
+          amount: '30000.00',
+          pending: false,
+          path: '/projects/1?tab=finance',
+        },
+      ],
+    },
+    {
+      index: 2,
+      label: '第2周 (06/08-06/14)',
+      start_date: '2026-06-08',
+      end_date: '2026-06-14',
+      confirmed_inflow: '0.00',
+      pending_inflow: '40000.00',
+      total_inflow: '40000.00',
+      payable_outflow: '0.00',
+      committed_po_outflow: '20000.00',
+      payroll_outflow: '30000.00',
+      company_expense_outflow: '10000.00',
+      total_outflow: '60000.00',
+      net_cashflow: '-20000.00',
+      conservative_net: '-60000.00',
+      cumulative_net: '0.00',
+      cumulative_conservative: '-40000.00',
+      items: [],
+    },
+  ],
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(read).mockResolvedValue(sampleForecast)
+})
+
+it('展示未来资金流入流出、逾期积压池、明细，并支持本地账面资金与保守口径实时推演', async () => {
+  const wrapper = mount(CashflowForecastPanel, {
+    global: {
+      plugins: [ElementPlus, makeRouter()],
+      stubs: { EChart: { template: '<div class="echart-stub" />' } },
+    },
+  })
+  await flushPromises()
+
+  expect(read).toHaveBeenCalledWith('/business/entries/cashflow-forecast/', { horizon: 90 })
+  expect(wrapper.text()).toContain('资金滚动预测（现金流日历）')
+  expect(wrapper.text()).toContain('70,000.00')
+  expect(wrapper.text()).toContain('15,000.00')
+  expect(wrapper.text()).toContain('预付款')
+  // 默认扣减已逾期应付 5,000 且账面资金为 0 -> 第2周结余 -5,000 触发缺口预警
+  expect(wrapper.text()).toContain('资金缺口预警')
+
+  // 输入账面可用资金 100,000 后缺口消失，最低结余变为 95,000
+  const cashInput = wrapper.get('input[aria-label="账面可用资金测算"]')
+  await cashInput.setValue('100000')
+  await flushPromises()
+  expect(wrapper.text()).toContain('最低模拟结余')
+  expect(wrapper.text()).toContain('95,000.00')
+  wrapper.unmount()
+})

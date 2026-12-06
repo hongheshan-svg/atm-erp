@@ -13,6 +13,7 @@ import { pageSize } from '../pagination'
 import ReportAttention from '../components/ReportAttention.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import ReportCharts from '../components/ReportCharts.vue'
+import CashflowForecastPanel from '../components/CashflowForecastPanel.vue'
 
 const data = ref<Row | null>(null)
 // 逾期账龄是全公司口径，与项目筛选无关：只在进入页面和点「刷新」时取，筛选不重复计算。
@@ -117,6 +118,7 @@ watch(pageSize, () => load())
       <span v-for="amount in watchAmounts" :key="amount.key">{{ amount.label }} <strong>{{ money(data.summary[amount.key], { currency: true }) }}</strong></span>
     </section>
     <ReportCharts :data="data" :aging="aging" />
+    <CashflowForecastPanel v-if="data.company" :compact="true" />
     <section class="panel" aria-label="项目经营明细">
       <header class="panel-heading"><h2>项目经营明细 <span class="record-count">{{ data.count }}</span></h2><small class="muted">更新于 {{ new Date(data.generated_at).toLocaleString('zh-CN') }}</small></header>
       <BusinessTable label="项目经营明细" :row-offset="(data.page - 1) * pageSize" :numbered="!narrow" :max-height="pageSize > 20 ? 560 : undefined" :data="data.results" stripe empty-text="没有符合筛选条件的项目">

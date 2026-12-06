@@ -69,6 +69,13 @@ class EntryView(ImportableMixin, ReadView):
 
         return Response(portfolio_four_flow(request.user, request.query_params))
 
+    @action(detail=False, methods=['get'], url_path='cashflow-forecast')
+    def cashflow_forecast(self, request):
+        """未来 30/60/90 天公司级资金滚动预测（限管理员、财务及获授权总经理）。"""
+        from ..services.cashflow_forecast import forecast
+
+        return Response(forecast(request.user, request.query_params))
+
     @action(detail=False, methods=['post'])
     def expense(self, request):
         return Response(finance.expense(request.user, key(request), request.data), status=201)
