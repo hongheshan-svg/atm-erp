@@ -6,7 +6,7 @@
     python scripts/ci/api_fields.py            # 重新生成 frontend/src/api/fields.json
     python scripts/ci/api_fields.py --check    # 核对已提交的文件是否最新（checks 阶段）
 
-依赖开发工具 drf-spectacular（requirements-dev.txt），生产运行时不安装。
+依赖开发工具 drf-spectacular（requirements-dev.txt，其中运行时依赖按 constraints.txt 固定），生产运行时不安装。
 """
 
 import argparse
