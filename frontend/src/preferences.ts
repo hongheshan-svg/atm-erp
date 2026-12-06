@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { read, write } from './api'
 import { requestKey } from './utils/request'
 import { localStore } from './utils/storage'
@@ -16,16 +16,27 @@ export type Theme = { mode: 'light' | 'dark' | 'system'; density: 'comfortable' 
 export const defaultTheme: Theme = { mode: 'light', density: 'comfortable' }
 
 export function preference<T>(key: string, fallback: T): T {
-  const value = preferences.value[key]
+  const value = preferences.value?.[key]
   return (value === undefined || value === null ? fallback : value) as T
 }
 
 export async function loadPreferences() {
   if (!user.value || loadedFor === user.value.id) return
   loadedFor = user.value.id
-  try { preferences.value = await read('/auth/preferences/') } catch { preferences.value = {} }
+  try {
+    const loaded = await read('/auth/preferences/')
+    preferences.value = loaded && typeof loaded === 'object' && !Array.isArray(loaded) ? loaded : {}
+  } catch {
+    preferences.value = {}
+  }
   preferencesReady.value = true
   applyTheme()
+}
+
+export function resetPreferences() {
+  loadedFor = null
+  preferencesReady.value = false
+  preferences.value = { theme: preferences.value?.theme }
 }
 
 export function setPreference(key: string, value: unknown, delay = 400) {
@@ -58,4 +69,3 @@ export function applyCachedTheme() {
   applyTheme()
 }
 media?.addEventListener?.('change', applyTheme)
-watch(user, value => { if (!value) { loadedFor = null; preferencesReady.value = false; preferences.value = { theme: preferences.value.theme } } else void loadPreferences() })

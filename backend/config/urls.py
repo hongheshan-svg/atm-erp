@@ -1,6 +1,3 @@
-from django.urls import include, path
-from rest_framework.routers import SimpleRouter
-
 from apps.accounts.api import (
     DirectoryView,
     LoginView,
@@ -25,6 +22,8 @@ from apps.core.views import (
     health,
 )
 from apps.core.wecom import WeComSettingsView, WeComTestView
+from django.urls import include, path
+from rest_framework.routers import SimpleRouter
 
 accounts = SimpleRouter()
 accounts.register('users', UserView)

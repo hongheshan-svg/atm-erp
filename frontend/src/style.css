@@ -498,7 +498,7 @@ h3 {
   flex-shrink: 0;
   margin-top: 12px;
   padding-top: 8px;
-  background: white;
+  background: var(--panel);
 }
 .el-dialog__headerbtn { top: 12px; right: 12px; }
 .el-table__empty-block { min-height: 150px; }

@@ -4,7 +4,7 @@ import { ElConfigProvider } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { useRoute, useRouter } from 'vue-router'
 import { user, logout } from './session'
-import { defaultTheme, preference, setPreference, type Theme } from './preferences'
+import { defaultTheme, loadPreferences, preference, resetPreferences, setPreference, type Theme } from './preferences'
 import { handleGlobalKey } from './shortcuts'
 import { navigation } from './navigation'
 import SystemUpgrade from './components/SystemUpgrade.vue'
@@ -30,8 +30,13 @@ const currentModule = computed(() => navigation().find(item => route.path.starts
 watch(user, (value) => {
   closeDocumentPreview()
   searchOpen.value = false
-  if (!value && route.path !== '/login') void router.replace('/login')
-})
+  if (!value) {
+    resetPreferences()
+    if (route.path !== '/login') void router.replace('/login')
+  } else {
+    void loadPreferences()
+  }
+}, { immediate: true })
 function onGlobalKeydown(e: KeyboardEvent) {
   if (!user.value || ['/login', '/setup'].includes(route.path)) return
   handleGlobalKey(e, router, { search: () => { searchOpen.value = !searchOpen.value }, help: () => { helpOpen.value = true } })

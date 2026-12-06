@@ -154,8 +154,6 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     return {
       title: row ? '编辑销售' : '新建销售',
       path: row ? `${path}${row.id}/edit/` : path,
-      // 新建按「基本信息 → 需求与交付 → 报价」分三步；编辑只改个别字段，保持一页。
-      steps: row ? undefined : [{ title: '基本信息', keys: ['code', 'name', 'customer', 'manager'] }, { title: '需求与交付', keys: ['requirements', 'due_date', 'equipment_quantity', 'warranty_months'] }, { title: '报价', keys: ['quote_amount'] }],
       initial: row,
       // 需求说明、计划交期清空后也提交空值，否则服务端沿用原值。
       prepare: row ? data => ({ ...data, requirements: data.requirements ?? '', due_date: data.due_date || null, expected_updated_at: row.updated_at }) : undefined,
@@ -315,7 +313,6 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
   return {
     title: '签约',
     path: `${path}${row.id}/sign/`,
-    steps: [{ title: '合同信息', keys: ['date', 'contract_number'] }, ...(!row.project ? [{ title: '项目与团队', keys: ['project_code', 'manager', 'members'] }] : []), { title: '收款节点', keys: ['milestones'] }],
     fields: [
       { key: 'date', label: '签约日期', type: 'date', initial: today(), hint: '填写实际签约日期，不能晚于今天。项目前期设计可按签约前的实际日期登记。' },
       { key: 'contract_number', label: '合同编号（按签署合同填写）', optional: true },
