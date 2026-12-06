@@ -6,6 +6,7 @@ from django.db import models
 from django.db.models import F, Q
 
 from apps.core.models import BaseModel, ImmutableLedger, LedgerModel
+from apps.core.workflow import StatusFlow
 
 from .fields import money, quantity
 
@@ -90,7 +91,14 @@ class StockMove(ImmutableLedger):
         ]
 
 
-class StocktakeBatch(BaseModel):
+class StocktakeBatch(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '盘点单'
+    STATUS_FLOW = {
+        'draft': {'cancelled', 'submitted'},
+        'submitted': {'approved', 'cancelled'},
+        'approved': set(),
+        'cancelled': set(),
+    }
     """批量库位盘点单：锁定账面快照、录入实盘数、审核后一次性原子生成盘点流水。"""
 
     class Status(models.TextChoices):

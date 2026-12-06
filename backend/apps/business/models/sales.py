@@ -6,11 +6,19 @@ from django.db import models
 from django.db.models import Q
 
 from apps.core.models import BaseModel, ImmutableLedger
+from apps.core.workflow import StatusFlow
 
 from .fields import money
 
 
-class SalesOrder(BaseModel):
+class SalesOrder(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '销售单'
+    STATUS_FLOW = {
+        'draft': {'cancelled', 'quoted'},
+        'quoted': {'cancelled', 'draft', 'signed'},
+        'signed': {'quoted'},
+        'cancelled': set(),
+    }
     original_contract_amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     code = models.CharField(max_length=30, unique=True)
     contract_number = models.CharField(max_length=80, unique=True, null=True, blank=True)

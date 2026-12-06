@@ -7,6 +7,7 @@ from django.db import models
 from django.db.models import F, Q
 
 from apps.core.models import BaseModel, ImmutableLedger, LedgerModel
+from apps.core.workflow import StatusFlow
 
 from .fields import money
 
@@ -86,7 +87,13 @@ class PaymentEvidence(ImmutableLedger):
         constraints = [models.UniqueConstraint(fields=['payment', 'document'], name='lean_payment_evidence_unique')]
 
 
-class Reconciliation(LedgerModel):
+class Reconciliation(StatusFlow, LedgerModel):
+    STATUS_FLOW_LABEL = '对账单'
+    STATUS_FLOW = {
+        'draft': {'confirmed', 'void'},
+        'confirmed': {'void'},
+        'void': set(),
+    }
     settlement_month = models.CharField(max_length=7, blank=True)
     code = models.CharField(max_length=30, unique=True)
     entry = models.ForeignKey(Entry, models.PROTECT, related_name='reconciliations')
@@ -303,7 +310,16 @@ class CompanyExpense(LedgerModel):
         constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name='lean_comp_exp_positive')]
 
 
-class ExpenseClaim(BaseModel):
+class ExpenseClaim(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '报销单'
+    STATUS_FLOW = {
+        'draft': {'cancelled', 'submitted'},
+        'submitted': {'approved', 'cancelled', 'rejected'},
+        'approved': {'paid', 'rejected'},
+        'rejected': {'cancelled', 'submitted'},
+        'paid': set(),
+        'cancelled': set(),
+    }
     """轻量员工费用报销单（差旅/现场零采/运费/售后维保/日常办公）：核付时自动落入项目费用 Entry 或公司费用 CompanyExpense。"""
 
     class Category(models.TextChoices):

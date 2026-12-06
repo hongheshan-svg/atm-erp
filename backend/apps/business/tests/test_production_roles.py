@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from apps.business.models import Delivery, Entry, Task, TimeEntry
 from apps.business.services.task_supervision import default_discipline
+from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt, AuditLog
 
 from .test_commercial_chain import BusinessFixtures
@@ -41,8 +42,7 @@ class ProductionResponsibilityTests(BusinessFixtures, TestCase):
         )
 
     def delivery(self, *, accepted=False, expired=False):
-        self.project.status = 'warranty' if accepted else 'delivering'
-        self.project.save()
+        force_status(self.project, 'warranty' if accepted else 'delivering')
         return Delivery.objects.create(
             project=self.project,
             code=f'PROD-DEL-{self.project.pk}',

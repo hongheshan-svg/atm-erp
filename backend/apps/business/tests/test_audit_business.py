@@ -22,6 +22,7 @@ from apps.business.models import (
     Task,
 )
 from apps.business.services.bom import revision
+from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt, AuditLog
 
 from .test_commercial_chain import TODAY, BusinessFixtures, ConcurrencyHelpers, freeze_today
@@ -72,8 +73,7 @@ class AuditBusinessFixtures(BusinessFixtures):
         }
 
     def service_payload(self):
-        self.project.status = 'warranty'
-        self.project.save()
+        force_status(self.project, 'warranty')
         delivery = Delivery.objects.create(
             project=self.project,
             code='AUDIT-D1',

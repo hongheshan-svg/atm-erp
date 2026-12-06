@@ -7,9 +7,19 @@ from django.db import models
 from django.db.models import F, Q
 
 from apps.core.models import BaseModel
+from apps.core.workflow import StatusFlow
 
 
-class HRRequest(BaseModel):
+class HRRequest(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '申请'
+    STATUS_FLOW = {
+        'draft': {'cancelled', 'pending'},
+        'pending': {'approved', 'cancelled', 'draft', 'rejected'},
+        'approved': {'cancelled', 'draft'},
+        'rejected': {'cancelled', 'draft', 'pending'},
+        'cancelled': set(),
+    }
+
     class Category(models.TextChoices):
         LEAVE = 'leave', '请假'
         BUSINESS_TRIP = 'business_trip', '出差'
@@ -145,7 +155,13 @@ class HRCompOffAdjustment(BaseModel):
         ]
 
 
-class HRAttendancePeriod(BaseModel):
+class HRAttendancePeriod(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '考勤期'
+    STATUS_FLOW = {
+        'open': {'locked'},
+        'locked': {'open'},
+    }
+
     class Status(models.TextChoices):
         OPEN = 'open', '核对中'
         LOCKED = 'locked', '已锁定'
@@ -292,7 +308,15 @@ class HRCompensationProfile(BaseModel):
         ]
 
 
-class HRPayrollPeriod(BaseModel):
+class HRPayrollPeriod(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '工资表'
+    STATUS_FLOW = {
+        'draft': {'finance_review'},
+        'finance_review': {'draft', 'pending_approval'},
+        'pending_approval': {'draft', 'paid'},
+        'paid': set(),
+    }
+
     class RunType(models.TextChoices):
         MONTHLY = 'monthly', '月度薪资'
         BONUS = 'bonus', '年终奖 / 专项奖金'

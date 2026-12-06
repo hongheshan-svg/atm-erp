@@ -8,11 +8,23 @@ from django.db import models
 from django.db.models import Q
 
 from apps.core.models import BaseModel, ImmutableLedger
+from apps.core.workflow import StatusFlow
 
 from .fields import money
 
 
-class Project(BaseModel):
+class Project(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '项目'
+    STATUS_FLOW = {
+        'draft': {'active', 'cancelled', 'quoted'},
+        'quoted': {'active', 'cancelled', 'draft'},
+        'active': {'cancelled', 'delivering', 'draft', 'quoted'},
+        'delivering': {'warranty'},
+        'warranty': {'closed'},
+        'closed': {'warranty'},
+        'cancelled': {'active', 'draft', 'quoted'},
+    }
+
     class Status(models.TextChoices):
         DRAFT = 'draft', '需求中'
         QUOTED = 'quoted', '已报价'
@@ -108,7 +120,12 @@ class Delivery(BaseModel):
         constraints = [models.CheckConstraint(condition=Q(quantity__gt=0), name='lean_delivery_positive')]
 
 
-class DeliveryPunchItem(BaseModel):
+class DeliveryPunchItem(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '整改项'
+    STATUS_FLOW = {
+        'open': {'closed'},
+        'closed': {'open'},
+    }
     """出厂预验收 (FAT) 与现场终验收 (SAT) 整改清单。"""
 
     class Stage(models.TextChoices):
@@ -132,7 +149,14 @@ class DeliveryPunchItem(BaseModel):
         indexes = [models.Index(fields=['delivery', 'status'], name='lean_punch_deliv_status')]
 
 
-class Task(BaseModel):
+class Task(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '任务'
+    STATUS_FLOW = {
+        'open': {'cancelled', 'done'},
+        'done': {'cancelled', 'open'},
+        'cancelled': {'open'},
+    }
+
     class Discipline(models.TextChoices):
         MECHANICAL = 'mechanical', '机械'
         ELECTRICAL = 'electrical', '电气'
@@ -240,7 +264,13 @@ class TimeEntry(ImmutableLedger):
         ]
 
 
-class TimeDraft(BaseModel):
+class TimeDraft(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '工时草稿'
+    STATUS_FLOW = {
+        'pending': {'confirmed', 'rejected'},
+        'confirmed': set(),
+        'rejected': set(),
+    }
     """员工自助工时填报草稿：经对应专业主管或项目经理批量确认后原子落为不可变 TimeEntry，不影响工时账本不可变性。"""
 
     class Status(models.TextChoices):

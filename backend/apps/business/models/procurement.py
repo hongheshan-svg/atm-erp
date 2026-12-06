@@ -8,6 +8,7 @@ from django.db import models
 from django.db.models import F, Q
 
 from apps.core.models import BaseModel, ImmutableLedger
+from apps.core.workflow import StatusFlow
 
 from .fields import PaymentTerm, money, quantity
 
@@ -26,7 +27,14 @@ class PurchaseContractVersion(ImmutableLedger):
         ]
 
 
-class PurchaseWarranty(BaseModel):
+class PurchaseWarranty(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '质保单'
+    STATUS_FLOW = {
+        'open': {'closed', 'repairing', 'replaced'},
+        'repairing': {'closed', 'replaced'},
+        'replaced': set(),
+        'closed': set(),
+    }
     receipt = models.ForeignKey('StockMove', models.PROTECT, related_name='warranty_cases')
     date = models.DateField()
     quantity = quantity()
@@ -45,7 +53,17 @@ class PurchaseWarranty(BaseModel):
         db_table = 'lean_purchase_warranty'
 
 
-class PurchaseOrder(BaseModel):
+class PurchaseOrder(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '采购单'
+    STATUS_FLOW = {
+        'draft': {'cancelled', 'submitted'},
+        'submitted': {'approved', 'cancelled', 'draft'},
+        'approved': {'cancelled', 'draft', 'partial', 'received'},
+        'partial': {'approved', 'cancelled', 'draft', 'received'},
+        'received': {'approved', 'cancelled', 'draft', 'partial'},
+        'cancelled': set(),
+    }
+
     class Status(models.TextChoices):
         DRAFT = 'draft', '草稿'
         SUBMITTED = 'submitted', '待批准'
@@ -147,7 +165,13 @@ class PurchaseLine(BaseModel):
         ]
 
 
-class Inquiry(BaseModel):
+class Inquiry(StatusFlow, BaseModel):
+    STATUS_FLOW_LABEL = '询价单'
+    STATUS_FLOW = {
+        'open': {'awarded', 'cancelled'},
+        'awarded': set(),
+        'cancelled': set(),
+    }
     """询价比价单：同一批需求向多家供应商询价，比价后选定一家生成采购草稿，比价依据留档。"""
 
     class Status(models.TextChoices):

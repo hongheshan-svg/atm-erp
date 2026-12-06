@@ -9,6 +9,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.accounts.models import User
 from apps.business.models import Entry, Task
 from apps.business.services import transfers
+from apps.business.tests.support import force_status
 from apps.core.api import Conflict
 from apps.core.models import ActionReceipt, AuditLog
 
@@ -171,8 +172,7 @@ class ImportDedupTests(BusinessFixtures, TestCase):
         other = self.active_project()
         rows = [self.expense(), self.expense(project=other.code)]
         good = self.preview('entries', rows)
-        other.status = 'closed'
-        other.save()
+        force_status(other, 'closed')
         receipts, audits = ActionReceipt.objects.count(), AuditLog.objects.count()
         with self.assertRaises(ValidationError) as failed:
             self.confirm(good, key='failed-confirmation')
@@ -180,8 +180,7 @@ class ImportDedupTests(BusinessFixtures, TestCase):
         self.assertIn('error_file', failed.exception.detail)
         self.assertFalse(Entry.objects.filter(kind='expense').exists())
         self.assertEqual((ActionReceipt.objects.count(), AuditLog.objects.count()), (receipts, audits))
-        other.status = 'active'
-        other.save()
+        force_status(other, 'active')
         retry = self.preview('entries', rows)
         self.assertIsNone(retry['duplicate_import'])
         self.confirm(retry)
