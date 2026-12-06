@@ -9,7 +9,7 @@ import type { Row } from '../types'
 const props = defineProps<{
   modelValue: boolean
   projectId: number
-  revision?: number
+  revision?: string
   units: string[]
 }>()
 

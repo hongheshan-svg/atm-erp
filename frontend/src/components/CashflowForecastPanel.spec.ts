@@ -1,9 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import { installElementPlus } from '../plugins/elementPlus'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import CashflowForecastPanel from './CashflowForecastPanel.vue'
 import { read } from '../api'
+// 与应用相同的按需注册：漏注册的组件在测试里同样无法解析。
+const ElementPlus = { install: installElementPlus }
 
 vi.mock('../api', () => ({ read: vi.fn() }))
 
