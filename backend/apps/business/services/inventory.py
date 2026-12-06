@@ -186,7 +186,7 @@ class IssueBatch:
         self._item_ids = item_ids
         self._reserve = None
 
-    def reserved_release(self, user, item_id, shared):
+    def reserved_release(self, user, item_id, shared, project=None, quantity=None):
         """长周期件预留检查：首次有挪用时一次读出规则与本单全部物料的采购周期。"""
         if not shared:
             return
@@ -196,7 +196,7 @@ class IssueBatch:
                 dict(Item.objects.filter(pk__in=self._item_ids).values_list('pk', 'lead_days')),
             )
         days, lead_days = self._reserve
-        reserved_release(user, item_id, shared, lead_days=lead_days, days=days)
+        reserved_release(user, item_id, shared, lead_days=lead_days, days=days, project=project, quantity=quantity)
 
     def stock(self, source, user):
         stock = self.stocks.get(source.pk)
@@ -341,9 +341,9 @@ def take_issue(
     else:
         shared = batch.shared(source.item_id, qty, confirm_shared, action)
     if batch is None:
-        reserved_release(user, source.item_id, shared)
+        reserved_release(user, source.item_id, shared, project=project, quantity=qty)
     else:
-        batch.reserved_release(user, source.item_id, shared)
+        batch.reserved_release(user, source.item_id, shared, project, qty)
     stock.quantity -= qty
     stock.value -= value
     save(stock, user)
@@ -964,7 +964,7 @@ def return_purchase(actor, key, source_id, data):
         stock = lock_stocks([original.stock.item_id], original.stock.location, user)[original.stock.item_id]
         value = take_value(stock, qty)
         shared = shared_arrival(project, original.stock.item_id, qty, confirm_shared, '采购退货')
-        reserved_release(user, original.stock.item_id, shared)
+        reserved_release(user, original.stock.item_id, shared, project=project, quantity=qty)
         credit = rounded(original.value * (returned + qty) / original.quantity) - rounded(
             original.value * returned / original.quantity
         )

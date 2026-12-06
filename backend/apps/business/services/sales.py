@@ -555,6 +555,9 @@ def correct(actor, key, sale_id, data):
             # 起算方式或签约日变了：已起算的到期日按新规则重新计算。
             if rule_changed or (date_changed and entry.trigger == 'signed'):
                 entry.triggered_on = None
+            # 尚未起算的节点，预计收款日跟着更正后的日期走（客户对账单按它显示「预计 …」）。
+            if entry.triggered_on is None:
+                entry.planned_date = entry.due_date
             save(entry, user)
         for entry in removed:
             entry.credit_amount, entry.cancelled = entry.amount, True

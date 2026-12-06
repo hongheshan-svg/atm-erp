@@ -483,6 +483,14 @@ def summary(request):
         approvals = purchases.filter(
             status='submitted', project__in=projects_for(user, Project.objects.all(), PURCHASE_APPROVERS)
         )
+        # 已过一级审批、待终审的单子只给能终审的人：本项目经理岗位，且不是一级审批人本人（管理员可例外终审）。
+        final = Q(first_approved_by__isnull=False)
+        if has_role(user, MANAGERS):
+            approvals = approvals.exclude(final & ~Q(project__in=projects_for(user, Project.objects.all(), MANAGERS)))
+        else:
+            approvals = approvals.exclude(final)
+        if not has_role(user, ADMIN):
+            approvals = approvals.exclude(final & Q(first_approved_by=user))
         # 后端禁止申请人（创建、最近提交或改过数量/单价的人）审批自己的采购；管理员可按例外批准，保留并标注。
         mine = {pk for pk, applicants in applicants_by_purchase(approvals).items() if user.pk in applicants}
         admin = has_role(user, ADMIN)
