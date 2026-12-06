@@ -40,19 +40,14 @@ STALE_STOCK_DAYS = 90
 ALMOST_READY_LIMIT = 3
 
 
-def stale_stock_by_item(item_ids, days=STALE_STOCK_DAYS):
-    """按物料汇总超过 days 天无异动的在库余料（不含成本金额），供 BOM 与采购主动提醒复用。"""
-    if not item_ids:
-        return {}
+def _aggregate_stale_rows(rows_qs, days=STALE_STOCK_DAYS):
+    """从 Stock 行聚合在库总量与 90 天呆滞余料（不含成本金额），供 allocation 与 stale_stock_by_item 共用。"""
     now = timezone.now()
     cutoff = now - timedelta(days=days)
-    rows_qs = (
-        Stock.objects.filter(item_id__in=list(item_ids), quantity__gt=ZERO)
-        .annotate(last_move_at=Max('moves__created_at'))
-        .values_list('item_id', 'quantity', 'location', 'last_move_at', 'updated_at')
-    )
+    stock_totals = {}
     summary = {}
     for item_id, qty, location, last_move_at, updated_at in rows_qs:
+        stock_totals[item_id] = stock_totals.get(item_id, ZERO) + qty
         last_at = last_move_at or updated_at
         if not last_at or last_at > cutoff:
             continue
@@ -67,7 +62,7 @@ def stale_stock_by_item(item_ids, days=STALE_STOCK_DAYS):
         loc = (location or '').strip()
         if loc and loc not in entry['locations'] and len(entry['locations']) < 3:
             entry['locations'].append(loc)
-    return {
+    stale_map = {
         item_id: {
             'quantity': str(info['quantity']),
             'idle_days': info['idle_days'],
@@ -75,6 +70,20 @@ def stale_stock_by_item(item_ids, days=STALE_STOCK_DAYS):
         }
         for item_id, info in summary.items()
     }
+    return stock_totals, stale_map
+
+
+def stale_stock_by_item(item_ids, days=STALE_STOCK_DAYS):
+    """按物料汇总超过 days 天无异动的在库余料（不含成本金额），供 BOM 与采购主动提醒复用。"""
+    if not item_ids:
+        return {}
+    rows_qs = (
+        Stock.objects.filter(item_id__in=list(item_ids), quantity__gt=ZERO)
+        .annotate(last_move_at=Max('moves__created_at'))
+        .values_list('item_id', 'quantity', 'location', 'last_move_at', 'updated_at')
+    )
+    _, stale_map = _aggregate_stale_rows(rows_qs, days=days)
+    return stale_map
 
 
 def incoming(project, item_id):
@@ -450,10 +459,21 @@ def allocation(project, *, item_id=None, exclude_line=None, include_groups=False
         .values('stock__item_id')
         .annotate(total=Sum('quantity'))
     }
-    stock = {
-        row['item_id']: row['total']
-        for row in Stock.objects.filter(item_id__in=item_ids).values('item_id').annotate(total=Sum('quantity'))
-    }
+    if include_groups:
+        stock_rows = (
+            Stock.objects.filter(item_id__in=item_ids, quantity__gt=ZERO)
+            .annotate(last_move_at=Max('moves__created_at'))
+            .values_list('item_id', 'quantity', 'location', 'last_move_at', 'updated_at')
+            if item_ids
+            else ()
+        )
+        stock, stale_map = _aggregate_stale_rows(stock_rows)
+    else:
+        stock = {
+            row['item_id']: row['total']
+            for row in Stock.objects.filter(item_id__in=item_ids).values('item_id').annotate(total=Sum('quantity'))
+        }
+        stale_map = {}
     purchases = PurchaseLine.objects.filter(purchase__project=project, purchase__is_deleted=False, item_id__in=item_ids)
     if exclude_line is not None:
         purchases = purchases.exclude(pk=exclude_line)
@@ -461,7 +481,7 @@ def allocation(project, *, item_id=None, exclude_line=None, include_groups=False
     groups = list(purchase_groups(purchases))
     plan = allocate(lines, used, stock, groups)
     if include_groups:
-        return lines, plan, groups
+        return lines, plan, groups, stale_map
     return lines, plan
 
 
@@ -779,13 +799,12 @@ def demand(project):
     result = []
     from .revision_chain import newer
 
-    lines, plan, groups = allocation(project, include_groups=True)
+    lines, plan, groups, stale_map = allocation(project, include_groups=True)
     item_ids = {line.item_id for line in lines}
     competing = competing_demand(project, item_ids)
     # 同图号在别的项目已换成新版：本项目仍用旧版的行标出来，由工程师决定是否跟着升版。
     latest = newer([line.item_id for line in lines])
     received_on = last_received(project, item_ids)
-    stale_map = stale_stock_by_item(item_ids)
     pending_by_line, pending_by_item, promised_by_line, promised_by_item = _schedule_from_groups(groups)
     for line in lines:
         entry = plan[line.pk]
