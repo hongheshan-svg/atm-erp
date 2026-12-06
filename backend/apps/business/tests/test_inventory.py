@@ -6,6 +6,7 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import User
 from apps.business.models import BOMLine, Entry, IssueSlip, Item, Stock, StockMove, Task
+from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt, AuditLog, CodeRule
 
 from .test_commercial_chain import BusinessFixtures
@@ -188,8 +189,7 @@ class InventoryTests(BusinessFixtures, TestCase):
 
     def test_warranty_issue_requires_own_active_service_task(self):
         stock = self.open_stock()
-        self.project.status = 'warranty'
-        self.project.save()
+        force_status(self.project, 'warranty')
         self.issue(stock, '1', status=400)
         task = Task.objects.create(
             project=self.project, title='现场维修', kind='service', assignee=self.users['member']
@@ -281,8 +281,7 @@ class IssueSlipTests(BusinessFixtures, TestCase):
         )
 
     def warranty(self):
-        self.project.status = 'warranty'
-        self.project.save()
+        force_status(self.project, 'warranty')
 
     def test_single_issue_opens_one_line_slip_with_sequential_code(self):
         first = self.post(

@@ -24,6 +24,7 @@ from apps.business.models import (
     StockMove,
     Task,
 )
+from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt, AuditLog, Company
 
 from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
@@ -295,8 +296,7 @@ class BomIssueTests(SupplyFixtures, TestCase):
         self.main.refresh_from_db()
         self.cylinder.refresh_from_db()
         self.assertEqual((self.main.quantity, self.cylinder.quantity), (Decimal('3'), Decimal('5')))
-        self.project.status = 'warranty'
-        self.project.save()
+        force_status(self.project, 'warranty')
         self.post(
             'warehouse',
             'stocks/bom-issue/',

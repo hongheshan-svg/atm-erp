@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from apps.business.models import Entry, Partner, PurchaseLine, PurchaseOrder, StockMove
 from apps.business.services.purchase_changes import REQUEST, REVIEW, pending_requests
+from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt, AuditLog
 
 from .test_commercial_chain import TODAY, BusinessFixtures, ConcurrencyHelpers
@@ -290,11 +291,9 @@ class PurchaseChangeTests(PurchaseChangeFixtures, TestCase):
                 },
                 status=400,
             )
-        self.project.status = 'closed'
-        self.project.save()
+        force_status(self.project, 'closed')
         self.review(request_id, status=409)
-        self.project.status = 'active'
-        self.project.save()
+        force_status(self.project, 'active')
         self.review(request_id, 'reject')
         self.post('manager', self.url + 'approve/')
         self.post('purchaser', self.url + 'request-change/', {'reason': '已批准不能申请'}, status=409)

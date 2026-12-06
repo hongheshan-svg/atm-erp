@@ -33,6 +33,7 @@ from apps.business.models import (
 )
 from apps.business.services.deletions import RESOURCES
 from apps.business.services.finance import balance, costs
+from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt, AuditLog, Company
 
 from .test_commercial_chain import BusinessFixtures
@@ -252,8 +253,7 @@ class DeletionTests(BusinessFixtures, TestCase):
         Stock.objects.filter(pk=stock.pk).update(quantity=0, value=0)
         result = self.remove('items', [ordered.pk, stocked.pk])
         self.assertEqual({row['mode'] for row in result['records']}, {'disable'})
-        self.project.status = 'closed'
-        self.project.save()
+        force_status(self.project, 'closed')
         self.assertEqual(self.remove('items', [in_bom.pk])['records'][0]['mode'], 'disable')
 
     def test_partner_with_only_ended_history_is_retired_and_live_business_is_named(self):
@@ -645,8 +645,7 @@ class DeletionTests(BusinessFixtures, TestCase):
         self.assertIn(f'销售单（{self.project.sale.code}）', detail)
         self.assertIn('取消项目或完成结项', detail)
         self.remove('sales', [self.project.sale.pk], status=409)
-        self.project.status = 'closed'
-        self.project.save()
+        force_status(self.project, 'closed')
         self.remove('sales', [self.project.sale.pk])
         self.assertEqual(self.remove('projects', [self.project.pk])['records'][0]['mode'], 'archive')
         self.project.refresh_from_db()
@@ -664,8 +663,7 @@ class DeletionTests(BusinessFixtures, TestCase):
         from apps.business.services import bom
 
         line = BOMLine.objects.create(project=self.project, item=self.item, quantity=2)
-        self.project.status = 'closed'
-        self.project.save()
+        force_status(self.project, 'closed')
         self.remove('bom', [line.pk])
         self.assertTrue(BOMLine.objects.filter(pk=line.pk).exists())
         self.assertTrue(bom.demand(self.project))
@@ -1094,8 +1092,7 @@ class DeletionTests(BusinessFixtures, TestCase):
 
     def test_accepted_project_bom_rejection_explains_lock(self):
         line = BOMLine.objects.create(project=self.project, item=self.item, quantity=2)
-        self.project.status = 'warranty'
-        self.project.save()
+        force_status(self.project, 'warranty')
         detail = str(self.remove('bom', [line.pk], status=409))
         self.assertIn('项目已验收，BOM 已锁定', detail)
         self.assertIn('变更流程', detail)

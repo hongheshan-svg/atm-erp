@@ -312,3 +312,18 @@ it('登记工时可按连续多天合计填写，开关不提交，单日仍限 
   const hours = command.fields.filter(field => field.key === 'hours')
   expect(hours.map(field => field.numeric?.max ?? 24)).toEqual([24, 24 * 62])
 })
+
+it('取消项目前读同一组推进检查，未满足项一次列全并给出跳转', async () => {
+  vi.mocked(read).mockImplementation(async path => path.endsWith('/readiness/') ? {
+    status: 'active',
+    cancel: [
+      { key: 'deliveries', ok: true, label: '尚未交付', detail: '没有交付记录', blocking: true, target: { tab: 'deliveries' } },
+      { key: 'purchases', ok: false, label: '采购全部收货或取消', detail: '还有 2 单未处理完成', blocking: true, target: { tab: 'purchases' } },
+      { key: 'payables', ok: false, label: '应付与费用结清', detail: '还有 1 笔未结清或待退款', blocking: true, target: { tab: 'finance' } },
+    ],
+  } : { id: 7, manager: 1, members: [] })
+  const command = await actionCommand('projects', { id: 7, status: 'active', manager: 1, can_manage: true }, '取消项目')
+  expect(command.path).toBe('/business/projects/7/cancel/')
+  expect(command.blocked).toBe('取消项目前还差：采购全部收货或取消（还有 2 单未处理完成）；应付与费用结清（还有 1 笔未结清或待退款）')
+  expect(command.links?.map(link => link.label)).toEqual(['查看采购全部收货或取消', '查看应付与费用结清'])
+})

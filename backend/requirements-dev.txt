@@ -4,3 +4,13 @@
 ruff==0.16.0
 # 多进程测试（manage.py test --parallel）把失败回溯传回主进程；缺少时 scripts/ci/run_selected 退回串行。
 tblib==3.2.2
+# 只在开发与 checks 阶段生成接口字段表（scripts/ci/api_fields.py），生产运行时不安装；连同传递依赖固定版本。
+drf-spectacular==0.30.0
+inflection==0.6.1
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+PyYAML==6.0.4
+referencing==0.37.0
+rpds-py==2026.9.1
+uritemplate==4.2.0
+attrs==26.1.0

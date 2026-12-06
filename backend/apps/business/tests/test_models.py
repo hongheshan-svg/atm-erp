@@ -9,6 +9,7 @@ from rest_framework.exceptions import PermissionDenied
 from apps.accounts.models import User
 from apps.business.models import BOMLine, Entry, Item, Partner, Payment, Project, PurchaseLine, PurchaseOrder, Stock
 from apps.core.permissions import projects_for, require_project
+from apps.core.workflow import StatusFlow, StatusFlowError
 
 
 class ModelTests(TestCase):
@@ -226,3 +227,73 @@ class FullCleanQueryTests(TestCase):
         tables = [q['sql'] for q in queries.captured_queries if q['sql'].startswith('SELECT 1 AS "a"')]
         self.assertEqual(len(tables), 2, tables)
         self.assertFalse(any('lean_user' in sql for sql in tables))
+
+
+class StatusFlowTests(TestCase):
+    """模型层流转表：表本身完整，保存时拒绝表外流转。"""
+
+    def setUp(self):
+        self.manager = User.objects.create_user(username='flow-manager', role='manager')
+        self.partner = Partner.objects.create(code='PTY-FLOW', name='伙伴', kind='both')
+        self.project = Project.objects.create(
+            code='PRJ-FLOW', name='流转项目', customer=self.partner, manager=self.manager, status='active'
+        )
+
+    def test_every_flow_covers_all_choices_and_only_valid_targets(self):
+        from django.apps import apps
+
+        flows = [m for m in apps.get_app_config('business').get_models() if issubclass(m, StatusFlow)]
+        self.assertGreaterEqual(len(flows), 14)
+        for model in flows:
+            with self.subTest(model=model.__name__):
+                choices = {value for value, _ in model._meta.get_field('status').choices}
+                self.assertEqual(set(model.STATUS_FLOW), choices, '流转表须列出每个状态（终态写空集合）')
+                for src, targets in model.STATUS_FLOW.items():
+                    self.assertLessEqual(set(targets), choices)
+                    self.assertNotIn(src, targets)
+
+    def test_unlisted_transition_is_rejected_with_409_and_listed_one_saves(self):
+        self.project.status = 'closed'
+        with self.assertRaises(StatusFlowError) as raised:
+            self.project.save()
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn('项目不能从「执行中」变为「已结项」', str(raised.exception.detail))
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.status, 'active')
+        self.project.status = 'delivering'
+        self.project.save()
+        self.project.status = 'warranty'
+        self.project.save()
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.status, 'warranty')
+
+    def test_check_uses_status_as_loaded_and_new_records_are_free(self):
+        stale = Project.objects.get(pk=self.project.pk)
+        Project.objects.filter(pk=self.project.pk).update(status='cancelled')
+        stale.refresh_from_db()
+        # 已取消的项目只能按重开规则恢复，不能直接跳到交付中。
+        stale.status = 'delivering'
+        with self.assertRaises(StatusFlowError):
+            stale.save()
+        created = Project.objects.create(
+            code='PRJ-FLOW-2', name='直接建档', customer=self.partner, manager=self.manager, status='warranty'
+        )
+        self.assertEqual(created.status, 'warranty')
+        # 不改状态的普通保存不受影响
+        created.name = '改名'
+        created.save()
+
+    def test_flow_document_matches_tables(self):
+        import os
+
+        from apps.core.workflow import flow_doc_path, flow_models, render_flows
+
+        expected = render_flows(flow_models())
+        path = flow_doc_path()
+        if os.environ.get('UPDATE_FLOW_DOC') == '1':
+            path.write_text(expected, encoding='utf-8')
+        self.assertEqual(
+            path.read_text(encoding='utf-8'),
+            expected,
+            'docs/STATUS_FLOWS.md 与模型流转表不一致：以 UPDATE_FLOW_DOC=1 运行本测试重新生成。',
+        )

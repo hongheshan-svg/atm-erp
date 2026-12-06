@@ -1,0 +1,98 @@
+"""业务模型按领域分文件；统一从 apps.business.models 导入，表名与迁移不受文件拆分影响。"""
+
+from .engineering import BOMLine, RevisionChange, RevisionDisposition
+from .fields import PaymentTerm, comparison_expression, money, quantity
+from .finance import (
+    BankAccount,
+    BankMatch,
+    BankOffset,
+    BankRecord,
+    CompanyExpense,
+    Entry,
+    ExpenseClaim,
+    Invoice,
+    Payment,
+    PaymentEvidence,
+    Reconciliation,
+)
+from .hr import (
+    HRAttendancePeriod,
+    HRAttendanceRecord,
+    HRCompensationProfile,
+    HRCompOffAdjustment,
+    HRLeaveQuota,
+    HRPayrollItem,
+    HRPayrollPeriod,
+    HRRequest,
+)
+from .inventory import IssueSlip, ReservationRelease, Stock, StockMove, StocktakeBatch, StocktakeLine
+from .masterdata import Item, Partner, PriceAgreement, UnitTemplate, UnitTemplateLine
+from .procurement import (
+    Inquiry,
+    InquiryLine,
+    InquiryQuote,
+    PurchaseContractVersion,
+    PurchaseLine,
+    PurchaseOrder,
+    PurchaseWarranty,
+)
+from .projects import Delivery, DeliveryPunchItem, Document, Project, Task, TaskNotice, TimeDraft, TimeEntry
+from .sales import ContractAmendment, SalesOrder
+
+# 顺序与拆分前的 models.py 声明顺序一致：模型按此顺序注册，删除检查等按关联遍历的提示也依此排序。
+__all__ = [
+    'comparison_expression',
+    'money',
+    'quantity',
+    'PurchaseContractVersion',
+    'PurchaseWarranty',
+    'PaymentTerm',
+    'Item',
+    'Partner',
+    'Project',
+    'SalesOrder',
+    'ContractAmendment',
+    'BOMLine',
+    'RevisionChange',
+    'PurchaseOrder',
+    'PurchaseLine',
+    'Stock',
+    'Delivery',
+    'DeliveryPunchItem',
+    'Task',
+    'TaskNotice',
+    'IssueSlip',
+    'StockMove',
+    'RevisionDisposition',
+    'Entry',
+    'Payment',
+    'PaymentEvidence',
+    'Reconciliation',
+    'BankAccount',
+    'BankRecord',
+    'BankMatch',
+    'BankOffset',
+    'TimeEntry',
+    'TimeDraft',
+    'StocktakeBatch',
+    'StocktakeLine',
+    'HRRequest',
+    'HRLeaveQuota',
+    'HRCompOffAdjustment',
+    'HRAttendancePeriod',
+    'HRAttendanceRecord',
+    'HRCompensationProfile',
+    'HRPayrollPeriod',
+    'HRPayrollItem',
+    'Invoice',
+    'CompanyExpense',
+    'ExpenseClaim',
+    'Document',
+    'PriceAgreement',
+    'ReservationRelease',
+    'Inquiry',
+    'InquiryLine',
+    'InquiryQuote',
+    'UnitTemplate',
+    'UnitTemplateLine',
+]

@@ -21,6 +21,7 @@ from apps.business.models import (
     TimeEntry,
 )
 from apps.business.services import reconciliation as statements
+from apps.business.tests.support import force_status
 from apps.core.models import AuditLog
 
 from .test_commercial_chain import BusinessFixtures
@@ -191,8 +192,7 @@ class ProgressTests(BusinessFixtures, TestCase):
         self.assertEqual(groups['purchases']['overdue'], 1)
         self.assertEqual(groups['deliveries']['overdue'], 0)
         self.assertEqual({row['hint'] for row in result['results']}, {''})
-        self.project.status = 'closed'
-        self.project.save()
+        force_status(self.project, 'closed')
         self.assertEqual({group['overdue'] for group in self.progress(state='all')['groups']}, {0})
 
     def test_duplicate_approver_names_are_disambiguated(self):

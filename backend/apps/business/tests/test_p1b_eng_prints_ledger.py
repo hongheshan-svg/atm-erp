@@ -24,6 +24,7 @@ from apps.business.models import (
     Stock,
     Task,
 )
+from apps.business.tests.support import force_status
 from apps.core.models import CodeRule, Company
 
 PNG_1X1 = (
@@ -362,8 +363,7 @@ class P1BEngineeringPrintsLedgerTests(TestCase):
     def test_delivery_ledger_punch_items_and_post_closure_paid_service(self):
         today = timezone.localdate()
         # 准备一个已验收、20 天后过保的交付批次，以及一个已过保且已结项的项目
-        self.project.status = 'warranty'
-        self.project.save()
+        force_status(self.project, 'warranty')
         d1 = Delivery.objects.create(
             code='DLV-P1B-1',
             project=self.project,

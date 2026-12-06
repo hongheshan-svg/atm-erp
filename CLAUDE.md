@@ -33,7 +33,7 @@ E2E_BASE_URL=... E2E_ADMIN_PASSWORD=... npm run test:e2e -- e2e/project-mileston
 
 ## 架构要点
 
-- 后端请求路径：`business/urls.py` → `business/api/<领域>.py`（DRF 视图、权限、范围过滤）→ `business/services/<领域>.py`（状态校验、加锁事务、ActionReceipt 去重）→ `business/models.py`（`BaseModel` 提供审计和软删除）。跨领域的写入逻辑放在 services，不写在视图或序列化器里。
+- 后端请求路径：`business/urls.py` → `business/api/<领域>.py`（DRF 视图、权限、范围过滤）→ `business/services/<领域>.py`（状态校验、加锁事务、ActionReceipt 去重）→ `business/models/<领域>.py`（按领域分文件，统一从 `apps.business.models` 导入；`BaseModel` 提供审计和软删除）。跨领域的写入逻辑放在 services，不写在视图或序列化器里。
 - 业务写动作的幂等链路：前端 `src/api/index.ts` 为每次动作带上 `Idempotency-Key` 请求头 → services 调用 `apps/core/actions.py` 的 `perform(actor, key, operation, payload, authorize, execute)`，在同一事务里重新取用户、授权、写 `ActionReceipt`，再执行业务写入。新增写动作沿用这条链路，不自行实现去重。
 - `apps/core` 放跨领域基础设施：`models.py`（`BaseModel`、`CodeRule`、`ActionReceipt`）、`permissions.py`、`periods.py`（期间锁与写入锁）、`schema_guard.py`（拒绝旧表或旧迁移）、`ota.py`、`version.py`。
 - 权限按用户所有角色的并集判断，统一走 `apps/core/permissions.py` 的 `has_role`/`PermissionMixin`。前端导航和动作按钮只做展示层过滤，必须与后端角色一致。

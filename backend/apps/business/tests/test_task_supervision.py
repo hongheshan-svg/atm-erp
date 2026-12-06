@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from apps.business.models import Task, TaskNotice, TimeEntry
+from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt
 
 from .test_commercial_chain import TODAY, BusinessFixtures
@@ -144,8 +145,7 @@ class TaskSupervisionTests(BusinessFixtures, TestCase):
             .data
         )
         self.assertEqual([row['id'] for row in tasks['results']], [self.task.pk])
-        self.project.status = 'closed'
-        self.project.save(update_fields=['status'])
+        force_status(self.project, 'closed')
         self.assertEqual(
             self.clients['mechanical_engineer']
             .get('/api/business/tasks/', {'supervisor': self.users['mechanical_engineer'].pk})
