@@ -52,11 +52,11 @@ void load()
 </script>
 
 <template>
-  <section class="panel bs-panel" aria-label="系统备份与快照状态">
+  <section class="panel bs-panel" aria-label="升级前备份与清空前快照">
     <div class="bs-head">
       <div>
-        <h2>备份与清空前快照状态</h2>
-        <p class="muted">展示系统备份目录、OTA 升级前备份以及强制清空业务模块前自动生成的 JSON 安全快照。</p>
+        <h2>升级前备份与清空前快照</h2>
+        <p class="muted">网页升级前自动生成的备份，以及强制清空业务模块前自动生成的 JSON 安全快照；日常备份见上方「数据备份与恢复」。</p>
       </div>
       <el-button :loading="loading" @click="load">刷新状态</el-button>
     </div>

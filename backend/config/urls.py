@@ -9,6 +9,7 @@ from apps.accounts.api import (
     WeComCallbackView,
     WeComConfigView,
 )
+from apps.core.backups import BackupDownloadView, BackupFileView, BackupRestoreView, BackupSettingsView, BackupView
 from apps.core.ota import AgentView, RestartView, UpgradeView
 from apps.core.preferences import CommentRecallView, CommentView, MentionView, PreferenceItemView, PreferenceView
 from apps.core.setup import SetupView
@@ -44,6 +45,11 @@ urlpatterns = [
     path('api/core/wecom/test/', WeComTestView.as_view()),
     path('api/core/company/logo/', CompanyLogoView.as_view()),
     path('api/core/backup-status/', BackupStatusView.as_view()),
+    path('api/core/backups/', BackupView.as_view()),
+    path('api/core/backups/settings/', BackupSettingsView.as_view()),
+    path('api/core/backups/restore/', BackupRestoreView.as_view()),
+    path('api/core/backups/download/', BackupDownloadView.as_view()),
+    path('api/core/backups/<str:name>/', BackupFileView.as_view()),
     path('api/core/audit/timeline/', AuditTimelineView.as_view()),
     path('api/core/comments/', CommentView.as_view()),
     path('api/core/comments/mentions/', MentionView.as_view()),

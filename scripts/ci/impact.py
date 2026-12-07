@@ -212,7 +212,7 @@ MODULE_FILES = {
         'HRQuotaPanel',
         'HRPayrollPanel',
     ),
-    'ota': ('ota', 'upgrade', 'SystemUpgrade'),
+    'ota': ('ota', 'upgrade', 'SystemUpgrade', 'backups', 'BackupPanel', 'record_restore'),
 }
 BROWSERS = {
     'sales': (
@@ -527,11 +527,12 @@ CHECK_ONLY = (
 OPS_ONLY = ('.githooks/', '.pre-commit-config.yaml', '.gitattributes', '.codex')
 # 真实升级演练（ci-ota）直接执行或导入这些文件：ota_smoke 运行 install.sh（其中调用 network_check.py），
 # 宿主机升级先调用 backup.py 备份，直接 Compose 启动演练读取 .env.example；.dockerignore 决定镜像内容，
-# restore_uploads.py 由 Dockerfile 复制进镜像。两个容器演练导入 package_release 生成 Compose；原生升级演练先用
+# restore_uploads.py、container_backup.py 由 Dockerfile 复制进镜像。两个容器演练导入 package_release 生成 Compose；原生升级演练先用
 # native_install（及其 native_service）安装，并用 build_native_wheels 准备离线依赖。
 # 文件名含 ota、container_runtime、release_install 的脚本及 docker/、Compose 另按名称选择，见 plan()。
 OTA_PATHS = (
     'install.sh',
+    'scripts/container_backup.py',
     'scripts/backup.py',
     '.env.example',
     '.dockerignore',

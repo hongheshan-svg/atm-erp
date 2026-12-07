@@ -24,7 +24,7 @@ const everyone = (...except: string[]) => identities.map(identity => identity.ke
 // 逐页巡检仍会点开页面上实际出现的每个页签。
 const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
   settings: [
-    ...['用户管理', '公司资料', '编号规则', '操作审计', '管理员初始化', '历史数据核查'].map(label => ({ label, roles: ['admin'] })),
+    ...['用户管理', '公司资料', '编号规则', '操作审计', '管理员初始化', '历史数据核查', '数据备份'].map(label => ({ label, roles: ['admin'] })),
     { label: '我的账户' },
   ],
   masterdata: [

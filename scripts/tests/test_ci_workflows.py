@@ -188,7 +188,7 @@ class RoutingTests(unittest.TestCase):
         scope = plan(['scripts/container_ota.py'])
         self.assertTrue(scope['ota'])
         self.assertTrue(scope['installers'])
-        self.assertEqual(scope['backend_targets'], ['apps.core.tests.test_ota'])
+        self.assertEqual(scope['backend_targets'], ['apps.core.tests.test_backups', 'apps.core.tests.test_ota'])
         self.assertEqual(scope['browser_specs'], ['e2e/navigation-dialog.spec.ts', 'e2e/system-upgrade.spec.ts'])
 
     def test_shared_scope_explicit_and_fingerprint_changes_with_coverage(self):

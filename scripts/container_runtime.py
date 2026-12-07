@@ -48,6 +48,13 @@ def assert_bootable():
         raise RuntimeError('升级在迁移阶段中断；已阻止旧程序启动。请核对 runtime 卷中的备份与日志，禁止清卷。')
 
 
+def assert_serveable():
+    assert_bootable()
+    if journal().get('phase') == 'restore':
+        # 网页恢复进行中或被中断：由执行器换回或完成后再启动应用，避免在半恢复的数据库上提供服务。
+        raise RuntimeError('数据恢复尚未完成，执行器处理后会自动启动应用。')
+
+
 def frontend(path):
     directory = Path('/tmp/erp-www')
     directory.mkdir(exist_ok=True)
@@ -67,8 +74,9 @@ def initialize():
         ).hexdigest()
     assert_bootable()
     backend, python, web = selected()
-    for action in (['migrate', '--noinput'], ['init_system']):
-        subprocess.run([str(python), 'manage.py', *action], cwd=backend, check=True)
+    if journal().get('phase') != 'restore':
+        for action in (['migrate', '--noinput'], ['init_system']):
+            subprocess.run([str(python), 'manage.py', *action], cwd=backend, check=True)
     frontend(web)
     # Prior to migration, stopping/restarting the unchanged program is safe.
     if journal().get('phase') == 'backup':
@@ -82,7 +90,7 @@ def main():
         os.chdir(backend)
         os.execv(str(python), [str(python), 'manage.py', *sys.argv[2:]])
     if sys.argv[1:] == ['serve']:
-        assert_bootable()
+        assert_serveable()
         backend, python, _ = selected()
         os.chdir(backend)
         os.execv(str(python), [str(python), '-m', 'daphne', '-b', '127.0.0.1', '-p', '8000', 'config.asgi:application'])

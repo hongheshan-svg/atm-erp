@@ -424,3 +424,22 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟；有
 - 供应商评分（`services/supplier_score.py`）：`supplier-scorecard/` GET ?months=1–36（PURCHASE_MONEY_READERS）。
 - 询价（`services/inquiries.py`）：`inquiries/` GET/POST，`inquiries/{id}/` GET 比价表，`inquiries/{id}/quote|award|cancel/` POST。读 PURCHASE_MONEY_READERS（按项目范围），写 PURCHASERS。定标在同一事务内调用 `supply.build_purchase` 生成采购草稿，非最低价须 reason，审计 `inquiry.award` 留比价摘要。
 - 单元预算（`services/unit_budgets.py`）：`projects/{id}/unit-budgets/` GET（MONEY_READERS | PURCHASERS）/ POST（MANAGERS）{budgets:{单元:金额}, expected, reason?}；合计不得超过材料预算；不占用 budget_revision、不记为预算调整人，审计 `project.unit_budget`。
+
+## 网页数据备份与恢复（v1.8.80）
+
+- 迁移：core 0018（新表 lean_backup_job、Company.backup_settings），纯结构变更。
+- 服务端 `apps/core/backups.py`（仅 ADMIN）：
+  - `GET/POST backups/`：状态与立即备份。
+  - `POST backups/settings/`：{daily, hour 0–23, keep 1–60}，默认 {true, 2, 7}。
+  - `POST backups/restore/`：{archive, password, confirm:「恢复」}。备份版本须 ≤ 当前版本；有恢复任务时不能发起或重启升级。
+  - `POST backups/<name>/`：生成 5 分钟有效的签名下载链接。`DELETE backups/<name>/`：删除备份文件。
+- 执行器协议：
+  - `poll` 带 `capabilities`（backup、restore），只有声明了的执行器才开放网页按钮。
+  - `backup_poll`（含 busy）领取任务；执行器空闲而任务仍在进行，视为中断，任务标记失败。每日自动备份也在这里按时补建，每天最多一次。
+  - `backup_report` 上报结果。
+- 执行器 `scripts/container_backup.py` 与 `ContainerRunner`：
+  - 备份包是 tar，依次为 manifest.json、database.dump（pg_dump -Fc）、uploads/。
+  - 备份为热备份，在独立线程中执行。
+  - 恢复在停机下进行：先生成 pre_restore 备份，再重建 public schema、pg_restore，换入附件，然后 migrate 和 init_system，最后由 `manage.py record_restore` 直接写库登记结果。
+  - 失败或中断时，用 pre_restore 备份换回；换回也失败则进入 blocked。
+  - `maintenance.json` 的 phase=restore 期间，`container_runtime` 不迁移、不启动 Daphne。
