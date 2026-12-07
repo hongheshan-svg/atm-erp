@@ -1,7 +1,7 @@
 ARG FRONTEND_MODE=build
 ARG PYTHON_IMAGE=python:3.11-slim-trixie
 ARG POSTGRES_CLIENT_IMAGE=postgres:15-trixie
-FROM node:22-alpine AS frontend-build
+FROM node:24-alpine AS frontend-build
 WORKDIR /frontend
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
