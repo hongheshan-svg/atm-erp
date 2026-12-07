@@ -444,10 +444,14 @@ class Runner:
                     self.flush()
                     job = self.api({'action': 'poll', 'mode': self.mode, 'platform': PLATFORM,
                                     'execution': getattr(self, 'execution', 'host'),
+                                    'capabilities': list(getattr(self, 'capabilities', ())),
                                     'runner_id': self.state['runner_id']}).get('job')
                     atomic_json(self.directory / 'heartbeat.json', {'seen': time.time()})
                     if job:
                         self.dispatch(job)
+                    elif hasattr(self, 'maintenance'):
+                        # 网页备份与恢复（仅容器内执行器）：升级任务优先，空闲时才领取。
+                        self.maintenance()
                 except urllib.error.HTTPError as exc:
                     reason = {401: '认证被拒绝，请核对服务端与执行器密钥及反向代理认证',
                               403: '认证或访问权限被拒绝，请核对密钥和代理配置',

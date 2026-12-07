@@ -190,6 +190,31 @@ class UpgradeJob(BaseModel):
         db_table = 'lean_upgrade_job'
 
 
+class BackupJob(BaseModel):
+    """网页数据备份 / 恢复任务：服务端排队，由容器内执行器领取执行；备份文件保存在 runtime 卷的 backups 目录。"""
+
+    class Kind(models.TextChoices):
+        BACKUP = 'backup', '备份'
+        RESTORE = 'restore', '恢复'
+
+    class Trigger(models.TextChoices):
+        MANUAL = 'manual', '手动备份'
+        SCHEDULED = 'scheduled', '每日自动备份'
+        PRE_RESTORE = 'pre_restore', '恢复前自动备份'
+
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    trigger = models.CharField(max_length=20, choices=Trigger.choices, blank=True, default='')
+    status = models.CharField(max_length=20, default='queued')
+    archive = models.CharField(max_length=200, blank=True, default='')
+    size_bytes = models.BigIntegerField(null=True, blank=True)
+    detail = models.CharField(max_length=500, blank=True, default='')
+    claim = models.CharField(max_length=64, blank=True, default='')
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_backup_job'
+
+
 class Company(models.Model):
     setup_required = models.BooleanField(default=False)
     setup_completed_at = models.DateTimeField(null=True, blank=True)
@@ -212,6 +237,8 @@ class Company(models.Model):
     voucher_accounts = models.JSONField(default=dict, blank=True)
     # 采购管控规则：二级审批金额线、付款发票校验、长周期件预留，见 business/services/procurement_rules.py。
     procurement_rules = models.JSONField(default=dict, blank=True)
+    # 网页数据备份设置：每日自动备份开关、时刻、保留份数，见 apps/core/backups.py。
+    backup_settings = models.JSONField(default=dict, blank=True)
 
     class Meta:
         db_table = 'lean_company'

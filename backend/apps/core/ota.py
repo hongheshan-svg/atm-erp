@@ -15,6 +15,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from . import backups
 from .actions import perform, require_key
 from .api import Conflict
 from .models import ActionReceipt, AuditLog, Company, UpgradeJob
@@ -146,6 +147,8 @@ class UpgradeView(PermissionMixin, APIView):
             Company.objects.select_for_update().get(pk=1)
             if UpgradeJob.objects.filter(status__in=ACTIVE).exists():
                 raise Conflict('已有升级任务，请等待当前任务结束。')
+            if backups.restore_pending():
+                raise Conflict('正在恢复数据，请恢复完成后再升级。')
             runner = runner_state()
             if not runner or len(settings.OTA_AGENT_TOKEN) < 32:
                 raise Conflict('升级执行器未连接，请检查部署服务日志。')
@@ -215,6 +218,8 @@ class RestartView(PermissionMixin, APIView):
                 or settings.OTA_MODE != 'container'
             ):
                 raise Conflict('没有可重启生效的更新，请刷新升级状态。')
+            if backups.restore_pending():
+                raise Conflict('正在恢复数据，请恢复完成后再重启升级。')
             if not runner or runner['id'] != job.asset.get('_runner_id'):
                 raise Conflict('升级服务未连接，请等待连接恢复后重试。')
             if job.asset.get('_source_version') != VERSION or version(job.target) <= version(VERSION):
@@ -270,6 +275,9 @@ class AgentView(APIView):
             previous = runner_state()
             if previous and previous['id'] != runner_id:
                 raise Conflict('已有其他执行器连接，请停止原执行器后重试。')
+            capabilities = data.get('capabilities') or []
+            if not isinstance(capabilities, list) or not all(isinstance(item, str) for item in capabilities):
+                raise ValidationError('执行器能力声明无效。')
             cache.set(
                 'ota.runner',
                 {
@@ -277,6 +285,7 @@ class AgentView(APIView):
                     'mode': mode,
                     'platform': platform,
                     'execution': execution,
+                    'capabilities': [item for item in capabilities if item in ('backup', 'restore')],
                     'seen': timezone.now().timestamp(),
                 },
                 60,
@@ -309,6 +318,10 @@ class AgentView(APIView):
                 job.status, job.detail = 'downloading', '校验并下载升级包'
                 job.save()
                 return Response({'job': {**job_data(job), 'claim': claim, 'asset': job.asset}})
+        if data.get('action') == 'backup_poll':
+            return Response(backups.agent_poll(data, runner_state()))
+        if data.get('action') == 'backup_report':
+            return Response(backups.agent_report(data))
         if data.get('action') != 'report':
             raise ValidationError('未知执行器动作。')
         if type(data.get('id')) is not int or data['id'] <= 0:

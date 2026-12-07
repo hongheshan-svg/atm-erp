@@ -112,6 +112,15 @@ TIME_ZONE = 'Asia/Shanghai'
 USE_I18N = True
 USE_TZ = True
 MEDIA_ROOT = Path(os.environ.get('MEDIA_ROOT', str(BASE_DIR / 'uploads')))
+# 网页数据备份目录：容器内放在 lean_runtime 卷（与附件分开，不经网页直接访问）；本机开发放在仓库外层 backups/。
+BACKUP_ROOT = Path(
+    os.environ.get('BACKUP_ROOT')
+    or (
+        '/app/runtime/backups'
+        if os.environ.get('OTA_MODE', 'host') == 'container'
+        else str(BASE_DIR.parent / 'backups')
+    )
+)
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024

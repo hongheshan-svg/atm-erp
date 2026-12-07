@@ -34,7 +34,7 @@ COPY docker/app/supervisord.conf /etc/supervisord.conf
 COPY docker/app/entrypoint.sh /entrypoint.sh
 COPY docker/app/watchdog.py /watchdog.py
 COPY scripts/restore_uploads.py /restore_uploads.py
-COPY scripts/container_runtime.py scripts/container_ota.py scripts/ota_runner.py scripts/release_install.py /opt/erp/
+COPY scripts/container_runtime.py scripts/container_ota.py scripts/container_backup.py scripts/ota_runner.py scripts/release_install.py /opt/erp/
 RUN groupadd -g 10001 erp && useradd -u 10001 -g erp --no-create-home erp && mkdir -p /app/uploads /app/runtime /tmp/nginx && chown -R erp:erp /app/uploads /app/runtime /tmp/nginx && chmod +x /entrypoint.sh
 USER erp
 EXPOSE 8080

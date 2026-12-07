@@ -12,6 +12,7 @@ import ModulePurgePanel from '../components/ModulePurgePanel.vue'
 import WeComSettingsPanel from '../components/WeComSettingsPanel.vue'
 import CompanyLogoPanel from '../components/CompanyLogoPanel.vue'
 import BackupStatusPanel from '../components/BackupStatusPanel.vue'
+import BackupPanel from '../components/BackupPanel.vue'
 import { download } from '../api'
 import { createCommand } from '../business'
 import { message } from '../utils/request'
@@ -20,6 +21,7 @@ const tabs = computed(() => [
     { key: 'users', label: '用户管理' }, { key: 'company', label: '公司资料' },
     { key: 'codes', label: '编号规则' }, { key: 'audit', label: '操作审计' },
     { key: 'initialization', label: '管理员初始化' }, { key: 'data-checks', label: '历史数据核查' },
+    { key: 'backup', label: '数据备份' },
   ] : []),
   { key: 'account', label: '我的账户' },
 ])
@@ -85,7 +87,8 @@ function password() {
       <ResourcePanel v-if="can(['admin'])" resource="audit" title="操作审计" />
     </template>
     <template #data-checks><DataChecks v-if="can(['admin'])" /></template>
-    <template #initialization><section v-if="can(['admin'])" class="panel" aria-label="管理员初始化"><h2>期初库存</h2><p>首次启用时，按盘点结果登记已有物料、库位、数量与单位成本。日常采购到货请使用库存页的“采购收货”。</p><el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" /><div class="toolbar"><el-button type="primary" :loading="openingBusy" @click="opening">期初入库</el-button><TransferTools resource="stocks" path="/business/stocks/" @changed="savedOpening = true" /></div><p v-if="savedOpening" role="status">期初库存已登记。<router-link to="/inventory?section=stocks">查看现有库存</router-link> · <router-link to="/inventory?section=moves&project=all">查看入库流水</router-link></p></section><BackupStatusPanel v-if="can(['admin'])" /><ModulePurgePanel v-if="can(['admin'])" /></template>
+    <template #initialization><section v-if="can(['admin'])" class="panel" aria-label="管理员初始化"><h2>期初库存</h2><p>首次启用时，按盘点结果登记已有物料、库位、数量与单位成本。日常采购到货请使用库存页的“采购收货”。</p><el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" /><div class="toolbar"><el-button type="primary" :loading="openingBusy" @click="opening">期初入库</el-button><TransferTools resource="stocks" path="/business/stocks/" @changed="savedOpening = true" /></div><p v-if="savedOpening" role="status">期初库存已登记。<router-link to="/inventory?section=stocks">查看现有库存</router-link> · <router-link to="/inventory?section=moves&project=all">查看入库流水</router-link></p></section><ModulePurgePanel v-if="can(['admin'])" /></template>
+    <template #backup><BackupPanel v-if="can(['admin'])" /><BackupStatusPanel v-if="can(['admin'])" /></template>
   </ModuleTabs>
   <ActionDialog :command="command" @close="command = null" @saved="saved" />
 </template>

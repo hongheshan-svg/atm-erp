@@ -7,6 +7,7 @@ TARGETS = {
     'platform': (
         'apps.core.tests.test_platform',
         'apps.core.tests.test_ota',
+        'apps.core.tests.test_backups',
         'apps.accounts.tests.test_auth',
         'apps.core.tests.test_setup',
     ),
@@ -330,7 +331,7 @@ MODULE_TESTS = {
         'platform',
         'p2_search_gantt_warehouse_ops',
     ),
-    'ota': ('ota',),
+    'ota': ('ota', 'backups'),
 }
 
 
