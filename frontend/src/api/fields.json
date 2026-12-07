@@ -21,7 +21,9 @@
   "id",
   "is_active",
   "label",
-  "masked"
+  "masked",
+  "opening_balance",
+  "opening_date"
  ],
  "/business/bank-matches/": [
   "amount",

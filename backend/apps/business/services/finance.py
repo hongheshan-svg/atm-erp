@@ -131,6 +131,11 @@ def pay(actor, key, entry_id, data, *, refund=False, bank_allocation=False):
             amount = -amount
         elif remaining <= 0 or amount > remaining:
             raise Conflict('收款超过当前未收余额。' if entry.kind == 'receivable' else '付款超过当前未付余额。')
+        if entry.kind == 'payable' and entry.purchase_id and not refund and not bank_allocation:
+            # 银行流水匹配只是登记已经发生的转账，不在此拦截；手工登记付款视为付款操作，适用审付分离。
+            from .procurement_rules import purchase_approvers, require_separate_payer
+
+            require_separate_payer(user, entry.amount, purchase_approvers(entry.purchase), '本采购单')
         from .reconciliation import authorize_payment
 
         statement = authorize_payment(entry, data, amount, refund)

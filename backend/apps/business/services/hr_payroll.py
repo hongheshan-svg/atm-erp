@@ -958,22 +958,12 @@ def payroll_report(user, params):
     """查询指定月份工资表与审批状态（限管理员、人事行政、财务或授权总经理）。"""
     _require_payroll_reader(user)
     if str(params.get('scope') or '').strip() == 'paid':
-        from django.db.models import Sum
-
         periods = list(
             HRPayrollPeriod.objects.filter(status=HRPayrollPeriod.Status.PAID).order_by('-month', 'run_type')
         )
-        net_by = dict(
-            HRPayrollItem.objects.filter(period__in=periods)
-            .values('period_id')
-            .annotate(total=Sum('net_pay'))
-            .values_list('period_id', 'total')
-        )
-        matched_by = dict(
-            HRPayrollPeriod.objects.filter(pk__in=[p.pk for p in periods])
-            .annotate(matched=Sum('bank_matches__amount'))
-            .values_list('pk', 'matched')
-        )
+        from .banking import PAYROLL_PARTS, payroll_unmatched
+
+        parts = payroll_unmatched(periods)
         return {
             'results': [
                 {
@@ -982,9 +972,16 @@ def payroll_report(user, params):
                     'run_type': p.run_type,
                     'run_type_label': RUN_TYPE_LABELS.get(p.run_type, p.run_type),
                     'pay_date': str(p.pay_date) if p.pay_date else '',
-                    'net_total': f'{(net_by.get(p.pk) or ZERO_2):.2f}',
-                    'bank_matched': f'{(matched_by.get(p.pk) or ZERO_2):.2f}',
-                    'bank_unmatched': f'{max(ZERO_2, (net_by.get(p.pk) or ZERO_2) - (matched_by.get(p.pk) or ZERO_2)):.2f}',
+                    'net_total': f'{parts[p.pk][""][0]:.2f}',
+                    'bank_matched': f'{parts[p.pk][""][1]:.2f}',
+                    'bank_unmatched': f'{parts[p.pk][""][2]:.2f}',
+                    # 社保、公积金、个税代缴：单位加个人合计与待核销金额，供银行出账流水核销时选择。
+                    'remittances': {
+                        part: {'label': label, 'total': f'{total:.2f}', 'unmatched': f'{left:.2f}'}
+                        for part, (label, _) in PAYROLL_PARTS.items()
+                        if part
+                        for total, _, left in [parts[p.pk][part]]
+                    },
                 }
                 for p in periods
             ]

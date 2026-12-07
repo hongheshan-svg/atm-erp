@@ -559,9 +559,30 @@ def forecast(user, params=None, *, today=None):
     total_inflow = total_confirmed_in + total_pending_in
     total_outflow = total_payable_out + total_committed_out + total_payroll_out + total_company_out
 
+    from .bank_accounts import projected_balances
+
+    balances, missing_accounts = projected_balances()
+    opening_cash = {
+        # 期初可用资金建议值：各启用账户「期初余额 + 之后流水」之和；前端带入输入框，财务仍可改。
+        'amount': _money(sum((row['balance'] for row in balances), ZERO)) if balances else None,
+        'as_of': max(row['as_of'] for row in balances).isoformat() if balances else '',
+        'accounts': [
+            {
+                'label': row['label'],
+                'balance': _money(row['balance']),
+                'opening_balance': _money(row['opening_balance']),
+                'opening_date': row['opening_date'].isoformat(),
+                'as_of': row['as_of'].isoformat(),
+            }
+            for row in balances
+        ],
+        'missing': missing_accounts,
+    }
+
     return {
         'generated_at': timezone.localtime().isoformat(),
         'as_of': today.isoformat(),
+        'opening_cash': opening_cash,
         'horizon_days': horizon,
         'summary': {
             'confirmed_inflow': _money(total_confirmed_in),

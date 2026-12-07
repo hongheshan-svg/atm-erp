@@ -125,6 +125,9 @@ class BankAccount(BaseModel):
     bank = models.CharField(max_length=20, blank=True, default='')
     alias = models.CharField(max_length=50, blank=True, default='')
     is_active = models.BooleanField(default=True)
+    # 期初余额：opening_date 当日日终的账户余额；之后导入的流水在此基础上推算当前余额，供现金流预测带入。
+    opening_balance = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    opening_date = models.DateField(null=True, blank=True)
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_bank_account'
@@ -163,6 +166,12 @@ class BankMatch(ImmutableLedger):
         BANK_FEE = 'bank_fee', '银行手续费 / 工本费'
         OTHER_MISC = 'other_misc', '其他非经营往来（认证/押金等）'
 
+    class PayrollPart(models.TextChoices):
+        NET = '', '实发工资'
+        SOCIAL_SECURITY = 'social_security', '社保'
+        HOUSING_FUND = 'housing_fund', '公积金'
+        INCOME_TAX = 'income_tax', '个税'
+
     bank = models.ForeignKey(BankRecord, models.PROTECT, related_name='matches')
     payment = models.ForeignKey(Payment, models.PROTECT, null=True, blank=True, related_name='bank_matches')
     payroll_period = models.ForeignKey(
@@ -172,6 +181,8 @@ class BankMatch(ImmutableLedger):
         'CompanyExpense', models.PROTECT, null=True, blank=True, related_name='bank_matches'
     )
     non_operating_kind = models.CharField(max_length=30, choices=NonOperatingKind.choices, blank=True, default='')
+    # 工资表的哪一部分：空为实发工资代发；社保、公积金、个税按单位加个人合计代缴。
+    payroll_part = models.CharField(max_length=20, choices=PayrollPart.choices, blank=True, default='')
     amount = money()
     reason = models.CharField(max_length=500)
     reversal_of = models.OneToOneField('self', models.PROTECT, null=True, blank=True, related_name='reversal')
@@ -209,6 +220,9 @@ class BankMatch(ImmutableLedger):
                     )
                 ),
                 name='lean_bank_match_one_target',
+            ),
+            models.CheckConstraint(
+                condition=Q(payroll_part='') | Q(payroll_period__isnull=False), name='lean_bank_match_payroll_part'
             ),
         ]
 

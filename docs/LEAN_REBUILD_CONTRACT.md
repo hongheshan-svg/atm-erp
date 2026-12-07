@@ -413,6 +413,10 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟；有
 
 - 迁移：business 0047（Project.unit_budgets、PurchaseOrder.first_approved_by/first_approved_at，新表 lean_price_agreement、lean_inquiry、lean_inquiry_line、lean_inquiry_quote）与 core 0016（Company.procurement_rules），均为纯结构变更。新表登记在模块清理 purchases。
 - 规则（`services/procurement_rules.py`）：`procurement-rules/` GET（PURCHASERS | MONEY_READERS）/ POST（ADMIN）{second_approval_amount|null, invoice_match: off/warn/block, invoice_tolerance, reserve_lead_days 0–365}，审计 `company.procurement_rules`。
+- 资金管控（v1.8.79，business 0051/0052，纯结构）：
+  - 审付分离：`procurement-rules/` 增 `payment_separation_amount`（默认 50000.00，null 关闭）。金额达到时，采购单批准人（`first_approved_by` 与 `purchase.approve`/`purchase.approve_over_budget` 审计人）不能手工登记该采购应付付款（银行流水分配不拦截），报销单 `approver` 不能核付，返回 409。
+  - 期初余额：`BankAccount.opening_balance/opening_date` 成对填写或成对清空。`bank_accounts.projected_balances()` = 期初 + 余额日期之后的未作废流水；`cashflow-forecast` 返回 `opening_cash{amount|null, as_of, accounts, missing}`，前端仅在未手改时带入。
+  - 代缴核销：`BankMatch.payroll_part`（''=实发、social_security、housing_fund、income_tax，非空须有 payroll_period）。`match-payroll` 接受 `part`，按单位加个人合计限额。`hr-payroll/?scope=paid` 返回 `remittances`。`procurement-rules/` 增 `remittance_keywords{part: [词]}`。`bank_suggest` 在出账流水关键词命中、金额等于唯一已发工资表该部分待核销额时给 `action: payroll` 建议，确认走 `match_payroll`。
 - 二级审批：采购合计 ≥ second_approval_amount 且尚无一级审批时，`approve` 只记录 first_approved_by/at（审计 `purchase.approve_first`），状态仍 submitted；终审须 MANAGERS，且不同于一级审批人（ADMIN 例外须 reason）。`submit` 清空一级审批。序列化器返回 first_approved_by_name/first_approved_at，can_approve 按上述规则。`budget-check` 增加 second_approval_amount、agreement_overruns。
 - 协议价：`price-agreements/` GET（PURCHASE_MONEY_READERS，?supplier/item/active/search）/ POST（PURCHASE_APPROVERS），同供应商同物料有效期不可重叠（409）；`price-agreements/{id}/remove/` POST {reason}。`items/{id}/price-history/` 增加 agreements。批准采购时明细单价高于同供应商有效协议价且未填 reason → 409。
 - 发票校验：对账快照增加 invoice_match（ordered/received/invoiced/paid/tolerance/warnings/limit，不参与快照一致性比较）；block 模式下 settlement 的 eligible 不超过 已开票（direction=input、未作废、挂款项或采购单）+ 容差 − 已付。

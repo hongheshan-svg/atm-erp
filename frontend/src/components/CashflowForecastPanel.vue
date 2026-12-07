@@ -73,12 +73,14 @@ interface ForecastData {
     company_expense_months: number
   }
   weeks: ForecastWeek[]
+  opening_cash?: { amount: string | null; as_of: string; accounts: { label: string; balance: string; opening_date: string; as_of: string }[]; missing: string[] }
 }
 
 const props = defineProps<{ revision?: number; compact?: boolean }>()
 
 const horizon = ref<number>(90)
 const openingCashInput = ref<string>('')
+const openingTouched = ref(false)
 const conservativeMode = ref(false)
 const includeOverduePayable = ref(true)
 const selectedWeekIndex = ref<number | null>(null)
@@ -96,6 +98,8 @@ async function load() {
     const res = await read('/business/entries/cashflow-forecast/', { horizon: horizon.value })
     if (current !== generation) return
     data.value = res as ForecastData
+    // 首次读取时用「账户期初余额 + 之后流水」推算的余额带入；财务手改或清空后不再覆盖。
+    if (!openingTouched.value && data.value.opening_cash?.amount != null) openingCashInput.value = data.value.opening_cash.amount
     if (selectedWeekIndex.value != null && !data.value.weeks.some(w => w.index === selectedWeekIndex.value)) {
       selectedWeekIndex.value = null
     }
@@ -112,6 +116,14 @@ const openingCash = computed(() => {
 })
 
 const hasOpeningCash = computed(() => openingCashInput.value.trim() !== '')
+const openingNote = computed(() => {
+  const info = data.value?.opening_cash
+  if (!info) return ''
+  const missing = info.missing.length ? `；${info.missing.length} 个账户未填期初余额，未计入` : ''
+  if (info.amount == null) return info.missing.length ? '在「银行账户」填写期初余额后，可自动带入账面资金' : ''
+  return `${openingTouched.value ? '已手动调整；推算余额' : '已按'} ${info.accounts.length} 个账户期初余额与流水推算，截至 ${info.as_of}${missing}`
+})
+const openingDetail = computed(() => (data.value?.opening_cash?.accounts || []).map(row => `${row.label}：${row.balance}（截至 ${row.as_of}）`).join('\n'))
 
 const overdueOutflowPressure = computed(() => {
   if (!data.value) return 0
@@ -242,12 +254,15 @@ onBeforeUnmount(() => {
           v-model="openingCashInput"
           size="small"
           clearable
+          @input="openingTouched = true"
+          @clear="openingTouched = true"
           placeholder="账面可用资金（元，本地测算）"
           aria-label="账面可用资金测算"
           style="width: 210px"
         />
         <el-checkbox v-model="conservativeMode" size="small">保守口径（仅已触发回款）</el-checkbox>
         <el-checkbox v-model="includeOverduePayable" size="small">扣减已逾期应付</el-checkbox>
+        <small v-if="openingNote" class="opening-note" :title="openingDetail">{{ openingNote }}</small>
         <el-button size="small" :loading="loading" @click="load">刷新</el-button>
       </div>
     </header>
@@ -403,4 +418,5 @@ onBeforeUnmount(() => {
 @media (max-width: 600px) {
   .cf-kpis { grid-template-columns: minmax(0, 1fr); }
 }
+.opening-note { color: var(--el-text-color-secondary); font-size: 12px; }
 </style>

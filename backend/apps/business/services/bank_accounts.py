@@ -6,14 +6,15 @@
 
 import re
 
+from django.db.models import Max, Sum
 from rest_framework.exceptions import ValidationError
 
 from apps.core.actions import perform
 from apps.core.permissions import FINANCE, require_role
 
 from ..bank_codes import BANKS, bank_label, guess_bank, masked
-from ..models import BankAccount
-from .common import audit, fields, lookup, save, text
+from ..models import BankAccount, BankRecord
+from .common import ZERO, audit, day, fields, lookup, number, save, text
 
 # 导入文件格式识别出的银行代码与目录一致（工行、华夏、招行、建行、农行、宁波）。
 
@@ -50,7 +51,12 @@ def describe(account, bank='', alias='', *, registered=True):
 
 def save_account(actor, key, data, account_id=None):
     def execute(user):
-        fields(data, {'account', 'bank', 'alias', 'is_active'} if account_id else {'account', 'bank', 'alias'})
+        fields(
+            data,
+            {'account', 'bank', 'alias', 'is_active', 'opening_balance', 'opening_date'}
+            if account_id
+            else {'account', 'bank', 'alias', 'opening_balance', 'opening_date'},
+        )
         if account_id:
             obj = BankAccount.objects.select_for_update().get(pk=lookup(BankAccount, account_id).pk)
             if 'account' in data and account_number(data) != obj.account:
@@ -68,8 +74,14 @@ def save_account(actor, key, data, account_id=None):
             if not isinstance(data['is_active'], bool):
                 raise ValidationError({'is_active': '必须为布尔值。'})
             obj.is_active = data['is_active']
+        before = opening_snapshot(obj)
+        if 'opening_balance' in data or 'opening_date' in data:
+            set_opening(obj, data)
         save(obj, user)
-        return audit(user, 'bank_account.update' if account_id else 'bank_account.create', obj)
+        changed = (
+            {'opening': opening_snapshot(obj), 'opening_before': before} if opening_snapshot(obj) != before else {}
+        )
+        return audit(user, 'bank_account.update' if account_id else 'bank_account.create', obj, **changed)
 
     return perform(
         actor=actor,
@@ -94,3 +106,55 @@ def register(user, account, detected_bank=''):
     elif not obj.bank and bank:
         obj.bank = bank
         save(obj, user)
+
+
+def opening_snapshot(obj):
+    return {
+        'balance': None if obj.opening_balance is None else str(obj.opening_balance),
+        'date': obj.opening_date.isoformat() if obj.opening_date else None,
+    }
+
+
+def set_opening(obj, data):
+    """期初余额与日期成对填写或成对清空：只有余额没有日期无法判断哪些流水已经计入。"""
+    raw_balance, raw_date = data.get('opening_balance'), data.get('opening_date')
+    if raw_balance in (None, '') and raw_date in (None, ''):
+        obj.opening_balance = obj.opening_date = None
+        return
+    if raw_balance in (None, '') or raw_date in (None, ''):
+        raise ValidationError(
+            {
+                'opening_date'
+                if raw_date in (None, '')
+                else 'opening_balance': '期初余额和余额日期须同时填写；清除请两项都留空。'
+            }
+        )
+    obj.opening_balance = number(raw_balance, 'opening_balance', 2)
+    obj.opening_date = day(data, 'opening_date')
+
+
+def projected_balances(accounts=None):
+    """按「期初余额 + 余额日期之后的有效流水」推算各账户当前余额；未填期初的账户列入 missing。
+
+    流水金额带方向（到账为正、出账为负），作废流水不计。余额日期当日的流水视为已含在期初余额中。
+    """
+    accounts = list(accounts if accounts is not None else BankAccount.objects.filter(is_active=True))
+    rows, missing = [], []
+    for account in accounts:
+        if account.opening_balance is None or account.opening_date is None:
+            missing.append(describe(account.account, account.bank, account.alias))
+            continue
+        later = BankRecord.objects.filter(account=account.account, void_reason='', date__gt=account.opening_date)
+        totals = later.aggregate(net=Sum('amount'), last=Max('date'))
+        rows.append(
+            {
+                'id': account.pk,
+                'label': describe(account.account, account.bank, account.alias),
+                'opening_balance': account.opening_balance,
+                'opening_date': account.opening_date,
+                'net_since': totals['net'] or ZERO,
+                'balance': account.opening_balance + (totals['net'] or ZERO),
+                'as_of': totals['last'] or account.opening_date,
+            }
+        )
+    return rows, missing

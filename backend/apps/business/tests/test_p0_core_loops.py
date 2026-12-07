@@ -34,6 +34,7 @@ from apps.business.models import (
 )
 from apps.core.models import Company
 
+from .support import force_status
 from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
 
 
@@ -871,3 +872,110 @@ class P0CoreLoopsTests(BusinessFixtures, TestCase):
         self.assertEqual(Entry.all_objects.count(), 0)
         # 锁账日期不阻断强制清空，且 Company 保留
         self.assertTrue(Company.objects.filter(pk=1).exists())
+
+
+class PayrollRemittanceTests(BusinessFixtures, TestCase):
+    """社保、公积金、个税代缴：关键词加金额给出核销建议，财务确认后按工资表该部分核销；实发工资余额不受影响。"""
+
+    def setUp(self):
+        self.setup_business()
+        self.period = HRPayrollPeriod.objects.create(month='2026-05')
+        force_status(self.period, HRPayrollPeriod.Status.PAID)
+        for user, base in [(self.users['member'], '1000'), (self.users['purchaser'], '500')]:
+            HRPayrollItem.objects.create(
+                period=self.period,
+                employee=user,
+                net_pay=Decimal(base) * 8,
+                social_security_personal=Decimal(base),
+                social_security_company=Decimal(base) * 2,
+                housing_fund_personal=Decimal(base) / 2,
+                housing_fund_company=Decimal(base) / 2,
+                income_tax=Decimal(base) / 10,
+            )
+        # 社保 1500 + 3000 = 4500；公积金 1500；个税 150；实发 12000
+
+    def bank(self, amount, counterparty, reason, reference):
+        return self.post(
+            'finance',
+            'bank-records/',
+            {
+                'amount': amount,
+                'date': TODAY,
+                'account': '招行基本户',
+                'reference': reference,
+                'counterparty': counterparty,
+                'reason': reason,
+            },
+            status=201,
+        )['id']
+
+    def test_suggest_and_confirm_social_security_and_tax(self):
+        social = self.bank('-4500.00', '某市社会保险事业管理中心', '5月社保', 'SS-1')
+        tax = self.bank('-150.00', '国家税务总局某区税务局', '代扣个人所得税', 'TAX-1')
+        wrong_amount = self.bank('-4400.00', '某市社会保险事业管理中心', '5月社保', 'SS-2')
+        no_keyword = self.bank('-1500.00', '某某物业', '5月租金', 'RENT-1')
+        found = self.get('finance', f'bank-records/suggestions/?ids={social},{tax},{wrong_amount},{no_keyword}')
+        self.assertEqual(set(found), {str(social), str(tax)})
+        self.assertEqual((found[str(social)]['action'], found[str(social)]['part']), ('payroll', 'social_security'))
+        self.assertIn('社保', found[str(social)]['label'])
+        self.assertIn('含「社保」', found[str(social)]['basis'])
+        self.assertEqual(found[str(tax)]['part'], 'income_tax')
+
+        result = self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [social, tax]})
+        self.assertEqual(result['count'], 2, result)
+        parts = dict(BankMatch.objects.filter(payroll_period=self.period).values_list('payroll_part', 'amount'))
+        self.assertEqual(parts, {'social_security': Decimal('4500.00'), 'income_tax': Decimal('150.00')})
+        detail = self.get('finance', f'bank-records/{social}/')
+        self.assertEqual(Decimal(detail['remaining_amount']), Decimal('0.00'))
+        self.assertIn('社保代缴', detail['matches'][0]['payment__entry__title'])
+
+        paid = {row['id']: row for row in self.get('finance', 'hr-payroll/?scope=paid')['results']}[self.period.pk]
+        self.assertEqual(paid['bank_unmatched'], '12000.00')  # 实发工资余额不受代缴核销影响
+        self.assertEqual(paid['remittances']['social_security']['unmatched'], '0.00')
+        self.assertEqual(
+            paid['remittances']['housing_fund'], {'label': '公积金', 'total': '1500.00', 'unmatched': '1500.00'}
+        )
+        # 已核销的部分不再给建议
+        again = self.bank('-4500.00', '某市社会保险事业管理中心', '补缴社保', 'SS-3')
+        self.assertEqual(self.get('finance', f'bank-records/suggestions/?ids={again}'), {})
+
+    def test_manual_match_by_part_capped_and_keywords_configurable(self):
+        fund = self.bank('-2000.00', '住房公积金管理中心', '5月缴存', 'HF-1')
+        over = self.clients['finance'].post(
+            f'/api/business/bank-records/{fund}/match-payroll/',
+            {'payroll_period': self.period.pk, 'part': 'housing_fund', 'amount': '1600.00'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='hf-over',
+        )
+        self.assertEqual(over.status_code, 409, over.data)
+        self.assertIn('未核销公积金余额（剩余 1500.00 元）', str(over.data))
+        bad = self.clients['finance'].post(
+            f'/api/business/bank-records/{fund}/match-payroll/',
+            {'payroll_period': self.period.pk, 'part': 'pension', 'amount': '100.00'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='hf-bad',
+        )
+        self.assertEqual(bad.status_code, 400, bad.data)
+        # 关键词留空即不给该类建议；可用顿号分隔填写
+        exact = self.bank('-1500.00', '住房公积金管理中心', '5月缴存', 'HF-2')
+        self.assertIn(str(exact), self.get('finance', f'bank-records/suggestions/?ids={exact}'))
+        current = self.get('admin', 'procurement-rules/')
+        payload = {
+            key: current[key]
+            for key in (
+                'second_approval_amount',
+                'invoice_match',
+                'invoice_tolerance',
+                'reserve_lead_days',
+                'payment_separation_amount',
+            )
+        }
+        saved = self.post(
+            'admin',
+            'procurement-rules/',
+            {**payload, 'remittance_keywords': {'social_security': '社保、医保', 'housing_fund': '', 'income_tax': []}},
+        )
+        self.assertEqual(
+            saved['remittance_keywords'], {'social_security': ['社保', '医保'], 'housing_fund': [], 'income_tax': []}
+        )
+        self.assertEqual(self.get('finance', f'bank-records/suggestions/?ids={exact}'), {})

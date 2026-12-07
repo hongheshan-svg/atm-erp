@@ -140,3 +140,27 @@ it('展示未来资金流入流出、逾期积压池、明细，并支持本地�
   expect(wrapper.text()).toContain('95,000.00')
   wrapper.unmount()
 })
+
+it('按账户期初余额推算的资金自动带入，财务改动后不再被覆盖', async () => {
+  vi.mocked(read).mockResolvedValue({
+    ...sampleForecast,
+    opening_cash: {
+      amount: '11700.00', as_of: '2026-05-28',
+      accounts: [{ label: '工商银行 基本户 ****2222', balance: '11700.00', opening_date: '2026-05-20', as_of: '2026-05-28' }],
+      missing: ['一般户 ****4444'],
+    },
+  })
+  const wrapper = mount(CashflowForecastPanel, { global: { plugins: [ElementPlus, makeRouter()], stubs: { EChart: { template: '<div class="echart-stub" />' } } } })
+  await flushPromises()
+  const input = wrapper.get('input[aria-label="账面可用资金测算"]')
+  expect((input.element as HTMLInputElement).value).toBe('11700.00')
+  expect(wrapper.get('.opening-note').text()).toBe('已按 1 个账户期初余额与流水推算，截至 2026-05-28；1 个账户未填期初余额，未计入')
+  await input.setValue('5000')
+  const calls = vi.mocked(read).mock.calls.length
+  await wrapper.setProps({ revision: 2 })  // 重新读取预测
+  await flushPromises()
+  expect(vi.mocked(read).mock.calls.length).toBe(calls + 1)
+  expect((input.element as HTMLInputElement).value).toBe('5000')
+  expect(wrapper.get('.opening-note').text()).toContain('已手动调整')
+  wrapper.unmount()
+})

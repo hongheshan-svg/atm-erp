@@ -1,8 +1,18 @@
+import uuid
 from decimal import Decimal
 
 from django.test import TestCase
 
-from apps.business.models import BOMLine, Entry, Inquiry, Partner, PurchaseOrder, ReservationRelease, Stock
+from apps.business.models import (
+    BOMLine,
+    Entry,
+    ExpenseClaim,
+    Inquiry,
+    Partner,
+    PurchaseOrder,
+    ReservationRelease,
+    Stock,
+)
 
 from .test_commercial_chain import TODAY, BusinessFixtures
 
@@ -27,7 +37,14 @@ class ControlFixtures(BusinessFixtures):
         current = {
             key: value
             for key, value in self.get('admin', 'procurement-rules/').items()
-            if key in {'second_approval_amount', 'invoice_match', 'invoice_tolerance', 'reserve_lead_days'}
+            if key
+            in {
+                'second_approval_amount',
+                'invoice_match',
+                'invoice_tolerance',
+                'reserve_lead_days',
+                'payment_separation_amount',
+            }
         }
         return self.clients['admin'].post('/api/business/procurement-rules/', {**current, **values}, format='json')
 
@@ -105,6 +122,66 @@ class TieredApprovalTests(ControlFixtures, TestCase):
         self.post('admin', f'purchases/{purchase.pk}/approve/')
         purchase.refresh_from_db()
         self.assertEqual(purchase.status, 'approved')
+
+
+class PaymentSeparationTests(ControlFixtures, TestCase):
+    """审付分离：达到金额的采购单、报销单，批准人本人不能再付款；其他财务照常，留空即关闭。"""
+
+    def pay(self, role, entry):
+        return self.clients[role].post(
+            f'/api/business/entries/{entry.pk}/pay/',
+            {'amount': '100.00', 'date': TODAY},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=f'sep-{role}-{uuid.uuid4()}',
+        )
+
+    def test_default_threshold_and_validation(self):
+        self.assertEqual(self.get('admin', 'procurement-rules/')['payment_separation_amount'], '50000.00')
+        response = self.rules(payment_separation_amount='0')
+        self.assertEqual(response.status_code, 400, response.data)
+
+    def test_purchase_approver_cannot_pay_large_purchase(self):
+        self.rules(payment_separation_amount='400')
+        purchase = self.draft()  # 5 × 100 = 500，达到 400
+        self.post('admin', f'purchases/{purchase.pk}/approve/')
+        entry = Entry.objects.get(purchase=purchase)
+        blocked = self.pay('admin', entry)
+        self.assertEqual(blocked.status_code, 409, blocked.data)
+        self.assertIn('审付分离金额', str(blocked.data))
+        # 另一位财务不受此规则限制，继续走原有校验（采购付款须先对账）
+        other = self.pay('finance', entry)
+        self.assertNotIn('审付分离金额', str(other.data))
+        self.assertIn('必须先完成对账', str(other.data))
+        # 留空即关闭：批准人本人也回到原有校验
+        self.rules(payment_separation_amount='')
+        self.assertNotIn('审付分离金额', str(self.pay('admin', entry).data))
+
+    def test_small_purchase_below_threshold_is_not_separated(self):
+        self.rules(payment_separation_amount='600')
+        purchase = self.draft()
+        self.post('admin', f'purchases/{purchase.pk}/approve/')
+        entry = Entry.objects.get(purchase=purchase)
+        self.assertNotIn('审付分离金额', str(self.pay('admin', entry).data))
+
+    def test_claim_approver_cannot_pay_own_large_claim(self):
+        self.rules(payment_separation_amount='500')
+        claim = ExpenseClaim.objects.create(
+            code='BX-SEP-1',
+            applicant=self.users['member'],
+            expense_date=TODAY,
+            amount=Decimal('800.00'),
+            title='客户现场差旅',
+            status=ExpenseClaim.Status.APPROVED,
+            approver=self.users['admin'],
+        )
+        url = f'/api/business/expense-claims/{claim.pk}/pay/'
+        blocked = self.clients['admin'].post(url, {}, format='json', HTTP_IDEMPOTENCY_KEY='sep-claim-1')
+        self.assertEqual(blocked.status_code, 409, blocked.data)
+        self.assertIn('本报销单金额 800.00 元达到审付分离金额 500.00 元', str(blocked.data))
+        paid = self.clients['finance'].post(url, {}, format='json', HTTP_IDEMPOTENCY_KEY='sep-claim-2')
+        self.assertEqual(paid.status_code, 200, paid.data)
+        claim.refresh_from_db()
+        self.assertEqual((claim.status, claim.paid_by_id), ('paid', self.users['finance'].pk))
 
 
 class PriceAgreementTests(ControlFixtures, TestCase):

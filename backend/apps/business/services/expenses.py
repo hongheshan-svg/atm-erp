@@ -669,6 +669,9 @@ def pay_claim(actor, key, claim_id, data):
             raise Conflict('报销单关联项目已变化，请刷新后重试。')
         if claim.status != ExpenseClaim.Status.APPROVED:
             raise Conflict('仅项目/审批通过（待财务核付）的报销单可办理核付入账。')
+        from .procurement_rules import require_separate_payer
+
+        require_separate_payer(user, claim.amount, {claim.approver_id}, '本报销单')
         applicant_name = claim.applicant.display_name or claim.applicant.username
         cat_label = CLAIM_CATEGORY_LABELS.get(claim.category, claim.category)
         if project is not None:

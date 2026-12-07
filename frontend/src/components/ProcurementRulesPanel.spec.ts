@@ -1,0 +1,37 @@
+import { expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { installElementPlus } from '../plugins/elementPlus'
+import ProcurementRulesPanel from './ProcurementRulesPanel.vue'
+import { read, write } from '../api'
+// 与应用相同的按需注册：漏注册的组件在测试里同样无法解析。
+const ElementPlus = { install: installElementPlus }
+
+vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn() }))
+
+const stored = {
+  second_approval_amount: null, invoice_match: 'off', invoice_tolerance: '1.00', reserve_lead_days: 30,
+  payment_separation_amount: '50000.00',
+  remittance_keywords: { social_security: ['社保', '社会保险'], housing_fund: ['公积金'], income_tax: [] },
+  match_modes: { off: '不校验' }, editable: true,
+}
+
+it('审付分离金额与代缴关键词随规则一起保存，关键词按顿号编辑', async () => {
+  vi.mocked(read).mockResolvedValue(stored)
+  vi.mocked(write).mockResolvedValue({ ...stored, payment_separation_amount: null })
+  const wrapper = mount(ProcurementRulesPanel, { global: { plugins: [ElementPlus] } })
+  await flushPromises()
+  const social = wrapper.get('input[aria-label="社保代缴流水关键词"]')
+  expect((social.element as HTMLInputElement).value).toBe('社保、社会保险')
+  expect((wrapper.get('input[aria-label="个税代缴流水关键词"]').element as HTMLInputElement).value).toBe('')
+  await wrapper.get('input[aria-label="审付分离金额"]').setValue('')
+  await social.setValue('社保、医保')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  const body = vi.mocked(write).mock.calls[0][1] as Record<string, unknown>
+  expect(body).toMatchObject({
+    payment_separation_amount: '',
+    remittance_keywords: { social_security: '社保、医保', housing_fund: '公积金', income_tax: '' },
+  })
+  expect((wrapper.get('input[aria-label="审付分离金额"]').element as HTMLInputElement).value).toBe('')
+  wrapper.unmount()
+})
