@@ -400,6 +400,10 @@ class ProjectView(ImportableMixin, ReadView):
     def edit(self, request, pk=None):
         return Response(corrections.edit_project(request.user, key(request), self.get_object().pk, request.data))
 
+    @action(detail=True, methods=['post'], url_path='change-code')
+    def change_code(self, request, pk=None):
+        return Response(corrections.change_code(request.user, key(request), self.get_object().pk, request.data))
+
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
         return Response(corrections.cancel_project(request.user, key(request), self.get_object().pk, request.data))

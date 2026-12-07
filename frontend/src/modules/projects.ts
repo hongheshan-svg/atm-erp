@@ -168,6 +168,7 @@ export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'projects') {
     if (manager() && r.can_manage !== false) {
       if (!['closed', 'cancelled'].includes(r.status)) a.push('编辑项目')
+      if (r.status !== 'cancelled') a.push('修改项目号')
       if (['draft', 'quoted', 'active'].includes(r.status)) a.push('取消项目')
       if (['active', 'delivering'].includes(r.status)) a.push('发货')
       if (r.status === 'warranty') a.push('结项')
@@ -303,6 +304,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   let readonly = false
   const routes: Record<string, string> = {
     编辑项目: 'edit',
+    修改项目号: 'change-code',
     取消项目: 'cancel',
     发货: 'ship',
     登记售后: 'service',
@@ -335,6 +337,13 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       reason,
     ]
     initial = r
+  }
+  if (name === '修改项目号') {
+    fields = [
+      { key: 'code', label: '新项目号', type: 'text', hint: `原项目号 ${r.code}。最多 30 个字符；不能与其他项目（含已删除）重复，也不能用其他项目改掉的旧号。` },
+      reason,
+    ]
+    initial = { code: r.code }
   }
   let gate: Partial<Command> = {}
   const gates: Record<string, 'ship' | 'close' | 'cancel'> = { 发货: 'ship', 结项: 'close', 取消项目: 'cancel' }
@@ -488,6 +497,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     ...(name === '编辑任务' ? { prepare: (data: Row) => ({ ...data, description: data.description ?? '' }) } : {}),
     // 「连续多天」只是表单开关，不提交给服务端。
     ...(name === '登记工时' ? { prepare: ({ multi: _multi, ...data }: Row) => data } : {}),
+    ...(name === '修改项目号' ? { notice: { type: 'info' as const, text: '销售单、采购、库存、收付款等单据都按项目关联显示，修改后各处自动显示新项目号；已打印或导出的纸质单据不会变化，修改记录保留在操作审计中。' } } : {}),
     ...(name === '编辑项目' && ['draft', 'quoted'].includes(r.status) ? { notice: { type: 'warning' as const, text: '历史未签约项目修改需求后将清除原报价，请到关联销售单重新报价并签约。' } } : {}),
   }
 }

@@ -39,7 +39,7 @@ const auditObjects: Record<string, string> = {
   feedback: '问题反馈', system: '系统', upgradejob: '系统升级',
 }
 const auditActions: Record<string, string> = {
-  create: '新增', update: '修改', edit: '编辑', delete: '删除', restore: '恢复', purge: '强制清空', quote: '报价', invalidate_quote: '需求变更后重新报价', sign: '签约', amend: '变更合同', transfer: '转交',
+  create: '新增', update: '修改', edit: '编辑', change_code: '修改项目号', delete: '删除', restore: '恢复', purge: '强制清空', quote: '报价', invalidate_quote: '需求变更后重新报价', sign: '签约', amend: '变更合同', transfer: '转交',
   submit: '提交', approve: '批准', reject: '退回', withdraw: '撤回', return_early: '销假（提前返岗）', receive: '收货', quality_accept: '质量验收', quality_return: '质量退货', warranty: '质保登记', cancel: '取消', cancel_remainder: '取消未收余量',
   complete: '完成', start: '开始', 'start-date': '补录或更正开始日期', 'completion-date': '补录或更正完成日期', revise: '变更', milestones: '调整里程碑', supervisors: '调整负责人',
   close: '结项', reopen: '重开', budget: '调整预算', delivery_plan: '交付计划', notice_read: '已读提醒', 'notice-read': '已读提醒', ship: '发货', accept: '验收', pay: '登记收付款', reverse: '冲销',
