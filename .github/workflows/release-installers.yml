@@ -117,7 +117,7 @@ jobs:
             backend/requirements.txt
             backend/constraints.txt
       - uses: actions/setup-node@v5
-        with: {node-version: '22', cache: npm, cache-dependency-path: frontend/package-lock.json}
+        with: {node-version: '24', cache: npm, cache-dependency-path: frontend/package-lock.json}
       - run: npm ci --no-audit --no-fund && npm run build
         working-directory: frontend
       # 仅对软件源下载重试；安装演练本身不重试。
