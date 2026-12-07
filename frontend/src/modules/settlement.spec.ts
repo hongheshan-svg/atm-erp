@@ -178,12 +178,12 @@ it('本公司银行账户：新增时个人卡可留空开户行按卡头识别�
   vi.mocked(read).mockResolvedValue([{ value: 'ICBC', label: '中国工商银行' }, { value: 'HZB', label: '杭州银行' }])
   expect(createLabel('bank-accounts')).toBe('新增银行账户')
   const create = await createCommand('bank-accounts')
-  expect(create.fields.map(field => field.key)).toEqual(['account', 'bank', 'alias'])
+  expect(create.fields.map(field => field.key)).toEqual(['account', 'bank', 'alias', 'opening_balance', 'opening_date'])
   expect(create.fields.find(field => field.key === 'bank')).toMatchObject({ optional: true })
   expect(actionNames('bank-accounts', { id: 3 })).toEqual(['编辑'])
   const edit = await settlementCommand('bank-accounts', { id: 3, account: '6222021234567890123', bank: '', alias: '', is_active: true }, '编辑')
   expect(edit).toMatchObject({ path: '/business/bank-accounts/3/', method: 'patch' })
-  expect(edit.fields.map(field => field.key)).toEqual(['bank', 'alias', 'is_active'])
+  expect(edit.fields.map(field => field.key)).toEqual(['bank', 'alias', 'opening_balance', 'opening_date', 'is_active'])
   expect(edit.fields[0]).toMatchObject({ optional: false })
   const account = columns['bank-records']!.find(column => column.key === 'account')!
   expect(account.format!({ account: '123456789', account_label: '杭州银行 一般户 ****6789' })).toBe('杭州银行 一般户 ****6789')
@@ -208,4 +208,21 @@ it('银行流水补取匹配建议：有入账建议才可确认，未占用的�
   const edit = await settlementCommand('bank-records', { ...enriched[0]!, project: 7, date: '2026-09-01', counterparty: '甲' }, '调整归属项目')
   expect(edit.prepare!({})).toEqual({ project: null })
   expect(edit.prepare!({ project: 9, reason: '核对' })).toEqual({ project: 9, reason: '核对' })
+})
+
+it('核销月度工资：实发工资与社保、公积金、个税代缴分别可选，提交拆成工资表和核销内容', async () => {
+  vi.mocked(read).mockResolvedValue({ results: [{
+    id: 7, month: '2026-05', net_total: '12000.00', bank_unmatched: '0.00',
+    remittances: {
+      social_security: { label: '社保', total: '4500.00', unmatched: '4500.00' },
+      housing_fund: { label: '公积金', total: '1500.00', unmatched: '0.00' },
+      income_tax: { label: '个税', total: '150.00', unmatched: '150.00' },
+    },
+  }] })
+  const command = await settlementCommand('bank-records', { id: 3, amount: '-4500.00', remaining_amount: '4500.00' }, '核销月度工资')
+  const target = command.fields.find(field => field.key === 'target')!
+  expect(target.options!.map(option => option.value)).toEqual(['7:social_security', '7:income_tax'])
+  expect(target.options![0].label).toBe('2026-05 社保代缴（单位加个人 ¥4,500.00 · 待核销 ¥4,500.00）')
+  expect(command.prepare!({ target: '7:social_security', amount: '4500.00' })).toEqual({ amount: '4500.00', payroll_period: 7, part: 'social_security' })
+  expect(command.prepare!({ target: '7:', amount: '1' })).toEqual({ amount: '1', payroll_period: 7, part: '' })
 })

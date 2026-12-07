@@ -528,10 +528,52 @@ def match(actor, key, bank_id, data, *, allocate=False):
     )
 
 
+# 工资表各部分应付合计：社保、公积金按单位加个人一并代缴，个税为代扣个税。
+PAYROLL_PARTS = {
+    '': ('实发工资', ('net_pay',)),
+    'social_security': ('社保', ('social_security_personal', 'social_security_company')),
+    'housing_fund': ('公积金', ('housing_fund_personal', 'housing_fund_company')),
+    'income_tax': ('个税', ('income_tax',)),
+}
+
+
+def payroll_unmatched(periods):
+    """各工资表各部分的应付合计、已核销与未核销金额：{period_id: {part: (total, matched, unmatched)}}。"""
+    ids = [period.pk for period in periods]
+    sums = {}
+    for name in {name for _, names in PAYROLL_PARTS.values() for name in names}:
+        sums[name] = dict(
+            HRPayrollItem.objects.filter(period__in=ids)
+            .values('period_id')
+            .annotate(total=Sum(name))
+            .values_list('period_id', 'total')
+        )
+    matched = {}
+    for period_id, part, total in (
+        BankMatch.objects.filter(payroll_period__in=ids)
+        .values('payroll_period_id', 'payroll_part')
+        .annotate(total=Sum('amount'))
+        .values_list('payroll_period_id', 'payroll_part', 'total')
+    ):
+        matched[(period_id, part)] = total or ZERO
+    result = {}
+    for period_id in ids:
+        result[period_id] = {}
+        for part, (_, names) in PAYROLL_PARTS.items():
+            total = sum((sums[name].get(period_id) or ZERO for name in names), ZERO)
+            done = matched.get((period_id, part), ZERO)
+            result[period_id][part] = (total, done, max(ZERO, total - done))
+    return result
+
+
 def match_payroll(actor, key, bank_id, data):
-    """将银行代发工资出账流水与已批准发放的月度工资表匹配核销。"""
-    fields(data, {'payroll_period', 'amount', 'reason'})
+    """将银行出账流水与已批准发放的月度工资表匹配核销：实发工资代发，或社保、公积金、个税代缴。"""
+    fields(data, {'payroll_period', 'part', 'amount', 'reason'})
     period_id = lookup(HRPayrollPeriod, data.get('payroll_period'), 'payroll_period').pk
+    part = data.get('part') or ''
+    if part not in PAYROLL_PARTS:
+        raise ValidationError({'part': '请选择实发工资、社保、公积金或个税。'})
+    label = PAYROLL_PARTS[part][0]
 
     def execute(user):
         bank_ref = lookup(BankRecord, bank_id, 'bank')
@@ -543,17 +585,20 @@ def match_payroll(actor, key, bank_id, data):
         period = HRPayrollPeriod.objects.select_for_update().get(pk=period_id)
         if period.status != HRPayrollPeriod.Status.PAID:
             raise Conflict('仅已批准发放的月度工资表可以与银行流水匹配核销。')
-        net_total = HRPayrollItem.objects.filter(period=period).aggregate(total=Sum('net_pay'))['total'] or ZERO
-        already = period.bank_matches.aggregate(total=Sum('amount'))['total'] or ZERO
-        unmatched = max(ZERO, net_total - already)
+        _, _, unmatched = payroll_unmatched([period])[period.pk][part]
         amount = number(data.get('amount'), 'amount', positive=True)
         if amount > remaining(bank):
             raise Conflict('核销金额超过该银行流水的待匹配余额。')
         if amount > unmatched:
-            raise Conflict(f'核销金额超过 {period.month} 工资表未核销实发余额（剩余 {unmatched:.2f} 元）。')
-        reason = text(data, 'reason', default='') or f'核销 {period.month} 月度工资代发'
-        created = save(BankMatch(bank=bank, payroll_period=period, amount=amount, reason=reason), user)
-        return audit(user, 'bank.match', created, payroll_period=period.pk, month=period.month, amount=str(amount))
+            raise Conflict(f'核销金额超过 {period.month} 工资表未核销{label}余额（剩余 {unmatched:.2f} 元）。')
+        default = f'核销 {period.month} 月度工资代发' if not part else f'核销 {period.month} {label}代缴'
+        reason = text(data, 'reason', default='') or default
+        created = save(
+            BankMatch(bank=bank, payroll_period=period, payroll_part=part, amount=amount, reason=reason), user
+        )
+        return audit(
+            user, 'bank.match', created, payroll_period=period.pk, month=period.month, part=part, amount=str(amount)
+        )
 
     return bank_action(actor, key, 'bank.match_payroll', {'bank': bank_id, 'data': data}, execute)
 
@@ -794,6 +839,7 @@ def unmatch(actor, key, match_id, data):
                 BankMatch(
                     bank=source.bank,
                     payroll_period=source.payroll_period,
+                    payroll_part=source.payroll_part,
                     company_expense=source.company_expense,
                     non_operating_kind=source.non_operating_kind,
                     amount=-source.amount,

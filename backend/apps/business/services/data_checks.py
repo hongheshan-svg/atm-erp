@@ -412,7 +412,7 @@ def deleted_open():
             if match.payment_id:
                 target_label = match.payment.entry.title
             elif match.payroll_period_id:
-                target_label = f'月度工资 · {match.payroll_period.month}'
+                target_label = f'月度工资 · {match.payroll_period.month} · {match.get_payroll_part_display()}'
             elif match.company_expense_id:
                 target_label = f'公司费用 · {match.company_expense.title}'
             else:

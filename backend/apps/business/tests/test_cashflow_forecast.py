@@ -9,6 +9,8 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from apps.business.models import (
+    BankAccount,
+    BankRecord,
     CompanyExpense,
     Entry,
     ExpenseClaim,
@@ -217,3 +219,57 @@ class CashflowForecastTests(APITestCase):
         self.assertEqual(data['summary']['total_outflow'], '680.00')
         first = data['weeks'][0]
         self.assertEqual([row['kind'] for row in first['items']], ['expense_claim'])
+
+    def test_opening_cash_projected_from_account_opening_and_later_records(self):
+        today = timezone.localdate()
+        opened = today - timedelta(days=10)
+        BankAccount.objects.create(account='6222000011112222', alias='基本户')
+        self.client.force_authenticate(self.finance)
+        url = '/api/business/bank-accounts/'
+        account = BankAccount.objects.get(account='6222000011112222')
+        # 余额和日期须成对填写
+        half = self.client.patch(
+            f'{url}{account.pk}/', {'opening_balance': '10000'}, format='json', HTTP_IDEMPOTENCY_KEY='open-1'
+        )
+        self.assertEqual(half.status_code, 400, half.data)
+        saved = self.client.patch(
+            f'{url}{account.pk}/',
+            {'opening_balance': '10000.00', 'opening_date': opened.isoformat()},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='open-2',
+        )
+        self.assertEqual(saved.status_code, 200, saved.data)
+        BankAccount.objects.create(account='6222000033334444', alias='一般户')  # 未填期初
+        for offset, amount, ref, void in [
+            (0, '500.00', 'R0', ''),  # 余额日期当天：已含在期初余额中
+            (3, '2000.00', 'R1', ''),
+            (5, '-300.00', 'R2', ''),
+            (6, '999.00', 'R3', '重复导入'),  # 作废不计
+        ]:
+            BankRecord.objects.create(
+                account=account.account,
+                date=opened + timedelta(days=offset),
+                amount=Decimal(amount),
+                reference=ref,
+                counterparty='客户',
+                reason='流水',
+                void_reason=void,
+            )
+        data = forecast(self.finance, {'horizon': 30}, today=today)
+        opening = data['opening_cash']
+        self.assertEqual(opening['amount'], '11700.00')
+        self.assertEqual(opening['as_of'], (opened + timedelta(days=5)).isoformat())  # 作废流水不计入截至日期
+        self.assertEqual(len(opening['accounts']), 1)
+        self.assertEqual(len(opening['missing']), 1)
+        self.assertIn('一般户', opening['missing'][0])
+        listed = self.client.get(url).data['results']
+        self.assertEqual(
+            {row['alias']: (row['opening_balance'], row['opening_date']) for row in listed},
+            {'基本户': ('10000.00', opened.isoformat()), '一般户': (None, None)},
+        )
+
+    def test_opening_cash_absent_without_any_opening_balance(self):
+        BankAccount.objects.create(account='6222000055556666')
+        opening = forecast(self.finance, {'horizon': 30}, today=timezone.localdate())['opening_cash']
+        self.assertIsNone(opening['amount'])
+        self.assertEqual(len(opening['missing']), 1)

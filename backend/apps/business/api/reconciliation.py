@@ -183,7 +183,9 @@ class BankSerializer(serializers.ModelSerializer):
             if rec.payment_id:
                 return rec.payment.entry.title
             if rec.payroll_period_id:
-                return f'月度工资 · {rec.payroll_period.month}'
+                return f'月度工资 · {rec.payroll_period.month}' + (
+                    f' · {rec.get_payroll_part_display()}代缴' if rec.payroll_part else ''
+                )
             if rec.company_expense_id:
                 return f'公司费用 · {rec.company_expense.title}'
             if rec.non_operating_kind:
@@ -268,7 +270,18 @@ class BankAccountSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = BankAccount
-        fields = ['id', 'account', 'bank', 'bank_label', 'alias', 'is_active', 'label', 'masked']
+        fields = [
+            'id',
+            'account',
+            'bank',
+            'bank_label',
+            'alias',
+            'is_active',
+            'label',
+            'masked',
+            'opening_balance',
+            'opening_date',
+        ]
 
 
 class BankAccountView(ReadView):

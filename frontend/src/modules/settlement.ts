@@ -33,7 +33,7 @@ export const columns: Record<string, Column[]> = {
     { key: 'status', label: '状态', format: r => r.status !== 'void' && !r.valid ? '原业务已变化' : states[String(r.status)] || String(r.status) },
     { key: 'difference', label: '对账差异', format: r => money(r.difference) }, { key: 'approved_amount', label: '核准金额', format: r => money(r.approved_amount) }, { key: 'remaining_amount', label: '剩余额度', format: r => money(r.remaining_amount) }, C('confirmed_name', '确认人')],
   // 本公司银行账户：账号对应开户行，流水按账号显示「中国工商银行 基本户 ****0379」。
-  'bank-accounts': [C('account', '银行账号'), C('bank_label', '开户银行'), C('alias', '简称 / 用途'), C('is_active', '启用')],
+  'bank-accounts': [C('account', '银行账号'), C('bank_label', '开户银行'), C('alias', '简称 / 用途'), { key: 'opening_balance', label: '期初余额', format: r => r.opening_balance == null ? '未填' : `${money(r.opening_balance, { currency: true })}（${r.opening_date}）` }, C('is_active', '启用')],
   'bank-records': [C('date', '银行日期'), { key: 'account', label: '账户', format: r => String(r.account_label || r.account || '') }, C('reference', '流水号 / 导入标识'), C('counterparty', '对方户名'), C('project_name', '项目'), C('amount', '收入 / 支出'), { key: 'remaining_amount', label: '未匹配金额', format: r => money(r.remaining_amount) },
     { key: 'void_reason', label: '状态', format: r => r.void_reason ? '已作废' : r.needs_review ? '待核实户名' : Number(r.remaining_amount) === 0 ? '已核对' : '待认领 / 匹配' },
     { key: 'suggestion', label: '匹配建议', format: r => r.suggestion ? `${r.suggestion.exact ? '✓ ' : ''}${r.suggestion.label}` : '', tip: r => r.suggestion?.basis }],
@@ -47,6 +47,8 @@ function bankAccountFields(banks: { value: string; label: string }[], editing: b
     ...(editing ? [] : [{ ...t('account', '银行账号'), hint: '填写完整账号，可含空格；保存时去掉空格。' }]),
     { key: 'bank', label: '开户银行', type: 'select', optional: !editing, options: banks, hint: editing ? '对公账户没有统一卡头，开户行以这里为准。' : '个人银行卡可留空，按卡头（前 6 位）自动识别；对公账户没有统一卡头，请选择开户银行。' },
     { ...t('alias', '简称 / 用途', true), placeholder: '如 基本户、一般户、工资户' },
+    { ...t('opening_balance', '期初余额（元）', true), placeholder: '按对账单或网银填写', hint: '填写某一天日终的账户余额；之后导入的流水会在此基础上推算当前余额，现金流预测自动带入。' },
+    { key: 'opening_date', label: '余额日期', type: 'date', optional: true, hint: '与期初余额成对填写；当天的流水视为已含在余额中。两项都留空即清除。' },
   ]
 }
 export async function createCommand(resource: string, projectId?: number): Promise<Command> {
@@ -113,7 +115,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   if (resource === 'bank-accounts') return {
     title: '编辑银行账户', subject: String(r.account), path: `/business/bank-accounts/${r.id}/`, method: 'patch',
     fields: [...bankAccountFields(await bankOptions(), true), { key: 'is_active', label: '启用', type: 'boolean' }],
-    initial: { bank: r.bank || '', alias: r.alias || '', is_active: r.is_active !== false },
+    initial: { bank: r.bank || '', alias: r.alias || '', is_active: r.is_active !== false, opening_balance: r.opening_balance ?? '', opening_date: r.opening_date ?? '' },
   }
   if (name === '确认匹配建议') {
     // 列出本次可确认的全部建议，默认只勾当前这条；服务端按最新数据重算建议后逐条入账。
@@ -283,17 +285,27 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   }
   if (name === '核销月度工资') {
     const res = await read('/business/hr-payroll/', { scope: 'paid' })
-    const periods = ((res?.results || []) as Row[]).filter(p => Number(p.bank_unmatched) > 0)
+    // 每张已发工资表可分别核销实发工资代发，以及社保、公积金、个税代缴（单位加个人合计）。
+    const options = ((res?.results || []) as Row[]).flatMap(p => [
+      ...(Number(p.bank_unmatched) > 0 ? [{ value: `${p.id}:`, label: `${p.month} 实发工资（合计 ¥${money(p.net_total)} · 待核销 ¥${money(p.bank_unmatched)}）` }] : []),
+      ...Object.entries((p.remittances || {}) as Record<string, Row>)
+        .filter(([, part]) => Number(part.unmatched) > 0)
+        .map(([key, part]) => ({ value: `${p.id}:${key}`, label: `${p.month} ${part.label}代缴（单位加个人 ¥${money(part.total)} · 待核销 ¥${money(part.unmatched)}）` })),
+    ])
     return {
-      title: '核销月度工资代发',
+      title: '核销月度工资代发 / 代缴',
       path: path + 'match-payroll/',
       fields: [
-        { key: 'payroll_period', label: '已发月度工资表', type: 'select', options: periods.map(p => ({ value: p.id, label: `${p.month}（实发 ¥${money(p.net_total)} · 待核销 ¥${money(p.bank_unmatched)}）` })) },
+        { key: 'target', label: '工资表及核销内容', type: 'select', options },
         t('amount', '本次核销金额（元）'),
-        optionalReason(undefined, '选填；不填按「核销月度工资代发」记录'),
+        optionalReason(undefined, '选填；不填按「核销月度工资代发」或「核销社保 / 公积金 / 个税代缴」记录'),
       ],
       initial: { amount: r.remaining_amount },
-      notice: { type: 'info', text: '仅可核销已批准发放的月度工资表；不重复生成项目收付款流水。' },
+      prepare: ({ target, ...data }) => {
+        const [period, part] = String(target || '').split(':')
+        return { ...data, payroll_period: Number(period) || target, part: part || '' }
+      },
+      notice: { type: 'info', text: '仅可核销已批准发放的月度工资表；社保、公积金按单位加个人合计核销。不重复生成项目收付款流水。' },
     }
   }
   if (name === '核销公司费用') {

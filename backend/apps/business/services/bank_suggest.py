@@ -5,7 +5,9 @@
 1. 已登记、尚未匹配银行的同一笔收付款（同账户、同流水号或日期）金额正好相等 → 建议「匹配已有收付款」；
 2. 收入：对方是客户，未结清应收中金额正好等于未认领余额的唯一一笔 → 建议「认领到账」；
 3. 支出：对方是供应商，已确认付款对账单中剩余额度正好相等的唯一一张 → 建议「核销应付」；
-4. 只对上唯一一个进行中的项目时，只标项目，不给入账建议。
+4. 支出：对方户名或摘要含社保、公积金、个税关键词（采购与付款管控里可改），金额正好等于唯一一张已发工资表
+   该部分（单位加个人）待核销合计 → 建议「核销代缴」；
+5. 只对上唯一一个进行中的项目时，只标项目，不给入账建议。
 """
 
 import hashlib
@@ -15,7 +17,7 @@ from django.db.models import DecimalField, F, Sum, Value
 from django.db.models.functions import Coalesce
 from rest_framework.exceptions import APIException, ValidationError
 
-from ..models import BankMatch, BankRecord, Entry, Partner, Project, Reconciliation
+from ..models import BankMatch, BankRecord, Entry, HRPayrollPeriod, Partner, Project, Reconciliation
 from . import bank_identity
 from .banking import remaining
 from .common import audit, identity, text
@@ -41,6 +43,7 @@ class Context:
         self._names = None
         self._accounts = None
         self._entries = {}
+        self._remittances = None
 
     def entries(self, partner, incoming):
         # 同一请求或同一批导入里不入账，同一往来单位的未结款项只查一次。
@@ -48,6 +51,26 @@ class Context:
         if cache_key not in self._entries:
             self._entries[cache_key] = list(_entries(partner, incoming))
         return self._entries[cache_key]
+
+    def remittances(self):
+        """已发工资表各代缴部分的待核销金额与识别关键词：[(part, label, words, {period: unmatched})]。"""
+        if self._remittances is None:
+            from .banking import PAYROLL_PARTS, payroll_unmatched
+            from .procurement_rules import rules
+
+            words = rules()['remittance_keywords']
+            periods = list(HRPayrollPeriod.objects.filter(status=HRPayrollPeriod.Status.PAID))
+            left = payroll_unmatched(periods) if periods else {}
+            self._remittances = [
+                (
+                    part,
+                    PAYROLL_PARTS[part][0],
+                    words.get(part) or [],
+                    {period: left[period.pk][part][2] for period in periods if left[period.pk][part][2] > 0},
+                )
+                for part in ('social_security', 'housing_fund', 'income_tax')
+            ]
+        return self._remittances
 
     def names(self):
         if self._names is None:
@@ -141,6 +164,11 @@ def suggest(bank, ctx=None, *, registered=True):
             'exact': True,
         }
 
+    if not incoming:
+        found = _remittance(bank, left, ctx)
+        if found:
+            return found
+
     partner, basis = ctx.partner(bank)
     if partner is None:
         return None
@@ -198,6 +226,29 @@ def suggest(bank, ctx=None, *, registered=True):
     return None
 
 
+def _remittance(bank, left, ctx):
+    """社保、公积金、个税代缴：关键词命中且金额正好等于唯一一张工资表该部分待核销合计。"""
+    text_ = f'{bank.counterparty} {bank.reason}'
+    for part, label, words, periods in ctx.remittances():
+        hit = next((word for word in words if word in text_), '')
+        if not hit:
+            continue
+        exact = [period for period, amount in periods.items() if amount == left]
+        if len(exact) == 1:
+            period = exact[0]
+            return {
+                'action': 'payroll',
+                'project': None,
+                'project_label': '',
+                'target': period.pk,
+                'part': part,
+                'label': f'核销 {period.month} 工资表{label}代缴（单位加个人）· {left:.2f}',
+                'basis': f'对方户名或摘要含「{hit}」，金额与该月{label}待核销合计一致',
+                'exact': True,
+            }
+    return None
+
+
 def _used(statement):
     from .reconciliation import used
 
@@ -242,6 +293,13 @@ def confirm(actor, key, data):
         try:
             if found['action'] == 'match':
                 banking.match(actor, f'suggest:{inner}', bank_id, {'payment': found['target'], 'reason': reason})
+            elif found['action'] == 'payroll':
+                banking.match_payroll(
+                    actor,
+                    f'suggest:{inner}',
+                    bank_id,
+                    {'payroll_period': found['target'], 'part': found['part'], 'amount': str(left), 'reason': reason},
+                )
             elif found['action'] == 'allocate':
                 banking.match(
                     actor,

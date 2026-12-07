@@ -4,9 +4,14 @@
 - second_approval_amount：采购单含税合计达到该金额时须两人审批，第二人须为经理或管理员；空为不启用。
 - invoice_match：结算付款时对照进项发票。off 不校验；warn 只在对账单上提示；block 付款不得超过
   已开票金额加容差（预付款不受限）。invoice_tolerance 为容差金额。
+- payment_separation_amount：审付分离金额。采购单或报销单金额达到该金额时，批准过它的人不能再登记付款或核付，
+  须由另一位财务人员办理；空为不启用。
+- remittance_keywords：银行出账流水的对方户名或摘要含这些词，且金额正好等于某张已发工资表的社保、公积金或个税
+  （单位加个人）待核销合计时，给出核销建议，由财务确认后入账。
 - reserve_lead_days：采购周期不少于该天数的物料按到货归属预留给原项目，挪用须采购经理或经理办理，或由其「批准挪用」后仓管凭额度领用；0 为不启用。
 """
 
+import re
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
@@ -16,7 +21,7 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core.api import Conflict
-from apps.core.models import Company
+from apps.core.models import AuditLog, Company
 from apps.core.permissions import ADMIN, MANAGERS, MONEY_READERS, PURCHASE_APPROVERS, PURCHASERS, has_role, require_role
 
 from ..models import Invoice, Item, PriceAgreement, ReservationRelease, Stock
@@ -27,6 +32,12 @@ DEFAULTS = {
     'invoice_match': 'off',
     'invoice_tolerance': '1.00',
     'reserve_lead_days': 30,
+    'payment_separation_amount': '50000.00',
+    'remittance_keywords': {
+        'social_security': ['社保', '社会保险'],
+        'housing_fund': ['公积金'],
+        'income_tax': ['个税', '个人所得税', '税务'],
+    },
 }
 MATCH_MODES = {'off': '不校验', 'warn': '只提示', 'block': '超出已开票金额不能付款'}
 READERS = PURCHASERS | MONEY_READERS
@@ -72,11 +83,17 @@ def save_settings(user, data):
         raise ValidationError({'reserve_lead_days': '请输入天数。'}) from exc
     if not 0 <= days <= 365:
         raise ValidationError({'reserve_lead_days': '天数须在 0 到 365 之间。'})
+    separation = decimal_value(data, 'payment_separation_amount', allow_blank=True)
+    if separation is not None and separation <= ZERO:
+        raise ValidationError({'payment_separation_amount': '审付分离金额须大于 0；不启用请留空。'})
+    keywords = remittance_keywords(data.get('remittance_keywords', DEFAULTS['remittance_keywords']))
     configured = {
         'second_approval_amount': None if amount is None else str(amount),
         'invoice_match': mode,
         'invoice_tolerance': str(tolerance),
         'reserve_lead_days': days,
+        'payment_separation_amount': None if separation is None else str(separation),
+        'remittance_keywords': keywords,
     }
     with transaction.atomic():
         company, _ = Company.objects.select_for_update().get_or_create(pk=1)
@@ -85,6 +102,59 @@ def save_settings(user, data):
         company.save(update_fields=['procurement_rules'])
         audit(user, 'company.procurement_rules', company, before=before, after=configured)
     return settings_view(user)
+
+
+def remittance_keywords(value):
+    """社保、公积金、个税的识别关键词：每类一组词，可传列表或用逗号、顿号分隔的文字；某类留空即不给该类建议。"""
+    parts = DEFAULTS['remittance_keywords']
+    if not isinstance(value, dict) or set(value) - set(parts):
+        raise ValidationError({'remittance_keywords': '请按社保、公积金、个税分别填写关键词。'})
+    result = {}
+    for part in parts:
+        raw = value.get(part, [])
+        words = re.split(r'[,，、;；\s]+', raw) if isinstance(raw, str) else raw
+        if not isinstance(words, list) or not all(isinstance(word, str) for word in words):
+            raise ValidationError({'remittance_keywords': '关键词格式不正确。'})
+        words = list(dict.fromkeys(word.strip() for word in words if word.strip()))
+        if len(words) > 20 or any(len(word) > 20 for word in words):
+            raise ValidationError({'remittance_keywords': '每类最多 20 个关键词，每个不超过 20 个字。'})
+        result[part] = words
+    return result
+
+
+# ---- 审付分离 ----
+
+
+def separation_line(amount):
+    """金额达到审付分离金额时返回该金额线，否则 None。"""
+    line = rules()['payment_separation_amount']
+    if line in (None, ''):
+        return None
+    line = Decimal(str(line))
+    return line if amount >= line else None
+
+
+def purchase_approvers(purchase):
+    """批准过这张采购单的人：一级审批人与每次终审人（含超预算批准）。撤销后重批的前任审批人仍计入，从严。"""
+    ids = set(
+        AuditLog.objects.filter(
+            operation__in=['purchase.approve', 'purchase.approve_over_budget'],
+            resource=f'purchaseorder:{purchase.pk}',
+        ).values_list('actor_id', flat=True)
+    )
+    if purchase.first_approved_by_id:
+        ids.add(purchase.first_approved_by_id)
+    return ids
+
+
+def require_separate_payer(user, amount, approver_ids, document):
+    """大额单据由批准人以外的财务人员付款：只拦截批准人本人，不改变其他岗位权限。"""
+    line = separation_line(amount)
+    if line is not None and user.pk in approver_ids:
+        raise Conflict(
+            f'{document}金额 {amount:,.2f} 元达到审付分离金额 {line:,.2f} 元，您批准过该单，'
+            '不能再办理付款，请由另一位财务人员办理。'
+        )
 
 
 # ---- 二级审批 ----
