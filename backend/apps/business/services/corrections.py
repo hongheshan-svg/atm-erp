@@ -14,7 +14,7 @@ from apps.core.permissions import (
     task_management_roles,
 )
 
-from ..models import BOMLine, Entry, Partner, PurchaseLine, SalesOrder, Task
+from ..models import BOMLine, Entry, Partner, Project, PurchaseLine, SalesOrder, Task
 from ..task_milestones import AUTOMATIC, PRE_SHIPMENT
 from .bom import BOM_STATES, linked_incoming_by_line, open_purchases_by, total_shortfalls
 from .common import (
@@ -183,6 +183,40 @@ def edit_project(actor, key, project_id, data):
         )
 
     return project_action(actor, key, 'project.edit', project_id, data, MANAGERS, execute)
+
+
+def change_code(actor, key, project_id, data):
+    """修改项目号：签约时没填或填错的项目号可更正。其他单据按项目关联实时显示，改后各处同步为新号。
+
+    新号与现有项目（含停用、已删除）不能重复，也不能重用曾被改掉的旧号，以免与已打印的单据混淆。
+    """
+
+    def execute(user, project):
+        fields(data, {'code', 'reason'})
+        state(project, {'draft', 'quoted', 'active', 'delivering', 'warranty', 'closed'})
+        reason = text(data, 'reason')
+        code = data.get('code')
+        if not isinstance(code, str) or not code.strip():
+            raise ValidationError({'code': '请填写新项目号。'})
+        code = code.strip()
+        if len(code) > 30 or not code.isprintable():
+            raise ValidationError({'code': '项目号最多30个字符，不能包含换行、制表符或不可见字符。'})
+        if code == project.code:
+            raise ValidationError({'code': '新项目号与原项目号相同。'})
+        if Project.all_objects.filter(code=code).exclude(pk=project.pk).exists():
+            raise ValidationError({'code': '项目号已被其他项目使用（包括停用或已删除的项目）。'})
+        if (
+            AuditLog.objects.filter(operation='project.change_code', detail__before=code)
+            .exclude(resource=f'project:{project.pk}')
+            .exists()
+        ):
+            raise ValidationError({'code': '该项目号曾被其他项目使用后改掉，为避免与已打印单据混淆，不能再用。'})
+        before = project.code
+        project.code = code
+        save(project, user)
+        return audit(user, 'project.change_code', project, before=before, after=code, reason=reason)
+
+    return project_action(actor, key, 'project.change_code', project_id, data, MANAGERS, execute)
 
 
 def cancel_checks(project, *, lock=False):

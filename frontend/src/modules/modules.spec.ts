@@ -254,3 +254,18 @@ describe('模块边界', () => {
     expect(actionNames('sales', { status: 'signed', can_unsign: true })).not.toContain('撤销签约')
   })
 })
+
+describe('修改项目号', () => {
+  it('项目经理可在取消以外的状态修改项目号，提交新号和原因', async () => {
+    user.value = { id: 1, role: 'manager' }
+    expect(actionNames('projects', { id: 1, status: 'active' })).toContain('修改项目号')
+    expect(actionNames('projects', { id: 1, status: 'closed' })).toContain('修改项目号')
+    expect(actionNames('projects', { id: 1, status: 'cancelled' })).not.toContain('修改项目号')
+    expect(actionNames('projects', { id: 1, status: 'active', can_manage: false })).not.toContain('修改项目号')
+    const command = await actionCommand('projects', { id: 7, status: 'active', code: 'ATM2601' }, '修改项目号')
+    expect(command.path).toBe('/business/projects/7/change-code/')
+    expect(command.fields.map(field => field.key)).toEqual(['code', 'reason'])
+    expect(command.initial).toEqual({ code: 'ATM2601' })
+    expect(command.fields[0].hint).toContain('原项目号 ATM2601')
+  })
+})

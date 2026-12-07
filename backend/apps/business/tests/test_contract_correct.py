@@ -235,3 +235,49 @@ class ScheduleDelayTests(Signed, TestCase):
             {'due_date': '2027-01-25', 'cause': 'customer', 'reason': 'x'},
             status=400,
         )
+
+
+class ProjectCodeChangeTests(Signed, TestCase):
+    """签约后更正项目号：各单据按关联显示新号；新号不能与其他项目或其改掉的旧号重复。"""
+
+    def change(self, role, code, project=None, reason='合同项目号更正'):
+        project = project or self.project
+        return self.clients[role].post(
+            f'/api/business/projects/{project.pk}/change-code/',
+            {'code': code, 'reason': reason},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.active_project()
+
+    def test_change_code_follows_everywhere_and_audited(self):
+        old = self.project.code
+        self.assertEqual(self.change('member', 'XM-2026-001').status_code, 403)
+        self.assertEqual(self.change('manager', 'XM-2026-001', reason='').status_code, 400)
+        response = self.change('manager', '  XM-2026-001 ')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.code, 'XM-2026-001')
+        sale = SalesOrder.objects.get(project=self.project)
+        self.assertEqual(self.get('manager', f'sales/{sale.pk}/')['project_code'], 'XM-2026-001')
+        log = AuditLog.objects.get(operation='project.change_code')
+        self.assertEqual((log.detail['before'], log.detail['after']), (old, 'XM-2026-001'))
+        self.assertEqual(self.change('manager', 'XM-2026-001').status_code, 400)  # 与原号相同
+
+    def test_code_must_be_unique_and_old_codes_not_reused(self):
+        other = self.active_project()
+        taken = self.change('manager', other.code)
+        self.assertEqual(taken.status_code, 400)
+        self.assertIn('已被其他项目使用', str(taken.data))
+        old = self.project.code
+        self.assertEqual(self.change('manager', 'XM-NEW').status_code, 200)
+        reused = self.change('manager', old, project=other)
+        self.assertEqual(reused.status_code, 400)
+        self.assertIn('曾被其他项目使用后改掉', str(reused.data))
+        # 本项目改回自己的旧号是允许的
+        self.assertEqual(self.change('manager', old).status_code, 200)
+        self.assertEqual(self.change('manager', 'bad\tcode').status_code, 400)
+        self.assertEqual(self.change('manager', 'X' * 31).status_code, 400)
