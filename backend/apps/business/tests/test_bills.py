@@ -1,0 +1,599 @@
+import csv
+import io
+import uuid
+from decimal import Decimal
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+from openpyxl import Workbook, load_workbook
+
+from apps.business.models import AcceptanceBill, BillMatch, Entry, Payment
+from apps.business.services import bills_import, transfers
+
+from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
+
+BANK_RAW_HEADERS = [
+    '票据包号码',
+    '子票区间',
+    '机构名称',
+    '账号',
+    '票据种类',
+    '交易金额（元）',
+    '交易对手名称',
+    '票据到期日',
+    '票据出票日期',
+    '出票人账号',
+    '出票人全称',
+    '出票人开户行行号',
+    '承兑行/人全称',
+    '承兑行/人账号',
+    '承兑行/人开户行号',
+    '收款人账号',
+    '收款人全称',
+    '收款人开户行行号',
+    '交易日期',
+    '操作类型',
+    '业务类型',
+    '处理结果',
+    '备注',
+    '操作',
+    '是否自动签收',
+    '票据历史状态',
+]
+
+
+def _csv_upload(headers, rows, filename='bills.csv', encoding='utf-8-sig'):
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(headers)
+    writer.writerows(rows)
+    return SimpleUploadedFile(filename, buf.getvalue().encode(encoding), content_type='text/csv')
+
+
+def _xlsx_upload(headers, rows, filename='bills.xlsx'):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '数据'
+    ws.append(headers)
+    for row in rows:
+        ws.append(row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return SimpleUploadedFile(
+        filename,
+        buf.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+
+
+def _bank_raw_row(
+    *,
+    bill_no='531065300001720250425001576422',
+    sub_range='49500001-58700000',
+    bill_type='银承',
+    amount='92000.00',
+    counterparty='福州世昌汽车部件有限公司',
+    maturity_date='2026-10-25',
+    issue_date='2026-04-25',
+    trade_date=TODAY,
+    op_type='签收',
+    biz_type='背书转让',
+    result='票交所处理成功',
+    note='3月货款',
+    op_action='同意签收',
+    acceptor='上海浦东发展银行股份有限公司重庆大渡口支行',
+):
+    return [
+        bill_no,
+        sub_range,
+        '深圳市奥特迈智能装备有限公司',
+        '4000091109100670379',
+        bill_type,
+        amount,
+        counterparty,
+        maturity_date,
+        issue_date,
+        '83010078801100003850',
+        '重庆长安凯程汽车科技有限公司',
+        '310653000017',
+        acceptor,
+        '0',
+        '310653000156',
+        '0409031009221006689',
+        '河北长安汽车有限公司',
+        '102135111391',
+        trade_date,
+        op_type,
+        biz_type,
+        result,
+        note,
+        op_action,
+        '否',
+        '已收票可流通',
+    ]
+
+
+class AcceptanceBillTests(BusinessFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.enterContext(freeze_today(TODAY))
+
+    def _preview(self, role, upload, expected=200):
+        response = self.clients[role].post(
+            '/api/business/acceptance-bills/import-file/',
+            {'file': upload},
+            format='multipart',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(response.status_code, expected, response.data)
+        return response.data
+
+    def _confirm(self, role, token, expected=200):
+        response = self.clients[role].post(
+            '/api/business/acceptance-bills/import-confirm/',
+            {'token': token},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(response.status_code, expected, response.data)
+        return response.data
+
+    def _make_project_with_receivable(self, amount='150000.00'):
+        sale = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                'name': '承兑测试专机',
+                'customer': self.customer.pk,
+                'manager': self.users['sales_manager'].pk,
+                'due_date': TODAY,
+            },
+            status=201,
+        )
+        self.post('sales_manager', f'sales/{sale["id"]}/quote/', {'amount': amount, 'reason': '报价'})
+        signed = self.post(
+            'sales_manager',
+            f'sales/{sale["id"]}/sign/',
+            {
+                'date': TODAY,
+                'manager': self.users['manager'].pk,
+                'members': [self.users['member'].pk],
+                'milestones': [{'title': '验收款', 'amount': amount, 'due_date': TODAY}],
+            },
+        )
+        project_id = signed['project']
+        entry = Entry.objects.get(project_id=project_id, kind='receivable')
+        return project_id, entry
+
+    def _make_confirmed_payable(self, project_id, amount='50000.00'):
+        self.post(
+            'manager',
+            f'projects/{project_id}/revise-bom/',
+            {'expected_revision': self.bom_version(project_id), 'lines': [{'item': self.item.pk, 'quantity': '1'}]},
+        )
+        po = self.post(
+            'purchaser',
+            'purchases/',
+            {
+                'project': project_id,
+                'supplier': self.supplier.pk,
+                'due_date': TODAY,
+                'lines': [{'item': self.item.pk, 'quantity': '1', 'unit_price': amount}],
+            },
+            status=201,
+        )
+        self.post('purchaser', f'purchases/{po["id"]}/submit/', {})
+        self.post('manager', f'purchases/{po["id"]}/approve/', {})
+        po_detail = self.clients['warehouse'].get(f'/api/business/purchases/{po["id"]}/').data
+        line_id = po_detail['lines'][0]['id']
+        self.post(
+            'warehouse',
+            f'purchases/{po["id"]}/receive/',
+            {'received_date': TODAY, 'lines': [{'line': line_id, 'quantity': '1'}]},
+        )
+        entry = Entry.objects.get(purchase_id=po['id'], kind='payable')
+        rec = self.post(
+            'finance',
+            'reconciliations/',
+            {
+                'entry': entry.pk,
+                'kind': 'settlement',
+                'counterparty_balance': amount,
+                'approved_amount': amount,
+                'reason': '对账',
+            },
+            status=201,
+        )
+        self.post('finance', f'reconciliations/{rec["id"]}/confirm/', {'reason': '确认'})
+        return entry, rec['id']
+
+    def test_permissions_restrict_bills_to_finance_and_admin(self):
+        for role in ('member', 'sales_manager', 'manager', 'purchaser', 'warehouse'):
+            self.assertEqual(self.clients[role].get('/api/business/acceptance-bills/').status_code, 403)
+            self.assertEqual(self.clients[role].get('/api/business/acceptance-bills/import-schema/').status_code, 403)
+        self.assertEqual(self.clients['finance'].get('/api/business/acceptance-bills/').status_code, 200)
+        self.assertEqual(self.clients['admin'].get('/api/business/acceptance-bills/').status_code, 200)
+
+    def test_template_download_and_standard_import_supports_bank_and_commercial_bills(self):
+        schema = self.clients['finance'].get('/api/business/acceptance-bills/import-schema/')
+        self.assertEqual(schema.status_code, 200)
+        self.assertEqual([c['label'] for c in schema.data['columns']], bills_import.STANDARD_HEADERS)
+
+        xlsx_resp = self.clients['finance'].get(
+            '/api/business/acceptance-bills/import-template/', {'file_format': 'xlsx'}
+        )
+        self.assertEqual(xlsx_resp.status_code, 200)
+        book = load_workbook(io.BytesIO(xlsx_resp.content))
+        self.assertEqual(book.sheetnames, ['数据', '填写说明'])
+        self.assertEqual([cell.value for cell in book['数据'][1]], bills_import.STANDARD_HEADERS)
+        book.close()
+
+        html_resp = self.clients['finance'].get(
+            '/api/business/acceptance-bills/import-template/', {'file_format': 'html'}
+        )
+        self.assertEqual(html_resp.status_code, 200)
+        self.assertContains(html_resp, '承兑汇票导入模板填写说明')
+
+        project_id, _ = self._make_project_with_receivable()
+        project_code = self.clients['finance'].get(f'/api/business/projects/{project_id}/').data['code']
+        rows = [
+            [
+                '银行承兑',
+                '收票',
+                '531065300001720250425001576422',
+                '49500001-58700000',
+                '92000.00',
+                TODAY,
+                '福州世昌汽车部件有限公司',
+                '2026-04-25',
+                '2026-10-25',
+                '重庆长安凯程汽车科技有限公司',
+                '上海浦东发展银行股份有限公司重庆大渡口支行',
+                '河北长安汽车有限公司',
+                '4000091109100670379',
+                '背书转让',
+                project_code,
+                '一期款',
+            ],
+            [
+                '商业承兑',
+                '付票',
+                '631065300001720250425001999999',
+                '1-1000000',
+                '10000.00',
+                TODAY,
+                '深圳市逸鑫精密科技有限公司',
+                '2026-04-25',
+                '2026-10-25',
+                '某核心企业有限公司',
+                '某核心企业有限公司',
+                '深圳市奥特迈智能装备有限公司',
+                '4000091109100670379',
+                '背书转让',
+                '',
+                '供应商货款',
+            ],
+        ]
+        preview = self._preview('finance', _xlsx_upload(bills_import.STANDARD_HEADERS, rows))
+        self.assertTrue(preview['can_import'])
+        self.assertEqual(preview['summary']['mode'], 'template')
+        self.assertEqual(preview['summary']['income_count'], 1)
+        self.assertEqual(preview['summary']['expense_count'], 1)
+        self.assertEqual(preview['summary']['bank_bill_count'], 1)
+        self.assertEqual(preview['summary']['commercial_bill_count'], 1)
+
+        committed = self._confirm('finance', preview['token'])
+        self.assertEqual(committed['count'], 2)
+        self.assertEqual(committed['skipped'], 0)
+        self.assertEqual(AcceptanceBill.objects.filter(bill_type='bank_acceptance', direction='in').count(), 1)
+        self.assertEqual(AcceptanceBill.objects.filter(bill_type='commercial_acceptance', direction='out').count(), 1)
+
+        # Re-uploading same file skips existing cleanly without error.
+        second_preview = self._preview('finance', _xlsx_upload(bills_import.STANDARD_HEADERS, rows))
+        self.assertTrue(second_preview['can_import'])
+        self.assertEqual(second_preview['summary']['skipped_existing'], 2)
+        second_commit = self._confirm('finance', second_preview['token'])
+        self.assertEqual(second_commit['count'], 0)
+        self.assertEqual(second_commit['skipped_existing'], 2)
+        self.assertEqual(AcceptanceBill.objects.count(), 2)
+
+    def test_bank_raw_export_skips_failed_and_rejected_and_allows_same_bill_in_and_out(self):
+        # Incoming bank export (GB18030 CSV, matching real bank export encoding)
+        in_rows = [
+            _bank_raw_row(
+                bill_no='531065300001720250425001576422',
+                sub_range='38000001-49500000',
+                bill_type='银承',
+                amount='115000.00',
+                counterparty='福州世昌汽车部件有限公司',
+                op_type='签收',
+                result='票交所处理成功',
+                op_action='同意签收',
+            ),
+            _bank_raw_row(
+                bill_no='630945200002420250529001631036',
+                sub_range='1-4980000',
+                bill_type='商承',
+                amount='49800.00',
+                counterparty='河北世昌汽车部件股份有限公司',
+                op_type='签收',
+                result='票交所处理成功',
+                op_action='同意签收',
+                acceptor='一汽解放青岛汽车有限公司',
+            ),
+        ]
+        in_preview = self._preview('finance', _csv_upload(BANK_RAW_HEADERS, in_rows, 'icbc_in.csv', encoding='gb18030'))
+        self.assertTrue(in_preview['can_import'])
+        self.assertEqual(in_preview['summary']['mode'], 'bank_raw')
+        self.assertEqual(in_preview['summary']['income_count'], 2)
+        self.assertEqual(in_preview['summary']['bank_bill_count'], 1)
+        self.assertEqual(in_preview['summary']['commercial_bill_count'], 1)
+        in_commit = self._confirm('finance', in_preview['token'])
+        self.assertEqual(in_commit['count'], 2)
+
+        # Outgoing bank export: includes the SAME (bill_no, sub_range) endorsed out,
+        # plus failed / rejected / non-settlement rows that MUST be auto-skipped!
+        out_rows = [
+            _bank_raw_row(
+                bill_no='531065300001720250425001576422',
+                sub_range='38000001-49500000',
+                bill_type='银承',
+                amount='115000.00',
+                counterparty='上海维誉自动化设备有限公司',
+                op_type='申请',
+                result='票交所处理成功，对方同意签收',
+                op_action='同意签收',
+                note='货款',
+            ),
+            _bank_raw_row(
+                bill_no='531633100009120250310101430255',
+                sub_range='60736021-62448420',
+                bill_type='银承',
+                amount='17124.00',
+                counterparty='上海依创工贸有限公司',
+                op_type='申请',
+                result='票交所处理失败',
+                op_action='',
+                note='货款',
+            ),
+            _bank_raw_row(
+                bill_no='531334500130920250508000857158',
+                sub_range='193225517-196532599',
+                bill_type='银承',
+                amount='33070.83',
+                counterparty='广州华思电气设备有限公司',
+                op_type='申请',
+                result='票交所处理成功，对方拒绝签收',
+                op_action='拒绝签收',
+                note='',
+            ),
+            _bank_raw_row(
+                bill_no='531334500130920250508000857158',
+                sub_range='193225517-196532599',
+                bill_type='银承',
+                amount='33070.83',
+                counterparty='东莞市精亿精密工业有限公司',
+                op_type='申请',
+                result='票交所处理成功，对方同意签收',
+                op_action='同意签收',
+                note='12月货款',
+            ),
+            _bank_raw_row(
+                bill_no='531342407200420241127003718693',
+                sub_range='42514286-43826285',
+                bill_type='银承',
+                amount='13120.00',
+                counterparty='九江银行营业部',
+                op_type='申请',
+                biz_type='提示付款',
+                result='票交所处理成功',
+                op_action='同意签收',
+            ),
+        ]
+        out_preview = self._preview('finance', _csv_upload(BANK_RAW_HEADERS, out_rows, 'icbc_out.csv'))
+        self.assertTrue(out_preview['can_import'])
+        self.assertEqual(out_preview['summary']['expense_count'], 2)
+        self.assertEqual(out_preview['summary']['skipped_invalid'], 3)
+        statuses = [r['status'] for r in out_preview['rows']]
+        self.assertEqual(statuses[0], '可导入')
+        self.assertIn('票交所处理失败', statuses[1])
+        self.assertIn('对方拒绝签收', statuses[2])
+        self.assertEqual(statuses[3], '可导入')
+        self.assertIn('提示付款', statuses[4])
+
+        out_commit = self._confirm('finance', out_preview['token'])
+        self.assertEqual(out_commit['count'], 2)
+        self.assertEqual(out_commit['skipped_invalid'], 3)
+        # Total: 2 incoming + 2 effective outgoing = 4 bills.
+        self.assertEqual(AcceptanceBill.objects.count(), 4)
+        self.assertEqual(
+            AcceptanceBill.objects.filter(
+                bill_no='531065300001720250425001576422', sub_range='38000001-49500000'
+            ).count(),
+            2,
+        )
+
+    def test_scientific_notation_rejected_and_wrong_template_returns_hint(self):
+        bad_row = _bank_raw_row(bill_no='5.31065E+29')
+        preview = self._preview('finance', _csv_upload(BANK_RAW_HEADERS, [bad_row], 'mangled.csv'))
+        self.assertFalse(preview['can_import'])
+        self.assertIn('科学计数法', preview['errors'][0]['message'])
+
+        wrong_headers = [label for label, _ in transfers.SCHEMAS['projects'][1]]
+        wrong_resp = self._preview('finance', _csv_upload(wrong_headers, [['P1']], 'projects.csv'), expected=400)
+        self.assertEqual(wrong_resp['template_hint']['code'], 'projects')
+
+    def test_bill_allocate_batch_match_manual_match_and_unmatch_flow(self):
+        project_id, receivable = self._make_project_with_receivable('120000.00')
+        payable_entry, rec_id = self._make_confirmed_payable(project_id, '40000.00')
+
+        # 1. Manual create incoming commercial acceptance bill & allocate to receivable
+        in_bill = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'commercial_acceptance',
+                'direction': 'in',
+                'bill_no': '630000000000000000000000000001',
+                'sub_range': '1-6000000',
+                'amount': '60000.00',
+                'trade_date': TODAY,
+                'issue_date': TODAY,
+                'maturity_date': '2026-12-31',
+                'counterparty': self.customer.name,
+                'acceptor': self.customer.name,
+                'account': '4000091109100670379',
+            },
+            status=201,
+        )
+        alloc = self.post(
+            'finance',
+            f'acceptance-bills/{in_bill["id"]}/allocate/',
+            {'entry': receivable.pk, 'amount': '60000.00', 'reason': '客户商票回款'},
+        )
+        match_obj = BillMatch.objects.get(pk=alloc['id'])
+        payment = match_obj.payment
+        self.assertEqual(payment.method, 'commercial_acceptance')
+        self.assertEqual(payment.reference, '630000000000000000000000000001:1-6000000')
+        self.assertEqual(payment.amount, Decimal('60000.00'))
+
+        # Payment cannot be reversed while actively matched to an acceptance bill
+        rev_blocked = self.post(
+            'finance', f'payments/{payment.pk}/reverse/', {'date': TODAY, 'reason': '误录'}, status=409
+        )
+        self.assertIn('承兑汇票', str(rev_blocked))
+
+        # Payment list exposes bill_matched=True
+        pay_list = self.clients['finance'].get('/api/business/payments/', {'entry': receivable.pk}).data['results']
+        self.assertTrue(pay_list[0]['bill_matched'])
+
+        # Unmatch restores bill remaining amount and allows payment reversal
+        self.post(
+            'finance',
+            f'acceptance-bills/{in_bill["id"]}/unmatch/',
+            {'match': match_obj.pk, 'reason': '改配其他项目'},
+        )
+        bill_detail = self.clients['finance'].get(f'/api/business/acceptance-bills/{in_bill["id"]}/').data
+        self.assertEqual(bill_detail['remaining_amount'], '60000.00')
+        self.post('finance', f'payments/{payment.pk}/reverse/', {'date': TODAY, 'reason': '重录'})
+
+        # 2. Outgoing bank acceptance bill -> batch-match confirmed payable reconciliation
+        out_bill = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'out',
+                'bill_no': '530000000000000000000000000002',
+                'sub_range': '1-4000000',
+                'amount': '40000.00',
+                'trade_date': TODAY,
+                'counterparty': self.supplier.name,
+                'account': '4000091109100670379',
+            },
+            status=201,
+        )
+        batch_res = self.post(
+            'finance',
+            f'acceptance-bills/{out_bill["id"]}/batch-match/',
+            {'items': [{'reconciliation': rec_id, 'amount': '40000.00'}], 'reason': '银承背书付货款'},
+        )
+        self.assertEqual(batch_res['count'], 1)
+        out_pay = Payment.objects.get(entry=payable_entry)
+        self.assertEqual(out_pay.method, 'bank_acceptance')
+        self.assertEqual(out_pay.amount, Decimal('40000.00'))
+
+        # 3. Manual payment with bank_acceptance + match to another bill (and reject wrong method)
+        manual_pay = self.post(
+            'finance',
+            f'entries/{receivable.pk}/pay/',
+            {
+                'amount': '30000.00',
+                'date': TODAY,
+                'method': 'bank_acceptance',
+                'account': '4000091109100670379',
+                'reference': '530000000000000000000000000003',
+                'reason': '手工银承收款',
+            },
+        )
+        # Wrong method (commercial bill vs bank_acceptance payment) -> 409
+        self.post(
+            'finance',
+            f'acceptance-bills/{in_bill["id"]}/match/',
+            {'payment': manual_pay['id']},
+            status=409,
+        )
+        # Matching bank_acceptance bill -> 200
+        bank_in = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'in',
+                'bill_no': '530000000000000000000000000003',
+                'amount': '30000.00',
+                'trade_date': TODAY,
+                'counterparty': self.customer.name,
+                'account': '4000091109100670379',
+            },
+            status=201,
+        )
+        self.post('finance', f'acceptance-bills/{bank_in["id"]}/match/', {'payment': manual_pay['id']})
+        detail = self.clients['finance'].get(f'/api/business/acceptance-bills/{bank_in["id"]}/').data
+        self.assertEqual(detail['remaining_amount'], '0.00')
+
+        # 4. Set project & void untouched bill
+        self.post('finance', f'acceptance-bills/{in_bill["id"]}/set-project/', {'project': project_id})
+        self.post('finance', f'acceptance-bills/{in_bill["id"]}/void/', {'reason': '重复登记'})
+        voided = self.clients['finance'].get(f'/api/business/acceptance-bills/{in_bill["id"]}/').data
+        self.assertEqual(voided['void_reason'], '重复登记')
+        self.assertEqual(voided['remaining_amount'], '0.00')
+
+    def test_manual_expense_and_payments_import_accept_bill_methods(self):
+        project_id, receivable = self._make_project_with_receivable('20000.00')
+        # Paid expense with bank_acceptance
+        self.post(
+            'finance',
+            'entries/expense/',
+            {
+                'project': project_id,
+                'title': '外协加工费',
+                'amount': '5000.00',
+                'due_date': TODAY,
+                'paid': True,
+                'method': 'bank_acceptance',
+            },
+            status=201,
+        )
+        self.assertTrue(Payment.objects.filter(entry__project_id=project_id, method='bank_acceptance').exists())
+
+        # Standard payments import supports 商业承兑 / 银承
+        pay_headers = [label for label, _ in transfers.SCHEMAS['payments'][1]]
+        pay_row = {
+            '款项ID': str(receivable.pk),
+            '金额': '8000.00',
+            '日期': TODAY,
+            '说明': '商承回款',
+            '结算方式': '商业承兑',
+            '账户标识': '4000091109100670379',
+            '银行流水号': '631065300001720250425001111111',
+            '凭证ID': '',
+            '对账单ID': '',
+        }
+        upload = _csv_upload(pay_headers, [[pay_row[h] for h in pay_headers]], 'payments.csv')
+        prev = self.clients['finance'].post(
+            '/api/business/payments/import-file/',
+            {'file': upload},
+            format='multipart',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(prev.status_code, 200, prev.data)
+        self.assertTrue(prev.data['can_import'])
+        conf = self.clients['finance'].post(
+            '/api/business/payments/import-confirm/',
+            {'token': prev.data['token']},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(conf.status_code, 200, conf.data)
+        self.assertTrue(Payment.objects.filter(entry=receivable, method='commercial_acceptance').exists())

@@ -728,7 +728,7 @@ class TransferTests(BusinessFixtures, TestCase):
                 '自定义月结',
             ],
             ('tasks', 'kind'): ['设计阶段', '采购阶段', '装配阶段', '调试阶段', '发货阶段', '客户终验收阶段'],
-            ('payments', 'method'): ['银行转账', '现金', '其他'],
+            ('payments', 'method'): ['银行转账', '银行承兑', '商业承兑', '现金', '其他'],
         }
         for (resource, key), options in expected.items():
             with self.subTest(resource=resource, key=key):

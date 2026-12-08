@@ -72,6 +72,7 @@ TARGETS = {
         'apps.business.tests.test_warehouse_scan',
         'apps.business.tests.test_exceptions_radar',
         'apps.business.tests.test_cashflow_forecast',
+        'apps.business.tests.test_bills',
     ),
     # 只是调度划分：整个模块都是多会话抢锁用例的放这里，CI（run_selected）不加 --parallel 串行执行。
     # 其他模块里零散的线程化 TransactionTestCase（对账、银行导入、删除、手工编号、里程碑、采购变更、审计回归）
@@ -266,6 +267,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
         'four_flow',
         'cashflow_forecast',
+        'bills',
     ),
     'masterdata': (
         'ux_workspace',

@@ -66,7 +66,7 @@ class Payment(ImmutableLedger):
     amount = money()
     date = models.DateField()
     reason = models.CharField(max_length=500)
-    method = models.CharField(max_length=20, blank=True)
+    method = models.CharField(max_length=30, blank=True)
     account = models.CharField(max_length=100, blank=True)
     reference = models.CharField(max_length=100, blank=True)
     document = models.ForeignKey('Document', models.PROTECT, null=True, blank=True, related_name='payments')
@@ -245,6 +245,76 @@ class BankOffset(ImmutableLedger):
             models.CheckConstraint(
                 condition=Q(amount__gt=0, reversal_of__isnull=True) | Q(amount__lt=0, reversal_of__isnull=False),
                 name='lean_bank_offset_direction',
+            )
+        ]
+
+
+class AcceptanceBill(LedgerModel):
+    """商业承兑 / 银行承兑汇票台账：记录收票与付票（背书/开票），支持核销到应收应付并保留原始导入凭据。"""
+
+    class BillType(models.TextChoices):
+        BANK = 'bank_acceptance', '银行承兑'
+        COMMERCIAL = 'commercial_acceptance', '商业承兑'
+
+    class Direction(models.TextChoices):
+        IN = 'in', '收票'
+        OUT = 'out', '付票'
+
+    bill_type = models.CharField(max_length=30, choices=BillType.choices)
+    direction = models.CharField(max_length=10, choices=Direction.choices)
+    bill_no = models.CharField(max_length=64)
+    sub_range = models.CharField(max_length=35, blank=True, default='')
+    amount = money()
+    trade_date = models.DateField()
+    issue_date = models.DateField(null=True, blank=True)
+    maturity_date = models.DateField(null=True, blank=True)
+    counterparty = models.CharField(max_length=150)
+    drawer = models.CharField(max_length=150, blank=True, default='')
+    acceptor = models.CharField(max_length=150, blank=True, default='')
+    payee = models.CharField(max_length=150, blank=True, default='')
+    account = models.CharField(max_length=100, blank=True, default='')
+    business_type = models.CharField(max_length=40, blank=True, default='')
+    project = models.ForeignKey('Project', models.PROTECT, null=True, blank=True, related_name='acceptance_bills')
+    note = models.CharField(max_length=500, blank=True, default='')
+    source = models.JSONField(default=dict, blank=True)
+    import_fingerprint = models.CharField(max_length=64, null=True, blank=True, unique=True)
+    void_reason = models.CharField(max_length=500, blank=True, default='')
+
+    @property
+    def reference_code(self):
+        return f'{self.bill_no}:{self.sub_range}' if self.sub_range else self.bill_no
+
+    class Meta(LedgerModel.Meta):
+        db_table = 'lean_acceptance_bill'
+        indexes = [
+            models.Index(fields=['direction', 'trade_date'], name='lean_bill_dir_date'),
+            models.Index(fields=['bill_type', 'maturity_date'], name='lean_bill_type_mat'),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name='lean_bill_positive'),
+            models.UniqueConstraint(
+                fields=['direction', 'bill_no', 'sub_range', 'trade_date'],
+                condition=Q(void_reason=''),
+                name='lean_bill_unique_active',
+            ),
+        ]
+
+
+class BillMatch(ImmutableLedger):
+    """承兑汇票与收付款流水的核销记录（不可变，撤销通过冲销行保留历史）。"""
+
+    bill = models.ForeignKey(AcceptanceBill, models.PROTECT, related_name='matches')
+    payment = models.ForeignKey(Payment, models.PROTECT, related_name='bill_matches')
+    amount = money()
+    reason = models.CharField(max_length=500)
+    reversal_of = models.OneToOneField('self', models.PROTECT, null=True, blank=True, related_name='reversal')
+
+    class Meta(ImmutableLedger.Meta):
+        db_table = 'lean_bill_match'
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0, reversal_of__isnull=True) | Q(amount__lt=0, reversal_of__isnull=False),
+                name='lean_bill_match_direction',
             )
         ]
 

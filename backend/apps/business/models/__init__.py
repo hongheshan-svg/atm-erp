@@ -3,10 +3,12 @@
 from .engineering import BOMLine, RevisionChange, RevisionDisposition
 from .fields import PaymentTerm, comparison_expression, money, quantity
 from .finance import (
+    AcceptanceBill,
     BankAccount,
     BankMatch,
     BankOffset,
     BankRecord,
+    BillMatch,
     CompanyExpense,
     Entry,
     ExpenseClaim,
@@ -72,6 +74,8 @@ __all__ = [
     'BankRecord',
     'BankMatch',
     'BankOffset',
+    'AcceptanceBill',
+    'BillMatch',
     'TimeEntry',
     'TimeDraft',
     'StocktakeBatch',

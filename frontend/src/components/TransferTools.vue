@@ -55,6 +55,7 @@ watch([() => props.resource, scopedProject, () => user.value?.id], async (_, __,
 }, { immediate: true })
 const importable = computed(() => props.allowImport && canImportResource(props.resource) && (props.resource !== 'time' || manager() || canImportTime.value))
 const bankImport = computed(() => props.resource === 'bank-records')
+const billImport = computed(() => props.resource === 'acceptance-bills')
 const duplicateRows = computed<Row[]>(() => preview.value?.duplicate_rows || [])
 // 全部行都会被跳过（已登记或疑似重复未勾选）时没有可导入的记录。
 const nothingNew = computed(() => !!duplicateRows.value.length && duplicateRows.value.length >= Number(preview.value?.count || 0) && duplicateRows.value.every((item: Row) => item.kind === 'skip' || !confirmRows.value.includes(item.row)))
@@ -169,9 +170,11 @@ async function confirm() {
   busy.value = true
   error.value = ''
   try {
-    const data = await write(`${props.path}import-confirm/`, { token: preview.value.token, ...(allowDuplicate.value && !bankImport.value ? { allow_duplicate: true } : {}), ...(confirmRows.value.length ? { confirm_rows: confirmRows.value } : {}) }, confirmationKey)
+    const data = await write(`${props.path}import-confirm/`, { token: preview.value.token, ...(allowDuplicate.value && !bankImport.value && !billImport.value ? { allow_duplicate: true } : {}), ...(confirmRows.value.length ? { confirm_rows: confirmRows.value } : {}) }, confirmationKey)
     if (id !== generation) return
-    result.value = `成功导入 ${data.count} 条记录${bankImport.value || data.skipped != null ? `，跳过已导入 ${data.skipped ?? 0} 条` : ''}`
+    result.value = billImport.value
+      ? `成功导入 ${data.count} 条承兑汇票${data.skipped ? `，跳过 ${data.skipped} 条（已登记 ${data.skipped_existing ?? 0} 条，未生效/非收付票 ${data.skipped_invalid ?? 0} 条）` : ''}`
+      : `成功导入 ${data.count} 条记录${bankImport.value || data.skipped != null ? `，跳过已导入 ${data.skipped ?? 0} 条` : ''}`
     resultData.value = data
     preview.value = null
     emit('changed')
@@ -231,6 +234,7 @@ async function confirm() {
         </div>
         <el-button v-if="lastFile && bankAccount" type="primary" size="small" :loading="busy" @click="retryWithAccount">使用该账号重新预览</el-button>
       </div>
+      <p v-else-if="billImport">支持下载标准承兑汇票模板（CSV / XLSX）填写，也支持直接上传企业网银导出的原始电票明细表（CSV / XLS / XLSX，自动识别银承/商承、收票/付票，并自动跳过失败或对方拒绝签收的记录），单文件最多 3000 行、5 MB。</p>
       <p v-else>下载模板后填写，支持 CSV / XLSX，最多 1000 行、5 MB。人员可填姓名或账号，重名请填姓名（用户名）；其他引用使用编号，标明 ID 的列可从对应列表导出获取。日期填写 YYYY-MM-DD。</p>
       <template v-if="layout">
         <p><strong>{{ layout.title }}导入</strong> · {{ layout.entry }}</p>
@@ -247,7 +251,7 @@ async function confirm() {
         </details>
       </template>
       <el-button v-else-if="!bankImport" :loading="busy" @click="openImport">加载字段说明</el-button>
-      <div class="toolbar"><el-button v-if="!bankImport" :disabled="busy || !layout" @click="file(true)">下载模板</el-button><el-button v-if="!bankImport" :disabled="busy || !layout" @click="guide">下载填写说明</el-button><label class="file-button">{{ preview ? '重新选择文件并预览' : '选择文件并预览' }}<input type="file" :accept="bankImport ? '.xls,.xlsx' : '.csv,.xlsx'" :disabled="busy || (!bankImport && !layout)" @change="upload" /></label><details v-if="!bankImport"><summary>更多格式</summary><el-button :disabled="busy || !layout" @click="file(true, 'csv')">下载 CSV 模板</el-button></details></div>
+      <div class="toolbar"><el-button v-if="!bankImport" :disabled="busy || !layout" @click="file(true)">下载模板</el-button><el-button v-if="!bankImport" :disabled="busy || !layout" @click="guide">下载填写说明</el-button><label class="file-button">{{ preview ? '重新选择文件并预览' : '选择文件并预览' }}<input type="file" :accept="bankImport ? '.xls,.xlsx' : billImport ? '.csv,.xls,.xlsx' : '.csv,.xlsx'" :disabled="busy || (!bankImport && !layout)" @change="upload" /></label><details v-if="!bankImport"><summary>更多格式</summary><el-button :disabled="busy || !layout" @click="file(true, 'csv')">下载 CSV 模板</el-button></details></div>
       <div ref="feedbackStart" class="import-feedback-start" aria-live="polite">
       <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
       <p v-if="mismatch"><router-link v-if="destination" :to="destination" @click="opened = false">前往{{ mismatch.title }}导入入口</router-link><span v-else>请联系具备相应权限的同事，在{{ mismatch.entry }}操作。</span> 切换入口后请核对导入对象，并重新选择文件。</p>
@@ -266,7 +270,7 @@ async function confirm() {
           </template>
         </div>
         <p>共 {{ preview.count }} 条，确认时再次校验；任一行失败，整批不保存。预览有效期 30 分钟。<span v-if="resource === 'purchases'">文件 {{ preview.row_count }} 行明细合并为 {{ preview.count }} 张采购草稿，下方按原文件逐行显示。</span></p>
-        <p v-if="preview.summary">收入 {{ preview.summary.income_count }} 笔 / {{ preview.summary.income }} 元；支出 {{ preview.summary.expense_count }} 笔 / {{ preview.summary.expense }} 元。{{ preview.summary.check }}</p>
+        <p v-if="preview.summary">{{ billImport ? '收票' : '收入' }} {{ preview.summary.income_count }} 笔 / {{ preview.summary.income }} 元；{{ billImport ? '付票' : '支出' }} {{ preview.summary.expense_count }} 笔 / {{ preview.summary.expense }} 元。{{ preview.summary.check }}</p>
         <!-- 银行导入：与已删除记录为同一笔的行照常跳过，这里说明原记录去向。 -->
         <div v-if="preview.notices?.length" class="import-notices"><p v-for="notice in preview.notices" :key="notice.row">{{ notice.message }}</p></div>
         <ImportFeedback :rows="(preview.rows || []).map((row: Row) => ({ ...row, data: { ...row.data, status: row.status } }))" :columns="hasStatus ? [{ key: 'status', label: '导入状态' }, ...(preview.columns || [])] : (preview.columns || [])" :errors="preview.errors || []" :error-file="preview.error_file" :busy="busy" />

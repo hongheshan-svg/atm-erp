@@ -5,7 +5,7 @@ import { today } from '../forms'
 export const importTitles: Record<string, string> = {
   reconciliations: '业务对账', items: '物料', partners: '往来单位', sales: '销售', projects: '项目', tasks: '项目任务',
   purchases: '采购', stocks: '期初库存', moves: '项目领料', entries: '费用', payments: '收付款',
-  time: '工时', deliveries: '发货', bom: 'BOM', 'bank-records': '银行流水', invoices: '发票',
+  time: '工时', deliveries: '发货', bom: 'BOM', 'bank-records': '银行流水', 'acceptance-bills': '承兑汇票', invoices: '发票',
 }
 
 export function scopedImportProject(params?: Row, projectId?: number) {
@@ -30,7 +30,7 @@ export function importResultDestination(resource: string, result: Row) {
   const paths: Record<string, string> = {
     items: '/masterdata', partners: '/masterdata', sales: '/sales', projects: '/projects',
     tasks: '/projects', time: '/projects', purchases: '/purchases', moves: '/inventory',
-    entries: '/finance', reconciliations: '/finance', payments: '/finance', 'bank-records': '/finance', invoices: '/finance',
+    entries: '/finance', reconciliations: '/finance', payments: '/finance', 'bank-records': '/finance', 'acceptance-bills': '/finance', invoices: '/finance',
   }
   const id = Number(result.results?.[0]?.id)
   const hasRecord = result.resource === target && Number.isSafeInteger(id) && id > 0
@@ -43,7 +43,7 @@ export function importResultDestination(resource: string, result: Row) {
       : null
   }
   return paths[target] ? { path: paths[target], query: {
-    section: target === 'bank-records' ? 'bank' : target, resource: target, project: 'all',
+    section: target === 'bank-records' ? 'bank' : target === 'acceptance-bills' ? 'bills' : target, resource: target, project: 'all',
     ...(hasRecord ? { focus: id } : {}),
   } } : null
 }
@@ -53,6 +53,7 @@ export function importDestination(resource: string, project?: number) {
   if (!canImportResource(resource)) return null
   if (resource === 'stocks') return { path: '/settings', query: { section: 'initialization' } }
   if (resource === 'invoices') return { path: '/finance', query: { section: 'invoices' } }
+  if (resource === 'acceptance-bills') return { path: '/finance', query: { section: 'bills', resource: 'acceptance-bills' } }
   if (['tasks', 'time', 'deliveries'].includes(resource) && project) {
     return { path: `/projects/${project}`, query: { tab: resource === 'deliveries' ? 'deliveries' : 'tasks', resource } }
   }

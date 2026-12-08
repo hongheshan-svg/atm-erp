@@ -139,9 +139,9 @@ def pay(actor, key, entry_id, data, *, refund=False, bank_allocation=False):
         from .reconciliation import authorize_payment
 
         statement = authorize_payment(entry, data, amount, refund)
-        method = text(data, 'method', default='', maximum=20)
-        if method not in {'', 'bank', 'cash', 'other'}:
-            raise ValidationError({'method': '请选择银行转账、现金或其他。'})
+        method = text(data, 'method', default='', maximum=30)
+        if method not in {'', 'bank', 'bank_acceptance', 'commercial_acceptance', 'cash', 'other'}:
+            raise ValidationError({'method': '请选择银行转账、银行承兑、商业承兑、现金或其他。'})
         document = (
             lookup(Document, data['document'], 'document', project=entry.project, category='receipt')
             if data.get('document')
@@ -215,6 +215,8 @@ def reverse(actor, key, payment_id, data):
             raise Conflict('此流水不能再次冲销。')
         if source.bank_matches.filter(reversal_of__isnull=True, reversal__isnull=True).exists():
             raise Conflict('该流水已与银行记录核对，请先撤销银行匹配，再冲销原流水。')
+        if source.bill_matches.filter(reversal_of__isnull=True, reversal__isnull=True).exists():
+            raise Conflict('该流水已与承兑汇票核对，请先撤销票据核销，再冲销原流水。')
         if paid(entry) - source.amount < 0:
             raise Conflict('冲销会使净付款为负，请先处理关联退款。')
         date = event_date(data)
@@ -246,9 +248,9 @@ def expense(actor, key, data):
             raise ValidationError({'paid': '请选择是否已当场支付。'})
         # 已当场支付：到期日即实际支付日，同一事务内按全额登记付款，省去再找到这笔费用登记付款。
         due_date = event_date(data, 'due_date') if paid_now else day(data, 'due_date')
-        method = text(data, 'method', default='', maximum=20) if paid_now else ''
-        if paid_now and method not in {'bank', 'cash', 'other'}:
-            raise ValidationError({'method': '请选择银行转账、现金或其他。'})
+        method = text(data, 'method', default='', maximum=30) if paid_now else ''
+        if paid_now and method not in {'bank', 'bank_acceptance', 'commercial_acceptance', 'cash', 'other'}:
+            raise ValidationError({'method': '请选择银行转账、银行承兑、商业承兑、现金或其他。'})
         if not paid_now and data.get('method'):
             raise ValidationError({'method': '未当场支付时不填写支付方式。'})
         entry = save(

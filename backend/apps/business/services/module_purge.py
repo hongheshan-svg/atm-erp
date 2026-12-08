@@ -134,10 +134,12 @@ MODULES = (
     {
         'key': 'finance',
         'label': '收付款',
-        'description': '应收应付与费用、收付款流水、补录凭证、业务对账单、发票台账、员工报销单及附件、公司费用、银行流水及本公司银行账户',
+        'description': '应收应付与费用、收付款流水、补录凭证、业务对账单、发票台账、员工报销单及附件、公司费用、承兑汇票、银行流水及本公司银行账户',
         'cascades': (),
         'document_field': 'expense_claim_id',
         'tables': (
+            ('bill_matches', '承兑汇票核销', models.BillMatch),
+            ('acceptance_bills', '承兑汇票', models.AcceptanceBill),
             ('bank_matches', '银行匹配', models.BankMatch),
             ('bank_offsets', '银行退回登记', models.BankOffset),
             ('bank_records', '银行流水', models.BankRecord),

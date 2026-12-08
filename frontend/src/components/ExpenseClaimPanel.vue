@@ -224,6 +224,8 @@ function openPay(row: Row) {
         initial: 'bank',
         options: [
           { value: 'bank', label: '银行转账' },
+          { value: 'bank_acceptance', label: '银行承兑' },
+          { value: 'commercial_acceptance', label: '商业承兑' },
           { value: 'cash', label: '现金' },
           { value: 'other', label: '其他' },
         ],

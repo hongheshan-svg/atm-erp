@@ -51,7 +51,7 @@ export function canImportResource(resource: string) {
   if (resource === 'purchases') return purchasing()
   if (resource === 'time') return operations()
   const roles: Record<string, string[]> = {
-    'bank-records': ['admin', 'finance'], sales: ['admin', 'manager', 'sales_manager'],
+    'bank-records': ['admin', 'finance'], 'acceptance-bills': ['admin', 'finance'], sales: ['admin', 'manager', 'sales_manager'],
     projects: ['admin', 'manager'], tasks: ['admin', 'manager', 'production_manager'], stocks: ['admin'],
     reconciliations: ['admin', 'finance'], entries: ['admin', 'finance'], payments: ['admin', 'finance'], invoices: ['admin', 'finance'],
     moves: ['admin', 'warehouse'], deliveries: ['admin', 'manager'],

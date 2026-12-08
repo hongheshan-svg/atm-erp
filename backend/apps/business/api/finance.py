@@ -11,6 +11,7 @@ from apps.core.permissions import (
 
 from ..models import (
     BankMatch,
+    BillMatch,
     Entry,
     Payment,
 )
@@ -124,7 +125,10 @@ class PaymentView(ImportableMixin, ReadView):
         .annotate(
             bank_matched=Exists(
                 BankMatch.objects.filter(payment=OuterRef('pk'), reversal_of__isnull=True, reversal__isnull=True)
-            )
+            ),
+            bill_matched=Exists(
+                BillMatch.objects.filter(payment=OuterRef('pk'), reversal_of__isnull=True, reversal__isnull=True)
+            ),
         )
         .prefetch_related('evidence__document', 'evidence__created_by')
     )

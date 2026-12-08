@@ -330,7 +330,17 @@ ENUMS = {
         '耗材辅料': '22',
         '办公用品': '23',
     },
-    'method': {'银行转账': 'bank', '现金': 'cash', '其他': 'other'},
+    'method': {
+        '银行转账': 'bank',
+        '银行承兑': 'bank_acceptance',
+        '银行承兑汇票': 'bank_acceptance',
+        '银承': 'bank_acceptance',
+        '商业承兑': 'commercial_acceptance',
+        '商业承兑汇票': 'commercial_acceptance',
+        '商承': 'commercial_acceptance',
+        '现金': 'cash',
+        '其他': 'other',
+    },
     'direction': {'销项开票': 'output', '进项收票': 'input', '销项': 'output', '进项': 'input'},
     'invoice_type': {
         '增值税专票': 'vat_special',

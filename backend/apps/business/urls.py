@@ -1,6 +1,7 @@
 from django.urls import path
 from rest_framework.routers import SimpleRouter
 
+from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
 from .api.data_checks import DataCheckView
 from .api.deletions import DeletionView
@@ -106,6 +107,7 @@ router.register('invoices', InvoiceImportView, basename='invoice-import')
 router.register('bank-accounts', BankAccountView)
 router.register('bank-records', BankView)
 router.register('bank-matches', BankMatchView)
+router.register('acceptance-bills', AcceptanceBillView)
 router.register('tasks', TaskView)
 router.register('task-notices', TaskNoticeView)
 router.register('deliveries', DeliveryView)

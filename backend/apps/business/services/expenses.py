@@ -651,9 +651,9 @@ def pay_claim(actor, key, claim_id, data):
     fields(data or {}, {'pay_date', 'method', 'account', 'reference', 'note'})
     cid = identity(claim_id, 'expense_claim')
     pay_date = day(data or {}, 'pay_date') if (data or {}).get('pay_date') not in (None, '') else timezone.localdate()
-    method = text(data or {}, 'method', default='bank', maximum=20)
-    if method not in {'', 'bank', 'cash', 'other'}:
-        raise ValidationError({'method': '请选择银行转账、现金或其他。'})
+    method = text(data or {}, 'method', default='bank', maximum=30)
+    if method not in {'', 'bank', 'bank_acceptance', 'commercial_acceptance', 'cash', 'other'}:
+        raise ValidationError({'method': '请选择银行转账、银行承兑、商业承兑、现金或其他。'})
     account = text(data or {}, 'account', default='', maximum=100)
     reference = text(data or {}, 'reference', default='', maximum=100)
     note = text(data or {}, 'note', default='', maximum=500)
