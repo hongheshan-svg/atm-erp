@@ -40,19 +40,22 @@ async function offerBrowserPasswordSave(id: string, secret: string) {
 const wecomEnabled = ref(false)
 const wecomAuthorizeUrl = ref('')
 
-async function submit() {
+async function submit(event?: Event) {
   if (busy.value) return
   busy.value = true
   error.value = ''
   // 提交前恢复 type="password"，确保 Chrome / Edge 能按密码字段识别本次登录。
   passwordVisible.value = false
-  const id = username.value
-  const secret = password.value
+  const form = event?.currentTarget instanceof HTMLFormElement ? event.currentTarget : null
+  const domUser = (form?.elements.namedItem('username') as HTMLInputElement | null)?.value || ''
+  const domPass = (form?.elements.namedItem('password') as HTMLInputElement | null)?.value || ''
+  const id = (username.value || domUser).trim()
+  const secret = password.value || domPass
   const remember = keepSignedIn.value
   try {
     await login(id, secret, remember)
     localStore.set(REMEMBER_LOGIN, remember ? '1' : '0')
-    if (remember) localStore.set(REMEMBERED_USERNAME, id)
+    if (remember && id) localStore.set(REMEMBERED_USERNAME, id)
     else localStore.remove(REMEMBERED_USERNAME)
     await offerBrowserPasswordSave(id, secret)
     await router.push('/workbench')
@@ -109,7 +112,7 @@ onMounted(async () => {
       <h1>欢迎登录</h1>
       <p class="muted">使用管理员分配的账号登录</p>
       <el-alert v-if="route.query.setup === 'complete'" title="首次配置完成，请使用新密码登录。" type="success" :closable="false" />
-      <form method="post" action="/erp/login" @submit.prevent="submit">
+      <form method="post" action="/erp/login" @submit.prevent="submit($event)">
         <el-alert v-if="error" :title="error" type="error" role="alert" :closable="false" /><label
           class="field"
           ><span>用户名</span><input v-model="username" type="text" name="username" required autocomplete="username" placeholder="请输入用户名" /></label

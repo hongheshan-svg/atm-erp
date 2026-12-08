@@ -1,8 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { all } from '../api'
+import { flushPromises, mount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
+import { all, read } from '../api'
 import { user } from '../session'
 import { actionCommand, actionNames, columns, createCommand, createLabel } from './bills'
 import { actionCommand as financeActionCommand, createCommand as financeCreateCommand } from './finance'
+import AcceptanceBillSummary from '../components/AcceptanceBillSummary.vue'
 
 vi.mock('../api', () => ({ all: vi.fn(), read: vi.fn(), download: vi.fn() }))
 
@@ -88,4 +91,32 @@ it('收付款与费用登记的结算方式支持银行承兑和商业承兑', a
   expect(payCmd.fields.find(f => f.key === 'method')?.options?.map(o => o.value)).toEqual([
     'bank', 'bank_acceptance', 'commercial_acceptance', 'cash', 'other',
   ])
+})
+
+it('在手承兑汇票汇总条展示银承/商承在手余额、30天内到期与待核销笔数', async () => {
+  vi.mocked(read).mockResolvedValue({
+    as_of: '2026-04-20',
+    in_total: '170000.00',
+    out_total: '70000.00',
+    on_hand_total: '130000.00',
+    on_hand_bank: '80000.00',
+    on_hand_commercial: '50000.00',
+    on_hand_count: 3,
+    unmatched_in: '90000.00',
+    unmatched_in_count: 2,
+    unmatched_out: '30000.00',
+    unmatched_out_count: 1,
+    expiring_30d: '110000.00',
+    matured_on_hand: '20000.00',
+  })
+  const wrapper = mount(AcceptanceBillSummary, { global: { plugins: [ElementPlus] } })
+  await flushPromises()
+  expect(read).toHaveBeenCalledWith('/business/acceptance-bills/summary/')
+  expect(wrapper.text()).toContain('在手未背书票据')
+  expect(wrapper.text()).toContain('130,000.00')
+  expect(wrapper.text()).toContain('3 包')
+  expect(wrapper.text()).toContain('已过到期日未结清 20,000.00')
+  expect(wrapper.text()).toContain('2 笔收票待认领到应收')
+  expect(wrapper.text()).toContain('1 笔付票待核销应付')
+  wrapper.unmount()
 })

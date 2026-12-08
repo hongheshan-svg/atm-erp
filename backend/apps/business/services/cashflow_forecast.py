@@ -21,6 +21,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.core.permissions import ADMIN, FINANCE, has_role, reports_allowed
 
 from ..models import (
+    AcceptanceBill,
     CompanyExpense,
     Entry,
     ExpenseClaim,
@@ -28,7 +29,7 @@ from ..models import (
     HRPayrollPeriod,
     PurchaseOrder,
 )
-from . import payment_terms
+from . import bills, payment_terms
 from .common import ZERO, rounded
 
 ALLOWED_HORIZONS = {30, 60, 90}
@@ -453,6 +454,39 @@ def forecast(user, params=None, *, today=None):
                 }
             )
 
+    # 2c. 在手未背书承兑汇票到期托收预测：银承计入已触发确定回款，商承计入待触发预计回款；已过到期日单列不重复计入未来周
+    bill_snap = bills.pool_snapshot(today)
+    bills_in_horizon = ZERO
+    for row in bill_snap['items']:
+        mat = row['maturity_date']
+        if mat is None:
+            continue
+        bucket = locate_week(mat)
+        if bucket is None:
+            continue
+        amt = row['on_hand']
+        bills_in_horizon += amt
+        is_bank = row['bill_type'] == AcceptanceBill.BillType.BANK
+        if is_bank:
+            bucket['confirmed_inflow'] += amt
+        else:
+            bucket['pending_inflow'] += amt
+        bucket['items'].append(
+            {
+                'direction': 'in',
+                'kind': 'bill_maturity_bank' if is_bank else 'bill_maturity_commercial',
+                'kind_label': '银承到期托收' if is_bank else '商承到期托收',
+                'due_date': mat.isoformat(),
+                'title': f'票据 {row["bill_no"]}',
+                'project': row['project'],
+                'project_code': row['project_code'],
+                'partner_name': row['acceptor'] or row['counterparty'],
+                'amount': amt,
+                'pending': not is_bank,
+                'path': f'/finance?section=bills&resource=acceptance-bills&focus={row["bill_id"]}',
+            }
+        )
+
     # 3. 固定月度工资与公司日常运营费用估算
     payroll_monthly, payroll_source_month, payroll_pay_day, paid_months = _payroll_baseline()
     company_exp_monthly, company_exp_months = _company_expense_baseline(today)
@@ -583,6 +617,15 @@ def forecast(user, params=None, *, today=None):
         'generated_at': timezone.localtime().isoformat(),
         'as_of': today.isoformat(),
         'opening_cash': opening_cash,
+        'on_hand_bills': {
+            'total': _money(bill_snap['on_hand_total']),
+            'bank': _money(bill_snap['on_hand_bank']),
+            'commercial': _money(bill_snap['on_hand_commercial']),
+            'count': bill_snap['on_hand_count'],
+            'expiring_30d': _money(bill_snap['expiring_30d']),
+            'matured': _money(bill_snap['matured_on_hand']),
+            'in_horizon': _money(bills_in_horizon),
+        },
         'horizon_days': horizon,
         'summary': {
             'confirmed_inflow': _money(total_confirmed_in),

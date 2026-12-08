@@ -12,6 +12,7 @@ import InvoicePanel from '../components/InvoicePanel.vue'
 import ExpenseClaimPanel from '../components/ExpenseClaimPanel.vue'
 import CompanyExpensePanel from '../components/CompanyExpensePanel.vue'
 import BankBatchReviewBar from '../components/BankBatchReviewBar.vue'
+import AcceptanceBillSummary from '../components/AcceptanceBillSummary.vue'
 import VoucherPanel from '../components/VoucherPanel.vue'
 
 const route = useRoute()
@@ -116,6 +117,7 @@ const tabs = computed(() => [
         <p class="muted">
           管理商业承兑汇票与银行承兑汇票：支持下载标准模板导入，也支持直接上传银行导出的原始电票明细表（CSV / XLS / XLSX，自动跳过未生效或对方拒绝签收记录）。收票可认领到应收，付票可批量核销应付对账单。
         </p>
+        <AcceptanceBillSummary :revision="revision" />
         <ResourcePanel
           resource="acceptance-bills"
           title="承兑汇票"

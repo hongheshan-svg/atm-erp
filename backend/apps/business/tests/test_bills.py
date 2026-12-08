@@ -1,14 +1,17 @@
 import csv
 import io
 import uuid
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import transaction
 from django.test import TestCase
 from openpyxl import Workbook, load_workbook
 
-from apps.business.models import AcceptanceBill, BillMatch, Entry, Payment
-from apps.business.services import bills_import, transfers
+from apps.business.models import AcceptanceBill, BillMatch, Entry, Payment, Project
+from apps.business.services import banking, bills_import, transfers
+from apps.core.api import Conflict
 
 from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
 
@@ -597,3 +600,310 @@ class AcceptanceBillTests(BusinessFixtures, TestCase):
         )
         self.assertEqual(conf.status_code, 200, conf.data)
         self.assertTrue(Payment.objects.filter(entry=receivable, method='commercial_acceptance').exists())
+
+    def test_voucher_export_uses_bill_receivable_and_bill_payable_accounts(self):
+        project_id, receivable = self._make_project_with_receivable('100000.00')
+        project2_id, _ = self._make_project_with_receivable('50000.00')
+        _, rec_endorse = self._make_confirmed_payable(project_id, '30000.00')
+        payable_issue, rec_issue = self._make_confirmed_payable(project2_id, '20000.00')
+
+        # 1. 收票认领应收 -> 借 1121 应收票据 / 贷 1122 应收账款
+        in_bill = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'in',
+                'bill_no': '539000000000000000000000000001',
+                'amount': '50000.00',
+                'trade_date': TODAY,
+                'counterparty': self.customer.name,
+                'business_type': '背书',
+            },
+            status=201,
+        )
+        self.post(
+            'finance',
+            f'acceptance-bills/{in_bill["id"]}/allocate/',
+            {'entry': receivable.pk, 'amount': '50000.00', 'reason': '银承收款'},
+        )
+
+        # 2. 背书付票核销应付 -> 借 2202 应付账款 / 贷 1121 应收票据
+        out_endorse = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'out',
+                'bill_no': '539000000000000000000000000001',
+                'sub_range': '1-3000000',
+                'amount': '30000.00',
+                'trade_date': TODAY,
+                'counterparty': self.supplier.name,
+                'business_type': '背书',
+            },
+            status=201,
+        )
+        self.post(
+            'finance',
+            f'acceptance-bills/{out_endorse["id"]}/batch-match/',
+            {'items': [{'reconciliation': rec_endorse, 'amount': '30000.00'}], 'reason': '背书付货款'},
+        )
+
+        # 3. 手工/开票方式银行承兑付款 -> 借 2202 应付账款 / 贷 2201 应付票据
+        self.post(
+            'finance',
+            f'entries/{payable_issue.pk}/pay/',
+            {
+                'amount': '20000.00',
+                'date': TODAY,
+                'method': 'bank_acceptance',
+                'reconciliation': rec_issue,
+                'reason': '开具银承付货款',
+            },
+        )
+
+        # 科目映射接口暴露 1121 与 2201
+        acc_resp = self.clients['finance'].get('/api/business/vouchers/accounts/')
+        self.assertEqual(acc_resp.status_code, 200)
+        acc_by_key = {row['key']: row for row in acc_resp.data}
+        self.assertEqual(acc_by_key['bill_receivable']['code'], '1121')
+        self.assertEqual(acc_by_key['bill_payable']['code'], '2201')
+
+        # 预览凭证明细
+        preview = self.clients['finance'].get('/api/business/vouchers/', {'start': TODAY, 'end': TODAY})
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data['unbalanced'], 0)
+        all_lines = [line for voucher in preview.data['vouchers'] for line in voucher['lines']]
+        # 收票认领应收 -> 借 1121 50000，贷 1122 50000
+        self.assertTrue(any(line['account_code'] == '1121' and line['debit'] == '50000.00' for line in all_lines))
+        self.assertTrue(any(line['account_code'] == '1122' and line['credit'] == '50000.00' for line in all_lines))
+        # 背书付票核销应付 -> 贷 1121 30000；开票/手工银承付款 -> 贷 2201 20000
+        self.assertTrue(any(line['account_code'] == '1121' and line['credit'] == '30000.00' for line in all_lines))
+        self.assertTrue(any(line['account_code'] == '2201' and line['credit'] == '20000.00' for line in all_lines))
+
+    def test_project_close_blocked_by_open_bill_until_matched_or_voided(self):
+        project_id, receivable = self._make_project_with_receivable('50000.00')
+        project = Project.objects.get(pk=project_id)
+
+        bill = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'in',
+                'bill_no': '539000000000000000000000000010',
+                'amount': '50000.00',
+                'trade_date': TODAY,
+                'counterparty': self.customer.name,
+                'project': project_id,
+            },
+            status=201,
+        )
+
+        # 未核销的项目票据阻止结项（只读检查与加锁检查均报错）
+        with self.assertRaises(Conflict) as ctx:
+            banking.check_close(project, lock=False)
+        self.assertIn('承兑汇票', str(ctx.exception))
+        with transaction.atomic(), self.assertRaises(Conflict):
+            banking.check_close(project, lock=True)
+
+        # 全额认领后允许结项
+        self.post(
+            'finance',
+            f'acceptance-bills/{bill["id"]}/allocate/',
+            {'entry': receivable.pk, 'amount': '50000.00', 'reason': '全额认领'},
+        )
+        with transaction.atomic():
+            banking.check_close(project, lock=True)
+
+    def test_data_checks_and_workbench_cover_open_bills_and_avoid_duplicate_false_positive(self):
+        project_id, receivable = self._make_project_with_receivable('100000.00')
+        bill1 = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'in',
+                'bill_no': '539000000000000000000000000021',
+                'amount': '20000.00',
+                'trade_date': TODAY,
+                'counterparty': self.customer.name,
+                'account': '4000091109100670379',
+            },
+            status=201,
+        )
+        bill2 = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'commercial_acceptance',
+                'direction': 'out',
+                'bill_no': '639000000000000000000000000022',
+                'amount': '15000.00',
+                'trade_date': TODAY,
+                'counterparty': self.supplier.name,
+                'account': '4000091109100670379',
+            },
+            status=201,
+        )
+
+        # 工作台：财务看到 acceptance_bills 待办 2 条，普通成员看不到
+        wb_fin = self.clients['finance'].get('/api/business/workbench/')
+        self.assertEqual(wb_fin.status_code, 200)
+        self.assertEqual(wb_fin.data['acceptance_bills']['count'], 2)
+        wb_mem = self.clients['member'].get('/api/business/workbench/')
+        self.assertNotIn('acceptance_bills', wb_mem.data)
+
+        # 数据核对（管理员只读）：unmatched-bills 返回 2 条未核销票据
+        checks = self.clients['admin'].get('/api/business/data-checks/', {'category': 'unmatched-bills'})
+        self.assertEqual(checks.status_code, 200)
+        by_key = {item['key']: item for item in checks.data['categories']}
+        self.assertIn('unmatched-bills', by_key)
+        self.assertEqual(by_key['unmatched-bills']['count'], 2)
+        self.assertEqual(len(checks.data['results']), 2)
+        self.assertTrue(
+            checks.data['results'][0]['path'].startswith('/finance?section=bills&resource=acceptance-bills')
+        )
+
+        # 通过两笔不同票据向同一应收在同日认领相同金额 -> 均已 BillMatch 核销，不应触发 duplicate-payments 误报
+        bill3 = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'in',
+                'bill_no': '539000000000000000000000000023',
+                'amount': '20000.00',
+                'trade_date': TODAY,
+                'counterparty': self.customer.name,
+                'account': '4000091109100670379',
+            },
+            status=201,
+        )
+        self.post(
+            'finance',
+            f'acceptance-bills/{bill1["id"]}/allocate/',
+            {'entry': receivable.pk, 'amount': '20000.00', 'reason': '第一张票'},
+        )
+        self.post(
+            'finance',
+            f'acceptance-bills/{bill3["id"]}/allocate/',
+            {'entry': receivable.pk, 'amount': '20000.00', 'reason': '第二张票'},
+        )
+        checks_after = self.clients['admin'].get('/api/business/data-checks/', {'category': 'unmatched-bills'})
+        after_by_key = {item['key']: item for item in checks_after.data['categories']}
+        self.assertEqual(after_by_key['unmatched-bills']['count'], 1)
+        self.assertEqual(checks_after.data['results'][0]['record_id'], bill2['id'])
+        self.assertEqual(after_by_key['duplicate-payments']['count'], 0)
+
+    def test_bill_pool_summary_and_cashflow_forecast_maturity_inflows(self):
+        base = date.fromisoformat(TODAY)
+        in_10d = (base + timedelta(days=10)).isoformat()
+        in_20d = (base + timedelta(days=20)).isoformat()
+        past_5d = (base - timedelta(days=5)).isoformat()
+
+        # 票据包 A：银承收票 100000，其中 40000 已背书支付 -> 在手 60000，10 天后到期（确定回款）
+        self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'in',
+                'bill_no': '539000000000000000000000000031',
+                'sub_range': '1-10000000',
+                'amount': '100000.00',
+                'trade_date': TODAY,
+                'maturity_date': in_10d,
+                'counterparty': self.customer.name,
+                'acceptor': '工商银行',
+            },
+            status=201,
+        )
+        self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'out',
+                'bill_no': '539000000000000000000000000031',
+                'sub_range': '1-4000000',
+                'amount': '40000.00',
+                'trade_date': TODAY,
+                'maturity_date': in_10d,
+                'counterparty': self.supplier.name,
+            },
+            status=201,
+        )
+        # 票据包 B：商承收票 50000，20 天后到期（待触发预计回款）
+        self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'commercial_acceptance',
+                'direction': 'in',
+                'bill_no': '639000000000000000000000000032',
+                'amount': '50000.00',
+                'trade_date': TODAY,
+                'maturity_date': in_20d,
+                'counterparty': self.customer.name,
+                'acceptor': '一汽解放',
+            },
+            status=201,
+        )
+        # 票据包 C：银承收票 20000，5 天前已到期但未见付票/托收 -> 计入 matured_on_hand，不重复计入未来周
+        self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'in',
+                'bill_no': '539000000000000000000000000033',
+                'amount': '20000.00',
+                'trade_date': TODAY,
+                'maturity_date': past_5d,
+                'counterparty': self.customer.name,
+            },
+            status=201,
+        )
+        # 票据包 D：仅有一笔历史老票背书付票 30000（无收票记录）-> 在手池按 0 截断，不产生负数
+        self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'out',
+                'bill_no': '539000000000000000000000000034',
+                'amount': '30000.00',
+                'trade_date': TODAY,
+                'counterparty': self.supplier.name,
+            },
+            status=201,
+        )
+
+        # 1. 验证在手票据池汇总接口
+        summary = self.clients['finance'].get('/api/business/acceptance-bills/summary/')
+        self.assertEqual(summary.status_code, 200, summary.data)
+        self.assertEqual(summary.data['in_total'], '170000.00')
+        self.assertEqual(summary.data['out_total'], '70000.00')
+        self.assertEqual(summary.data['on_hand_total'], '130000.00')
+        self.assertEqual(summary.data['on_hand_bank'], '80000.00')
+        self.assertEqual(summary.data['on_hand_commercial'], '50000.00')
+        self.assertEqual(summary.data['on_hand_count'], 3)
+        self.assertEqual(summary.data['expiring_30d'], '110000.00')
+        self.assertEqual(summary.data['matured_on_hand'], '20000.00')
+
+        # 2. 验证现金流预测纳入到期票据托收流入
+        cf = self.clients['finance'].get('/api/business/entries/cashflow-forecast/', {'horizon': 30})
+        self.assertEqual(cf.status_code, 200, cf.data)
+        self.assertEqual(cf.data['on_hand_bills']['total'], '130000.00')
+        self.assertEqual(cf.data['on_hand_bills']['bank'], '80000.00')
+        self.assertEqual(cf.data['on_hand_bills']['commercial'], '50000.00')
+        self.assertEqual(cf.data['on_hand_bills']['matured'], '20000.00')
+        self.assertEqual(cf.data['on_hand_bills']['in_horizon'], '110000.00')
+        self.assertEqual(cf.data['summary']['confirmed_inflow'], '60000.00')
+        self.assertEqual(cf.data['summary']['pending_inflow'], '50000.00')
+        all_items = [item for week in cf.data['weeks'] for item in week['items']]
+        kinds = {item['kind']: item['amount'] for item in all_items}
+        self.assertEqual(kinds.get('bill_maturity_bank'), '60000.00')
+        self.assertEqual(kinds.get('bill_maturity_commercial'), '50000.00')

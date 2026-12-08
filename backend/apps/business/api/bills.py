@@ -121,6 +121,10 @@ class AcceptanceBillView(ReadView):
     def create(self, request):
         return Response(bills.create(request.user, key(request), request.data), status=201)
 
+    @action(detail=False, methods=['get'])
+    def summary(self, request):
+        return Response(bills.pool_summary())
+
     @action(detail=False, methods=['get'], url_path='import-template')
     def import_template(self, request):
         return bills_import.template(request.user, request.query_params.get('file_format', 'csv'))

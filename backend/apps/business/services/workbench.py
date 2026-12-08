@@ -248,6 +248,7 @@ def summary(request):
         'prepayments',
         'reconciliations',
         'bank_records',
+        'acceptance_bills',
         'quoted_sales',
         'sale_receivables',
         'handover_projects',
@@ -611,6 +612,18 @@ def summary(request):
             )
             if wanted('bank_records') and banks.exists():
                 result['bank_records'] = bucket(banks, BankSerializer, 'bank_records')
+            from ..api.bills import AcceptanceBillSerializer, bill_list
+            from ..models import AcceptanceBill
+            from . import bills as bill_service
+
+            open_bills = (
+                bill_list(bill_service.with_remaining(AcceptanceBill.objects.filter(void_reason='')))
+                .filter(net_remaining__gt=0)
+                .select_related('project')
+                .order_by('trade_date', 'id')
+            )
+            if wanted('acceptance_bills') and open_bills.exists():
+                result['acceptance_bills'] = bucket(open_bills, AcceptanceBillSerializer, 'acceptance_bills')
     return {key: value for key, value in result.items() if value is not None}
 
 

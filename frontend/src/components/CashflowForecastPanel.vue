@@ -74,6 +74,7 @@ interface ForecastData {
   }
   weeks: ForecastWeek[]
   opening_cash?: { amount: string | null; as_of: string; accounts: { label: string; balance: string; opening_date: string; as_of: string }[]; missing: string[] }
+  on_hand_bills?: { total: string; bank: string; commercial: string; count: number; expiring_30d: string; matured: string; in_horizon: string }
 }
 
 const props = defineProps<{ revision?: number; compact?: boolean }>()
@@ -310,6 +311,18 @@ onBeforeUnmount(() => {
         <router-link to="/finance?section=entries">去应收应付处理 →</router-link>
       </div>
 
+      <div v-if="data.on_hand_bills && Number(data.on_hand_bills.total) > 0" class="cf-bills">
+        <span>
+          <strong>在手未背书承兑汇票（{{ data.on_hand_bills.count }} 包）：</strong>
+          总额 <strong class="tone-in">{{ money(data.on_hand_bills.total, { currency: true }) }}</strong>
+          （银承 {{ money(data.on_hand_bills.bank) }} · 商承 {{ money(data.on_hand_bills.commercial) }}，预测期内到期 {{ money(data.on_hand_bills.in_horizon) }} 已计入流入）
+          <template v-if="Number(data.on_hand_bills.matured) > 0">
+            · <strong class="tone-out">已过到期日未结清 {{ money(data.on_hand_bills.matured, { currency: true }) }}</strong>
+          </template>
+        </span>
+        <router-link to="/finance?section=bills">去承兑汇票台账 →</router-link>
+      </div>
+
       <figure class="cf-chart">
         <figcaption>
           按周资金流入 / 流出与累计结余曲线
@@ -378,7 +391,7 @@ onBeforeUnmount(() => {
         工资按 {{ data.assumptions.payroll_source_month || '暂无历史工资表' }} 全口径人工 {{ money(data.assumptions.payroll_monthly, { currency: true }) }}/月（每月 {{ data.assumptions.payroll_pay_day }} 日）估算；
         <template v-if="Number(data.assumptions.company_expense_months)">公司固定费用按近 {{ data.assumptions.company_expense_months }} 个月均值 {{ money(data.assumptions.company_expense_monthly, { currency: true }) }}/月估算；</template>
         <template v-else>近 3 个月没有公司费用记录，未估算固定费用；</template>
-        已审批待核付的报销计入第一周流出。
+        已审批待核付的报销计入第一周流出；在手未背书银行承兑汇票按到期日计入确定回款，商业承兑汇票按到期日计入待触发预计回款。
       </p>
     </template>
   </section>
@@ -399,6 +412,7 @@ onBeforeUnmount(() => {
 .tone-in { color: #15803d; }
 .tone-out { color: var(--risk, #dc2626); }
 .cf-overdue { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-radius: 6px; background: #fffbeb; border: 1px solid #fde68a; font-size: 13px; }
+.cf-bills { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-radius: 6px; background: #f0f9ff; border: 1px solid #bae6fd; font-size: 13px; }
 .cf-chart { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; overflow: hidden; }
 .cf-chart figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
 .cf-chart figcaption small { font-weight: 400; color: var(--ink-5); }

@@ -34,8 +34,18 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
 
-from ..models import BankMatch, BankRecord, Delivery, Entry, Payment, PurchaseWarranty, Reconciliation
-from . import bank_identity, deletions, finance, tabular
+from ..models import (
+    AcceptanceBill,
+    BankMatch,
+    BankRecord,
+    BillMatch,
+    Delivery,
+    Entry,
+    Payment,
+    PurchaseWarranty,
+    Reconciliation,
+)
+from . import bank_identity, bills, deletions, finance, tabular
 from .banking import with_remaining
 from .common import ZERO
 
@@ -44,6 +54,7 @@ CATEGORIES = {
     'claim-manual': '认领与手工登记重复',
     'duplicate-banks': '疑似重复的银行记录',
     'bank-aliases': '华夏流水号不同写法的同一笔',
+    'unmatched-bills': '未核销承兑汇票',
     'warranty-links': '采购质保关联异常',
     'deleted-open': '已删除但仍在办的记录',
 }
@@ -55,11 +66,14 @@ MONEY = DecimalField(max_digits=18, decimal_places=2)
 INCOMING = bank_identity.incoming_payments()
 # Same "no import evidence" rule as bank_import.manual_suspect.
 MANUAL_BANK = Q(import_fingerprint__isnull=True) & ~Q(source__has_key='bank') & ~Q(reference__startswith='IMPORT-')
-LABELS = {resource: label for resource, (_, label) in deletions.RESOURCES.items()} | {'warranties': '采购质保'}
+LABELS = {resource: label for resource, (_, label) in deletions.RESOURCES.items()} | {
+    'warranties': '采购质保',
+    'acceptance-bills': '承兑汇票',
+}
 
 
 def finance_path(resource, pk):
-    section = 'bank' if resource == 'bank-records' else resource
+    section = 'bank' if resource == 'bank-records' else 'bills' if resource == 'acceptance-bills' else resource
     return f'/finance?section={section}&resource={resource}&focus={pk}&project=all'
 
 
@@ -83,14 +97,15 @@ def direction(incoming):
 
 
 def bank_payments():
-    """Unreversed payments carrying a bank reference, with their cash direction and live bank match."""
-    live = BankMatch.objects.filter(payment=OuterRef('pk'), reversal_of__isnull=True, reversal__isnull=True)
+    """Unreversed payments carrying a reference, with their cash direction and live bank/bill match."""
+    live_bank = BankMatch.objects.filter(payment=OuterRef('pk'), reversal_of__isnull=True, reversal__isnull=True)
+    live_bill = BillMatch.objects.filter(payment=OuterRef('pk'), reversal_of__isnull=True, reversal__isnull=True)
     return (
         Payment.objects.filter(reversal_of__isnull=True, reversal__isnull=True)
         .exclude(reference='')
         .annotate(
             incoming=Case(When(INCOMING, then=Value(True)), default=Value(False), output_field=BooleanField()),
-            matched=Exists(live),
+            matched=Exists(live_bank) | Exists(live_bill),
         )
         .select_related('entry__project')
     )
@@ -449,11 +464,41 @@ def deleted_open():
     return rows
 
 
+def unmatched_bills():
+    records = (
+        bills.with_remaining(AcceptanceBill.objects.filter(void_reason=''))
+        .filter(net_remaining__gt=0)
+        .select_related('project')
+        .order_by('trade_date', 'pk')
+    )
+    rows = []
+    for bill in records:
+        action = (
+            '认领到账或匹配已有收款' if bill.direction == AcceptanceBill.Direction.IN else '批量核销应付或匹配已有付款'
+        )
+        mat = f'，到期日 {bill.maturity_date}' if bill.maturity_date else ''
+        rows.append(
+            row(
+                'unmatched-bills',
+                'acceptance-bills',
+                bill.pk,
+                f'{bill.get_bill_type_display()} · {bill.get_direction_display()} · {bill.counterparty} · {bill.reference_code}',
+                bill.project,
+                bill.net_remaining,
+                f'该承兑汇票原金额 {bill.amount:.2f} 元，尚有 {bill.net_remaining:.2f} 元未核销（交易日 {bill.trade_date}{mat}）；'
+                f'请到「收付款 → 承兑汇票」办理{action}，误录记录请直接作废。',
+                finance_path('acceptance-bills', bill.pk),
+            )
+        )
+    return rows
+
+
 CHECKS = {
     'duplicate-payments': duplicate_payments,
     'claim-manual': claim_manual,
     'duplicate-banks': duplicate_banks,
     'bank-aliases': bank_aliases,
+    'unmatched-bills': unmatched_bills,
     'warranty-links': warranty_links,
     'deleted-open': deleted_open,
 }

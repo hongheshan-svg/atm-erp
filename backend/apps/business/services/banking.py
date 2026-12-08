@@ -907,3 +907,6 @@ def check_close(project, *, lock=True):
     # 加锁时先锁行、再另起一条语句一次算出余额：锁等待期间别人提交的认领也能看到，又不用逐条查三次。
     if with_remaining(BankRecord.objects.filter(pk__in=banks)).exclude(net_remaining=0).exists():
         raise Conflict('项目还有未认领或未匹配的银行款项，请处理后结项。')
+    from . import bills
+
+    bills.check_close(project, lock=lock)
