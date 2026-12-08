@@ -88,7 +88,7 @@ export const columns: Record<string, Column[]> = {
     C('method', '结算方式'), C('account', '账户标识'), C('reference', '银行流水号'),
     C('reversal_of', '冲销原记录'),
     { key: 'reconciliation_code', label: '对账单', format: row => row.reconciliation_code || '—', link: row => row.reconciliation ? { path: '/finance', query: { section: 'reconciliations', resource: 'reconciliations', focus: String(row.reconciliation) } } : undefined },
-    { key: 'bank_matched', label: '银行核对', format: r => r.bank_matched ? '已匹配' : '未匹配' },
+    { key: 'bank_matched', label: '银行 / 票据核对', format: r => r.bank_matched ? '已匹配' : r.bill_matched ? '已匹配（票据）' : '未匹配' },
     { key: 'reversed_by', label: '记录状态', format: ledgerStatus },
   ],
 }
@@ -108,7 +108,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
       { key: 'paid', label: '已当场支付', type: 'boolean', initial: false, hint: '勾选后按全额同时登记付款，日期即实际支付日。' },
       { ...date('due_date', '付款到期日'), visibleWhen: (data: Row) => !data.paid },
       { ...date('due_date', '支付日期'), visibleWhen: (data: Row) => Boolean(data.paid) },
-      { key: 'method', label: '结算方式', type: 'select', initial: 'bank', options: [{ value: 'bank', label: '银行转账' }, { value: 'cash', label: '现金' }, { value: 'other', label: '其他' }], visibleWhen: (data: Row) => Boolean(data.paid) },
+      { key: 'method', label: '结算方式', type: 'select', initial: 'bank', options: [{ value: 'bank', label: '银行转账' }, { value: 'bank_acceptance', label: '银行承兑' }, { value: 'commercial_acceptance', label: '商业承兑' }, { value: 'cash', label: '现金' }, { value: 'other', label: '其他' }], visibleWhen: (data: Row) => Boolean(data.paid) },
     ]
   }
   return {
@@ -192,7 +192,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       r.due_date ? `到期 ${r.due_date}${overdue ? '（已逾期）' : ''}` : '',
     ].filter(Boolean).join(' · ') }
     const docs = await all('/business/documents/', { project: r.project, category: 'receipt' })
-    fields = [t('amount', '金额（元）'), date(), refund ? reason : optionalReason(undefined, `选填；不填按「${title}」记录`), { key: 'method', label: '结算方式', type: 'select', optional: true, options: [{ value: 'bank', label: '银行转账' }, { value: 'cash', label: '现金' }, { value: 'other', label: '其他' }] }, t('account', '账户标识', true), t('reference', '银行流水号', true), { key: 'document', label: '结算凭证', type: 'select', upload: { context: { project: r.project }, category: 'receipt' }, optional: true, options: docs.map(d => ({ value: d.id, label: d.original_name })) }]
+    fields = [t('amount', '金额（元）'), date(), refund ? reason : optionalReason(undefined, `选填；不填按「${title}」记录`), { key: 'method', label: '结算方式', type: 'select', optional: true, options: [{ value: 'bank', label: '银行转账' }, { value: 'bank_acceptance', label: '银行承兑' }, { value: 'commercial_acceptance', label: '商业承兑' }, { value: 'cash', label: '现金' }, { value: 'other', label: '其他' }] }, t('account', '账户标识', true), t('reference', '银行流水号 / 票据号', true), { key: 'document', label: '结算凭证', type: 'select', upload: { context: { project: r.project }, category: 'receipt' }, optional: true, options: docs.map(d => ({ value: d.id, label: d.original_name })) }]
     initial = { amount: String(r.balance).replace(/^-/, '') }
     const statements = await all('/business/reconciliations/', { entry: r.id, status: 'confirmed' })
     const eligible = statements.filter(s => s.valid && Number(s.remaining_amount) > 0 && (s.kind === 'refund') === (name === '退款'))

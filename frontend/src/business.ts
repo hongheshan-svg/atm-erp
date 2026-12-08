@@ -7,6 +7,7 @@ import * as masterdata from './modules/masterdata'
 import * as settings from './modules/settings'
 import * as documents from './modules/documents'
 import * as settlement from './modules/settlement'
+import * as bills from './modules/bills'
 import * as hr from './modules/hr'
 import { salesColumns, salesActions, salesCommand } from './modules/sales'
 import { manager, can } from './session'
@@ -15,7 +16,7 @@ export { endpoint, display } from './modules/shared'
 export { bomCommand } from './modules/bom'
 import { buyer } from './modules/shared'
 export const permission = { buyer }
-const modules = { projects, bom, purchases, inventory, finance, masterdata, settings, documents, settlement, hr }
+const modules = { projects, bom, purchases, inventory, finance, masterdata, settings, documents, settlement, bills, hr }
 const owners: Record<string, keyof typeof modules> = {
   projects: 'projects',
   tasks: 'projects',
@@ -31,6 +32,7 @@ const owners: Record<string, keyof typeof modules> = {
   reconciliations: 'settlement',
   'bank-accounts': 'settlement',
   'bank-records': 'settlement',
+  'acceptance-bills': 'bills',
   'hr-requests': 'hr',
   items: 'masterdata',
   partners: 'masterdata',
@@ -56,6 +58,7 @@ export const columns: Record<string, Column[]> = {
   ...settings.columns,
   ...documents.columns,
   ...settlement.columns,
+  ...bills.columns,
   ...hr.columns,
 }
 export function createLabel(resource: string) {

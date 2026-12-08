@@ -1165,6 +1165,7 @@ class TimeSerializer(MoneyFilter, serializers.ModelSerializer):
 class PaymentSerializer(serializers.ModelSerializer):
     evidence = serializers.SerializerMethodField()
     bank_matched = serializers.BooleanField(read_only=True, default=False)
+    bill_matched = serializers.BooleanField(read_only=True, default=False)
     cash_amount = serializers.SerializerMethodField()
 
     def get_cash_amount(self, obj):
@@ -1222,6 +1223,7 @@ class PaymentSerializer(serializers.ModelSerializer):
             'reference',
             'reconciliation',
             'bank_matched',
+            'bill_matched',
             'cash_amount',
             'document',
             'project',

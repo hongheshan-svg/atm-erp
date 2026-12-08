@@ -1,0 +1,176 @@
+"""商业承兑 / 银行承兑汇票台账 API 视图。"""
+
+from django.db.models import Prefetch
+from django_filters import rest_framework as filters
+from rest_framework import serializers
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.parsers import MultiPartParser
+from rest_framework.response import Response
+
+from apps.core.permissions import FINANCE
+
+from ..models import AcceptanceBill, BillMatch
+from ..services import bills, bills_import
+from ..services.common import fields, lookup
+from .common import ImportThrottle, ReadView, key
+
+
+class AcceptanceBillSerializer(serializers.ModelSerializer):
+    bill_type_label = serializers.CharField(source='get_bill_type_display', read_only=True)
+    direction_label = serializers.CharField(source='get_direction_display', read_only=True)
+    reference_code = serializers.CharField(read_only=True)
+    project_name = serializers.CharField(source='project.name', read_only=True, default='未指定')
+    remaining_amount = serializers.SerializerMethodField()
+    matches = serializers.SerializerMethodField()
+
+    def get_remaining_amount(self, obj):
+        return str(bills.remaining(obj))
+
+    def get_matches(self, obj):
+        rows = (
+            obj.list_matches
+            if hasattr(obj, 'list_matches')
+            else obj.matches.select_related('payment__entry', 'reversal').order_by('pk')
+        )
+        return [
+            {
+                'id': r.pk,
+                'payment_id': r.payment_id,
+                'payment__entry__title': r.payment.entry.title if r.payment_id else '',
+                'amount': r.amount,
+                'reason': r.reason,
+                'reversal_of': r.reversal_of_id,
+                'reversal__id': getattr(getattr(r, 'reversal', None), 'pk', None),
+            }
+            for r in rows
+        ]
+
+    class Meta:
+        model = AcceptanceBill
+        fields = [
+            'id',
+            'bill_type',
+            'bill_type_label',
+            'direction',
+            'direction_label',
+            'bill_no',
+            'sub_range',
+            'reference_code',
+            'amount',
+            'remaining_amount',
+            'trade_date',
+            'issue_date',
+            'maturity_date',
+            'counterparty',
+            'drawer',
+            'acceptor',
+            'payee',
+            'account',
+            'business_type',
+            'project',
+            'project_name',
+            'note',
+            'source',
+            'void_reason',
+            'matches',
+            'created_at',
+        ]
+
+
+def bill_list(queryset):
+    return queryset.prefetch_related(
+        Prefetch(
+            'matches',
+            queryset=BillMatch.objects.select_related('payment__entry', 'reversal').order_by('pk'),
+            to_attr='list_matches',
+        )
+    )
+
+
+class AcceptanceBillFilter(filters.FilterSet):
+    date_from = filters.DateFilter(field_name='trade_date', lookup_expr='gte')
+    date_to = filters.DateFilter(field_name='trade_date', lookup_expr='lte')
+
+    class Meta:
+        model = AcceptanceBill
+        fields = ['project', 'bill_type', 'direction']
+
+
+class AcceptanceBillView(ReadView):
+    read_roles = write_roles = FINANCE
+    queryset = bill_list(bills.with_remaining(AcceptanceBill.objects.select_related('project'))).order_by(
+        '-trade_date', '-id'
+    )
+    serializer_class = AcceptanceBillSerializer
+    filterset_class = AcceptanceBillFilter
+    search_fields = ['bill_no', 'sub_range', 'counterparty', 'drawer', 'acceptor', 'account', 'note']
+    STATES = {
+        'void': lambda q: q.exclude(void_reason=''),
+        'done': lambda q: q.filter(void_reason='', net_remaining=0),
+        'open': lambda q: q.filter(void_reason='', net_remaining__gt=0),
+    }
+
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        state = self.request.query_params.get('state', '')
+        if state and state not in self.STATES:
+            raise ValidationError({'state': '未知的票据核销状态。'})
+        return self.STATES[state](queryset) if state else queryset
+
+    def create(self, request):
+        return Response(bills.create(request.user, key(request), request.data), status=201)
+
+    @action(detail=False, methods=['get'], url_path='import-template')
+    def import_template(self, request):
+        return bills_import.template(request.user, request.query_params.get('file_format', 'csv'))
+
+    @action(detail=False, methods=['get'], url_path='import-schema')
+    def import_schema(self, request):
+        return Response(bills_import.layout(request.user))
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path='import-file',
+        parser_classes=[MultiPartParser],
+        throttle_classes=[ImportThrottle],
+    )
+    def import_file(self, request):
+        if set(request.data) != {'file'} or len(request.FILES.getlist('file')) != 1:
+            raise ValidationError('请上传一个承兑汇票表格文件。')
+        return Response(bills_import.preview(request.user, request.FILES['file']))
+
+    @action(detail=False, methods=['post'], url_path='import-confirm', throttle_classes=[ImportThrottle])
+    def import_confirm(self, request):
+        if 'token' not in request.data or set(request.data) - {'token'}:
+            raise ValidationError('请提交预览凭据。')
+        return Response(
+            bills_import.confirm(request.user, request.data['token'], key=request.headers.get('Idempotency-Key'))
+        )
+
+    @action(detail=True, methods=['post'], url_path='set-project')
+    def set_project(self, request, pk=None):
+        return Response(bills.set_project(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'])
+    def allocate(self, request, pk=None):
+        return Response(bills.match(request.user, key(request), self.get_object().pk, request.data, allocate=True))
+
+    @action(detail=True, methods=['post'], url_path='batch-match')
+    def batch_match(self, request, pk=None):
+        return Response(bills.batch_match(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'])
+    def match(self, request, pk=None):
+        return Response(bills.match(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'])
+    def unmatch(self, request, pk=None):
+        fields(request.data, {'match', 'reason'})
+        source = lookup(BillMatch, request.data.get('match'), 'match', bill=self.get_object())
+        return Response(bills.unmatch(request.user, key(request), source.pk, {'reason': request.data.get('reason')}))
+
+    @action(detail=True, methods=['post'])
+    def void(self, request, pk=None):
+        return Response(bills.void(request.user, key(request), self.get_object().pk, request.data))

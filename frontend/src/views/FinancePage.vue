@@ -38,6 +38,7 @@ const tabs = computed(() => [
   { key: 'invoices', label: '发票台账' },
   { key: 'expenses', label: '报销与公司费用' },
   ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行流水与认领', resources: ['bank-records', 'bank-accounts'] }] : []),
+  ...(can(['admin', 'finance']) ? [{ key: 'bills', label: '承兑汇票', resources: ['acceptance-bills'] }] : []),
   ...(can(['admin', 'finance', 'manager']) ? [{ key: 'vouchers', label: '凭证导出' }] : []),
 ])
 </script>
@@ -110,6 +111,19 @@ const tabs = computed(() => [
           @changed="refresh"
         />
         <ResourcePanel resource="bank-accounts" title="本公司银行账户" :revision="revision" @changed="refresh" />
+      </template>
+      <template #bills>
+        <p class="muted">
+          管理商业承兑汇票与银行承兑汇票：支持下载标准模板导入，也支持直接上传银行导出的原始电票明细表（CSV / XLS / XLSX，自动跳过未生效或对方拒绝签收记录）。收票可认领到应收，付票可批量核销应付对账单。
+        </p>
+        <ResourcePanel
+          resource="acceptance-bills"
+          title="承兑汇票"
+          :params="{ project: projectId }"
+          :project-id="projectId"
+          :revision="revision"
+          @changed="refresh"
+        />
       </template>
       <template #vouchers>
         <VoucherPanel :revision="revision" />

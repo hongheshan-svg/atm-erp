@@ -133,6 +133,12 @@ RESOURCES['reconciliations'] = (
     '收付款 → 业务对账 → 导入导出 → 导入',
     '仅新增对账草稿，财务按已有款项核对；不确认对账、不登记收付款。核准金额仍受可结算额度限制。',
 )
+RESOURCES['acceptance-bills'] = (
+    '承兑汇票',
+    '收付款 → 承兑汇票 → 导入导出 → 导入',
+    '批量导入银行承兑汇票与商业承兑汇票（支持本标准模板，也支持直接上传银行导出的原始电票明细表，'
+    '网银原表中的失败或对方拒绝签收记录会自动跳过）。导入后可在承兑汇票页签认领到账或批量核销应付。',
+)
 
 # Each template starts with a short task-specific route, before the detailed field reference.
 # These instructions describe existing rules; they do not invent default business records.
@@ -228,6 +234,11 @@ QUICK_START['reconciliations'] = (
     '填写款项ID、对方确认余额、核准金额，核对说明可空；编号可手填或留空自动生成。',
     '普通结算填写“普通结算”；采购预付款填写“预付款核准”并提供合同条款依据。导入后另行确认。',
 )
+QUICK_START['acceptance-bills'] = (
+    '可直接上传企业网银导出的电票查询原表（CSV/XLS/XLSX，自动识别银承/商承与收票/付票），或按本标准模板整理后上传。',
+    '标准模板必填：票据种类、收付方向、票据包号码、交易金额、交易日期、交易对手；子票区间、到期日、承兑人、本方账号等按票面填写。',
+    '例如收到客户背书的银行承兑汇票：票据种类选银行承兑，收付方向选收票，按文本填写30位票据包号码和子票区间，导入后再认领到对应项目应收。',
+)
 
 
 SOURCES = {
@@ -252,12 +263,22 @@ SOURCES = {
     'purchase_url': '在淘宝、京东等网店打开商品页，复制浏览器地址栏的链接，或 App 里“分享 → 复制链接”。',
     'group': '自己为本次采购文件编写分组号：同张单相同，不同单不同。',
     'phone': '向业务联系人核实号码；保留区号和前导零。',
+    'bill_no': '从电票系统或票面复制完整票据包号码（通常为30位数字），按文本填写不要转科学计数法。',
+    'sub_range': '新一代等分化电票填写子票区间（如49500001-58700000）；非拆分票据可留空。',
+    'counterparty': '收票填写交票客户全称，付票（背书/开票）填写收票供应商全称。',
+    'drawer': '从电票明细或票面复制出票人全称。',
+    'payee': '从电票明细或票面复制票面收款人全称。',
+    'business_type': '按实际业务类型填写，如背书转让、出票。',
 }
 
 
 def field_source(resource, key, options):
-    if key in ('manager', 'members', 'assignee', 'user', 'installer', 'acceptor'):
+    if key in ('manager', 'members', 'assignee', 'user', 'installer') or (
+        key == 'acceptor' and resource != 'acceptance-bills'
+    ):
         return '填写系统中已启用人员的姓名；重名时请管理员在设置 → 用户管理核对账号，填“姓名（用户名）”。'
+    if (resource, key) == ('acceptance-bills', 'acceptor'):
+        return '银行承兑填承兑银行全称，商业承兑填承兑企业全称。'
     if key == 'code':
         return (
             '已有物料复制编码；新物料可填自编编码，或留空自动生成，同时完整填写物料资料。'
@@ -403,7 +424,11 @@ FIELDS = {
     'amount': ('必填', '填写大于0的人民币含税金额，最多2位小数，不带货币符号或千分位。', '100.00'),
     'entry': ('必填', '从应收应付列表导出获取款项的记录ID，不填项目编号或款项名称。', '123'),
     'date': ('必填', DATE_HINT + '填写实际发生日期，不能晚于今天。', '2026-10-19'),
-    'method': ('可空，默认银行转账', '填写银行转账、现金、其他（兼容bank/cash/other）。', '银行转账'),
+    'method': (
+        '可空，默认银行转账',
+        '填写银行转账、银行承兑、商业承兑、现金、其他（兼容银承/商承及bank/bank_acceptance/commercial_acceptance/cash/other）。',
+        '银行转账',
+    ),
     'account': ('可空', '填写收付账户标识，按文本保留前导零。', '基本户'),
     'reference': ('可空', '填写银行流水号，按文本保留完整号码，不用Excel科学计数法。', '000012345678'),
     'document': ('可空', '填写已上传的同项目收付凭证记录ID，不填文件名或文件路径。', '456'),
@@ -577,6 +602,90 @@ OVERRIDES[('reconciliations', 'kind')] = (
     '普通结算、预付款核准、退款对账；不改变原款项余额或审批权限。',
     '普通结算',
 )
+OVERRIDES.update(
+    {
+        ('acceptance-bills', 'bill_type'): (
+            '必填',
+            '银行承兑（银承）或商业承兑（商承）。',
+            '银行承兑',
+        ),
+        ('acceptance-bills', 'direction'): (
+            '必填',
+            '收票＝收到客户背书/开立的汇票；付票＝背书转让或开立给供应商的汇票。',
+            '收票',
+        ),
+        ('acceptance-bills', 'bill_no'): (
+            '必填',
+            '按文本填写完整票据包号码（最多64字符），保留全部数字，不要使用科学计数法。',
+            '531065300001720250425001576422',
+        ),
+        ('acceptance-bills', 'sub_range'): (
+            '可空',
+            '等分化电票填写子票区间（最多35字符）；非拆分票据可留空。',
+            '49500001-58700000',
+        ),
+        ('acceptance-bills', 'amount'): (
+            '必填',
+            '填写大于0的票据交易金额（人民币含税，最多2位小数，不带千分位）。',
+            '92000.00',
+        ),
+        ('acceptance-bills', 'trade_date'): (
+            '必填',
+            DATE_HINT + '填写收票签收日或付票背书日，不能晚于今天。',
+            '2026-10-19',
+        ),
+        ('acceptance-bills', 'counterparty'): (
+            '必填',
+            '填写交易对手全称（客户或供应商名称，最多150字符）。',
+            '示例客户有限公司',
+        ),
+        ('acceptance-bills', 'issue_date'): (
+            '可空',
+            DATE_HINT + '填写票据出票日期。',
+            '2026-04-25',
+        ),
+        ('acceptance-bills', 'maturity_date'): (
+            '可空',
+            DATE_HINT + '填写票据到期日，不能早于出票日期。',
+            '2026-10-25',
+        ),
+        ('acceptance-bills', 'drawer'): (
+            '可空',
+            '填写票面出票人全称（最多150字符）。',
+            '示例汽车科技有限公司',
+        ),
+        ('acceptance-bills', 'acceptor'): (
+            '可空',
+            '银行承兑填承兑银行全称，商业承兑填承兑企业全称（最多150字符）。',
+            '中国工商银行股份有限公司深圳支行',
+        ),
+        ('acceptance-bills', 'payee'): (
+            '可空',
+            '填写票面收款人全称（最多150字符）。',
+            '示例机械有限公司',
+        ),
+        ('acceptance-bills', 'account'): (
+            '可空',
+            '按文本填写本方银行账号，保留前导零（最多100字符）。',
+            '4000091109100670379',
+        ),
+        ('acceptance-bills', 'business_type'): (
+            '可空',
+            '填写业务类型（最多40字符），如背书转让、出票。',
+            '背书转让',
+        ),
+        ('acceptance-bills', 'project'): (
+            '可空',
+            '已知归属项目时填写项目编号；不确定请留空，导入后再认领或核销。',
+            'ATM2601',
+        ),
+        ('acceptance-bills', 'note'): (
+            '可空',
+            '填写货款摘要或备注（最多500字符）。',
+            '3月货款',
+        ),
+    }
+)
 
 BOM_COLUMNS = [
     ('物料编码', 'code'),
@@ -605,8 +714,14 @@ def choices(resource, key):
 
     if key == 'product_category':
         return list(Item.ProductCategory.labels)
-    if key in ('part_type', 'payment_term', 'method'):
+    if key == 'method':
+        return ['银行转账', '银行承兑', '商业承兑', '现金', '其他']
+    if key in ('part_type', 'payment_term'):
         return list(ENUMS[key])
+    if (resource, key) == ('acceptance-bills', 'bill_type'):
+        return ['银行承兑', '商业承兑']
+    if (resource, key) == ('acceptance-bills', 'direction'):
+        return ['收票', '付票']
     if (resource, key) == ('reconciliations', 'kind'):
         return ['普通结算', '预付款核准', '退款对账']
     if (resource, key) == ('invoices', 'direction'):
@@ -721,6 +836,8 @@ def input_controls(data, layout):
             'phone',
             'reference',
             'account',
+            'bill_no',
+            'sub_range',
             'manager',
             'members',
             'assignee',

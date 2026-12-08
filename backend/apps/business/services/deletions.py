@@ -68,6 +68,8 @@ RELATED_LABELS = {
     models.PurchaseWarranty: '采购质保',
     models.PaymentEvidence: '补录的收付凭证',
     models.BankOffset: '银行退回登记',
+    models.AcceptanceBill: '承兑汇票',
+    models.BillMatch: '承兑汇票核销',
 }
 NAME_FIELDS = ('code', 'title', 'reference', 'original_name', 'name')
 OWNER_FIELDS = {
