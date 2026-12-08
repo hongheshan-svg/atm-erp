@@ -20,6 +20,7 @@ from collections import OrderedDict
 from datetime import date
 from decimal import Decimal
 
+from django.db.models import Prefetch
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -27,7 +28,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.models import Company
 from apps.core.permissions import FINANCE, MONEY_READERS, require_role
 
-from ..models import CompanyExpense, Invoice, Payment, StockMove
+from ..models import BillMatch, CompanyExpense, Invoice, Payment, StockMove
 from . import tabular
 from .common import audit, fields, rounded
 
@@ -36,6 +37,8 @@ DEFAULT_ACCOUNTS = OrderedDict(
     [
         ('bank', ('1002', '银行存款')),
         ('cash', ('1001', '库存现金')),
+        ('bill_receivable', ('1121', '应收票据')),
+        ('bill_payable', ('2201', '应付票据')),
         ('receivable', ('1122', '应收账款')),
         ('payable', ('2202', '应付账款')),
         ('inventory', ('1403', '原材料')),
@@ -50,6 +53,8 @@ DEFAULT_ACCOUNTS = OrderedDict(
 ACCOUNT_LABELS = {
     'bank': '银行收付',
     'cash': '现金收付',
+    'bill_receivable': '承兑汇票（应收票据 / 背书转让）',
+    'bill_payable': '承兑汇票（应付票据 / 开票）',
     'receivable': '应收客户款',
     'payable': '应付供应商款',
     'inventory': '库存材料',
@@ -171,14 +176,44 @@ def label(project):
     return f'{project.code} {project.name}' if project else ''
 
 
+def _payment_settlement_account(payment):
+    if payment.method == 'cash':
+        return 'cash'
+    if payment.method in {'bank_acceptance', 'commercial_acceptance'}:
+        if payment.entry.kind == 'receivable':
+            return 'bill_receivable'
+        active_matches = getattr(payment, 'active_bill_matches', None)
+        if active_matches is None:
+            active_matches = list(
+                payment.bill_matches.filter(reversal_of__isnull=True, reversal__isnull=True).select_related('bill')
+            )
+        if active_matches:
+            biz = active_matches[0].bill.business_type or ''
+            if any(keyword in biz for keyword in ('出票', '开票')):
+                return 'bill_payable'
+            return 'bill_receivable'
+        return 'bill_payable'
+    return 'bank'
+
+
 def payments(builder, start, end):
-    queryset = Payment.objects.filter(date__gte=start, date__lte=end).select_related(
-        'entry__project__sale__customer', 'entry__purchase__supplier', 'entry__project'
+    queryset = (
+        Payment.objects.filter(date__gte=start, date__lte=end)
+        .select_related('entry__project__sale__customer', 'entry__purchase__supplier', 'entry__project')
+        .prefetch_related(
+            Prefetch(
+                'bill_matches',
+                queryset=BillMatch.objects.filter(reversal_of__isnull=True, reversal__isnull=True).select_related(
+                    'bill'
+                ),
+                to_attr='active_bill_matches',
+            )
+        )
     )
     for payment in queryset.order_by('date', 'pk'):
         entry = payment.entry
         project = label(entry.project)
-        cash = 'cash' if payment.method == 'cash' else 'bank'
+        cash = _payment_settlement_account(payment)
         key = ('payment', payment.pk)
         source = f'收付款 #{payment.pk}'
         if entry.kind == 'receivable':

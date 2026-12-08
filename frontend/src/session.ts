@@ -4,6 +4,8 @@ import { read, write } from './api'
 import { request, resetSession, requestKey } from './utils/request'
 import { localStore } from './utils/storage'
 import type { Row } from './types'
+export const REMEMBERED_USERNAME = 'remembered_username'
+export const REMEMBER_LOGIN = 'remember_login'
 export const user = ref<Row | null>(null)
 export const roleLabels: Record<string, string> = {
   admin: '管理员', manager: '项目经理', sales_manager: '销售经理',
@@ -65,13 +67,21 @@ window.addEventListener('erp-session', () => {
 // 其他标签页换成另一账号登录（见 utils/request.ts 的 syncSession）：原账号的资料与暂存已随 erp-session 清掉，
 // 整页载入新账号的工作台，菜单、权限和各模块缓存全部按新账号重建；原页面地址可能是新账号无权查看的单据。
 window.addEventListener('erp-session-replaced', () => window.location.replace(import.meta.env.BASE_URL))
+function persistRememberedUsername(username: unknown) {
+  const name = String(username || '').trim()
+  if (name && localStore.get(REMEMBER_LOGIN) !== '0') localStore.set(REMEMBERED_USERNAME, name)
+}
 export async function loadUser() {
   user.value = await read('/auth/me/')
+  persistRememberedUsername(user.value?.username)
 }
 export async function login(username: string, password: string, remember = false) {
   resetSession()
   const payload = remember ? { username, password, remember: true } : { username, password }
   const tokens = await write('/auth/login/', payload, requestKey())
+  localStore.set(REMEMBER_LOGIN, remember ? '1' : '0')
+  if (remember) localStore.set(REMEMBERED_USERNAME, username.trim())
+  else localStore.remove(REMEMBERED_USERNAME)
   resetSession(tokens.access, tokens.refresh)
   await loadUser()
 }
@@ -82,6 +92,7 @@ export async function wecomLogin(code: string) {
   await loadUser()
 }
 export function logout() {
+  persistRememberedUsername(user.value?.username)
   const access = localStore.get('access_token')
   const refresh = localStore.get('refresh_token')
   resetSession()

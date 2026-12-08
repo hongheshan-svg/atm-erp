@@ -17,6 +17,7 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import User
 from apps.business.models import (
+    AcceptanceBill,
     BankMatch,
     BankRecord,
     Delivery,
@@ -997,6 +998,7 @@ class DataCheckTests(BusinessFixtures, TestCase):
         'claim-manual',
         'duplicate-banks',
         'bank-aliases',
+        'unmatched-bills',
         'warranty-links',
         'deleted-open',
     )
@@ -1116,6 +1118,16 @@ class DataCheckTests(BusinessFixtures, TestCase):
         )
         self.bank(f'HX{index}', '401', account=f'华夏户{index}')
 
+        AcceptanceBill.objects.create(
+            bill_type=AcceptanceBill.BillType.BANK,
+            direction=AcceptanceBill.Direction.IN,
+            bill_no=f'539000000000000000000000{index:06d}',
+            amount='600',
+            trade_date=self.today,
+            counterparty='客户',
+            project=self.project,
+        )
+
         _, receipt = self.receipt(f'PO-DC-{index}')
         returned = self.give_back(receipt, '2')
         expense = self.entry(f'质保费用{index}', kind='expense', amount='50')
@@ -1154,6 +1166,7 @@ class DataCheckTests(BusinessFixtures, TestCase):
                 'claim-manual': 1,
                 'duplicate-banks': 2,
                 'bank-aliases': 2,
+                'unmatched-bills': 1,
                 'warranty-links': 2,
                 'deleted-open': 7,
             },

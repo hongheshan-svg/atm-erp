@@ -378,3 +378,34 @@ it('工作台展示评论中提到我的单据并直达评论页签，无记录�
   expect(section.get('a').attributes('href')).toContain('/purchases/12?tab=comments')
   wrapper.unmount()
 })
+
+it('工作台展示未核销承兑汇票待办并直达承兑汇票台账', async () => {
+  vi.mocked(read).mockImplementation(async (path: string) => {
+    if (path === '/business/workbench/') {
+      return {
+        acceptance_bills: bucket([
+          {
+            id: 31,
+            bill_type: 'bank_acceptance',
+            bill_type_label: '银行承兑',
+            direction: 'in',
+            bill_no: '539000000000000000000000000099',
+            counterparty: '世昌汽车',
+            remaining_amount: '50000.00',
+            maturity_date: '2020-01-01',
+          },
+        ], 2),
+      }
+    }
+    return {}
+  })
+  const wrapper = await render()
+  const cat = wrapper.get('[aria-label="查看全部承兑汇票待认领 / 核销"]')
+  expect(cat.attributes('href')).toBe('/finance?section=bills&project=all')
+  expect(cat.text()).toContain('2')
+  const priority = wrapper.get('.priority-table')
+  expect(priority.text()).toContain('世昌汽车')
+  expect(priority.text()).toContain('50,000.00')
+  expect(priority.get('a').attributes('href')).toBe('/finance?section=bills&project=all&resource=acceptance-bills&focus=31')
+  wrapper.unmount()
+})

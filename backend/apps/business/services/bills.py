@@ -2,11 +2,13 @@
 
 import hashlib
 from contextlib import contextmanager
+from datetime import timedelta
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
-from django.db.models import Case, DecimalField, F, Sum, Value, When
+from django.db.models import Case, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.actions import perform
@@ -15,7 +17,7 @@ from apps.core.permissions import FINANCE, require_role
 
 from ..models import AcceptanceBill, BillMatch, Entry, Payment, Project, Reconciliation
 from . import banking, finance
-from .common import ZERO, audit, day, event_date, fields, identity, lookup, number, project_action, save, text
+from .common import ZERO, audit, day, event_date, fields, identity, lookup, number, project_action, rounded, save, text
 from .reconciliation import used as reconciliation_used
 
 BILL_TYPES = {AcceptanceBill.BillType.BANK, AcceptanceBill.BillType.COMMERCIAL}
@@ -400,3 +402,154 @@ def unmatch(actor, key, match_id, data):
         FINANCE,
         execute,
     )
+
+
+def check_close(project, *, lock=True):
+    """结项前的承兑汇票检查。lock=False 供只读推进检查使用。"""
+    qs = AcceptanceBill.objects.filter(
+        Q(project=project) | Q(matches__payment__entry__project=project),
+        void_reason='',
+    ).distinct()
+    if lock:
+        qs = list(
+            AcceptanceBill.objects.filter(pk__in=qs.values('pk'))
+            .select_for_update()
+            .order_by('pk')
+            .values_list('pk', flat=True)
+        )
+    if with_remaining(AcceptanceBill.objects.filter(pk__in=qs)).exclude(net_remaining=0).exists():
+        raise Conflict('项目还有未认领或未核销的承兑汇票，请处理后结项。')
+
+
+def _money(value):
+    return f'{rounded(value):.2f}'
+
+
+def pool_snapshot(today=None):
+    """按票据包号码汇总在手未背书承兑汇票池与待核销汇总（返回 Decimal 与 date，供预测与摘要共用）。"""
+    today = today or timezone.localdate()
+    expiring_cutoff = today + timedelta(days=30)
+
+    active = list(
+        with_remaining(AcceptanceBill.objects.filter(void_reason=''))
+        .select_related('project')
+        .order_by('trade_date', 'pk')
+    )
+    in_total = ZERO
+    out_total = ZERO
+    unmatched_in = ZERO
+    unmatched_in_count = 0
+    unmatched_out = ZERO
+    unmatched_out_count = 0
+    by_bill_no = {}
+
+    for bill in active:
+        rem = max(ZERO, bill.net_remaining)
+        slot = by_bill_no.setdefault(bill.bill_no, {'in': ZERO, 'out': ZERO, 'rep': None})
+        if bill.direction == AcceptanceBill.Direction.IN:
+            in_total += bill.amount
+            slot['in'] += bill.amount
+            if slot['rep'] is None or (bill.maturity_date is not None and slot['rep'].maturity_date is None):
+                slot['rep'] = bill
+            elif bill.maturity_date is not None:
+                slot['rep'] = bill
+            if rem > ZERO:
+                unmatched_in += rem
+                unmatched_in_count += 1
+        else:
+            out_total += bill.amount
+            slot['out'] += bill.amount
+            if rem > ZERO:
+                unmatched_out += rem
+                unmatched_out_count += 1
+
+    on_hand_total = ZERO
+    on_hand_bank = ZERO
+    on_hand_commercial = ZERO
+    expiring_30d = ZERO
+    matured_on_hand = ZERO
+    items = []
+
+    for bill_no, slot in by_bill_no.items():
+        on_hand = max(ZERO, slot['in'] - slot['out'])
+        rep = slot['rep']
+        if on_hand <= ZERO or rep is None:
+            continue
+        on_hand_total += on_hand
+        if rep.bill_type == AcceptanceBill.BillType.BANK:
+            on_hand_bank += on_hand
+        else:
+            on_hand_commercial += on_hand
+        mat = rep.maturity_date
+        if mat is not None:
+            if mat < today:
+                matured_on_hand += on_hand
+            elif mat <= expiring_cutoff:
+                expiring_30d += on_hand
+        items.append(
+            {
+                'bill_id': rep.pk,
+                'bill_no': bill_no,
+                'bill_type': rep.bill_type,
+                'bill_type_label': rep.get_bill_type_display(),
+                'on_hand': rounded(on_hand),
+                'maturity_date': mat,
+                'acceptor': rep.acceptor,
+                'counterparty': rep.counterparty,
+                'project': rep.project_id,
+                'project_code': rep.project.code if rep.project_id else '',
+            }
+        )
+
+    items.sort(key=lambda row: (row['maturity_date'] is None, row['maturity_date'] or today, -row['on_hand']))
+    return {
+        'as_of': today,
+        'in_total': rounded(in_total),
+        'out_total': rounded(out_total),
+        'on_hand_total': rounded(on_hand_total),
+        'on_hand_bank': rounded(on_hand_bank),
+        'on_hand_commercial': rounded(on_hand_commercial),
+        'on_hand_count': len(items),
+        'unmatched_in': rounded(unmatched_in),
+        'unmatched_in_count': unmatched_in_count,
+        'unmatched_out': rounded(unmatched_out),
+        'unmatched_out_count': unmatched_out_count,
+        'expiring_30d': rounded(expiring_30d),
+        'matured_on_hand': rounded(matured_on_hand),
+        'items': items,
+    }
+
+
+def pool_summary(today=None):
+    """返回可序列化的在手承兑汇票池与待核销摘要。"""
+    snap = pool_snapshot(today)
+    return {
+        'as_of': snap['as_of'].isoformat(),
+        'in_total': _money(snap['in_total']),
+        'out_total': _money(snap['out_total']),
+        'on_hand_total': _money(snap['on_hand_total']),
+        'on_hand_bank': _money(snap['on_hand_bank']),
+        'on_hand_commercial': _money(snap['on_hand_commercial']),
+        'on_hand_count': snap['on_hand_count'],
+        'unmatched_in': _money(snap['unmatched_in']),
+        'unmatched_in_count': snap['unmatched_in_count'],
+        'unmatched_out': _money(snap['unmatched_out']),
+        'unmatched_out_count': snap['unmatched_out_count'],
+        'expiring_30d': _money(snap['expiring_30d']),
+        'matured_on_hand': _money(snap['matured_on_hand']),
+        'items': [
+            {
+                'bill_id': row['bill_id'],
+                'bill_no': row['bill_no'],
+                'bill_type': row['bill_type'],
+                'bill_type_label': row['bill_type_label'],
+                'on_hand': _money(row['on_hand']),
+                'maturity_date': row['maturity_date'].isoformat() if row['maturity_date'] else '',
+                'acceptor': row['acceptor'],
+                'counterparty': row['counterparty'],
+                'project': row['project'],
+                'project_code': row['project_code'],
+            }
+            for row in snap['items'][:50]
+        ],
+    }

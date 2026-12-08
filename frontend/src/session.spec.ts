@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { bomEditor, canImportResource, materialEditor, money, partnerEditor, productionProject, purchaseApprover, purchasing, reports, roleLabels, taskManager, timeAmender, user } from './session'
+import { bomEditor, canImportResource, logout, materialEditor, money, partnerEditor, productionProject, purchaseApprover, purchasing, REMEMBER_LOGIN, REMEMBERED_USERNAME, reports, roleLabels, taskManager, timeAmender, user } from './session'
 import { resetSession } from './utils/request'
 import { navigation } from './navigation'
 import { actionNames, createLabel } from './business'
@@ -168,5 +168,19 @@ describe('跨标签页登录同步', () => {
     expect(sessionStorage.getItem(draft)).toBeNull()
     expect(replace).toHaveBeenCalledExactlyOnceWith(import.meta.env.BASE_URL)
     expect(shared.get('refresh_token')).toBe(jwt(2, 'c'))
+  })
+
+  it('退出登录时保留当前用户名（如升级前已登录或企微登录），明确关闭保持登录时不写入', () => {
+    open()
+    user.value = { id: 1, username: 'finance_lead', roles: ['finance'] }
+    logout()
+    expect(shared.get(REMEMBERED_USERNAME)).toBe('finance_lead')
+    expect(user.value).toBeNull()
+
+    open()
+    shared.set(REMEMBER_LOGIN, '0')
+    user.value = { id: 2, username: 'temp_user', roles: ['member'] }
+    logout()
+    expect(shared.get(REMEMBERED_USERNAME)).toBeUndefined()
   })
 })
