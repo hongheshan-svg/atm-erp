@@ -144,7 +144,7 @@ const emptyTitle = computed(() => (filtered.value ? '没有符合当前筛选条
       <el-table-column label="申请人" width="96"><template #default="{ row }">{{ textOr(row.applicants) }}</template></el-table-column>
       <el-table-column label="备注" min-width="140"><template #default="{ row }">{{ [row.notes, row.issue_notes].filter(Boolean).join('；') || '—' }}</template></el-table-column>
     </BusinessTable>
-    <ListPagination v-if="count > pageSize" :page="page" :total="count" @change="turn" />
+    <ListPagination v-if="count > 0" :page="page" :total="count" @change="turn" />
   </section>
 </template>
 <style scoped>
