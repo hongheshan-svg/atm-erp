@@ -5,7 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { read } from '../api'
 import { login, wecomLogin } from '../session'
 import { message } from '../utils/request'
-import { localStore } from '../utils/storage'
+import { localStore, sessionStore } from '../utils/storage'
 import { View, Hide } from '@element-plus/icons-vue'
 import automation from '../assets/login-automation.jpg'
 import { version } from '../../package.json'
@@ -66,27 +66,49 @@ async function submit(event?: Event) {
   }
 }
 
+// 企业微信回调的 state 必须是本浏览器发起扫码时生成的一次性随机值：防止他人把自己账号的授权码链接
+// 发给同事，同事一点就以对方身份登录（登录 CSRF）。
+const WECOM_STATE_KEY = 'erp_wecom_state'
+const WECOM_STATE_PREFIX = 'erp_wecom_sso'
+
+function newWecomState() {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return `${WECOM_STATE_PREFIX}_${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')}`
+}
+
 function startWecomLogin() {
-  if (wecomAuthorizeUrl.value) {
-    window.location.href = wecomAuthorizeUrl.value
-  }
+  if (!wecomAuthorizeUrl.value) return
+  const state = newWecomState()
+  sessionStore.set(WECOM_STATE_KEY, state)
+  const url = new URL(wecomAuthorizeUrl.value)
+  url.searchParams.set('state', state)
+  window.location.href = url.toString()
 }
 
 onMounted(async () => {
   const code = typeof route.query.code === 'string' ? route.query.code.trim() : ''
   const state = typeof route.query.state === 'string' ? route.query.state : ''
-  if (code && state === 'erp_wecom_sso') {
-    busy.value = true
-    error.value = ''
-    try {
-      await wecomLogin(code)
-      await router.replace('/workbench')
-      return
-    } catch (e) {
-      error.value = message(e)
-    } finally {
-      busy.value = false
+  if (code && state.startsWith(WECOM_STATE_PREFIX)) {
+    const expected = sessionStore.get(WECOM_STATE_KEY)
+    sessionStore.remove(WECOM_STATE_KEY)
+    if (expected && state === expected) {
+      busy.value = true
+      error.value = ''
+      try {
+        await wecomLogin(code)
+        await router.replace('/workbench')
+        return
+      } catch (e) {
+        error.value = message(e)
+      } finally {
+        busy.value = false
+      }
+    } else {
+      error.value = '企业微信登录校验未通过，请在本页重新点击「企业微信扫码登录」。'
     }
+    // 授权码只能用一次：清掉地址栏里的 code，刷新页面不再重复提交。
+    await router.replace({ query: {} })
   }
   try {
     const redirectUri = `${window.location.origin}${window.location.pathname}`

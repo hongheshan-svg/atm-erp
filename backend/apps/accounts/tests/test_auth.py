@@ -523,6 +523,44 @@ class AuthenticationTests(TestCase):
             self.client.post('/api/auth/login/', {'username': 'member', 'password': PASSWORD}).status_code, 429
         )
 
+    def attempt(self, username, password, address):
+        return self.client.post(
+            '/api/auth/login/', {'username': username, 'password': password}, REMOTE_ADDR=address
+        ).status_code
+
+    @override_settings(APP_ENVIRONMENT='production')
+    def test_password_guessing_from_rotating_addresses_locks_only_that_account(self):
+        """换来源 IP 轮番猜同一账号：失败 10 次后暂停该账号密码登录（密码正确也拒绝），不影响其他账号。"""
+        for i in range(10):
+            self.assertEqual(self.attempt('member', 'incorrect', f'198.51.100.{i}'), 401)
+        self.assertEqual(self.attempt('member', PASSWORD, '198.51.100.50'), 429)
+        self.assertEqual(self.attempt('admin', PASSWORD, '198.51.100.51'), 200)
+        # 不存在的账号同样计数并给出相同响应，不暴露账号是否存在。
+        for i in range(10):
+            self.assertEqual(self.attempt('ghost', 'incorrect', f'203.0.113.{i}'), 401)
+        locked = self.client.post(
+            '/api/auth/login/', {'username': 'ghost', 'password': 'x'}, REMOTE_ADDR='203.0.113.50'
+        )
+        self.assertEqual(locked.status_code, 429)
+        self.assertIn('连续登录失败', str(locked.data))
+        cache.clear()
+        self.assertEqual(self.attempt('member', PASSWORD, '198.51.100.52'), 200)
+
+    @override_settings(APP_ENVIRONMENT='production')
+    def test_successful_login_resets_the_account_failure_count(self):
+        for i in range(9):
+            self.assertEqual(self.attempt('member', 'incorrect', f'192.0.2.{i}'), 401)
+        self.assertEqual(self.attempt('member', PASSWORD, '192.0.2.20'), 200)
+        for i in range(9):
+            self.assertEqual(self.attempt('member', 'incorrect', f'192.0.2.{30 + i}'), 401)
+        self.assertEqual(self.attempt('member', PASSWORD, '192.0.2.60'), 200)
+
+    @override_settings(APP_ENVIRONMENT='development')
+    def test_development_login_does_not_lock_accounts(self):
+        for i in range(12):
+            self.assertEqual(self.attempt('member', 'incorrect', f'198.51.100.{i}'), 401)
+        self.assertEqual(self.attempt('member', PASSWORD, '198.51.100.99'), 200)
+
     @override_settings(APP_ENVIRONMENT='development')
     def test_development_login_does_not_throttle(self):
         for _ in range(12):

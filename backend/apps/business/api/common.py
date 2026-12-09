@@ -7,15 +7,23 @@ from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 
 from apps.core.permissions import (
-    GLOBAL_PROJECT_ROLES,
     OPERATION_ROLES,
     PermissionMixin,
-    has_role,
-    projects_for,
+    scope_by_project,
 )
 
-from ..models import Project
 from ..services import tabular, transfers
+
+# 按项目归属限定范围的单据：{模型: (项目路径, 公共备库是否按采购业务开放)}。
+# 对账单含补库采购预付款核准，经理凭 MANAGERS 办理，显式开放备库；款项与流水随岗位默认规则。
+PROJECT_PATHS = {
+    'purchaseorder': ('project', None),
+    'entry': ('project', None),
+    'payment': ('entry__project', None),
+    'reconciliation': ('entry__project', True),
+    'stockmove': ('project', None),
+    'issueslip': ('project', None),
+}
 
 
 def key(request):
@@ -84,19 +92,11 @@ class ReadView(PermissionMixin, viewsets.ReadOnlyModelViewSet):
             from ..services.deletions import visible_rows
 
             queryset = visible_rows(queryset)
-        # List, detail, export and action lookup share the same project boundary.
-        path = {
-            'purchaseorder': 'project',
-            'entry': 'project',
-            'payment': 'entry__project',
-            'reconciliation': 'entry__project',
-            'stockmove': 'project',
-            'issueslip': 'project',
-        }.get(queryset.model._meta.model_name)
-        if path and not has_role(self.request.user, GLOBAL_PROJECT_ROLES & self.read_roles):
-            queryset = queryset.filter(
-                **{f'{path}__in': projects_for(self.request.user, Project.objects.all(), self.read_roles)}
-            )
+        # List, detail, export and action lookup share the same project boundary (also used by the audit timeline).
+        model_name = queryset.model._meta.model_name
+        if model_name in PROJECT_PATHS:
+            path, stock_pool = PROJECT_PATHS[model_name]
+            queryset = scope_by_project(self.request.user, queryset, path, self.read_roles, stock_pool=stock_pool)
         return queryset
 
     def export_size(self, queryset):

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { read, write } from '../api'
 import { today } from '../forms'
-import { can } from '../session'
+import { hrSummaryReader } from '../session'
 import { message, requestKey } from '../utils/request'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
@@ -26,7 +26,8 @@ const compareData = ref<Row | null>(null)
 const compareBusy = ref(false)
 const compareError = ref('')
 
-const canCompare = computed(() => can(['admin', 'manager', 'hr_admin', 'finance']))
+// 全员考勤口径：与后端 attendance-compare 一致，人事、财务、管理员或获授权的总经理。
+const canCompare = computed(() => hrSummaryReader())
 const confirmableDrafts = computed(() => drafts.value.filter(d => d.can_confirm))
 let generation = 0
 

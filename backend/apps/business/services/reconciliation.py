@@ -330,6 +330,8 @@ def action(actor, key, statement_id, data, *, void=False):
         {'id': initial.pk, 'data': data},
         MANAGERS if initial.kind == 'prepayment' and not void else FINANCE,
         execute,
+        # 补库采购的预付款核准属于采购业务：经理可在公共备库项目办理，不借此维护备库项目或读取其成本。
+        stock_pool=True if initial.kind == 'prepayment' and not void else None,
     )
 
 

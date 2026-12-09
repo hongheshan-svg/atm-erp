@@ -13,10 +13,12 @@ from apps.core.api import Conflict
 from apps.core.permissions import (
     FINANCE,
     HR_ADMINS,
+    HR_SUMMARY_READERS,
     MANAGERS,
     OPERATION_ROLES,
     has_role,
     projects_for,
+    reports_allowed,
     require_project,
     require_role,
 )
@@ -223,8 +225,13 @@ def confirm_batch(actor, key, data):
 
 
 def attendance_compare(user, params):
-    """企业微信月度考勤出勤/加班总工时 vs 项目已确认工时核对视图（只读）。"""
+    """企业微信月度考勤出勤/加班总工时 vs 项目已确认工时核对视图（只读）。
+
+    列出全员月度出勤与加班，口径与考勤底表相同：人事、财务、管理员或获授权的总经理；普通项目经理不可见。
+    """
     require_role(user, COMPARE_READERS)
+    if not (has_role(user, HR_SUMMARY_READERS) or reports_allowed(user)):
+        raise PermissionDenied('仅管理员、人事行政、财务或授权总经理可核对全员考勤工时。')
     month, _, _ = parse_month(params.get('month') or timezone.localdate().strftime('%Y-%m'))
     year, mon = int(month[:4]), int(month[5:7])
     period = HRAttendancePeriod.objects.filter(month=month).first()
@@ -243,12 +250,10 @@ def attendance_compare(user, params):
                 'attendance_hours': (rec.actual_days * Decimal('8')) + ot,
             }
 
-    visible_projects = (
-        projects_for(user, Project.objects.all()) if has_role(user, OPERATION_ROLES) else Project.objects.all()
-    )
+    # 考勤是全员口径，项目工时同样按全部项目汇总；只按本人项目汇总会把其他项目的工时误显示为未分摊。
     proj_hours = {
         row['user_id']: row['total'] or ZERO
-        for row in TimeEntry.objects.filter(task__project__in=visible_projects, date__year=year, date__month=mon)
+        for row in TimeEntry.objects.filter(date__year=year, date__month=mon)
         .values('user_id')
         .annotate(total=Sum('hours'))
     }

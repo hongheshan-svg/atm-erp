@@ -23,10 +23,10 @@ from decimal import Decimal
 from django.db.models import Prefetch
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core.models import Company
-from apps.core.permissions import FINANCE, MONEY_READERS, require_role
+from apps.core.permissions import FINANCE, MANAGERS, has_role, reports_allowed, require_role
 
 from ..models import BillMatch, CompanyExpense, Invoice, Payment, StockMove
 from . import tabular
@@ -76,8 +76,18 @@ def accounts():
     return result
 
 
+def require_voucher_reader(user):
+    """凭证汇总全公司收付款、出入库金额、发票与公司费用，不按项目拆分：只给管理员、财务和获授权的总经理。
+
+    普通项目经理的金额只限负责或参与的项目，不能经凭证读到其他项目和公司层面的款项。
+    """
+    require_role(user, FINANCE | MANAGERS)
+    if not (has_role(user, FINANCE) or reports_allowed(user)):
+        raise PermissionDenied('凭证汇总全公司款项，仅财务、管理员或获授权的总经理可查看。')
+
+
 def account_settings(user):
-    require_role(user, MONEY_READERS)
+    require_voucher_reader(user)
     current = accounts()
     return [
         {
@@ -324,7 +334,7 @@ def expenses(builder, start, end):
 
 
 def build(user, params):
-    require_role(user, MONEY_READERS)
+    require_voucher_reader(user)
     start, end = period(params)
     builder = Builder()
     payments(builder, start, end)

@@ -1,10 +1,13 @@
+import hashlib
+import time
 from ipaddress import ip_address
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q
 from rest_framework import mixins, serializers, viewsets
-from rest_framework.exceptions import AuthenticationFailed, ValidationError
+from rest_framework.exceptions import APIException, AuthenticationFailed, Throttled, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle, UserRateThrottle
@@ -71,9 +74,80 @@ class LoginSerializer(TokenObtainPairSerializer):
         return data
 
 
+class AccountLocked(Throttled):
+    """账号级登录暂停：沿用 429 与 Retry-After，但给出具体原因（通用限流提示会让人误以为是网络或系统繁忙）。"""
+
+    default_code = 'account_locked'
+
+    def __init__(self, wait):
+        minutes = max(1, -(-int(wait) // 60))
+        APIException.__init__(
+            self,
+            f'该账号连续登录失败次数过多，已暂停密码登录，请约 {minutes} 分钟后再试；忘记密码请联系管理员重置。',
+            self.default_code,
+        )
+        self.wait = max(1, int(wait))
+
+
+class AccountLoginGuard:
+    """按账号累计密码登录失败：来源 IP 限流挡不住换 IP 轮番猜同一账号的密码。
+
+    同一用户名 15 分钟内失败 10 次即暂停该账号的密码登录 15 分钟（期间密码正确也拒绝），登录成功清零；
+    不存在的用户名同样计数，响应与真实账号一致，不暴露账号是否存在。企业微信登录不受影响；
+    开发环境与来源 IP 限流一样不启用。
+    """
+
+    LIMIT = 10
+    WINDOW = 15 * 60
+    LOCK = 15 * 60
+
+    def __init__(self, username):
+        self.enabled = settings.APP_ENVIRONMENT != 'development' and isinstance(username, str) and bool(username)
+        digest = hashlib.sha256(username.encode()).hexdigest() if self.enabled else ''
+        self.count_key = f'login-failures:{digest}'
+        self.lock_key = f'login-locked:{digest}'
+
+    def check(self):
+        if not self.enabled:
+            return
+        until = cache.get(self.lock_key)
+        if until:
+            raise AccountLocked(until - time.time())
+
+    def failed(self):
+        if not self.enabled:
+            return
+        if cache.add(self.count_key, 1, self.WINDOW):
+            count = 1
+        else:
+            try:
+                count = cache.incr(self.count_key)
+            except ValueError:  # 计数恰好过期
+                cache.add(self.count_key, 1, self.WINDOW)
+                count = 1
+        if count >= self.LIMIT:
+            cache.set(self.lock_key, time.time() + self.LOCK, self.LOCK)
+            cache.delete(self.count_key)
+
+    def succeeded(self):
+        if self.enabled:
+            cache.delete(self.count_key)
+
+
 class LoginView(TokenObtainPairView):
     throttle_classes = [LoginThrottle]
     serializer_class = LoginSerializer
+
+    def post(self, request, *args, **kwargs):
+        guard = AccountLoginGuard(request.data.get('username') if isinstance(request.data, dict) else None)
+        guard.check()
+        try:
+            response = super().post(request, *args, **kwargs)
+        except AuthenticationFailed:
+            guard.failed()
+            raise
+        guard.succeeded()
+        return response
 
 
 class WeComConfigView(APIView):

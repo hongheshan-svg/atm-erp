@@ -35,6 +35,7 @@ TARGETS = {
         'apps.business.tests.test_import_feedback',
         'apps.business.tests.test_import_dedup',
         'apps.business.tests.test_money_scope',
+        'apps.business.tests.test_permission_scope',
         'apps.business.tests.test_permission_queries',
         'apps.business.tests.test_workbench',
         'apps.business.tests.test_reports',
@@ -111,6 +112,7 @@ MODULE_TESTS = {
         'import_concurrency',
         'p1b_eng_prints_ledger',
         'unit_templates_rollup',
+        'permission_scope',
     ),
     'projects': (
         'ux_workspace',
@@ -145,6 +147,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
         'four_flow',
         'variance_borrowing',
+        'permission_scope',
     ),
     'bom': (
         'erp_insights',
@@ -169,6 +172,7 @@ MODULE_TESTS = {
         'audit_fixes',
         'unit_templates_rollup',
         'variance_borrowing',
+        'permission_scope',
     ),
     'purchases': (
         'ux_workspace',
@@ -205,6 +209,7 @@ MODULE_TESTS = {
         'p1a_wecom_supply',
         'p1b_eng_prints_ledger',
         'purchase_expedite',
+        'permission_scope',
     ),
     'inventory': (
         'ux_workspace',
@@ -233,6 +238,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
         'p2_search_gantt_warehouse_ops',
         'warehouse_scan',
+        'permission_scope',
     ),
     'finance': (
         'ux_workspace',
@@ -268,6 +274,7 @@ MODULE_TESTS = {
         'four_flow',
         'cashflow_forecast',
         'bills',
+        'permission_scope',
     ),
     'masterdata': (
         'ux_workspace',
@@ -288,6 +295,7 @@ MODULE_TESTS = {
         'transfers',
         'commercial_chain',
         'payment_terms',
+        'permission_scope',
     ),
     'accounts': (
         'ux_workspace',
@@ -321,6 +329,7 @@ MODULE_TESTS = {
         'import_feedback',
         'supply_handover',
         'p0_core_loops',
+        'permission_scope',
     ),
     'hr': (
         'hr',
@@ -332,6 +341,7 @@ MODULE_TESTS = {
         'auth',
         'platform',
         'p2_search_gantt_warehouse_ops',
+        'permission_scope',
     ),
     'ota': ('ota', 'backups'),
 }

@@ -149,7 +149,8 @@ def state(obj, allowed):
         raise Conflict('当前状态不允许此操作，请刷新后确认。')
 
 
-def project_action(actor, key, operation, project_id, data, roles, execute, *, authorize_action=None):
+def project_action(actor, key, operation, project_id, data, roles, execute, *, authorize_action=None, stock_pool=None):
+    """项目内写入的统一入口；stock_pool 见 permissions.stock_pool_open（经理办理补库预付款核准时显式开放）。"""
     context = {}
 
     def authorize(current_actor):
@@ -157,7 +158,7 @@ def project_action(actor, key, operation, project_id, data, roles, execute, *, a
         project = get_object_or_404(Project.objects.select_for_update(), pk=identity(project_id, 'project'))
         current_actor.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
         require_role(current_actor, roles)
-        require_project(current_actor, project, roles)
+        require_project(current_actor, project, roles, stock_pool=stock_pool)
         if authorize_action:
             authorize_action(current_actor, project)
         context['project'] = project

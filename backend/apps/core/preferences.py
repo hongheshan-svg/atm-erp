@@ -64,12 +64,13 @@ class PreferenceItemView(PermissionMixin, APIView):
 
 
 def _readable(user, resource):
-    from .views import _can_read_resource, resource_key
+    from .timeline import can_read_resource
+    from .views import resource_key
 
     parsed = resource_key(resource)
     if not parsed:
         raise ValidationError({'resource': '请提供有效的对象标识（例如 purchaseorder:12）。'})
-    if not _can_read_resource(user, *parsed):
+    if not can_read_resource(user, *parsed):
         raise PermissionDenied('无权查看该单据。')
     return parsed
 
@@ -125,13 +126,13 @@ class CommentView(PermissionMixin, APIView):
 
         def execute(user):
             from . import wecom
-            from .views import _can_read_resource
+            from .timeline import can_read_resource
 
             model_name, pk = _readable(user, resource)
             people = list(get_user_model().objects.filter(pk__in=wanted, is_active=True))
             if len(people) != len(wanted):
                 raise ValidationError({'mentions': '提及的同事不存在或已停用。'})
-            blocked = [p.display_name or p.username for p in people if not _can_read_resource(p, model_name, pk)]
+            blocked = [p.display_name or p.username for p in people if not can_read_resource(p, model_name, pk)]
             if blocked:
                 raise ValidationError({'mentions': f'{"、".join(blocked)} 无权查看这张单据，不能提及。'})
             comment = Comment.objects.create(resource=resource, author=user, body=body, mentions=wanted)
@@ -189,7 +190,8 @@ class MentionView(PermissionMixin, APIView):
     write_roles = ALL_ROLES
 
     def get(self, request):
-        from .views import _can_read_resource, resource_codes, resource_key
+        from .timeline import can_read_resource
+        from .views import resource_codes, resource_key
 
         since = timezone.now() - timedelta(days=30)
         rows = list(
@@ -197,7 +199,7 @@ class MentionView(PermissionMixin, APIView):
                 mentions__contains=[request.user.pk], deleted_at__isnull=True, created_at__gte=since
             ).order_by('-id')[:30]
         )
-        rows = [row for row in rows if _can_read_resource(request.user, *resource_key(row.resource))]
+        rows = [row for row in rows if can_read_resource(request.user, *resource_key(row.resource))]
         names = _names([row.author_id for row in rows])
         codes = resource_codes(rows)
         results = []

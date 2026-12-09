@@ -31,6 +31,10 @@ GLOBAL_PROJECT_ROLES = {'admin', 'purchaser', 'purchase_manager', 'warehouse', '
 # 没有项目归属的库存金额（库存结存、期初与盘点流水）汇总了各项目的采购成本：只对管理员、财务和采购岗位开放，
 # 外加获授权的总经理（见 can_read_stock_value）；普通项目经理只看负责或参与项目的金额，仓管不可见成本。
 STOCK_VALUE_READERS = {'admin', 'finance', 'purchaser', 'purchase_manager'}
+PURCHASE_ROLES = {'purchaser', 'purchase_manager'}
+# 采购业务的岗位范围：所需角色含采购岗位、且只在采购、仓库、财务、工程岗位内取值的动作（采购单、补库、采购合同、
+# 图纸包等）才算采购业务；含普通成员、生产主管的通用项目范围，以及只含经理、财务的项目金额与维护动作都不算。
+PURCHASE_DOMAIN = PURCHASE_READERS | ENGINEERS
 
 
 def sales_for(user, queryset):
@@ -76,21 +80,31 @@ def can_read_stock_value(user):
     return has_role(user, STOCK_VALUE_READERS) or reports_allowed(user)
 
 
-def projects_for(user, queryset, allowed=OPERATION_ROLES):
+def stock_pool_open(user, allowed, stock_pool=None):
+    """公共安全库存备库项目只为补库采购开放给采购审批人（项目经理），口径与采购经理相同。
+
+    采购业务的动作（见 PURCHASE_DOMAIN）默认打开；经理凭 MANAGERS 办理的补库采购终审、预付款核准由调用方
+    显式传 stock_pool=True。备库项目的维护、预算、成本、财务汇总、任务等其他动作不因此扩大到项目经理。
+    """
+    if stock_pool is None:
+        stock_pool = bool(allowed & PURCHASE_ROLES) and allowed <= PURCHASE_DOMAIN
+    return stock_pool and has_role(user, PURCHASE_APPROVERS & allowed)
+
+
+def projects_for(user, queryset, allowed=OPERATION_ROLES, *, stock_pool=None):
     require_role(user, allowed & OPERATION_ROLES)
     if not has_role(user, GLOBAL_PROJECT_ROLES & allowed):
-        # 公共安全库存备库项目允许采购审批人（项目经理）读写对应补库采购单，但不扩大其他客户项目范围。
-        if has_role(user, PURCHASE_APPROVERS & allowed):
+        if stock_pool_open(user, allowed, stock_pool):
             return queryset.filter(Q(members=user) | Q(manager=user) | Q(is_stock_pool=True)).distinct()
         return queryset.filter(Q(members=user) | Q(manager=user)).distinct()
     return queryset
 
 
-def project_allowed(user, project, allowed=OPERATION_ROLES):
+def project_allowed(user, project, allowed=OPERATION_ROLES, *, stock_pool=None):
     members = getattr(project, '_prefetched_objects_cache', {}).get('members')
     return has_role(user, allowed & OPERATION_ROLES) and (
         has_role(user, GLOBAL_PROJECT_ROLES & allowed)
-        or (getattr(project, 'is_stock_pool', False) and has_role(user, PURCHASE_APPROVERS & allowed))
+        or (getattr(project, 'is_stock_pool', False) and stock_pool_open(user, allowed, stock_pool))
         or project.manager_id == user.pk
         or (
             any(member.pk == user.pk for member in members)
@@ -100,7 +114,32 @@ def project_allowed(user, project, allowed=OPERATION_ROLES):
     )
 
 
-def project_read_allowed(request, project_id, allowed=MONEY_READERS):
+def scope_by_project(user, queryset, path, allowed, *, stock_pool=None):
+    """按单据所属项目过滤：与 allowed 相交的全局岗位看全部，其余只看负责、参与（及按规则开放的备库）项目。
+
+    列表、详情、导出与审计时间线共用这一个入口，兼岗时一个岗位的范围不会套到另一岗位的单据上。
+    """
+    require_role(user, allowed)
+    if has_role(user, GLOBAL_PROJECT_ROLES & allowed):
+        return queryset
+    from apps.business.models import Project
+
+    projects = projects_for(user, Project.objects.all(), allowed, stock_pool=stock_pool)
+    return queryset.filter(**{f'{path}__in': projects})
+
+
+def scoped_project_ids(user, allowed, *, stock_pool=None):
+    """allowed 岗位可读的项目编号：None 表示全部项目（全局岗位），空集表示没有该岗位。服务层按行判断字段可见性用。"""
+    if not has_role(user, allowed & OPERATION_ROLES):
+        return set()
+    if has_role(user, GLOBAL_PROJECT_ROLES & allowed):
+        return None
+    from apps.business.models import Project
+
+    return set(projects_for(user, Project.objects.all(), allowed, stock_pool=stock_pool).values_list('pk', flat=True))
+
+
+def project_read_allowed(request, project_id, allowed=MONEY_READERS, *, stock_pool=None):
     """Resolve sensitive read scope once per request, never cache a write authorization."""
     user = request.user
     if not has_role(user, allowed):
@@ -112,15 +151,17 @@ def project_read_allowed(request, project_id, allowed=MONEY_READERS):
     cache = getattr(request, '_project_read_scopes', None)
     if cache is None:
         cache = request._project_read_scopes = {}
-    scope = frozenset(allowed)
+    scope = (frozenset(allowed), stock_pool)
     if scope not in cache:
-        cache[scope] = set(projects_for(user, Project.objects.all(), allowed).values_list('pk', flat=True))
+        cache[scope] = set(
+            projects_for(user, Project.objects.all(), allowed, stock_pool=stock_pool).values_list('pk', flat=True)
+        )
     return project_id in cache[scope]
 
 
-def require_project(user, project, allowed=OPERATION_ROLES):
+def require_project(user, project, allowed=OPERATION_ROLES, *, stock_pool=None):
     require_role(user, allowed & OPERATION_ROLES)
-    if not project_allowed(user, project, allowed):
+    if not project_allowed(user, project, allowed, stock_pool=stock_pool):
         raise PermissionDenied('无权访问此项目。')
 
 
