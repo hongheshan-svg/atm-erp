@@ -89,6 +89,13 @@ class AccountLocked(Throttled):
         self.wait = max(1, int(wait))
 
 
+def login_username(value):
+    """与登录序列化器的用户名字段同一规范化（DRF CharField：数字转字符串、去掉首尾空白），换写法不能另起计数。"""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ''
+    return str(value).strip()
+
+
 class AccountLoginGuard:
     """按账号累计密码登录失败：来源 IP 限流挡不住换 IP 轮番猜同一账号的密码。
 
@@ -102,7 +109,8 @@ class AccountLoginGuard:
     LOCK = 15 * 60
 
     def __init__(self, username):
-        self.enabled = settings.APP_ENVIRONMENT != 'development' and isinstance(username, str) and bool(username)
+        username = login_username(username)
+        self.enabled = settings.APP_ENVIRONMENT != 'development' and bool(username)
         digest = hashlib.sha256(username.encode()).hexdigest() if self.enabled else ''
         self.count_key = f'login-failures:{digest}'
         self.lock_key = f'login-locked:{digest}'

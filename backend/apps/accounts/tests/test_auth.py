@@ -547,6 +547,23 @@ class AuthenticationTests(TestCase):
         self.assertEqual(self.attempt('member', PASSWORD, '198.51.100.52'), 200)
 
     @override_settings(APP_ENVIRONMENT='production')
+    def test_username_variants_share_one_failure_count(self):
+        """登录按去掉首尾空白后的用户名认证：前后加空格、数字写法都算同一账号，不能借此另起计数。"""
+        member = self.users['member']
+        member.username = '1001'
+        member.save(update_fields=['username'])
+        variants = [' 1001', '1001 ', '  1001', '1001\t', 1001, ' 1001 ', '\n1001', '1001  ', '   1001', 1001]
+        for i, username in enumerate(variants):
+            response = self.client.post(
+                '/api/auth/login/',
+                {'username': username, 'password': 'incorrect'},
+                format='json',
+                REMOTE_ADDR=f'198.51.100.{i}',
+            )
+            self.assertEqual(response.status_code, 401, (username, response.data))
+        self.assertEqual(self.attempt('1001', PASSWORD, '198.51.100.60'), 429)
+
+    @override_settings(APP_ENVIRONMENT='production')
     def test_successful_login_resets_the_account_failure_count(self):
         for i in range(9):
             self.assertEqual(self.attempt('member', 'incorrect', f'192.0.2.{i}'), 401)
