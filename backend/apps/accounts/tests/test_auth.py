@@ -1,7 +1,9 @@
+import io
 import uuid
 from datetime import timedelta
 
 from django.core.cache import cache
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
@@ -522,6 +524,137 @@ class AuthenticationTests(TestCase):
         self.assertEqual(
             self.client.post('/api/auth/login/', {'username': 'member', 'password': PASSWORD}).status_code, 429
         )
+
+    def attempt(self, username, password, address):
+        return self.client.post(
+            '/api/auth/login/', {'username': username, 'password': password}, REMOTE_ADDR=address
+        ).status_code
+
+    @override_settings(APP_ENVIRONMENT='production')
+    def test_password_guessing_from_rotating_addresses_locks_only_that_account(self):
+        """换来源 IP 轮番猜同一账号：失败 10 次后暂停该账号密码登录（密码正确也拒绝），不影响其他账号。"""
+        for i in range(10):
+            self.assertEqual(self.attempt('member', 'incorrect', f'198.51.100.{i}'), 401)
+        self.assertEqual(self.attempt('member', PASSWORD, '198.51.100.50'), 429)
+        self.assertEqual(self.attempt('admin', PASSWORD, '198.51.100.51'), 200)
+        # 不存在的账号同样计数并给出相同响应，不暴露账号是否存在。
+        for i in range(10):
+            self.assertEqual(self.attempt('ghost', 'incorrect', f'203.0.113.{i}'), 401)
+        locked = self.client.post(
+            '/api/auth/login/', {'username': 'ghost', 'password': 'x'}, REMOTE_ADDR='203.0.113.50'
+        )
+        self.assertEqual(locked.status_code, 429)
+        self.assertIn('连续登录失败', str(locked.data))
+        cache.clear()
+        self.assertEqual(self.attempt('member', PASSWORD, '198.51.100.52'), 200)
+
+    @override_settings(APP_ENVIRONMENT='production')
+    def test_username_variants_share_one_failure_count(self):
+        """登录按去掉首尾空白后的用户名认证：前后加空格、数字写法都算同一账号，不能借此另起计数。"""
+        member = self.users['member']
+        member.username = '1001'
+        member.save(update_fields=['username'])
+        variants = [' 1001', '1001 ', '  1001', '1001\t', 1001, ' 1001 ', '\n1001', '1001  ', '   1001', 1001]
+        for i, username in enumerate(variants):
+            response = self.client.post(
+                '/api/auth/login/',
+                {'username': username, 'password': 'incorrect'},
+                format='json',
+                REMOTE_ADDR=f'198.51.100.{i}',
+            )
+            self.assertEqual(response.status_code, 401, (username, response.data))
+        self.assertEqual(self.attempt('1001', PASSWORD, '198.51.100.60'), 429)
+
+    def lock(self, username, network='198.51.100'):
+        for i in range(10):
+            self.assertEqual(self.attempt(username, 'incorrect', f'{network}.{i}'), 401)
+        self.assertEqual(self.attempt(username, PASSWORD, f'{network}.200'), 429)
+
+    @override_settings(APP_ENVIRONMENT='production')
+    def test_admin_sees_and_lifts_a_login_lock(self):
+        """有人故意输错锁住账号时，管理员在用户管理看到锁定并解除，原密码立即可用；同一操作重试只记一次。"""
+        self.lock('member')
+        self.login('admin', remote_addr='192.0.2.10')
+        rows = {row['username']: row for row in self.client.get('/api/auth/users/').data['results']}
+        self.assertIsNotNone(rows['member']['login_locked_until'])
+        self.assertIsNone(rows['finance']['login_locked_until'])
+        url = f'/api/auth/users/{self.users["member"].pk}/unlock-login/'
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, HTTP_IDEMPOTENCY_KEY='unlock-member-1')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(response.data['login_locked_until'])
+        self.assertEqual(self.client.post(url, HTTP_IDEMPOTENCY_KEY='unlock-member-1').data, response.data)
+        logs = AuditLog.objects.filter(operation='user.unlock_login', resource=f'user:{self.users["member"].pk}')
+        self.assertEqual([log.detail for log in logs], [{'locked': True}])
+        self.assertIsNone(self.client.get(f'/api/auth/users/{self.users["member"].pk}/').data['login_locked_until'])
+        self.assertEqual(self.attempt('member', PASSWORD, '198.51.100.201'), 200)
+
+    @override_settings(APP_ENVIRONMENT='production')
+    def test_only_admins_can_lift_a_login_lock(self):
+        self.lock('member')
+        for role in ('hr_admin', 'manager'):
+            self.login(role, remote_addr=f'192.0.2.{20 + len(role)}')
+            response = self.client.post(f'/api/auth/users/{self.users["member"].pk}/unlock-login/')
+            self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.attempt('member', PASSWORD, '198.51.100.202'), 429)
+        self.assertFalse(AuditLog.objects.filter(operation='user.unlock_login').exists())
+
+    @override_settings(APP_ENVIRONMENT='production')
+    def test_password_reset_lifts_the_login_lock(self):
+        """锁定提示让用户找管理员重设密码：网页重设、本人修改、服务器 changepassword 都经 User.save，提交后同时解除。"""
+        self.lock('member')
+        self.login('admin', remote_addr='192.0.2.30')
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.patch(
+                f'/api/auth/users/{self.users["member"].pk}/', {'password': 'Brand-new-member-2026'}
+            )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(response.data['login_locked_until'])
+        self.assertEqual(self.attempt('member', 'Brand-new-member-2026', '198.51.100.203'), 200)
+        self.lock('finance', network='203.0.113')
+        finance = self.users['finance']
+        with self.captureOnCommitCallbacks(execute=True):
+            finance.set_password('Finance-reset-2026')
+            finance.save()
+        self.assertEqual(self.attempt('finance', 'Finance-reset-2026', '203.0.113.201'), 200)
+        # 只改姓名等不涉及密码的保存不解除锁定。
+        self.lock('warehouse', network='192.0.2')
+        warehouse = self.users['warehouse']
+        with self.captureOnCommitCallbacks(execute=True):
+            warehouse.display_name = '仓库'
+            warehouse.save()
+        self.assertEqual(self.attempt('warehouse', PASSWORD, '192.0.2.201'), 429)
+
+    @override_settings(APP_ENVIRONMENT='production')
+    def test_unlock_login_command_frees_a_locked_admin(self):
+        """管理员本人被锁、无法登录网页时，在服务器执行 unlock_login 立即解除，不改密码。"""
+        self.lock('admin')
+        out = io.StringIO()
+        call_command('unlock_login', ' admin ', stdout=out)
+        self.assertIn('已解除 admin 的登录暂停', out.getvalue())
+        self.assertEqual(self.attempt('admin', PASSWORD, '198.51.100.204'), 200)
+        log = AuditLog.objects.get(operation='user.unlock_login')
+        self.assertEqual(
+            (log.resource, log.detail), (f'user:{self.users["admin"].pk}', {'locked': True, 'via': 'command'})
+        )
+        out = io.StringIO()
+        call_command('unlock_login', 'admin', stdout=out)
+        self.assertIn('当前没有登录暂停', out.getvalue())
+
+    @override_settings(APP_ENVIRONMENT='production')
+    def test_successful_login_resets_the_account_failure_count(self):
+        for i in range(9):
+            self.assertEqual(self.attempt('member', 'incorrect', f'192.0.2.{i}'), 401)
+        self.assertEqual(self.attempt('member', PASSWORD, '192.0.2.20'), 200)
+        for i in range(9):
+            self.assertEqual(self.attempt('member', 'incorrect', f'192.0.2.{30 + i}'), 401)
+        self.assertEqual(self.attempt('member', PASSWORD, '192.0.2.60'), 200)
+
+    @override_settings(APP_ENVIRONMENT='development')
+    def test_development_login_does_not_lock_accounts(self):
+        for i in range(12):
+            self.assertEqual(self.attempt('member', 'incorrect', f'198.51.100.{i}'), 401)
+        self.assertEqual(self.attempt('member', PASSWORD, '198.51.100.99'), 200)
 
     @override_settings(APP_ENVIRONMENT='development')
     def test_development_login_does_not_throttle(self):

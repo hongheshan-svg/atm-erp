@@ -281,6 +281,7 @@ Docker 可继续使用版本源码中的 `scripts/backup.py`；原生 PostgreSQL
 - 初始密码见 `.env`（旧安装为 `.env.lean`）的 LEAN_ADMIN_PASSWORD，仅在完成安装向导前有效；向导要求修改初始密码，之后请使用新密码。重新安装不会重置已有用户密码。
 - 忘记管理员密码：新版 Docker 用 `docker compose --env-file .env -f docker-compose.yml exec app python /opt/erp/container_runtime.py manage changepassword admin`（旧安装用 `.env.lean`；自动选中 OTA 后的实际程序），
   原生安装用 `bash install-native.sh reset-password`（Windows 为 `.\install-native.ps1 reset-password`），重设其他账户加 `--user 用户名`（Windows 为 `-User 用户名`）。
+- 提示「连续登录失败次数过多，已暂停密码登录」：管理员在「设置 → 用户管理」对该账号点「解除登录锁定」，或重设其密码（同时解除）；管理员本人被锁时，Docker 用 `docker compose --env-file .env -f docker-compose.yml exec app python /opt/erp/container_runtime.py manage unlock_login admin` 立即解除（不改密码），原生安装按上一条重设密码即可解除。
 
 ### 原生安装
 

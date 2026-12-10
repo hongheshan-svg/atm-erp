@@ -56,9 +56,13 @@ def serialize_company_expense(exp):
     }
 
 
-def list_company_expenses(user, params, *, export=False):
+def require_company_expense_reader(user):
     if not (has_role(user, FINANCE | ADMIN) or reports_allowed(user)):
         raise PermissionDenied('仅财务、管理员或授权总经理可查看公司日常费用。')
+
+
+def list_company_expenses(user, params, *, export=False):
+    require_company_expense_reader(user)
     qs = CompanyExpense.objects.select_related('created_by').order_by('-date', '-id')
     if str(params.get('include_cancelled') or '').lower() not in {'true', '1', 'yes'}:
         qs = qs.filter(cancelled=False)
@@ -183,8 +187,8 @@ def visible_claims(user, queryset=None):
         return qs
     cond = Q(applicant=user)
     if has_role(user, MANAGERS):
-        # 经理可审批不挂项目的公司报销（can_approve_claim），列表里也要看得到。
-        cond |= Q(project__in=projects_for(user, Project.objects.all(), MANAGERS)) | Q(project__isnull=True)
+        # 项目报销由负责或参与该项目的经理审批；公司类报销归人事行政与财务，经理身份看不到他人的公司类报销。
+        cond |= Q(project__in=projects_for(user, Project.objects.all(), MANAGERS))
     if has_role(user, HR_ADMINS):
         cond |= Q(project__isnull=True)
     return qs.filter(cond).distinct()
@@ -199,7 +203,8 @@ def can_approve_claim(user, claim):
         return False
     if claim.project_id:
         return project_allowed(user, claim.project, MANAGERS)
-    return has_role(user, FINANCE | HR_ADMINS | MANAGERS)
+    # 公司类报销（不挂项目）：人事行政审批、财务审核，见岗位职责；管理员已在上面放行。
+    return has_role(user, FINANCE | HR_ADMINS)
 
 
 def serialize_claim(claim, user=None):
@@ -557,7 +562,7 @@ def approve_claim(actor, key, claim_id, data):
             raise PermissionDenied(
                 '申请人不能自审本人报销单，请由项目经理或授权审批人审核。'
                 if self_approve
-                else '无权审核此报销单（项目报销由本项目经理或管理员审核）。'
+                else '无权审核此报销单（项目报销由本项目经理或管理员审核，公司类报销由人事行政、财务或管理员审核）。'
             )
         if self_approve and not note:
             raise ValidationError({'reason': '管理员自审本人报销单时必须填写例外原因。'})

@@ -493,13 +493,14 @@ class PurchaseSerializer(serializers.ModelSerializer):
         return user.pk not in self._change_applicants[obj.pk]
 
     def get_can_manage(self, obj):
-        return project_allowed(self.context['request'].user, obj.project, MANAGERS)
+        # 采购单上的经理动作属于采购业务，公共备库的补库采购同样由经理处理。
+        return project_allowed(self.context['request'].user, obj.project, MANAGERS, stock_pool=True)
 
     def get_can_approve(self, obj):
         user = self.context['request'].user
         if obj.first_approved_by_id:
             # 已过一级审批、待终审：只有经理或管理员，且一级审批人本人只有管理员可例外终审。
-            return project_allowed(user, obj.project, MANAGERS) and (
+            return project_allowed(user, obj.project, MANAGERS, stock_pool=True) and (
                 user.pk != obj.first_approved_by_id or has_role(user, {'admin'})
             )
         return project_allowed(user, obj.project, PURCHASE_APPROVERS)

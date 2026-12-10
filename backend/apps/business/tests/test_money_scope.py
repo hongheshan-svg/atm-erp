@@ -43,7 +43,9 @@ SCOPE_FIXTURES = (
 )
 
 
-class MoneyScopeTests(BusinessFixtures, TestCase):
+class MoneyScopeFixtures(BusinessFixtures):
+    """两个项目（本人负责的 own 与外部经理的 other）及其采购、对账、回款、工时与附件；其他权限用例复用。"""
+
     @classmethod
     def setUpClass(cls):
         # 附件在 setUpTestData 中上传，临时 MEDIA_ROOT 须覆盖整个类。
@@ -206,6 +208,8 @@ class MoneyScopeTests(BusinessFixtures, TestCase):
         self.manager.additional_roles = list(extras)
         self.manager.save()
 
+
+class MoneyScopeTests(MoneyScopeFixtures, TestCase):
     def sales_money_leaks(self, role='manager'):
         """已签约且关联非参与项目的销售单：行可见，合同额、回款、补充协议金额及合同附件按项目金额范围隐藏。"""
         leaks = []

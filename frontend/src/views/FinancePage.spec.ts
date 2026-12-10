@@ -81,3 +81,23 @@ it('收付款旧月结链接自动跳转到采购页供应商月度对账，页�
   expect(wrapper.text()).toContain('付款与退款对账')
   expect(wrapper.findAll('[role="tab"]').map(t => t.text())).not.toContain('供应商月度对账')
 })
+
+it('凭证导出汇总全公司款项：只给财务、管理员和获授权的总经理，普通项目经理看不到页签', async () => {
+  const keysFor = async (profile: Record<string, unknown>) => {
+    user.value = { id: 9, ...profile }
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/finance', component: FinancePage }] })
+    await router.push('/finance')
+    const wrapper = mount({ template: '<router-view />' }, { global: { plugins: [ElementPlus, router], stubs: {
+      RemoteSelect: true, ResourcePanel: true, FinanceTotals: true,
+      ModuleTabs: { props: ['tabs'], template: '<ul><li v-for="tab in tabs" :key="tab.key" class="tab-key">{{ tab.key }}</li></ul>' },
+    } } })
+    await flushPromises()
+    const keys = wrapper.findAll('li.tab-key').map(item => item.text())
+    wrapper.unmount()
+    return keys
+  }
+  expect(await keysFor({ roles: ['finance'] })).toContain('vouchers')
+  expect(await keysFor({ roles: ['admin'] })).toContain('vouchers')
+  expect(await keysFor({ roles: ['manager'], management_reports: true })).toContain('vouchers')
+  expect(await keysFor({ roles: ['manager'], management_reports: false })).not.toContain('vouchers')
+})

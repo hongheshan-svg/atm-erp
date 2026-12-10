@@ -4,7 +4,7 @@ import ElementPlus from 'element-plus'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import LoginPage from './LoginPage.vue'
 import { read } from '../api'
-import { login } from '../session'
+import { login, wecomLogin } from '../session'
 
 vi.mock('../api', () => ({ read: vi.fn() }))
 vi.mock('../session', () => ({ login: vi.fn(), wecomLogin: vi.fn() }))
@@ -15,20 +15,23 @@ const originalPasswordCredential = Object.getOwnPropertyDescriptor(window, 'Pass
 
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
   vi.mocked(read).mockResolvedValue({ enabled: false })
   vi.mocked(login).mockResolvedValue(undefined)
 })
 
 afterEach(() => {
   vi.resetAllMocks()
+  vi.unstubAllGlobals()
   localStorage.clear()
+  sessionStorage.clear()
   Object.defineProperty(navigator, 'credentials', { configurable: true, value: originalCredentials })
   if (originalSecureContext) Object.defineProperty(window, 'isSecureContext', originalSecureContext)
   if (originalPasswordCredential) Object.defineProperty(window, 'PasswordCredential', originalPasswordCredential)
   else delete (window as Window & { PasswordCredential?: unknown }).PasswordCredential
 })
 
-async function renderLogin() {
+async function renderLogin(path = '/login') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -36,7 +39,7 @@ async function renderLogin() {
       { path: '/workbench', component: { template: '<div>workbench</div>' } },
     ],
   })
-  await router.push('/login')
+  await router.push(path)
   await router.isReady()
   const pushSpy = vi.spyOn(router, 'push')
   const replaceSpy = vi.spyOn(router, 'replace')
@@ -135,4 +138,51 @@ it('登录失败时不记住用户名也不调用浏览器密码保存', async (
   expect(pushSpy).not.toHaveBeenCalled()
   expect(wrapper.get('[role="alert"]').text()).toContain('用户名或密码不正确')
   wrapper.unmount()
+})
+
+const WECOM_AUTHORIZE = 'https://login.work.weixin.qq.com/wwlogin/sso/login?login_type=CorpApp&appid=ww1&agentid=1000002&state=erp_wecom_sso'
+
+it('企业微信扫码登录带本页生成的一次性随机 state，并记在当前标签页', async () => {
+  const location = { origin: 'http://erp.test', pathname: '/erp/login', href: '' }
+  vi.stubGlobal('location', location)
+  vi.mocked(read).mockResolvedValue({ enabled: true, authorize_url: WECOM_AUTHORIZE })
+
+  const { wrapper } = await renderLogin()
+  const button = wrapper.findAll('button').find(b => b.text().includes('企业微信扫码登录'))
+  expect(button).toBeTruthy()
+  await button!.trigger('click')
+
+  const state = sessionStorage.getItem('erp_wecom_state')
+  expect(state).toMatch(/^erp_wecom_sso_[0-9a-f]{32}$/)
+  const target = new URL(location.href)
+  expect(target.origin + target.pathname).toBe('https://login.work.weixin.qq.com/wwlogin/sso/login')
+  expect(target.searchParams.get('state')).toBe(state)
+  expect(target.searchParams.get('appid')).toBe('ww1')
+  wrapper.unmount()
+})
+
+it('企业微信回调 state 与本页发起时一致才换取登录，用后即清除', async () => {
+  const state = `erp_wecom_sso_${'a'.repeat(32)}`
+  sessionStorage.setItem('erp_wecom_state', state)
+  vi.mocked(wecomLogin).mockResolvedValue(undefined)
+
+  const { wrapper, replaceSpy } = await renderLogin(`/login?code=AUTH-CODE&state=${state}`)
+
+  expect(wecomLogin).toHaveBeenCalledWith('AUTH-CODE')
+  expect(replaceSpy).toHaveBeenCalledWith('/workbench')
+  expect(sessionStorage.getItem('erp_wecom_state')).toBeNull()
+  wrapper.unmount()
+})
+
+it('别人发来的企业微信授权链接（state 不是本页发起的）不登录，提示重新扫码并清掉授权码', async () => {
+  sessionStorage.setItem('erp_wecom_state', `erp_wecom_sso_${'b'.repeat(32)}`)
+
+  for (const state of ['erp_wecom_sso', `erp_wecom_sso_${'c'.repeat(32)}`]) {
+    const { wrapper, replaceSpy } = await renderLogin(`/login?code=ATTACKER-CODE&state=${state}`)
+    expect(wecomLogin).not.toHaveBeenCalled()
+    expect(wrapper.get('[role="alert"]').text()).toContain('企业微信登录校验未通过')
+    expect(replaceSpy).toHaveBeenCalledWith({ query: {} })
+    expect(sessionStorage.getItem('erp_wecom_state')).toBeNull()
+    wrapper.unmount()
+  }
 })

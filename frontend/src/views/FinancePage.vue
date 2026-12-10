@@ -40,7 +40,8 @@ const tabs = computed(() => [
   { key: 'expenses', label: '报销与公司费用' },
   ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行流水与认领', resources: ['bank-records', 'bank-accounts'] }] : []),
   ...(can(['admin', 'finance']) ? [{ key: 'bills', label: '承兑汇票', resources: ['acceptance-bills'] }] : []),
-  ...(can(['admin', 'finance', 'manager']) ? [{ key: 'vouchers', label: '凭证导出' }] : []),
+  // 凭证汇总全公司款项，与后端同一口径：财务、管理员或获授权的总经理。
+  ...(can(['admin', 'finance']) || reports() ? [{ key: 'vouchers', label: '凭证导出' }] : []),
 ])
 </script>
 <template>

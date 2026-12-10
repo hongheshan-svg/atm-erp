@@ -268,7 +268,7 @@ void load()
       <div>
         <h2>{{ mode === 'mine' ? '我的费用报销' : '员工报销审核与核付' }} <span class="record-count">{{ count }}</span></h2>
         <p class="muted">
-          <template v-if="mode === 'mine'">现场出差、零星采购或日常报销随手提交并上传发票/票据照片；项目经理审核通过后由财务打款入账。</template>
+          <template v-if="mode === 'mine'">现场出差、零星采购或日常报销随手提交并上传发票/票据照片；项目报销由项目经理、公司报销由人事或财务审核通过后，由财务打款入账。</template>
           <template v-else>项目报销由本项目经理或管理员审核、公司报销由财务/人事审核；财务点击「核付入账」自动落入项目成本或公司费用（合计 ¥ {{ money(totalAmount) }}）。</template>
         </p>
       </div>

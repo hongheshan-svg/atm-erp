@@ -207,6 +207,19 @@ describe('模块边界', () => {
     await expect(actionCommand('audit', { id: 1 }, '编辑')).rejects.toThrow('不支持')
   })
 
+  it('被连续输错密码锁定的账号显示锁定状态，管理员可解除', async () => {
+    user.value = { id: 1, roles: ['admin'] }
+    const locked = { id: 2, username: 'zhang', display_name: '张三', login_locked_until: '2026-12-10T00:15:00Z' }
+    expect(actionNames('users', locked)).toContain('解除登录锁定')
+    expect(actionNames('users', { ...locked, login_locked_until: null })).not.toContain('解除登录锁定')
+    const unlock = await actionCommand('users', locked, '解除登录锁定')
+    expect(unlock.path).toBe('/auth/users/2/unlock-login/')
+    expect(unlock.fields).toEqual([])
+    expect(unlock.notice?.text).toContain('2026-12-10 08:15')
+    user.value = { id: 3, roles: ['manager'] }
+    expect(actionNames('users', locked)).not.toContain('解除登录锁定')
+  })
+
   it('销售编辑保留原值和版本，提示重新报价', async () => {
     const row = { id: 7, name: '原销售', updated_at: '2026-09-09T00:00:00Z' }
     const command = await actionCommand('sales', row, '编辑销售')

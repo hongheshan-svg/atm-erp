@@ -14,7 +14,7 @@ export const userFields: Field[] = [
   { key: 'contract_end_date', label: '劳动合同到期日', type: 'date', optional: true },
   { key: 'wecom_userid', label: '企业微信 UserId', optional: true, placeholder: '选填，绑定后支持企微扫码登录与审批卡片推送' },
   { key: 'management_reports', label: '总经理报表权限（仅项目经理角色）', type: 'boolean', initial: false },
-  { key: 'password', label: '密码', type: 'password', randomPassword: true, hint: '可随机生成或自行设置，不限制长度和字符组合。请通知用户登录后在“设置 → 我的账户”修改密码；编辑时留空则不修改。' },
+  { key: 'password', label: '密码', type: 'password', randomPassword: true, hint: '可随机生成或自行设置，不限制长度和字符组合。请通知用户登录后在“设置 → 我的账户”修改密码；编辑时留空则不修改，重设密码会同时解除登录锁定。' },
   { key: 'is_active', label: '启用', type: 'boolean' },
 ]
 import { can, roleLabels } from '../session'
@@ -45,7 +45,7 @@ const auditActions: Record<string, string> = {
   close: '结项', reopen: '重开', budget: '调整预算', delivery_plan: '交付计划', notice_read: '已读提醒', 'notice-read': '已读提醒', ship: '发货', accept: '验收', pay: '登记收付款', reverse: '冲销',
   evidence: '上传付款凭证', match: '匹配', batch_match: '批量核销应付', match_payroll: '核销工资代发', match_company_expense: '核销公司费用', match_non_operating: '非经营往来核销', unmatch: '取消匹配', void: '作废', review: '复核', batch_review: '批量核实户名', issue: '领料', return_material: '项目退料', return_batch: '批量退料', return_purchase: '采购退货', opening: '期初入库', count: '盘点',
   wecom: '企业微信集成配置', wecom_login: '企业微信扫码登录', push_reminders: '推送企微预警提醒',
-  upload: '上传', download: '下载', remove: '移除', confirm: '确认', monthly_confirm: '月度对账确认', configure: '修改规则', lock: '锁账', unlock: '解锁', partners: '往来单位导入', entries: '款项导入',
+  upload: '上传', download: '下载', remove: '移除', confirm: '确认', monthly_confirm: '月度对账确认', configure: '修改规则', lock: '锁账', unlock: '解锁', unlock_login: '解除登录锁定', partners: '往来单位导入', entries: '款项导入',
   'import-evidence': '导入凭证', 'return-unclaimed.reverse': '退回未认领款项冲销', 'return-unclaimed': '退回未认领款项', 'internal-transfer': '内部账户互转核销', 'internal-transfer.reverse': '撤销内部账户互转',
   import_confirm: '企微考勤导入', resolve: '核销差异', upsert: '设置额度', batch_init: '批量初始化', adjust: '登记调账',
   generate: '核算生成', edit_item: '调整明细', import_tax: '批量导入个税', finance_confirm: '财务复核确认', approve_pay: '批准发放',
@@ -53,6 +53,7 @@ const auditActions: Record<string, string> = {
 }
 const auditFields: Record<string, string> = {
   reason: '原因', note: '备注', name: '名称', code: '编号', date: '日期', status: '状态', amount: '金额', quantity: '数量', unit_price: '单价', locked_through: '锁账截止',
+  locked: '解除前处于锁定', via: '途径',
   before: '修改前', after: '修改后', from: '原', to: '新', kind: '类型', title: '标题', operation: '操作', month: '月份', year: '年度',
   selected_modules: '勾选模块', cleared_modules: '实际清空模块', cascaded_modules: '级联模块', total_deleted: '共删除记录', deleted_documents: '删除附件', deleted_counts: '各模块删除条数', table_counts: '各表删除条数', unlinked: '解除关联',
   category: '类型', duration_days: '申请天数', duration_hours: '申请小时', before_days: '原天数', after_days: '实际天数', actual_end_date: '实际结束日期',
@@ -101,6 +102,8 @@ export const columns: Record<string, Column[]> = {
     C('contract_end_date', '合同到期'),
     C('management_reports', '总经理报表权限'),
     C('is_active', '启用'),
+    // 连续输错密码会暂停该账号的密码登录，管理员可在操作里解除。
+    { key: 'login_locked_until', label: '登录状态', format: r => r.login_locked_until ? `已锁定至 ${dateTimeText(r.login_locked_until)}` : '正常' },
   ],
   company: [
     C('name', '公司名称'),
@@ -145,6 +148,7 @@ export function actionNames(resource: string, r: Row): string[] {
   if (['users', 'company', 'codes'].includes(resource) && can(['admin'])) a.push('编辑')
   if (resource === 'codes' && r.key === 'project' && can(['admin']) && !(r.prefix === 'ATM' && r.date_format === 'YY' && Number(r.padding) === 2 && r.reset_cycle === 'year')) a.push('应用项目规范')
   if (resource === 'company' && can(['admin'])) a.push('锁账与重开')
+  if (resource === 'users' && can(['admin']) && r.login_locked_until) a.push('解除登录锁定')
   return a
 }
 export async function actionCommand(resource: string, r: Row, name: string): Promise<Command> {
@@ -153,6 +157,13 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     fields: [t('reason', '应用原因')],
     prepare: data => ({ prefix: 'ATM', date_format: 'YY', padding: 2, reset_cycle: 'year', reason: data.reason, expected_revision: r.revision }),
     notice: { type: 'warning', text: `设置为 ATM＋两位年＋两位流水，每年01–99。当前已用流水为 ${r.counter ?? 0}，不会重置或改写历史项目编号。当前序号达到99后，本年度将无法继续取号；请先核对实际项目数量。` },
+  }
+  if (resource === 'users' && name === '解除登录锁定' && can(['admin'])) {
+    const who = String(r.display_name || r.username)
+    return {
+      title: name, path: `${endpoint(resource)}${r.id}/unlock-login/`, fields: [], subject: who,
+      notice: { type: 'warning', text: `「${who}」连续输错密码，已暂停密码登录至 ${dateTimeText(r.login_locked_until)}。解除后可立即用原密码登录，不改密码；如果不是本人在尝试，建议同时重设密码。` },
+    }
   }
   if (resource === 'company' && name === '锁账与重开') return {
     title: name, path: `${endpoint(resource)}${r.id}/period-lock/`,

@@ -19,7 +19,7 @@ class VoucherView(APIView):
 
 
 class VoucherAccountView(APIView):
-    """凭证科目对照：能看金额的岗位可查看，财务和管理员可修改。"""
+    """凭证科目对照：财务、管理员和获授权的总经理可查看（与凭证同一范围），财务和管理员可修改。"""
 
     def get(self, request):
         return Response(vouchers.account_settings(request.user))

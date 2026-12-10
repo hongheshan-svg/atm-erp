@@ -487,7 +487,9 @@ def summary(request):
         # 已过一级审批、待终审的单子只给能终审的人：本项目经理岗位，且不是一级审批人本人（管理员可例外终审）。
         final = Q(first_approved_by__isnull=False)
         if has_role(user, MANAGERS):
-            approvals = approvals.exclude(final & ~Q(project__in=projects_for(user, Project.objects.all(), MANAGERS)))
+            approvals = approvals.exclude(
+                final & ~Q(project__in=projects_for(user, Project.objects.all(), MANAGERS, stock_pool=True))
+            )
         else:
             approvals = approvals.exclude(final)
         if not has_role(user, ADMIN):
@@ -583,12 +585,12 @@ def summary(request):
         from .banking import with_remaining
         from .reconciliation import with_snapshot_sources
 
-        pending = with_snapshot_sources(
-            Reconciliation.objects.filter(status='draft', entry__project__in=projects)
-        ).order_by('id')
+        # 各分类自带项目范围：预付款核准按经理范围（含补库采购的公共备库），对账确认按本人项目范围。
+        pending = with_snapshot_sources(Reconciliation.objects.filter(status='draft')).order_by('id')
         if has_role(user, MANAGERS) and wanted('prepayments'):
             prepayments = pending.filter(
-                kind='prepayment', entry__project__in=projects_for(user, Project.objects.all(), MANAGERS)
+                kind='prepayment',
+                entry__project__in=projects_for(user, Project.objects.all(), MANAGERS, stock_pool=True),
             )
             # 与采购审批同一口径：不能核准本人申请；管理员可按例外核准，保留并标注。
             admin = has_role(user, ADMIN)
@@ -601,7 +603,7 @@ def summary(request):
                     for row in result['prepayments']['results']:
                         row['self_requested'] = row['id'] in mine
         if has_role(user, FINANCE):
-            statements = pending.exclude(kind='prepayment')
+            statements = pending.exclude(kind='prepayment').filter(entry__project__in=projects)
             if wanted('reconciliations') and statements.exists():
                 result['reconciliations'] = bucket(statements, ReconciliationSerializer, 'reconciliations')
             banks = (

@@ -13,8 +13,8 @@ from apps.core.backups import BackupDownloadView, BackupFileView, BackupRestoreV
 from apps.core.ota import AgentView, RestartView, UpgradeView
 from apps.core.preferences import CommentRecallView, CommentView, MentionView, PreferenceItemView, PreferenceView
 from apps.core.setup import SetupView
+from apps.core.timeline import AuditTimelineView
 from apps.core.views import (
-    AuditTimelineView,
     AuditView,
     BackupStatusView,
     CodeView,

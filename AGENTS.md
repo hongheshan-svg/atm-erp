@@ -14,7 +14,7 @@
 ## 业务与权限不变量
 
 - 本地 app 仅 core/accounts/business。只支持独立新数据库，schema guard 拒绝旧表、旧迁移和回滚；禁止清库或绕过保护。
-- 固定 admin/manager/sales_manager/purchaser/warehouse/finance/member/purchase_manager/mechanical_engineer/electrical_engineer/production_manager 十一角色，允许一个账号兼任多个角色，无 Role 表、权限树或可配置工作流。各岗位职责、数据范围与兼岗边界只维护在 docs/ROLE_RESPONSIBILITIES.md，改权限前先核对。权限按业务取各岗位的并集，通过 core.permissions.has_role/PermissionMixin 授权，不按主角色判权；兼岗不扩大另一岗位的写入或数据范围。成员项目范围、敏感金额过滤、已有按人员身份的审批约束与总经理报表独立授权不可省略。
+- 固定 admin/manager/sales_manager/purchaser/warehouse/finance/hr_admin/member/purchase_manager/mechanical_engineer/electrical_engineer/production_manager 十二角色，允许一个账号兼任多个角色，无 Role 表、权限树或可配置工作流。各岗位职责、数据范围与兼岗边界只维护在 docs/ROLE_RESPONSIBILITIES.md，改权限前先核对。权限按业务取各岗位的并集，通过 core.permissions.has_role/PermissionMixin 授权，不按主角色判权；兼岗不扩大另一岗位的写入或数据范围。成员项目范围、敏感金额过滤、已有按人员身份的审批约束与总经理报表独立授权不可省略。单据的审计时间线、评论与 @提醒 一律经 business/api/resources.py 复用该单据详情接口的读取范围，不另写范围判断；公共备库项目只按 core.permissions.stock_pool_open 的采购业务口径开放给项目经理。
 - 经营报表为固定只读页面，管理员默认可看；总经理沿用 manager 角色并由管理员显式设置 management_reports 授权，默认关闭，不向所有项目经理开放。
 - BaseModel 提供审计和软删除；业务查询用 objects，删除用 soft_delete。常规业务操作禁止物理删除金额流水，纠错保留原记录；系统管理员强制清空业务模块数据（`module-purge/`）为唯一受控例外，须验证管理员密码、原因、确认口令与级联范围并在独占锁内永久写入审计日志，保留公司资料、账号、编号规则与审计日志。
 - 编号用 CodeRule.generate_code；采购、库存、收付款必须事务加锁与服务端校验，重复提交用 ActionReceipt，不信任前端金额。

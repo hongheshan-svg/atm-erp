@@ -4,6 +4,7 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from rest_framework import mixins, serializers, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import AuthenticationFailed, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -29,6 +30,7 @@ from apps.core.permissions import (
 )
 
 from .authentication import RevocableJWTAuthentication, is_revoked, revoke_token
+from .login_guard import AccountLoginGuard, clear_login_lock, login_locked_until
 from .models import User
 from .passwords import validate_password
 
@@ -74,6 +76,17 @@ class LoginSerializer(TokenObtainPairSerializer):
 class LoginView(TokenObtainPairView):
     throttle_classes = [LoginThrottle]
     serializer_class = LoginSerializer
+
+    def post(self, request, *args, **kwargs):
+        guard = AccountLoginGuard(request.data.get('username') if isinstance(request.data, dict) else None)
+        guard.check()
+        try:
+            response = super().post(request, *args, **kwargs)
+        except AuthenticationFailed:
+            guard.failed()
+            raise
+        guard.succeeded()
+        return response
 
 
 class WeComConfigView(APIView):
@@ -276,6 +289,8 @@ class UserSerializer(serializers.ModelSerializer):
         max_length=len(User.Role),
         write_only=True,
     )
+    # 连续输错密码被暂停密码登录时为暂停截止时间，否则为 null；管理员据此在用户管理解除。
+    login_locked_until = serializers.SerializerMethodField()
 
     def to_internal_value(self, data):
         if hasattr(data, 'get') and any(
@@ -310,9 +325,13 @@ class UserSerializer(serializers.ModelSerializer):
             'hire_date',
             'probation_end_date',
             'contract_end_date',
+            'login_locked_until',
         ]
         read_only_fields = ['id']
         extra_kwargs = {'hourly_cost': {'min_value': 0}}
+
+    def get_login_locked_until(self, obj):
+        return login_locked_until(obj.username)
 
     def validate_wecom_userid(self, value):
         cleaned = (value or '').strip()
@@ -384,7 +403,7 @@ class UserView(
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if self.action in {'list', 'partial_update', 'update'}:
+        if self.action in {'list', 'partial_update', 'update', 'unlock_login'}:
             from apps.business.services.deletions import visible_rows
 
             queryset = visible_rows(queryset)
@@ -481,6 +500,25 @@ class UserView(
                     'roles': {'before': previous_roles, 'after': sorted(roles(user))},
                 },
             )
+            if 'password' in data:
+                # 重设密码同时解除连续失败造成的登录暂停（提交后由 User.save 清除），回执里就按已解除返回。
+                return {**serializer.data, 'login_locked_until': None}
             return serializer.data
 
         return Response(self._write(request, 'user.update', {'user': self.kwargs.get('pk')}, execute))
+
+    @action(detail=True, methods=['post'], url_path='unlock-login')
+    def unlock_login(self, request, pk=None):
+        """解除连续输错密码造成的密码登录暂停：不改密码，提交后清除暂停与失败计数并记审计。"""
+
+        def execute(actor):
+            user = User.objects.select_for_update().get(pk=self.get_object().pk)
+            locked = login_locked_until(user.username) is not None
+            AuditLog.objects.create(
+                actor=actor, operation='user.unlock_login', resource=f'user:{user.pk}', detail={'locked': locked}
+            )
+            username = user.username
+            transaction.on_commit(lambda: clear_login_lock(username))
+            return {**self.get_serializer(user).data, 'login_locked_until': None}
+
+        return Response(self._write(request, 'user.unlock_login', {'user': self.kwargs.get('pk')}, execute))

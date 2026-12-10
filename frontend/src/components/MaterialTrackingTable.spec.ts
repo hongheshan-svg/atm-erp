@@ -6,6 +6,7 @@ import MaterialTrackingTable from './MaterialTrackingTable.vue'
 import { user } from '../session'
 import { download, read } from '../api'
 import { needText, trackingParams, trackingSummary, unitPriceText } from '../modules/material-tracking'
+import { pageSize, setPageSize } from '../pagination'
 vi.mock('../api', () => ({ read: vi.fn(), download: vi.fn(), all: vi.fn(async () => []) }))
 
 const motor = {
@@ -64,6 +65,20 @@ describe('物料跟踪表', () => {
     await wrapper.findAll('.resource-status-tabs button').find(button => button.text() === '缺料')!.trigger('click')
     await flushPromises()
     expect(read).toHaveBeenLastCalledWith('/business/material-tracking/', expect.objectContaining({ status: 'shortage', page: 1 }))
+  })
+  it('一页放得下全部行时仍保留每页条数，改大后还能改回', async () => {
+    const initial = pageSize.value
+    setPageSize(10)
+    vi.mocked(read).mockResolvedValue({ count: 12, results: [motor, extra] })
+    const wrapper = await render()
+    expect(wrapper.find('select[aria-label="每页显示条目"]').exists()).toBe(true)
+    setPageSize(20)
+    await flushPromises()
+    expect(read).toHaveBeenLastCalledWith('/business/material-tracking/', { page: 1, page_size: 20 })
+    const select = wrapper.find('select[aria-label="每页显示条目"]')
+    expect(select.exists()).toBe(true)
+    expect((select.element as HTMLSelectElement).value).toBe('20')
+    setPageSize(initial)
   })
   it('导出按当前筛选下载 Excel', async () => {
     const wrapper = await render({ projectId: 3 })

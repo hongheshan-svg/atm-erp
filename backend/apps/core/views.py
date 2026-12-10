@@ -17,7 +17,7 @@ from django.http import HttpResponse
 from openpyxl import Workbook
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -28,20 +28,8 @@ from .models import AuditLog, CodeRule, Company, UpgradeJob
 from .permissions import (
     ADMIN,
     ALL_ROLES,
-    ENGINEERS,
-    FINANCE,
-    HR_APPROVERS,
-    MANAGERS,
-    MONEY_READERS,
-    OPERATION_ROLES,
-    PRODUCTION_MANAGERS,
-    PURCHASE_READERS,
-    SALES_READERS,
     PermissionMixin,
-    has_role,
-    projects_for,
     require_role,
-    sales_for,
 )
 
 LOGO_MAX_BYTES = 2 * 1024 * 1024
@@ -443,103 +431,6 @@ class AuditView(PermissionMixin, viewsets.ReadOnlyModelViewSet):
         rows = list(self.filter_queryset(self.get_queryset())[:5000])
         codes = resource_codes(rows)
         return _export_audit_table(rows, codes, request.query_params.get('file_format', 'xlsx'))
-
-
-SENSITIVE_DETAIL_KEYS = ('amount', 'price', 'cost', 'salary', 'pay', 'tax', 'money', 'budget', 'value', 'credit')
-
-
-def _can_read_resource(user, model_name, pk):
-    if has_role(user, ADMIN):
-        return True
-    try:
-        biz = apps.get_app_config('business')
-        model = biz.get_model(model_name)
-    except LookupError:
-        return False
-    Project = biz.get_model('Project')
-    if model_name == 'project':
-        return has_role(user, OPERATION_ROLES) and projects_for(user, Project.objects.filter(pk=pk)).exists()
-    if model_name == 'salesorder':
-        return has_role(user, SALES_READERS) and sales_for(user, model.objects.filter(pk=pk)).exists()
-    if model_name == 'purchaseorder':
-        return (
-            has_role(user, PURCHASE_READERS)
-            and model.objects.filter(
-                pk=pk, project__in=projects_for(user, Project.objects.all(), PURCHASE_READERS)
-            ).exists()
-        )
-    if model_name in {'task', 'delivery', 'bomline'}:
-        return (
-            has_role(user, OPERATION_ROLES)
-            and model.objects.filter(pk=pk, project__in=projects_for(user, Project.objects.all())).exists()
-        )
-    if model_name == 'entry':
-        return (
-            has_role(user, MONEY_READERS)
-            and model.objects.filter(
-                pk=pk, project__in=projects_for(user, Project.objects.all(), MONEY_READERS)
-            ).exists()
-        )
-    if model_name == 'reconciliation':
-        return (
-            has_role(user, FINANCE | MANAGERS)
-            and model.objects.filter(pk=pk, entry__project__in=projects_for(user, Project.objects.all())).exists()
-        )
-    if model_name in {'bankrecord', 'invoice', 'companyexpense'}:
-        return has_role(user, FINANCE)
-    if model_name in {'stock', 'stockmove', 'issueslip', 'stocktakebatch'}:
-        return has_role(user, PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS)
-    if model_name in {'item', 'partner'}:
-        return has_role(user, OPERATION_ROLES | {'sales_manager'})
-    if model_name == 'expenseclaim':
-        obj = model.objects.filter(pk=pk).first()
-        return bool(obj and (obj.applicant_id == user.pk or has_role(user, FINANCE | MANAGERS)))
-    if model_name == 'hrrequest':
-        obj = model.objects.filter(pk=pk).first()
-        return bool(obj and (obj.applicant_id == user.pk or has_role(user, HR_APPROVERS)))
-    return False
-
-
-def _sanitize_detail(detail, can_see_money):
-    if not isinstance(detail, dict) or can_see_money:
-        return detail or {}
-    return {k: v for k, v in detail.items() if not any(word in k.lower() for word in SENSITIVE_DETAIL_KEYS)}
-
-
-class AuditTimelineView(PermissionMixin, APIView):
-    """单据审批与变更时间线：严格按目标对象的岗位与项目数据范围鉴权，金额敏感字段按岗位脱敏。"""
-
-    read_roles = ALL_ROLES
-    write_roles = ADMIN
-
-    def get(self, request):
-        resource = str(request.query_params.get('resource') or '').strip()
-        parsed = resource_key(resource)
-        if not parsed:
-            raise ValidationError({'resource': '请提供有效的对象标识（例如 purchaseorder:12）。'})
-        model_name, pk = parsed
-        if not _can_read_resource(request.user, model_name, pk):
-            raise PermissionDenied('无权查看该单据的操作时间线。')
-        can_money = has_role(request.user, MONEY_READERS)
-        logs = list(
-            AuditLog.objects.filter(resource=resource).select_related('actor').order_by('-created_at', '-id')[:50]
-        )
-        return Response(
-            {
-                'resource': resource,
-                'count': len(logs),
-                'results': [
-                    {
-                        'id': log.pk,
-                        'actor_name': log.actor.display_name or log.actor.username,
-                        'operation': log.operation,
-                        'detail': _sanitize_detail(log.detail, can_money),
-                        'created_at': log.created_at,
-                    }
-                    for log in logs
-                ],
-            }
-        )
 
 
 BACKUP_EXTENSIONS = {'.sql', '.dump', '.gz', '.tar', '.tgz', '.zip', '.json', '.bak'}

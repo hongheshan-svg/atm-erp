@@ -15,7 +15,7 @@ from django.db.models import F, Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from apps.core.permissions import MONEY_READERS, PURCHASE_READERS, PURCHASERS, has_role, projects_for
+from apps.core.permissions import MONEY_READERS, PURCHASE_READERS, PURCHASERS, projects_for, scoped_project_ids
 
 from ..models import BOMLine, Item, Project, PurchaseLine, PurchaseOrder, StockMove
 from . import tabular
@@ -38,8 +38,16 @@ QUANTUM = Decimal('0.001')
 
 
 def visibility(user):
-    """(能看采购单号和供应商, 能看单价金额)。"""
-    return has_role(user, PURCHASE_READERS), has_role(user, MONEY_READERS | PURCHASERS)
+    """(能看采购单号和供应商的项目, 能看单价金额的项目)：None 为全部项目，空集为都不能看。
+
+    按岗位与项目范围取交集，和采购单详情同一口径：兼岗时一个岗位的项目范围不会套到另一岗位的字段上
+    （如经理兼仓管，仓管岗位能看全部项目的数量，经理岗位的单价仍只限负责或参与的项目）。
+    """
+    return scoped_project_ids(user, PURCHASE_READERS), scoped_project_ids(user, MONEY_READERS | PURCHASERS)
+
+
+def shown(scope, project_id):
+    return scope is None or project_id in scope
 
 
 def quantity_text(value):
@@ -345,13 +353,20 @@ PURCHASE_FIELDS = ('purchase_codes', 'purchase_refs', 'suppliers', 'buyers', 'de
 PRICE_FIELDS = ('unit_prices', 'amount')
 
 
+def hidden_fields(row, purchases, prices):
+    return (() if shown(purchases, row['project']) else PURCHASE_FIELDS) + (
+        () if shown(prices, row['project']) else PRICE_FIELDS
+    )
+
+
 def visible(user, rows):
-    """按岗位去掉看不到的字段：采购单号与供应商等只给采购相关岗位，单价金额只给能看采购价的岗位。"""
+    """按岗位与项目逐行去掉看不到的字段：采购单号与供应商等只给该项目的采购相关岗位，单价金额只给该项目能看采购价的岗位。"""
     purchases, prices = visibility(user)
-    hidden = (() if purchases else PURCHASE_FIELDS) + (() if prices else PRICE_FIELDS)
-    if not hidden:
-        return rows
-    return [{key: value for key, value in row.items() if key not in hidden} for row in rows]
+    result = []
+    for row in rows:
+        hidden = hidden_fields(row, purchases, prices)
+        result.append({key: value for key, value in row.items() if key not in hidden} if hidden else row)
+    return result
 
 
 # 导出列：与跟踪表同序，接近现场常用的物料跟踪 Excel。
@@ -401,17 +416,26 @@ def export(user, params, file_format):
     rows = tracked(user, params)
     tabular.check_export_size(len(rows))
     purchases, prices = visibility(user)
+    # 有任一行可见就保留表头，逐行再按项目范围留空，和列表同一口径。
     columns = [
         column
         for column in EXPORT_COLUMNS
-        if (column[2] != 'purchase' or purchases) and (column[2] != 'price' or prices)
+        if (column[2] != 'purchase' or purchases != set()) and (column[2] != 'price' or prices != set())
     ]
     part_types = dict(Item.PartType.choices)
-    shown = {
+    formatters = {
         'part_type': lambda value: part_types.get(value, ''),
         'in_bom': lambda value: '是' if value else '不在 BOM',
         'date_mismatch': lambda value: '交期晚于需求' if value else '',
     }
-    body = [[shown[key](row[key]) if key in shown else row[key] for _, key, _ in columns] for row in rows]
+    body = []
+    for row in rows:
+        hidden = hidden_fields(row, purchases, prices)
+        body.append(
+            [
+                '' if key in hidden else formatters[key](row[key]) if key in formatters else row[key]
+                for _, key, _ in columns
+            ]
+        )
     numeric = {index for index, column in enumerate(columns) if column[2] == 'number' or column[1] == 'amount'}
     return tabular.document('material-tracking', [label for label, _, _ in columns], body, file_format, numeric=numeric)
