@@ -1,6 +1,6 @@
 from django.contrib.auth.models import AbstractUser
 from django.contrib.postgres.fields import ArrayField
-from django.db import models
+from django.db import models, transaction
 
 
 class User(AbstractUser):
@@ -30,6 +30,17 @@ class User(AbstractUser):
     hire_date = models.DateField(null=True, blank=True)
     probation_end_date = models.DateField(null=True, blank=True)
     contract_end_date = models.DateField(null=True, blank=True)
+
+    def save(self, *args, **kwargs):
+        # set_password 留下的明文标记在 save 后才清空：据此判断本次改了密码（网页重设、本人修改、服务器
+        # changepassword 都经过这里），提交后解除连续输错密码造成的登录暂停，新密码立即可用。
+        password_changed = self._password is not None
+        super().save(*args, **kwargs)
+        if password_changed:
+            from .login_guard import clear_login_lock
+
+            username = self.username
+            transaction.on_commit(lambda: clear_login_lock(username))
 
     class Meta:
         db_table = 'lean_user'

@@ -111,7 +111,7 @@ BOM写入/读取新增 required_date、application_date（可空日期）、appl
 
 `/api/auth/users/` 管理员 GET/POST，`users/{id}/` GET/PATCH：username、display_name、roles（兼容旧 role）、hourly_cost、is_active、password、management_reports。新增必填非空密码；管理员创建/重设密码及首次向导添加人员不限制密码长度、常见密码或字符组合。页面支持本地安全随机生成20位初始密码，也可手动设置；编辑时不提交密码则保留原密码。密码不回显、不入日志/审计，仅哈希存储。用户后续在“设置 → 我的账户”自行改密，仍校验原密码与新密码强度（至少12位等），所有密码校验提示固定中文，不新增强制改密流程。新增与修改沿用业务写入的幂等链路：必须带 Idempotency-Key（缺失 400），同一标识重试回放首次结果（新增仍返回 201 与同一用户，不再报用户名重复），数据不同返回 409；回执只保存加盐后的密码摘要，不存明文。不可移除最后管理员。management_reports 默认为 false，包含 manager 角色时允许设为 true；管理员自动可看经营报表。授权更正留审计，me 返回本人此开关，不接受用户自行更改。
 
-APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另按提交的用户名累计密码登录失败：15 分钟内失败 10 次即暂停该账号密码登录 15 分钟（期间密码正确也返回 429 及 Retry-After，提示联系管理员重置；不存在的用户名同样计数，响应一致），登录成功清零，企业微信登录不受影响；有效且未撤销的令牌刷新使用独立的每账号30次/分钟限制，无效、停用或已撤销令牌的刷新使用独立的每IP 10次/分钟限制。刷新先验签并检查账号状态，不能使用伪造账号标识切换限制桶。development关闭上述登录、账号失败锁定及刷新限流，其他环境值拒绝启动。Compose/安装器通过 LEAN_ENVIRONMENT 设置该值，默认 production；发布时不得沿用 development 配置。DEBUG 独立且默认关闭。
+APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另按提交的用户名累计密码登录失败：15 分钟内失败 10 次即暂停该账号密码登录 15 分钟（期间密码正确也返回 429 及 Retry-After，提示联系管理员重置；不存在的用户名同样计数，响应一致），登录成功清零，企业微信登录不受影响；`/api/auth/users/` 返回只读 `login_locked_until`（锁定截止时间或 null），管理员可经 `users/{id}/unlock-login/` POST（Idempotency-Key，审计 `user.unlock_login`）解除，不改密码；任何途径重设或修改密码（网页、本人修改、`changepassword`）提交后同时解除；管理员本人被锁时在服务器执行 `manage.py unlock_login <用户名>`；有效且未撤销的令牌刷新使用独立的每账号30次/分钟限制，无效、停用或已撤销令牌的刷新使用独立的每IP 10次/分钟限制。刷新先验签并检查账号状态，不能使用伪造账号标识切换限制桶。development关闭上述登录、账号失败锁定及刷新限流，其他环境值拒绝启动。Compose/安装器通过 LEAN_ENVIRONMENT 设置该值，默认 production；发布时不得沿用 development 配置。DEBUG 独立且默认关闭。
 
 ## 经营报表
 
