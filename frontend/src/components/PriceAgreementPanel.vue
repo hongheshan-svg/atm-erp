@@ -17,7 +17,7 @@ const activeOnly = ref(true)
 const loading = ref(false)
 const error = ref('')
 const command = ref<Command | null>(null)
-const editable = () => can(['admin', 'manager', 'purchase_manager'])
+const editable = () => can(['admin', 'general_manager', 'manager', 'purchase_manager'])
 async function load() {
   loading.value = true
   error.value = ''

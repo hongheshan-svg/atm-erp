@@ -3,7 +3,7 @@ import { flowCommand } from './doc-flow'
 import { previewAction } from '../document-preview'
 import { all, read, download } from '../api'
 import { options } from '../catalog'
-import { can, manager, user, salesOnly, hasRoles } from '../session'
+import { can, salesAdmin, user, salesOnly, hasRoles } from '../session'
 import { today } from '../forms'
 import type { Command, Field, Row, Column } from '../types'
 import { customer, display } from './shared'
@@ -35,7 +35,7 @@ export function salesActions(row: Row): string[] {
 }
 function salesBusinessActions(row: Row): string[] {
   const isOwn = row.manager === user.value?.id
-  const canReadAll = can(['admin', 'manager', 'finance'])
+  const canReadAll = can(['admin', 'general_manager', 'manager', 'finance'])
   if (!canReadAll && !(can(['sales_manager']) && isOwn)) return []
   if (row.status === 'signed') {
     return [
@@ -45,15 +45,15 @@ function salesBusinessActions(row: Row): string[] {
       '变更记录',
       '关联单据',
       ...(canReadAll ? ['补充协议记录'] : []),
-      ...(manager() || (can(['sales_manager']) && isOwn) ? ['修改需求说明'] : []),
-      ...(manager() && !amountsHidden(row) ? ['签订补充协议'] : []),
-      ...(manager() && row.can_transfer ? ['转交负责人'] : []),
-      ...(manager() && row.can_correct && !amountsHidden(row) ? ['更正合同'] : []),
+      ...(salesAdmin() || (can(['sales_manager']) && isOwn) ? ['修改需求说明'] : []),
+      ...(salesAdmin() && !amountsHidden(row) ? ['签订补充协议'] : []),
+      ...(salesAdmin() && row.can_transfer ? ['转交负责人'] : []),
+      ...(salesAdmin() && row.can_correct && !amountsHidden(row) ? ['更正合同'] : []),
       ...(row.can_delay ? ['调整工期', '工期调整记录'] : []),
-      ...(manager() && row.can_unsign ? ['撤销签约'] : []),
+      ...(salesAdmin() && row.can_unsign ? ['撤销签约'] : []),
     ]
   }
-  const canOperate = manager() || (can(['sales_manager']) && isOwn)
+  const canOperate = salesAdmin() || (can(['sales_manager']) && isOwn)
   if (!canOperate || !['draft', 'quoted'].includes(row.status)) return row.status === 'quoted' ? ['查看明细', '打印报价单'] : ['查看明细']
   return row.status === 'quoted' ? ['查看明细', '打印报价单', '编辑销售', '报价', '签约', '取消销售'] : ['查看明细', '编辑销售', '报价', '取消销售']
 }
@@ -161,7 +161,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
         ...(!row ? [codeField('销售单号')] : []),
         { key: 'name', label: '销售名称' },
         customer(),
-        { key: 'manager', label: '负责人', type: 'select', searchable: true, initial: user.value?.id, options: options(users.filter(u => salesOnly() ? u.id === user.value?.id : hasRoles(u, ['admin', 'manager', 'sales_manager']))) },
+        { key: 'manager', label: '负责人', type: 'select', searchable: true, initial: user.value?.id, options: options(users.filter(u => salesOnly() ? u.id === user.value?.id : hasRoles(u, ['admin', 'general_manager', 'sales_manager']))) },
         { key: 'requirements', label: '需求说明', type: 'textarea', optional: true },
         { key: 'due_date', label: '计划交期', type: 'date', optional: true },
         { key: 'equipment_quantity', label: '设备数量', initial: 1 },
@@ -309,7 +309,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     }
   if (action !== '签约') throw new Error('不支持的销售操作。')
   const users = row.project ? [] : await all('/auth/directory/')
-  const projectManagers = users.filter(u => hasRoles(u, ['admin', 'manager']))
+  const projectManagers = users.filter(u => hasRoles(u, ['admin', 'general_manager', 'manager']))
   return {
     title: '签约',
     path: `${path}${row.id}/sign/`,

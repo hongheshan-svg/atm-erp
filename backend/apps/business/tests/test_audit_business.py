@@ -652,10 +652,10 @@ class AuditBusinessTests(AuditBusinessFixtures, TestCase):
                 data = {**payload, 'expected_updated_at': version}
                 if version is None:
                     data.pop('expected_updated_at')
-                result = self.post('manager', f'sales/{sale.pk}/amend/', data, status=400)
+                result = self.post('general_manager', f'sales/{sale.pk}/amend/', data, status=400)
                 self.assertIn('expected_updated_at', result)
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/amend/',
             {
                 **payload,
@@ -676,7 +676,7 @@ class AuditBusinessTests(AuditBusinessFixtures, TestCase):
             quote_amount=100,
         )
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/sign/',
             {
                 'date': TODAY,
@@ -686,7 +686,7 @@ class AuditBusinessTests(AuditBusinessFixtures, TestCase):
         sale.refresh_from_db()
         self.assertEqual(sale.project.entries.get().due_date, date(2026, 9, 1))
         sale, payload = self.amendment()
-        self.post('manager', f'sales/{sale.pk}/amend/', payload)
+        self.post('general_manager', f'sales/{sale.pk}/amend/', payload)
         self.assertEqual(Entry.objects.get(project=self.project, title='补充协议款').due_date, date(2026, 9, 1))
 
     def test_service_keeps_full_title_and_separate_customer_deadline_and_replays_once(self):
@@ -909,19 +909,21 @@ class AuditConfirmedRulesTests(AuditBusinessFixtures, TestCase):
         key = str(uuid.uuid4())
         payload = {'requirements': '更改设备精度', 'reason': '双方需求变更'}
         url = f'projects/{project.pk}/edit/'
-        self.post('manager', url, payload, key=key)
+        # 改未签约历史项目的需求会作废报价，属于改销售单，由总经理办理；项目经理被拒。
+        self.post('manager', url, payload, status=403)
+        self.post('general_manager', url, payload, key=key)
         project.refresh_from_db()
         sale.refresh_from_db()
         self.assertEqual((project.status, sale.status, sale.quote_amount), ('draft', 'draft', 0))
         self.assertEqual(project.quote_amount, 0)
         project_detail = self.clients['manager'].get(f'/api/business/projects/{project.pk}/')
-        sale_detail = self.clients['manager'].get(f'/api/business/sales/{sale.pk}/')
+        sale_detail = self.clients['general_manager'].get(f'/api/business/sales/{sale.pk}/')
         self.assertEqual((project_detail.status_code, sale_detail.status_code), (200, 200))
         self.assertEqual((project_detail.data['quote_amount'], sale_detail.data['quote_amount']), ('0.00', '0.00'))
         self.assertEqual(sale.requirements, payload['requirements'])
         self.assertEqual(AuditLog.objects.filter(operation='sale.invalidate_quote').count(), 1)
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/sign/',
             {
                 'date': TODAY,
@@ -929,7 +931,7 @@ class AuditConfirmedRulesTests(AuditBusinessFixtures, TestCase):
             },
             status=409,
         )
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '120', 'reason': '重新报价'})
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '120', 'reason': '重新报价'})
         self.post('manager', url, payload, key=key)
         sale.refresh_from_db()
         project.refresh_from_db()

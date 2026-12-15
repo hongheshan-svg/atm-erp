@@ -42,7 +42,7 @@ const activeCategory = ref<string>('all')
 const expanded = ref(false)
 const pushingBrief = ref(false)
 
-const canPushBrief = computed(() => can(['admin', 'manager']) && Boolean(props.wecomEnabled))
+const canPushBrief = computed(() => can(['admin', 'general_manager', 'manager']) && Boolean(props.wecomEnabled))
 const filteredItems = computed(() => {
   const list = props.data?.items || []
   if (activeCategory.value === 'all') return list

@@ -211,7 +211,7 @@ class ReviewRemediationTests(BusinessFixtures, TestCase):
             'credits': [{'entry': entry.pk, 'amount': '1000'}],
             'milestones': [],
         }
-        response = self.post('manager', f'sales/{sale.pk}/amend/', data, status=409)
+        response = self.post('general_manager', f'sales/{sale.pk}/amend/', data, status=409)
         self.assertIn('已开票', str(response))
         entry.refresh_from_db()
         self.assertEqual(entry.credit_amount, 0)
@@ -234,9 +234,9 @@ class ReviewRemediationTests(BusinessFixtures, TestCase):
         }
         key = str(uuid.uuid4())
         self.post('finance', f'sales/{sale.pk}/amend/', data, status=403)
-        self.post('manager', f'sales/{sale.pk}/amend/', data, key=key)
-        self.post('manager', f'sales/{sale.pk}/amend/', data, key=key)
-        self.post('manager', f'sales/{sale.pk}/amend/', data, status=409)
+        self.post('general_manager', f'sales/{sale.pk}/amend/', data, key=key)
+        self.post('general_manager', f'sales/{sale.pk}/amend/', data, key=key)
+        self.post('general_manager', f'sales/{sale.pk}/amend/', data, status=409)
         sale.refresh_from_db()
         entry.refresh_from_db()
         self.assertEqual((sale.original_contract_amount, sale.contract_amount), (10000, 9000))
@@ -248,7 +248,7 @@ class ReviewRemediationTests(BusinessFixtures, TestCase):
             credits=[],
             milestones=[{'title': '补充协议款', 'amount': '500', 'due_date': TODAY}],
         )
-        self.post('manager', f'sales/{sale.pk}/amend/', data)
+        self.post('general_manager', f'sales/{sale.pk}/amend/', data)
         self.assertEqual(ContractAmendment.objects.count(), 2)
         self.assertEqual(Entry.objects.get(title='补充协议款').amount, 500)
 
@@ -267,7 +267,7 @@ class ReviewRemediationTests(BusinessFixtures, TestCase):
             'warranty_months': 12,
             'credits': [{'entry': entry.pk, 'amount': '999'}],
         }
-        self.post('manager', f'sales/{sale.pk}/amend/', data, key=key, status=400)
+        self.post('general_manager', f'sales/{sale.pk}/amend/', data, key=key, status=400)
         entry.refresh_from_db()
         self.assertEqual(entry.credit_amount, 0)
         self.assertFalse(ActionReceipt.objects.filter(key=key).exists())

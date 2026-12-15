@@ -21,7 +21,7 @@ const emit = defineEmits<{ close: [] }>()
 const title = computed(() => `${props.owner === 'sale' ? '销售' : props.owner === 'purchase' ? '采购' : props.owner === 'hr_request' ? '人力行政' : props.owner === 'expense_claim' ? '报销单' : '物料图纸'}附件 · ${props.record.code}`)
 const writable = computed(() => props.record.status !== 'cancelled' && (
   props.owner === 'sale'
-    ? (props.record.can_upload_documents ?? can(['admin', 'manager', 'sales_manager']))
+    ? (props.record.can_upload_documents ?? can(['admin', 'general_manager', 'sales_manager']))
     : props.owner === 'hr_request'
       ? Boolean(props.record.can_upload_documents)
       : props.owner === 'expense_claim'

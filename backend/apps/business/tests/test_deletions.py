@@ -1137,12 +1137,12 @@ class DeletionConcurrencyTests(BusinessFixtures, TransactionTestCase):
                 self.assertTrue(checking.wait(5))
                 writer_started.set()
                 return self.post(
-                    'manager',
+                    'general_manager',
                     'sales/',
                     {
                         'name': '并发销售',
                         'customer': self.customer.pk,
-                        'manager': self.users['manager'].pk,
+                        'manager': self.users['general_manager'].pk,
                     },
                     status=404,
                 )

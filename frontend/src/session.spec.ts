@@ -24,9 +24,9 @@ describe('固定岗位与权限并集', () => {
     expect(navigation().map(page => page.key)).toEqual(pages)
   })
 
-  it('用户创建、筛选与标签共用十二个固定岗位', () => {
-    expect(roleLabels).toMatchObject({ purchase_manager: '采购经理', mechanical_engineer: '机械工程师', electrical_engineer: '电气工程师', production_manager: '生产经理', hr_admin: '人事行政', member: '普通成员' })
-    expect(Object.keys(roleLabels)).toHaveLength(12)
+  it('用户创建、筛选与标签共用十三个固定岗位', () => {
+    expect(roleLabels).toMatchObject({ general_manager: '总经理', manager: '项目经理', purchase_manager: '采购经理', mechanical_engineer: '机械工程师', electrical_engineer: '电气工程师', production_manager: '生产经理', hr_admin: '人事行政', member: '普通成员' })
+    expect(Object.keys(roleLabels)).toHaveLength(13)
     expect(userFields.find(field => field.key === 'roles')?.options).toEqual(Object.entries(roleLabels).map(([value, label]) => ({ value, label })))
     expect(resourceFilters.users?.options).toEqual(roleLabels)
   })

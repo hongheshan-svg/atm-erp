@@ -5,8 +5,8 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from apps.core.permissions import (
-    MANAGERS,
     SALES,
+    SALES_ADMINS,
     SALES_READERS,
     has_role,
     project_read_allowed,
@@ -115,7 +115,7 @@ class SalesSerializer(serializers.ModelSerializer):
             sale.status == 'signed'
             and sale.project_id is not None
             and sale.project.status in sales.CORRECTABLE_PROJECT
-            and project_read_allowed(self.context['request'], sale.project_id, MANAGERS)
+            and project_read_allowed(self.context['request'], sale.project_id, SALES_ADMINS)
         )
 
     def get_can_delay(self, sale):
@@ -124,7 +124,7 @@ class SalesSerializer(serializers.ModelSerializer):
             return False
         if has_role(user, {'sales_manager'}) and sale.manager_id == user.pk:
             return True
-        return project_read_allowed(self.context['request'], sale.project_id, MANAGERS)
+        return project_read_allowed(self.context['request'], sale.project_id, SALES_ADMINS)
 
     def get_can_unsign(self, sale):
         # 只按岗位和项目状态预判是否显示按钮；收款、发票、发货等拦截在提交时逐条说明。
@@ -132,7 +132,7 @@ class SalesSerializer(serializers.ModelSerializer):
             sale.status == 'signed'
             and sale.project_id is not None
             and sale.project.status == 'active'
-            and project_read_allowed(self.context['request'], sale.project_id, MANAGERS)
+            and project_read_allowed(self.context['request'], sale.project_id, SALES_ADMINS)
         )
 
     def get_can_upload_documents(self, sale):
@@ -140,10 +140,10 @@ class SalesSerializer(serializers.ModelSerializer):
         user = request.user
         if sale.status == 'cancelled' or not has_role(user, SALES):
             return False
-        if not has_role(user, MANAGERS) and sale.manager_id != user.pk:
+        if not has_role(user, SALES_ADMINS) and sale.manager_id != user.pk:
             return False
         if sale.project_id is not None and sale.manager_id != user.pk:
-            return project_read_allowed(request, sale.project_id, MANAGERS)
+            return project_read_allowed(request, sale.project_id, SALES_ADMINS)
         return True
 
     def to_representation(self, instance):

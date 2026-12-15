@@ -160,6 +160,7 @@ class AuthenticationTests(TestCase):
             dict(User.Role.choices),
             {
                 'admin': '管理员',
+                'general_manager': '总经理',
                 'manager': '项目经理',
                 'production_manager': '生产经理',
                 'sales_manager': '销售经理',

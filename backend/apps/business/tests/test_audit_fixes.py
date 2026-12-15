@@ -247,7 +247,7 @@ class DocumentRemovalTests(BusinessFixtures, TestCase):
         from apps.accounts.models import User
         from apps.business.models import PurchaseOrder
 
-        # 未签约销售单由销售经理上传后，管理员和项目经理都应能清理误传附件。
+        # 未签约销售单由销售经理上传后，管理员和总经理都应能清理误传附件；项目经理不经手销售单附件。
         sale = SalesOrder.objects.create(
             code='SO-UNSIGN', name='未签约单', customer=self.customer, manager=self.users['sales_manager']
         )
@@ -272,9 +272,10 @@ class DocumentRemovalTests(BusinessFixtures, TestCase):
             .data['id']
         )
         self.assertTrue(self.clients['admin'].get(f'/api/business/documents/{doc_admin}/').data['can_remove'])
-        self.assertTrue(self.clients['manager'].get(f'/api/business/documents/{doc_mgr}/').data['can_remove'])
+        self.assertTrue(self.clients['general_manager'].get(f'/api/business/documents/{doc_mgr}/').data['can_remove'])
+        self.post('manager', f'documents/{doc_mgr}/remove/', {'reason': '项目经理清理'}, status=404)
         self.post('admin', f'documents/{doc_admin}/remove/', {'reason': '管理员清理'})
-        self.post('manager', f'documents/{doc_mgr}/remove/', {'reason': '经理清理'})
+        self.post('general_manager', f'documents/{doc_mgr}/remove/', {'reason': '总经理清理'})
         self.assertTrue(Document.all_objects.get(pk=doc_admin).is_deleted)
         self.assertTrue(Document.all_objects.get(pk=doc_mgr).is_deleted)
 
@@ -298,19 +299,31 @@ class DocumentRemovalTests(BusinessFixtures, TestCase):
         self.assertFalse(self.clients['purchaser'].get(f'/api/business/documents/{po_doc}/').data['can_remove'])
         self.post('purchaser', f'documents/{po_doc}/remove/', {'reason': '转岗后尝试删除'}, status=403)
 
-        # 非参与项目经理在被移出项目后，不能删除已签约销售单附件。
-        other_pm = User.objects.create_user(username='removed-pm', role='manager')
+        # 项目经理即使参与项目也不能上传销售单附件；总经理降为项目经理后，不能再删除自己上传的销售单附件。
+        other_pm = User.objects.create_user(username='removed-pm', role='general_manager')
         other_client = APIClient()
         other_client.force_authenticate(other_pm)
-        self.project.members.add(other_pm)
         signed_sale = SalesOrder.objects.get(project=self.project)
+        self.assertEqual(
+            self.clients['manager']
+            .post(
+                '/api/business/documents/',
+                {'sale': signed_sale.pk, 'category': 'other', 'file': SimpleUploadedFile('pm.pdf', b'p')},
+                format='multipart',
+                HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+            )
+            .status_code,
+            403,
+        )
         sale_doc = other_client.post(
             '/api/business/documents/',
             {'sale': signed_sale.pk, 'category': 'other', 'file': SimpleUploadedFile('tech.pdf', b't')},
             format='multipart',
             HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
         ).data['id']
-        self.project.members.remove(other_pm)
+        other_pm.role = 'manager'
+        other_pm.save(update_fields=['role'])
+        self.project.members.add(other_pm)
         self.assertFalse(other_client.get(f'/api/business/documents/{sale_doc}/').data['can_remove'])
         self.assertEqual(
             other_client.post(

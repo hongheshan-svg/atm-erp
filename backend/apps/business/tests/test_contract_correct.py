@@ -20,13 +20,13 @@ class Signed(BusinessFixtures):
 class ContractCorrectionTests(Signed, TestCase):
     """更正合同：签约内容填错时原地修改，已收款留在原节点，只拦会推翻已发生事实的那一处。"""
 
-    def correction(self, sale, actor='manager'):
+    def correction(self, sale, actor='general_manager'):
         return self.get(actor, f'sales/{sale.pk}/correct/')
 
     def correct(self, sale, milestones, status=200, **extra):
         form = self.correction(sale)
         return self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/correct/',
             {
                 'expected_updated_at': form['updated_at'],
@@ -98,7 +98,7 @@ class ContractCorrectionTests(Signed, TestCase):
         entry.refresh_from_db()
         self.assertEqual(entry.credit_amount, 0)
 
-        self.post('manager', f'sales/{sale.pk}/unsign/', {'reason': '合同重签'})
+        self.post('general_manager', f'sales/{sale.pk}/unsign/', {'reason': '合同重签'})
         self.post('manager', f'projects/{project.pk}/cancel/', {'reason': '暂缓'})
         self.post('manager', f'projects/{project.pk}/reopen/', {'reason': '继续报价'})
         project.refresh_from_db()
@@ -111,7 +111,7 @@ class ContractCorrectionTests(Signed, TestCase):
         sale, project = self.signed()
         entry = Entry.objects.get(project=project, kind='receivable')
         self.post('finance', f'entries/{entry.pk}/pay/', {'amount': '34', 'date': TODAY, 'reason': '预付款'})
-        self.assertTrue(self.get('manager', f'sales/{sale.pk}/')['can_correct'])
+        self.assertTrue(self.get('general_manager', f'sales/{sale.pk}/')['can_correct'])
         self.assertFalse(self.get('sales_manager', f'sales/{sale.pk}/')['can_correct'])
         form = self.correction(sale)
         self.assertEqual((form['milestones'][0]['paid'], form['milestones'][0]['minimum']), ('34.00', '34.00'))
@@ -218,7 +218,7 @@ class ScheduleDelayTests(Signed, TestCase):
         self.assertEqual(entry.due_date, date.fromisoformat(TODAY) + timedelta(days=20))
 
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/delay/',
             {'due_date': '2027-01-25', 'cause': 'internal', 'reason': '外协件晚到', 'shift_tasks': False},
         )
@@ -226,11 +226,11 @@ class ScheduleDelayTests(Signed, TestCase):
         self.assertEqual(open_task.due_date, date(2026, 12, 30))
         # 我方原因默认不动合同收款日。
         self.assertEqual(Entry.objects.get(pk=entry.pk).due_date, entry.due_date)
-        history = self.get('manager', f'sales/{sale.pk}/delay/')
+        history = self.get('general_manager', f'sales/{sale.pk}/delay/')
         self.assertEqual(history['totals'], {'customer': 20, 'internal': 5})
         self.assertEqual([row['cause_label'] for row in history['results']], ['我方原因', '客户原因'])
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/delay/',
             {'due_date': '2027-01-25', 'cause': 'customer', 'reason': 'x'},
             status=400,
@@ -262,7 +262,7 @@ class ProjectCodeChangeTests(Signed, TestCase):
         self.project.refresh_from_db()
         self.assertEqual(self.project.code, 'XM-2026-001')
         sale = SalesOrder.objects.get(project=self.project)
-        self.assertEqual(self.get('manager', f'sales/{sale.pk}/')['project_code'], 'XM-2026-001')
+        self.assertEqual(self.get('general_manager', f'sales/{sale.pk}/')['project_code'], 'XM-2026-001')
         log = AuditLog.objects.get(operation='project.change_code')
         self.assertEqual((log.detail['before'], log.detail['after']), (old, 'XM-2026-001'))
         self.assertEqual(self.change('manager', 'XM-2026-001').status_code, 400)  # 与原号相同

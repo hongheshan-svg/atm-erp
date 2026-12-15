@@ -121,7 +121,8 @@ class SalesTests(BusinessFixtures, TestCase):
         self.assertNotIn(other.code, export.content.decode('utf-8-sig'))
         self.post('sales_manager', f'sales/{other.pk}/quote/', {'amount': '100', 'reason': '越权'}, status=404)
         self.post('sales_manager', f'sales/{own}/quote/', {'amount': '100', 'reason': '报价'})
-        self.post('sales_manager', f'sales/{own}/sign/', self.signing(), status=400)
+        no_manager = {key: value for key, value in self.signing().items() if key != 'manager'}
+        self.post('sales_manager', f'sales/{own}/sign/', no_manager, status=400)
         payload = {**self.signing(), 'manager': self.users['manager'].pk}
         result = self.post('sales_manager', f'sales/{own}/sign/', payload, key='sales-sign')
         self.assertEqual(result, self.post('sales_manager', f'sales/{own}/sign/', payload, key='sales-sign'))
@@ -169,7 +170,7 @@ class SalesTests(BusinessFixtures, TestCase):
         self.post(
             'sales_manager',
             'sales/',
-            {'name': '越权', 'customer': self.customer.pk, 'manager': self.users['manager'].pk},
+            {'name': '越权', 'customer': self.customer.pk, 'manager': self.users['general_manager'].pk},
             status=403,
         )
         own = self.sales_manager_order()
@@ -233,7 +234,7 @@ class SalesTests(BusinessFixtures, TestCase):
         from apps.business.models import Partner
         from apps.business.services import masterdata, sales
 
-        actor = self.users['manager']
+        actor = self.users['general_manager']
         customer = {'name': '旧供应商', 'kind': 'supplier'}
         order = {'name': '转交订单', 'customer': self.customer.pk, 'manager': self.users['admin'].pk}
         masterdata.masterdata(actor, 'old-supplier', Partner, customer)
@@ -248,38 +249,45 @@ class SalesTests(BusinessFixtures, TestCase):
     def test_contract_number_unique_searchable_and_immutable_after_signing(self):
         first, second = self.sale(), self.sale()
         for sale in (first, second):
-            self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
+            self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
         data = {**self.signing(), 'contract_number': ' HT-2026-001 '}
-        self.post('manager', f'sales/{first.pk}/sign/', data, key='sign-custom')
-        self.post('manager', f'sales/{first.pk}/sign/', data, key='sign-custom')
-        self.post('manager', f'sales/{second.pk}/sign/', data, status=400)
+        self.post('general_manager', f'sales/{first.pk}/sign/', data, key='sign-custom')
+        self.post('general_manager', f'sales/{first.pk}/sign/', data, key='sign-custom')
+        self.post('general_manager', f'sales/{second.pk}/sign/', data, status=400)
         second.refresh_from_db()
         self.assertIsNone(second.project_id)
         self.assertEqual(Entry.objects.count(), 1)
-        self.assertEqual(self.clients['manager'].get('/api/business/sales/?search=HT-2026-001').data['count'], 1)
-        self.post('manager', f'sales/{first.pk}/sign/', {**data, 'contract_number': 'OTHER'}, status=409)
+        self.assertEqual(
+            self.clients['general_manager'].get('/api/business/sales/?search=HT-2026-001').data['count'], 1
+        )
+        self.post('general_manager', f'sales/{first.pk}/sign/', {**data, 'contract_number': 'OTHER'}, status=409)
         first.refresh_from_db()
         self.assertEqual(first.contract_number, 'HT-2026-001')
-        self.post('manager', f'sales/{second.pk}/sign/', self.signing())
+        self.post('general_manager', f'sales/{second.pk}/sign/', self.signing())
 
     def setUp(self):
         self.setup_business()
 
     def sale(self):
         result = self.post(
-            'manager',
+            'general_manager',
             'sales/',
             {
                 'name': '独立销售',
                 'customer': self.customer.pk,
-                'manager': self.users['manager'].pk,
+                'manager': self.users['general_manager'].pk,
             },
             status=201,
         )
         return SalesOrder.objects.get(pk=result['id'])
 
     def signing(self):
-        return {'date': TODAY, 'milestones': [{'title': '合同款', 'amount': '100', 'due_date': TODAY}]}
+        # 签约时指定项目经理负责执行；不指定则由销售负责人（总经理）自任。
+        return {
+            'date': TODAY,
+            'manager': self.users['manager'].pk,
+            'milestones': [{'title': '合同款', 'amount': '100', 'due_date': TODAY}],
+        }
 
     def test_sale_actions_read_and_lock_the_sale_once(self):
         from django.db import connection
@@ -291,15 +299,15 @@ class SalesTests(BusinessFixtures, TestCase):
             return [q['sql'] for q in queries.captured_queries if 'FROM "lean_sales_order"' in q['sql']]
 
         with CaptureQueriesContext(connection) as queries:
-            self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
+            self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
         # 视图取对象一次、授权时加锁一次；执行沿用同一把锁下的对象，不再重读重锁。
         self.assertEqual(len([sql for sql in sale_reads(queries) if 'FOR UPDATE' in sql]), 1)
         with CaptureQueriesContext(connection) as queries:
-            result = self.post('manager', f'sales/{sale.pk}/sign/', self.signing())
+            result = self.post('general_manager', f'sales/{sale.pk}/sign/', self.signing())
         locks = [sql for sql in sale_reads(queries) if 'FOR UPDATE' in sql]
         self.assertEqual(len(locks), 1, locks)
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/transfer/',
             {'manager': self.users['sales_manager'].pk, 'reason': '转交'},
         )
@@ -316,14 +324,14 @@ class SalesTests(BusinessFixtures, TestCase):
         counts = []
         for nodes in (2, 10):
             sale = self.sale()
-            self.post('manager', f'sales/{sale.pk}/quote/', {'amount': str(100 * nodes), 'reason': '确认'})
+            self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': str(100 * nodes), 'reason': '确认'})
             milestones = [{'title': f'节点{i}', 'amount': '100', 'due_date': TODAY} for i in range(nodes)]
-            result = self.post('manager', f'sales/{sale.pk}/sign/', {'date': TODAY, 'milestones': milestones})
+            result = self.post('general_manager', f'sales/{sale.pk}/sign/', {'date': TODAY, 'milestones': milestones})
             entries = Entry.objects.filter(project_id=result['project']).order_by('pk')
             for entry in entries[1:]:
                 self.post('finance', f'entries/{entry.pk}/pay/', {'amount': '30', 'date': TODAY, 'reason': '回款'})
             with CaptureQueriesContext(connection) as queries:
-                detail = self.clients['manager'].get(f'/api/business/sales/{sale.pk}/progress/').data
+                detail = self.clients['general_manager'].get(f'/api/business/sales/{sale.pk}/progress/').data
             amounts = [(row['title'], row['paid'], row['balance']) for row in detail['receivables']]
             expected = [(f'节点{i}', '30.00' if i else '0.00', '70.00' if i else '100.00') for i in range(nodes)]
             self.assertEqual(sorted(amounts), sorted(expected))
@@ -332,26 +340,26 @@ class SalesTests(BusinessFixtures, TestCase):
 
     def test_edit_requires_requote_and_replay_does_not_invalidate_new_quote(self):
         sale = self.sale()
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
         sale.refresh_from_db()
         payload = {'equipment_quantity': 2, 'reason': '数量更正', 'expected_updated_at': sale.updated_at.isoformat()}
         key = str(uuid.uuid4())
-        result = self.post('manager', f'sales/{sale.pk}/edit/', payload, key=key)
+        result = self.post('general_manager', f'sales/{sale.pk}/edit/', payload, key=key)
         sale.refresh_from_db()
         self.assertEqual((sale.status, sale.equipment_quantity, sale.quote_amount), ('draft', 2, 0))
-        self.post('manager', f'sales/{sale.pk}/sign/', self.signing(), status=409)
-        self.post('manager', f'sales/{sale.pk}/edit/', {**payload, 'equipment_quantity': 3}, status=409)
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '重新确认'})
-        self.assertEqual(result, self.post('manager', f'sales/{sale.pk}/edit/', payload, key=key))
+        self.post('general_manager', f'sales/{sale.pk}/sign/', self.signing(), status=409)
+        self.post('general_manager', f'sales/{sale.pk}/edit/', {**payload, 'equipment_quantity': 3}, status=409)
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '重新确认'})
+        self.assertEqual(result, self.post('general_manager', f'sales/{sale.pk}/edit/', payload, key=key))
         sale.refresh_from_db()
         self.assertEqual((sale.status, sale.quote_amount), ('quoted', 100))
-        result = self.post('manager', f'sales/{sale.pk}/sign/', self.signing())
+        result = self.post('general_manager', f'sales/{sale.pk}/sign/', self.signing())
         self.assertEqual(Project.objects.get(pk=result['project']).equipment_quantity, 2)
-        self.post('manager', f'sales/{sale.pk}/edit/', payload, status=409)
+        self.post('general_manager', f'sales/{sale.pk}/edit/', payload, status=409)
 
     def test_invalid_or_unauthorized_edit_leaves_quote_unchanged(self):
         sale = self.sale()
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
         sale.refresh_from_db()
         payload = {'reason': '更正', 'expected_updated_at': sale.updated_at.isoformat()}
         for extra in [
@@ -361,7 +369,7 @@ class SalesTests(BusinessFixtures, TestCase):
             {'expected_updated_at': None},
             {},
         ]:
-            self.post('manager', f'sales/{sale.pk}/edit/', {**payload, **extra}, status=400)
+            self.post('general_manager', f'sales/{sale.pk}/edit/', {**payload, **extra}, status=400)
         self.post('finance', f'sales/{sale.pk}/edit/', {**payload, 'name': '越权修改'}, status=403)
         sale.refresh_from_db()
         self.assertEqual((sale.status, sale.quote_amount, sale.equipment_quantity), ('quoted', 100, 1))
@@ -375,7 +383,7 @@ class SalesTests(BusinessFixtures, TestCase):
         sale.project = project
         sale.save()
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/edit/',
             {
                 'name': '更正项目',
@@ -386,8 +394,9 @@ class SalesTests(BusinessFixtures, TestCase):
         )
         project.refresh_from_db()
         self.assertEqual(project.name, '原项目')
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
-        result = self.post('manager', f'sales/{sale.pk}/sign/', self.signing())
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
+        legacy = {key: value for key, value in self.signing().items() if key != 'manager'}
+        result = self.post('general_manager', f'sales/{sale.pk}/sign/', legacy)
         self.assertEqual(result['project'], project.pk)
         project.refresh_from_db()
         self.assertEqual((project.name, project.equipment_quantity), ('更正项目', 2))
@@ -395,19 +404,19 @@ class SalesTests(BusinessFixtures, TestCase):
 
     def test_quote_is_independent_and_sign_handoff_is_idempotent(self):
         sale = self.sale()
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
         self.assertFalse(Project.objects.exists())
         self.assertFalse(Entry.objects.exists())
         key = str(uuid.uuid4())
-        result = self.post('manager', f'sales/{sale.pk}/sign/', self.signing(), key=key)
-        self.assertEqual(result, self.post('manager', f'sales/{sale.pk}/sign/', self.signing(), key=key))
-        self.post('manager', f'sales/{sale.pk}/sign/', self.signing(), status=409)
+        result = self.post('general_manager', f'sales/{sale.pk}/sign/', self.signing(), key=key)
+        self.assertEqual(result, self.post('general_manager', f'sales/{sale.pk}/sign/', self.signing(), key=key))
+        self.post('general_manager', f'sales/{sale.pk}/sign/', self.signing(), status=409)
         self.assertEqual((Project.objects.count(), Entry.objects.count()), (1, 1))
         sale.refresh_from_db()
         self.assertEqual((sale.status, sale.project_id), ('signed', result['project']))
         self.assertEqual(sale.project.contract_amount, sale.contract_amount)
         self.assertEqual(sale.project.status, 'active')
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '200', 'reason': '不允许改合同'}, status=409)
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '200', 'reason': '不允许改合同'}, status=409)
 
     def test_quote_estimate_carries_into_first_budget_on_signing(self):
         own = self.sales_manager_order()
@@ -422,7 +431,7 @@ class SalesTests(BusinessFixtures, TestCase):
         detail = self.clients['sales_manager'].get(f'/api/business/sales/{own}/').data
         self.assertEqual((detail['estimate_materials'], detail['estimated_margin']), ('50.00', '50.0'))
         result = self.post(
-            'manager',
+            'general_manager',
             f'sales/{own}/sign/',
             {
                 'date': TODAY,
@@ -446,8 +455,8 @@ class SalesTests(BusinessFixtures, TestCase):
 
     def test_sign_without_estimate_leaves_budget_unset(self):
         sale = self.sale()
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100'})
-        result = self.post('manager', f'sales/{sale.pk}/sign/', self.signing())
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100'})
+        result = self.post('general_manager', f'sales/{sale.pk}/sign/', self.signing())
         project = Project.objects.get(pk=result['project'])
         self.assertIsNone(project.budget_materials)
         self.assertEqual(project.budget_revision, 0)
@@ -474,8 +483,9 @@ class SalesTests(BusinessFixtures, TestCase):
         project_before = (sale.project_id, sale.project.manager_id, sale.contract_amount)
         self.assertEqual(new_client.get(f'/api/business/sales/{sale.pk}/').status_code, 404)
         payload = {'manager': new_owner.pk, 'reason': '负责人离岗，交接给同事'}
-        result = self.post('manager', url, payload, key='transfer-1')
-        self.assertEqual(result, self.post('manager', url, payload, key='transfer-1'))
+        self.post('manager', url, payload, status=403)
+        result = self.post('general_manager', url, payload, key='transfer-1')
+        self.assertEqual(result, self.post('general_manager', url, payload, key='transfer-1'))
         sale.refresh_from_db()
         self.assertEqual(sale.manager_id, new_owner.pk)
         self.assertEqual(sale.status, 'signed')
@@ -500,13 +510,14 @@ class SalesTests(BusinessFixtures, TestCase):
         receipts = ActionReceipt.objects.count()
         self.post('sales_manager', url, good, status=403)
         self.post('member', url, good, status=403)
-        self.post('manager', url, {**good, 'manager': self.users['manager'].pk}, status=400)
-        self.post('manager', url, {**good, 'manager': self.users['warehouse'].pk}, status=400)
-        self.post('manager', url, {**good, 'manager': inactive.pk}, status=404)
-        self.post('manager', url, {**good, 'manager': self.users['sales_manager'].pk}, status=400)
-        self.post('manager', url, {**good, 'reason': ''}, status=400)
-        self.post('manager', url, {**good, 'reason': 'x' * 501}, status=400)
-        self.post('manager', url, {**good, 'extra': 1}, status=400)
+        self.post('manager', url, good, status=403)
+        self.post('general_manager', url, {**good, 'manager': self.users['manager'].pk}, status=400)
+        self.post('general_manager', url, {**good, 'manager': self.users['warehouse'].pk}, status=400)
+        self.post('general_manager', url, {**good, 'manager': inactive.pk}, status=404)
+        self.post('general_manager', url, {**good, 'manager': self.users['sales_manager'].pk}, status=400)
+        self.post('general_manager', url, {**good, 'reason': ''}, status=400)
+        self.post('general_manager', url, {**good, 'reason': 'x' * 501}, status=400)
+        self.post('general_manager', url, {**good, 'extra': 1}, status=400)
         self.assertEqual(ActionReceipt.objects.count(), receipts)
         sale.refresh_from_db()
         self.assertEqual(sale.manager_id, self.users['sales_manager'].pk)
@@ -517,35 +528,36 @@ class SalesTests(BusinessFixtures, TestCase):
 
         other = User.objects.create_user(username='sm2', role='sales_manager')
         sale = self.sale()
-        self.post('manager', f'sales/{sale.pk}/transfer/', {'manager': other.pk, 'reason': '交接'}, status=409)
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '报价'})
-        self.post('manager', f'sales/{sale.pk}/transfer/', {'manager': other.pk, 'reason': '交接'}, status=409)
+        self.post('general_manager', f'sales/{sale.pk}/transfer/', {'manager': other.pk, 'reason': '交接'}, status=409)
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '报价'})
+        self.post('general_manager', f'sales/{sale.pk}/transfer/', {'manager': other.pk, 'reason': '交接'}, status=409)
         sale.refresh_from_db()
-        self.assertEqual(sale.manager_id, self.users['manager'].pk)
+        self.assertEqual(sale.manager_id, self.users['general_manager'].pk)
 
-    def test_transfer_limited_to_admin_or_project_owner_and_never_to_self(self):
+    def test_transfer_limited_to_admin_or_general_manager_and_never_to_self(self):
         from rest_framework.test import APIClient
 
         from apps.accounts.models import User
 
         sale = self.signed_sale_of_sales_manager()
         other = User.objects.create_user(username='sm2', role='sales_manager')
-        # 兼任销售经理、未负责该项目的项目经理：转给自己即可借负责人身份读到被隐藏的金额，必须拒绝。
+        # 兼任销售经理的项目经理：即使负责该项目，也不能转交销售单，转给自己即可借负责人身份读到其他销售单。
         dual = User.objects.create_user(username='pm2', role='manager', additional_roles=['sales_manager'])
         self.clients['pm2'] = APIClient()
         self.clients['pm2'].force_authenticate(dual)
         url = f'sales/{sale.pk}/transfer/'
         receipts = ActionReceipt.objects.count()
+        self.assertEqual(self.clients['pm2'].get(f'/api/business/sales/{sale.pk}/').status_code, 404)
+        self.post('pm2', url, {'manager': dual.pk, 'reason': '转给自己'}, status=404)
+        # 负责该项目的项目经理能看到销售单，但不能转交。
+        self.assertFalse(self.clients['manager'].get(f'/api/business/sales/{sale.pk}/').data['can_transfer'])
+        self.post('manager', url, {'manager': other.pk, 'reason': '代为交接'}, status=403)
+        Project.objects.filter(pk=sale.project_id).update(manager=dual)
         row = self.clients['pm2'].get(f'/api/business/sales/{sale.pk}/').data
-        self.assertEqual((row['amounts_visible'], row['can_transfer']), (False, False))
-        self.post('pm2', url, {'manager': dual.pk, 'reason': '转给自己'}, status=403)
+        self.assertEqual((row['amounts_visible'], row['can_transfer']), (True, False))
         self.post('pm2', url, {'manager': other.pk, 'reason': '代为交接'}, status=403)
-        # 参与项目不等于项目负责人。
-        sale.project.members.add(dual)
-        self.assertFalse(self.clients['pm2'].get(f'/api/business/sales/{sale.pk}/').data['can_transfer'])
-        self.post('pm2', url, {'manager': other.pk, 'reason': '代为交接'}, status=403)
-        # 项目负责人与管理员兼任销售经理时也不能转给自己。
-        for role in ('manager', 'admin'):
+        # 管理员、总经理兼任销售经理时也不能转给自己。
+        for role in ('general_manager', 'admin'):
             self.users[role].additional_roles = ['sales_manager']
             self.users[role].save()
             self.assertTrue(self.clients[role].get(f'/api/business/sales/{sale.pk}/').data['can_transfer'])
@@ -555,49 +567,54 @@ class SalesTests(BusinessFixtures, TestCase):
         sale.refresh_from_db()
         self.assertEqual(sale.manager_id, self.users['sales_manager'].pk)
         self.assertFalse(AuditLog.objects.filter(operation='sale.transfer').exists())
-        # 管理员不负责该项目也可以转交；项目负责人换人后，原负责人的旧请求回放被拒绝。
+        # 管理员、总经理都可以转交；总经理降为项目经理后，旧请求回放被拒绝。
         self.post('admin', url, {'manager': other.pk, 'reason': '管理员交接'})
         payload = {'manager': self.users['sales_manager'].pk, 'reason': '交回原负责人'}
-        self.post('manager', url, payload, key='transfer-back')
-        Project.objects.filter(pk=sale.project_id).update(manager=dual)
-        self.post('manager', url, payload, key='transfer-back', status=403)
+        self.post('general_manager', url, payload, key='transfer-back')
+        self.users['general_manager'].role = 'manager'
+        self.users['general_manager'].additional_roles = []
+        self.users['general_manager'].save()
+        self.post('general_manager', url, payload, key='transfer-back', status=403)
         sale.refresh_from_db()
         self.assertEqual(sale.manager_id, self.users['sales_manager'].pk)
         self.assertEqual(AuditLog.objects.filter(operation='sale.transfer').count(), 2)
 
     def test_failed_finance_handoff_rolls_back_project_sale_and_number(self):
         sale = self.sale()
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '确认'})
         key = str(uuid.uuid4())
         with patch('apps.business.services.sales.finance.record_contract', side_effect=ValidationError('交接失败')):
-            self.post('manager', f'sales/{sale.pk}/sign/', self.signing(), key=key, status=400)
+            self.post('general_manager', f'sales/{sale.pk}/sign/', self.signing(), key=key, status=400)
         sale.refresh_from_db()
         self.assertEqual((sale.status, sale.project_id, sale.contract_date), ('quoted', None, None))
         self.assertFalse(Project.objects.exists())
         self.assertFalse(Entry.objects.exists())
         self.assertFalse(ActionReceipt.objects.filter(key=key).exists())
         self.assertEqual(CodeRule.objects.get(key='project').counter, 0)
-        self.post('manager', f'sales/{sale.pk}/sign/', self.signing(), key=key)
+        self.post('general_manager', f'sales/{sale.pk}/sign/', self.signing(), key=key)
 
     def test_sales_roles_and_replayed_request_reauthorize(self):
         sale = self.sale()
         key = str(uuid.uuid4())
         payload = {'amount': '100', 'reason': '确认'}
-        self.post('manager', f'sales/{sale.pk}/quote/', payload, key=key)
+        self.post('general_manager', f'sales/{sale.pk}/quote/', payload, key=key)
         for role in ['member', 'purchaser', 'warehouse']:
             self.assertEqual(self.clients[role].get('/api/business/sales/').status_code, 403)
             self.assertEqual(self.clients[role].get(f'/api/business/sales/{sale.pk}/').status_code, 403)
         self.assertEqual(self.clients['finance'].get('/api/business/sales/').status_code, 200)
         self.post('finance', f'sales/{sale.pk}/sign/', self.signing(), status=403)
-        user = self.users['manager']
+        # 项目经理不经手销售单：查看列表只含关联项目，写入一律拒绝。
+        self.assertEqual(self.clients['manager'].get(f'/api/business/sales/{sale.pk}/').status_code, 404)
+        self.post('manager', f'sales/{sale.pk}/quote/', payload, status=403)
+        user = self.users['general_manager']
         user.role = 'member'
         user.save()
-        self.post('manager', f'sales/{sale.pk}/quote/', payload, key=key, status=403)
+        self.post('general_manager', f'sales/{sale.pk}/quote/', payload, key=key, status=403)
 
     def test_standalone_project_and_sale_cancellation_do_not_create_finance(self):
         sale = self.sale()
-        self.post('manager', f'sales/{sale.pk}/cancel/', {'reason': '需求撤回'})
-        self.post('manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '拒绝'}, status=409)
+        self.post('general_manager', f'sales/{sale.pk}/cancel/', {'reason': '需求撤回'})
+        self.post('general_manager', f'sales/{sale.pk}/quote/', {'amount': '100', 'reason': '拒绝'}, status=409)
         self.post(
             'manager',
             'projects/',
@@ -621,12 +638,12 @@ class SalesDateFactTests(BusinessFixtures, TestCase):
 
     def quoted_sale(self):
         sale = self.post(
-            'manager',
+            'general_manager',
             'sales/',
-            {'name': '日期校验', 'customer': self.customer.pk, 'manager': self.users['manager'].pk},
+            {'name': '日期校验', 'customer': self.customer.pk, 'manager': self.users['general_manager'].pk},
             status=201,
         )['id']
-        self.post('manager', f'sales/{sale}/quote/', {'amount': '100', 'reason': '确认'})
+        self.post('general_manager', f'sales/{sale}/quote/', {'amount': '100', 'reason': '确认'})
         return sale
 
     def test_future_contract_date_is_rejected_without_side_effects(self):
@@ -635,7 +652,7 @@ class SalesDateFactTests(BusinessFixtures, TestCase):
         counts = (Project.objects.count(), Entry.objects.count(), ActionReceipt.objects.count())
         number = CodeRule.objects.get(key='project').counter
         result = self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale}/sign/',
             {
                 'date': future,
@@ -654,10 +671,11 @@ class SalesDateFactTests(BusinessFixtures, TestCase):
         today = timezone.localdate().isoformat()
         sale = self.quoted_sale()
         project_id = self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale}/sign/',
             {
                 'date': today,
+                'manager': self.users['manager'].pk,
                 'members': [self.users['member'].pk],
                 'milestones': [{'title': '合同款', 'amount': '100', 'due_date': today}],
             },
@@ -684,7 +702,7 @@ class SalesDateFactTests(BusinessFixtures, TestCase):
         audits = AuditLog.objects.count()
         receipts = ActionReceipt.objects.count()
         result = self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/amend/',
             {
                 'expected_updated_at': sale.updated_at.isoformat(),
@@ -785,10 +803,10 @@ class SalesUnsignTests(BusinessFixtures, TestCase):
     def test_manager_unsigns_and_sales_resigns_on_same_project(self):
         sale, project = self.signed()
         self.assertFalse(self.get('sales_manager', f'sales/{sale.pk}/')['can_unsign'])
-        self.assertTrue(self.get('manager', f'sales/{sale.pk}/')['can_unsign'])
+        self.assertTrue(self.get('general_manager', f'sales/{sale.pk}/')['can_unsign'])
         self.post('sales_manager', f'sales/{sale.pk}/unsign/', {'reason': '金额填错'}, status=403)
-        self.post('manager', f'sales/{sale.pk}/unsign/', {}, status=400)
-        self.post('manager', f'sales/{sale.pk}/unsign/', {'reason': '金额填错'})
+        self.post('general_manager', f'sales/{sale.pk}/unsign/', {}, status=400)
+        self.post('general_manager', f'sales/{sale.pk}/unsign/', {'reason': '金额填错'})
 
         sale.refresh_from_db()
         project.refresh_from_db()
@@ -852,7 +870,7 @@ class SalesUnsignTests(BusinessFixtures, TestCase):
             },
             status=201,
         )
-        response = self.clients['manager'].post(
+        response = self.clients['general_manager'].post(
             f'/api/business/sales/{sale.pk}/unsign/',
             {'reason': '填错'},
             format='json',
@@ -860,3 +878,100 @@ class SalesUnsignTests(BusinessFixtures, TestCase):
         )
         self.assertEqual(response.status_code, 409)
         self.assertIn('INV-UNSIGN', str(response.data))
+
+
+class ProjectManagerSalesBoundaryTests(BusinessFixtures, TestCase):
+    """项目经理不改销售单：销售单的新建、编辑、报价、签约、取消、合同层面操作归管理员、总经理和销售经理（本人）；
+    项目经理只读负责或参与项目关联的销售单。总经理拥有项目经理的全部权限且不限项目。"""
+
+    def setUp(self):
+        self.setup_business()
+
+    def draft(self):
+        return self.post(
+            'sales_manager',
+            'sales/',
+            {'name': '销售经理的单', 'customer': self.customer.pk, 'manager': self.users['sales_manager'].pk},
+            status=201,
+        )['id']
+
+    def signed(self):
+        sale = self.draft()
+        self.post('sales_manager', f'sales/{sale}/quote/', {'amount': '100'})
+        result = self.post(
+            'sales_manager',
+            f'sales/{sale}/sign/',
+            {
+                'date': TODAY,
+                'manager': self.users['manager'].pk,
+                'milestones': [{'title': '合同款', 'amount': '100', 'due_date': TODAY}],
+            },
+        )
+        return SalesOrder.objects.get(pk=sale), Project.objects.get(pk=result['project'])
+
+    def test_project_manager_cannot_create_or_touch_unrelated_sales(self):
+        self.post('manager', 'sales/', {'name': '越权', 'customer': self.customer.pk}, status=403)
+        sale = self.draft()
+        self.assertEqual(self.clients['manager'].get(f'/api/business/sales/{sale}/').status_code, 404)
+        for action, payload in [
+            ('quote', {'amount': '200'}),
+            ('edit', {'name': '改名', 'reason': '越权'}),
+            ('cancel', {'reason': '越权'}),
+        ]:
+            response = self.clients['manager'].post(
+                f'/api/business/sales/{sale}/{action}/', payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())
+            )
+            self.assertIn(response.status_code, (403, 404), action)
+        self.assertEqual(self.clients['manager'].get('/api/business/sales/').data['count'], 0)
+        order = SalesOrder.objects.get(pk=sale)
+        self.assertEqual((order.status, order.name), ('draft', '销售经理的单'))
+
+    def test_project_manager_reads_own_project_sale_but_cannot_write(self):
+        sale, project = self.signed()
+        row = self.get('manager', f'sales/{sale.pk}/')
+        self.assertTrue(row['amounts_visible'])
+        self.assertEqual(
+            (row['can_transfer'], row['can_unsign'], row['can_correct'], row['can_delay'], row['can_upload_documents']),
+            (False, False, False, False, False),
+        )
+        self.assertEqual(self.get('manager', 'sales/')['count'], 1)
+        url = f'sales/{sale.pk}/'
+        self.post('manager', url + 'info/', {'requirements': '新需求', 'reason': '越权'}, status=403)
+        self.post('manager', url + 'unsign/', {'reason': '越权'}, status=403)
+        self.post('manager', url + 'transfer/', {'manager': self.users['sales_manager'].pk, 'reason': 'x'}, status=403)
+        self.post('manager', url + 'delay/', {'due_date': '2030-01-01', 'cause': 'internal', 'reason': 'x'}, status=403)
+        self.assertEqual(self.clients['manager'].get(f'/api/business/{url}correct/').status_code, 403)
+        # 编辑项目会回写销售单的名称、需求、交期：项目经理被拒，非共享字段（开工日期、成员）照常可改。
+        self.post('manager', f'projects/{project.pk}/edit/', {'name': '项目改名', 'reason': 'x'}, status=403)
+        self.post('manager', f'projects/{project.pk}/edit/', {'kickoff_date': TODAY, 'reason': '补开工日期'})
+        sale.refresh_from_db()
+        self.assertEqual((sale.status, sale.name, sale.requirements), ('signed', '销售经理的单', ''))
+
+    def test_general_manager_handles_every_sale_without_project_membership(self):
+        sale, project = self.signed()
+        self.assertFalse(project.members.filter(pk=self.users['general_manager'].pk).exists())
+        row = self.get('general_manager', f'sales/{sale.pk}/')
+        self.assertEqual((row['amounts_visible'], row['can_transfer'], row['can_unsign']), (True, True, True))
+        url = f'sales/{sale.pk}/'
+        self.post('general_manager', url + 'info/', {'requirements': '总经理确认的需求', 'reason': '客户确认'})
+        self.post(
+            'general_manager', url + 'delay/', {'due_date': '2030-01-01', 'cause': 'internal', 'reason': '我方原因'}
+        )
+        self.post('general_manager', f'projects/{project.pk}/edit/', {'name': '总经理改名', 'reason': '更正'})
+        sale.refresh_from_db()
+        self.assertEqual(sale.name, '总经理改名')
+        self.post('general_manager', url + 'unsign/', {'reason': '合同填错'})
+        draft = self.draft()
+        self.post('general_manager', f'sales/{draft}/quote/', {'amount': '300'})
+        # 总经理默认可看经营报表，项目经理未获授权不可看。
+        self.get('general_manager', 'reports/')
+        self.get('manager', 'reports/', status=403)
+
+    def test_project_manager_cannot_be_sales_owner(self):
+        response = self.post(
+            'general_manager',
+            'sales/',
+            {'name': '负责人错误', 'customer': self.customer.pk, 'manager': self.users['manager'].pk},
+            status=400,
+        )
+        self.assertIn('manager', response)

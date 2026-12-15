@@ -17,6 +17,7 @@ from apps.core.permissions import (
     SALES_READERS,
     projects_for,
     require_role,
+    require_sale,
     sales_for,
 )
 
@@ -540,6 +541,7 @@ def save_estimate_bom(actor, key, sale_id, data):
     def execute(user):
         fields(data, {'lines', 'estimate_labor', 'estimate_expenses'})
         sale = get_object_or_404(sales_for(user, SalesOrder.objects.select_for_update()), pk=sale_id)
+        require_sale(user, sale)
         if sale.status not in {'draft', 'quoted'}:
             raise Conflict('仅需求中或已报价的销售单可保存报价估算 BOM。')
         raw_lines = data.get('lines')

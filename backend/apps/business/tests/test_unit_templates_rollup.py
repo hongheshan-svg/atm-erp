@@ -118,7 +118,7 @@ class UnitTemplatesAndQuoteRollupTests(BusinessFixtures, TestCase):
 
         # 协议价 2*100=200 + 历史价 1*250=250 + 库存均价 3*50=150 + 未定价 0 = 600
         rollup = self.post(
-            'manager',
+            'general_manager',
             'sales/estimate-rollup/',
             {
                 'unit_templates': [{'template': tpl['id'], 'sets': '1'}],
@@ -140,14 +140,14 @@ class UnitTemplatesAndQuoteRollupTests(BusinessFixtures, TestCase):
 
         # 写入未签约销售单的报价测算与估算 BOM，签约后一键导入项目 BOM
         sale_res = self.post(
-            'manager',
+            'general_manager',
             'sales/',
-            {'name': '估算转BOM销售单', 'customer': self.customer.pk, 'manager': self.users['manager'].pk},
+            {'name': '估算转BOM销售单', 'customer': self.customer.pk, 'manager': self.users['general_manager'].pk},
             status=201,
         )
         sale_id = sale_res['id']
         saved = self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale_id}/save-estimate-bom/',
             {
                 'estimate_labor': '200.00',

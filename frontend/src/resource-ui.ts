@@ -31,7 +31,7 @@ export function filterQuery(config: ResourceFilter | undefined, value: string): 
 export type ExtraFilter = { key: string; label: string; kind: 'person' | 'check' | 'sort' | 'select'; roles?: string[]; value?: string; options?: Record<string, string> }
 export const extraFilters: Record<string, ExtraFilter[]> = {
   projects: [
-    { key: 'manager', label: '负责人', kind: 'person', roles: ['manager', 'admin'] },
+    { key: 'manager', label: '负责人', kind: 'person', roles: ['general_manager', 'manager', 'admin'] },
     { key: 'overdue', label: '只看有逾期', kind: 'check', value: 'true' },
     { key: 'ordering', label: '排序', kind: 'sort', options: { '': '默认排序', due_date: '计划交期最近', '-due_date': '计划交期最远', '-task_overdue': '逾期任务最多' } },
   ],

@@ -22,6 +22,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import (
     HR_ADMINS,
     HR_SUMMARY_READERS,
+    MANAGERS,
     has_role,
     reports_allowed,
     require_role,
@@ -1031,9 +1032,9 @@ def _serialize_record(rec):
 
 def attendance_report(user, params):
     """查看月度企业微信考勤导入与核销底表（限人事/财务/管理员/授权总经理）。"""
-    require_role(user, HR_SUMMARY_READERS | {'manager'})
+    require_role(user, HR_SUMMARY_READERS | MANAGERS)
     if not (has_role(user, HR_SUMMARY_READERS) or reports_allowed(user)):
-        raise PermissionDenied('仅管理员、人事行政、财务或授权总经理可查看月度考勤底表。')
+        raise PermissionDenied('仅管理员、总经理、人事行政、财务或获报表授权的项目经理可查看月度考勤底表。')
     month_str, _, month_end = parse_month(params.get('month'))
     period = (
         HRAttendancePeriod.objects.select_related('imported_by', 'locked_by', 'unlocked_by')

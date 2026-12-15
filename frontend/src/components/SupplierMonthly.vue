@@ -21,7 +21,7 @@ const feedback = ref('')
 let generation = 0
 // 手机宽度：月份用中文月份选择器并让标签在输入框上方，明细改为逐行卡片，免得表格横滚。
 const narrow = useNarrow()
-const canEntryLink = () => can(['admin', 'finance', 'manager'])
+const canEntryLink = () => can(['admin', 'finance', 'general_manager', 'manager'])
 watch([supplier, month], () => { generation++; data.value = null; command.value = null; busy.value = false; feedback.value = '' }, { flush: 'sync' })
 onBeforeUnmount(() => { generation++ })
 async function load() {

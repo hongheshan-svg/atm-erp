@@ -6,6 +6,7 @@ from django.db import models, transaction
 class User(AbstractUser):
     class Role(models.TextChoices):
         ADMIN = 'admin', '管理员'
+        GENERAL_MANAGER = 'general_manager', '总经理'
         MANAGER = 'manager', '项目经理'
         PRODUCTION_MANAGER = 'production_manager', '生产经理'
         SALES_MANAGER = 'sales_manager', '销售经理'
@@ -56,6 +57,7 @@ class User(AbstractUser):
                 condition=models.Q(
                     role__in=[
                         'admin',
+                        'general_manager',
                         'manager',
                         'production_manager',
                         'sales_manager',

@@ -27,6 +27,7 @@ from apps.core.permissions import (
     PRODUCTION_MANAGERS,
     PURCHASERS,
     SALES,
+    SALES_ADMINS,
     WAREHOUSE,
     has_role,
     project_allowed,
@@ -850,7 +851,7 @@ def confirm(actor, resource, token, *, allow_duplicate=False, confirm_rows=(), k
                 if project is None:
                     raise ValidationError({'project': UNREACHABLE})
                 require_project(user, project, task_management_roles(data['kind']))
-            if resource == 'sales' and not has_role(user, MANAGERS) and data.get('manager') != user.pk:
+            if resource == 'sales' and not has_role(user, SALES_ADMINS) and data.get('manager') != user.pk:
                 raise PermissionDenied('仅能操作自己负责的销售单。')
             if resource == 'time':
                 task = tasks.get(int(Decimal(data['task'])))

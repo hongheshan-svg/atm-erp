@@ -92,7 +92,7 @@ class ManualCodeTests(BusinessFixtures, TestCase):
         return {
             'items': (Item, 'item', {'name': '完整型号气缸', 'specification': 'ＭX-20  /  A(10)', 'unit': 'PCS'}),
             'partners': (Partner, 'partner', {'name': '自编供应商', 'kind': '供应商'}),
-            'sales': (SalesOrder, 'sale', {'name': '手工销售', 'customer': 'C1', 'manager': 'manager'}),
+            'sales': (SalesOrder, 'sale', {'name': '手工销售', 'customer': 'C1', 'manager': 'general_manager'}),
             'projects': (Project, 'project', {'name': '手工项目', 'customer': 'C1', 'manager': 'manager'}),
             'purchases': (
                 PurchaseOrder,
@@ -231,15 +231,20 @@ class ManualCodeTests(BusinessFixtures, TestCase):
 
     def test_signing_accepts_project_code_without_consuming_auto_counter(self):
         sale = self.post(
-            'manager',
+            'general_manager',
             'sales/',
-            {'code': '000-SALE', 'name': '自编合同', 'customer': self.customer.pk, 'manager': self.users['manager'].pk},
+            {
+                'code': '000-SALE',
+                'name': '自编合同',
+                'customer': self.customer.pk,
+                'manager': self.users['general_manager'].pk,
+            },
             status=201,
         )
-        self.post('manager', 'sales/' + str(sale['id']) + '/quote/', {'amount': '50', 'reason': '报价'})
+        self.post('general_manager', 'sales/' + str(sale['id']) + '/quote/', {'amount': '50', 'reason': '报价'})
         before = CodeRule.objects.get(key='project').counter
         signed = self.post(
-            'manager',
+            'general_manager',
             'sales/' + str(sale['id']) + '/sign/',
             {
                 'project_code': '000-PRJ',

@@ -27,7 +27,7 @@ const tabs = computed(() => [
   ...(purchaseReader() ? [{ key: 'moves', label: '库存流水' }, { key: 'slips', label: '领料单' }] : []),
   ...(can(['admin', 'warehouse']) ? [{ key: 'receipts', label: '采购收货' }] : []),
   // 收发存汇总与后端同口径：仓管、采购、财务和经理可看，金额按库存成本权限显示。
-  ...(can(['admin', 'warehouse', 'finance', 'purchaser', 'purchase_manager', 'manager']) ? [{ key: 'summary', label: '收发存汇总' }] : []),
+  ...(can(['admin', 'warehouse', 'finance', 'purchaser', 'purchase_manager', 'general_manager', 'manager']) ? [{ key: 'summary', label: '收发存汇总' }] : []),
 ])
 const batchReturnCmd = ref<Command | null>(null)
 async function openBatchReturn(projectId?: number) {

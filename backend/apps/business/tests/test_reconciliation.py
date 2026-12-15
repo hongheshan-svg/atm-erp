@@ -329,7 +329,7 @@ class ReconciliationTests(BusinessFixtures, TestCase):
         statement = self.statement(entry, amount='100')
         sale = SalesOrder.objects.get(project=self.project)
         self.post(
-            'manager',
+            'general_manager',
             f'projects/{self.project.pk}/edit/',
             {'name': '自动装配线（改名）', 'requirements': '补充一行技术说明', 'reason': '完善需求'},
         )
@@ -347,7 +347,7 @@ class ReconciliationTests(BusinessFixtures, TestCase):
             project=self.project, category='contract', original_name='补充协议.pdf', file='isolated/a.pdf', size=1
         )
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/amend/',
             {
                 'expected_updated_at': sale.updated_at.isoformat(),

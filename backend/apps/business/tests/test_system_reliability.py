@@ -93,7 +93,7 @@ class SystemReliabilityTests(BusinessFixtures, TestCase):
             sha256='0' * 64,
         )
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/amend/',
             {
                 'expected_updated_at': sale.updated_at.isoformat(),

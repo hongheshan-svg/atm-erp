@@ -18,7 +18,7 @@ const cards = computed(() => [
   { key: 'shortage', label: '缺料明细', unit: '行', tab: 'bom', section: 'demand', attention: '' },
   // 从 BOM 生成的采购草稿还没提交，缺口看起来已被覆盖，其实还没下单。
   ...(purchaseReader() ? [{ key: 'drafts', label: '采购草稿', unit: '单', tab: 'purchases', section: '', attention: 'draft' }] : []),
-  ...(can(['admin', 'purchase_manager']) || (can(['manager']) && props.project.can_manage !== false)
+  ...(can(['admin', 'purchase_manager']) || (can(['general_manager', 'manager']) && props.project.can_manage !== false)
     ? [{ key: 'approvals', label: '待批准采购', unit: '单', tab: 'purchases', section: '', attention: 'submitted' }] : []),
   ...(purchaseReader() ? [
     { key: 'receipts', label: '待收货采购', unit: '单', tab: 'purchases', section: '', attention: 'approved' },
