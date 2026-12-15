@@ -499,7 +499,7 @@ function overdueText(row: Row) {
   if (!mobileTasks.value || !summaryOverdue(row)) return ''
   return props.resource === 'tasks' ? `计划 ${row.due_date}` : props.resource === 'purchases' ? `下一交期 ${row.next_delivery_date}` : `交期 ${row.due_date}`
 }
-// 总经理经营报表授权只对项目经理岗位有意义（管理员默认可看），其他岗位不再一律显示「未授权」。
+// 经营报表授权只对项目经理岗位有意义（管理员、总经理默认可看），其他岗位不再一律显示「未授权」。
 const reportRelevant = (row: Row) => Boolean(row.is_superuser) || (row.roles || [row.role]).some((role: string) => ['admin', 'manager'].includes(role))
 const summaryOverdue = (row: Row) => (props.resource === 'tasks' && isOverdueCell('tasks', 'due_date', row, day)) || (props.resource === 'purchases' && isOverdueCell('purchases', 'next_delivery_date', row, day)) || (props.resource === 'projects' && isOverdueCell('projects', 'due_date', row, day))
 async function load(preserveSelection: unknown = false) {
