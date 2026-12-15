@@ -143,24 +143,26 @@ class BusinessFixtures:
         return response.data
 
     def active_project(self, amount='10000.00', equipment=1, warranty=12):
+        # 销售单由总经理建立并签约，签约时指定项目经理负责执行项目；项目经理不经手销售单。
         sale = self.post(
-            'manager',
+            'general_manager',
             'sales/',
             {
                 'name': '自动装配线',
                 'customer': self.customer.pk,
-                'manager': self.users['manager'].pk,
+                'manager': self.users['general_manager'].pk,
                 'equipment_quantity': equipment,
                 'warranty_months': warranty,
             },
             status=201,
         )
-        self.post('manager', f'sales/{sale["id"]}/quote/', {'amount': amount, 'reason': '双方确认方案'})
+        self.post('general_manager', f'sales/{sale["id"]}/quote/', {'amount': amount, 'reason': '双方确认方案'})
         result = self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale["id"]}/sign/',
             {
                 'date': TODAY,
+                'manager': self.users['manager'].pk,
                 'members': [self.users['member'].pk],
                 'milestones': [{'title': '合同款', 'amount': amount, 'due_date': TODAY}],
             },
@@ -397,7 +399,7 @@ class CommercialChainTests(BusinessFixtures, TestCase):
         )
         key = str(uuid.uuid4())
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{project.pk}/sign/',
             {'date': TODAY, 'milestones': [{'title': '首款', 'amount': '99', 'due_date': TODAY}]},
             key=key,
@@ -408,7 +410,7 @@ class CommercialChainTests(BusinessFixtures, TestCase):
         project.refresh_from_db()
         self.assertEqual(project.status, 'quoted')
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{project.pk}/sign/',
             {'date': TODAY, 'milestones': [{'title': '首款', 'amount': '100', 'due_date': TODAY}]},
             key=key,

@@ -6,7 +6,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
-from apps.core.permissions import MANAGERS
+from apps.core.permissions import SALES_ADMINS
 
 from ..models import ContractAmendment, Document, Entry, Invoice, SalesOrder
 from .common import (
@@ -147,5 +147,5 @@ def amend(actor, key, sale_id, data):
         return audit(user, 'sale.amend', amendment, before=before, after=after, reason=reason, document=document.pk)
 
     return project_action(
-        actor, key, 'sale.amend', source.project_id, {'sale': source.pk, 'data': data}, MANAGERS, execute
+        actor, key, 'sale.amend', source.project_id, {'sale': source.pk, 'data': data}, SALES_ADMINS, execute
     )

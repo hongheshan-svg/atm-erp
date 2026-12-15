@@ -8,7 +8,7 @@ export const REMEMBERED_USERNAME = 'remembered_username'
 export const REMEMBER_LOGIN = 'remember_login'
 export const user = ref<Row | null>(null)
 export const roleLabels: Record<string, string> = {
-  admin: '管理员', manager: '项目经理', sales_manager: '销售经理',
+  admin: '管理员', general_manager: '总经理', manager: '项目经理', sales_manager: '销售经理',
   purchase_manager: '采购经理', purchaser: '采购员',
   mechanical_engineer: '机械工程师', electrical_engineer: '电气工程师',
   production_manager: '生产经理',
@@ -16,7 +16,10 @@ export const roleLabels: Record<string, string> = {
 }
 export const hasRoles = (profile: Row | null | undefined, roles: string[]) => roles.some(role => (profile?.roles ?? [profile?.role]).includes(role))
 export const can = (roles: string[]) => hasRoles(user.value, roles)
-export const manager = () => can(['admin', 'manager'])
+export const manager = () => can(['admin', 'general_manager', 'manager'])
+// 总经理拥有项目经理的全部权限且不限项目；销售单写入与合同层面操作只归管理员和总经理（后端 SALES_ADMINS）。
+export const generalManager = () => can(['admin', 'general_manager'])
+export const salesAdmin = generalManager
 export const engineer = () => can(['mechanical_engineer', 'electrical_engineer'])
 export const production = () => can(['production_manager'])
 export const productionProject = (record?: Row) => manager() ? record?.can_manage_production !== false : production() && record?.can_manage_production === true
@@ -26,25 +29,25 @@ export const taskManager = (record: Row) => manager() ? record.can_manage !== fa
 export const timeAmender = (record: Row) => record.can_amend === true
 export const taskConfirmer = (record: Row) => record.can_confirm === true
 export const serviceRegistrar = (record: Row) => manager() ? (record.can_register_service ?? record.can_manage !== false) : production() && record.can_register_service === true
-export const purchasing = () => can(['admin', 'manager', 'purchase_manager', 'purchaser'])
+export const purchasing = () => can(['admin', 'general_manager', 'manager', 'purchase_manager', 'purchaser'])
 export const purchaseReader = () => purchasing() || can(['warehouse', 'finance'])
 export const stockReader = () => purchaseReader() || engineer() || production()
 export const materialEditor = () => purchasing() || engineer()
 export const partnerEditor = () => purchasing() || can(['sales_manager'])
 export const bomEditor = (record?: Row) => manager() ? record?.can_edit_bom !== false : engineer() && record?.can_edit_bom === true
-export const purchaseApprover = (record: Row) => can(['admin', 'manager', 'purchase_manager']) && (record.can_approve ?? (manager() && record.can_manage !== false))
-export const money = () => can(['admin', 'manager', 'finance'])
+export const purchaseApprover = (record: Row) => can(['admin', 'general_manager', 'manager', 'purchase_manager']) && (record.can_approve ?? (manager() && record.can_manage !== false))
+export const money = () => can(['admin', 'general_manager', 'manager', 'finance'])
 // 采购合同预览：与后端 purchase_contract.preview 的 MONEY_READERS | PURCHASERS 一致；仓管可读采购单但不能预览合同。
 export const contractReader = () => purchasing() || money()
-export const reports = () => can(['admin']) || (can(['manager']) && user.value?.management_reports === true)
-export const salesOnly = () => can(['sales_manager']) && !manager()
+export const reports = () => generalManager() || (can(['manager']) && user.value?.management_reports === true)
+export const salesOnly = () => can(['sales_manager']) && !salesAdmin()
 export const customerOnly = () => can(['sales_manager']) && !purchasing()
 // 与后端 CUSTOMER_READERS / CUSTOMER_WRITERS 一致：采购、仓库、工程和生产岗位看不到纯客户资料。
-export const customerReader = () => can(['admin', 'manager', 'sales_manager', 'finance'])
-export const customerWriter = () => can(['admin', 'manager', 'sales_manager'])
+export const customerReader = () => can(['admin', 'general_manager', 'manager', 'sales_manager', 'finance'])
+export const customerWriter = () => can(['admin', 'general_manager', 'manager', 'sales_manager'])
 export const operations = () => purchaseReader() || can(['member']) || engineer() || production()
 export const hrAdmin = () => can(['admin', 'hr_admin'])
-export const hrApprover = () => can(['admin', 'hr_admin', 'manager', 'production_manager', 'sales_manager', 'purchase_manager'])
+export const hrApprover = () => can(['admin', 'hr_admin', 'general_manager', 'manager', 'production_manager', 'sales_manager', 'purchase_manager'])
 export const hrSummaryReader = () => can(['admin', 'hr_admin', 'finance']) || reports()
 export const masterdataReader = () => operations() || can(['sales_manager'])
 export function canImportResource(resource: string) {
@@ -53,10 +56,10 @@ export function canImportResource(resource: string) {
   if (resource === 'purchases') return purchasing()
   if (resource === 'time') return operations()
   const roles: Record<string, string[]> = {
-    'bank-records': ['admin', 'finance'], 'acceptance-bills': ['admin', 'finance'], sales: ['admin', 'manager', 'sales_manager'],
-    projects: ['admin', 'manager'], tasks: ['admin', 'manager', 'production_manager'], stocks: ['admin'],
+    'bank-records': ['admin', 'finance'], 'acceptance-bills': ['admin', 'finance'], sales: ['admin', 'general_manager', 'sales_manager'],
+    projects: ['admin', 'general_manager', 'manager'], tasks: ['admin', 'general_manager', 'manager', 'production_manager'], stocks: ['admin'],
     reconciliations: ['admin', 'finance'], entries: ['admin', 'finance'], payments: ['admin', 'finance'], invoices: ['admin', 'finance'],
-    moves: ['admin', 'warehouse'], deliveries: ['admin', 'manager'],
+    moves: ['admin', 'warehouse'], deliveries: ['admin', 'general_manager', 'manager'],
   }
   return !!roles[resource] && can(roles[resource]!)
 }

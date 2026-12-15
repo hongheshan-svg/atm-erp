@@ -76,7 +76,7 @@ function collection(key: string) {
   if (key === 'hr_payroll_tasks') return { path: '/hr', query: { section: 'payroll' } }
   if (key === 'hr_lifecycle') return can(['admin']) ? { path: '/settings', query: { section: 'users' } } : { path: '/hr', query: { section: 'payroll' } }
   if (key === 'hr_approvals') return { path: '/hr', query: { section: 'legacy' } }
-  if (key === 'expense_claims') return can(['admin', 'manager', 'finance']) ? { path: '/finance', query: { section: 'expenses' } } : { path: '/hr', query: { section: 'claims' } }
+  if (key === 'expense_claims') return can(['admin', 'general_manager', 'manager', 'finance']) ? { path: '/finance', query: { section: 'expenses' } } : { path: '/hr', query: { section: 'claims' } }
   if (key === 'kitting_projects') return { path: '/bom' }
   if (key === 'expiring_warranties') return { path: '/projects', query: { section: 'equipment' } }
   if (key === 'low_stock') return { path: '/inventory', query: { section: 'low-stock' } }
@@ -99,7 +99,7 @@ function target(key: string, row: Row) {
   if (key === 'hr_payroll_tasks') return { path: '/hr', query: { section: 'payroll' } }
   if (key === 'hr_lifecycle') return can(['admin']) ? { path: '/settings', query: { section: 'users' } } : { path: '/hr', query: { section: 'payroll' } }
   if (key === 'hr_approvals') return { path: '/hr', query: { section: 'legacy' } }
-  if (key === 'expense_claims') return can(['admin', 'manager', 'finance']) ? { path: '/finance', query: { section: 'expenses' } } : { path: '/hr', query: { section: 'claims' } }
+  if (key === 'expense_claims') return can(['admin', 'general_manager', 'manager', 'finance']) ? { path: '/finance', query: { section: 'expenses' } } : { path: '/hr', query: { section: 'claims' } }
   if (key === 'kitting_projects') return { path: '/bom', query: { project: String(row.project), view: 'purchase' } }
   if (key === 'expiring_warranties') return { path: '/projects', query: { section: 'equipment' } }
   if (key === 'low_stock') return { path: '/inventory', query: { section: 'low-stock' } }
@@ -275,7 +275,7 @@ async function load() {
     if (current !== generation) return
     work.value = result; day.value = today(); initialized.value = true
     updated.value = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-    if (can(['admin', 'finance', 'manager'])) {
+    if (can(['admin', 'finance', 'general_manager', 'manager'])) {
       read('/auth/wecom/config/').then(cfg => { if (current === generation) wecomEnabled.value = Boolean(cfg?.enabled) }).catch(() => {})
     }
     read('/core/comments/mentions/').then(res => {
@@ -292,7 +292,7 @@ onBeforeUnmount(() => { generation++ })
 </script>
 <template>
   <div class="workbench-page">
-    <header class="page-heading"><div><p class="eyebrow">今日协作 / {{ day }}</p><h1>工作台</h1><p class="muted">{{ user?.display_name }}，先处理紧急事项，再推进今天的工作。</p></div><div class="work-refresh"><span v-if="updated" role="status">{{ updated }} 更新</span><el-button v-if="wecomEnabled && can(['admin', 'finance', 'manager'])" plain :loading="pushingWecom" @click="pushWecomReminders">推送企微预警</el-button><el-button :loading="loading" @click="load">刷新</el-button></div></header>
+    <header class="page-heading"><div><p class="eyebrow">今日协作 / {{ day }}</p><h1>工作台</h1><p class="muted">{{ user?.display_name }}，先处理紧急事项，再推进今天的工作。</p></div><div class="work-refresh"><span v-if="updated" role="status">{{ updated }} 更新</span><el-button v-if="wecomEnabled && can(['admin', 'finance', 'general_manager', 'manager'])" plain :loading="pushingWecom" @click="pushWecomReminders">推送企微预警</el-button><el-button :loading="loading" @click="load">刷新</el-button></div></header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <div v-if="!initialized && loading" class="panel" role="status" aria-label="正在加载工作台"><el-skeleton :rows="8" animated /></div>
     <RoleTaskGuide v-if="idle" />

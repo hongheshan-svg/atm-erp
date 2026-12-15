@@ -87,7 +87,7 @@ class AuditRemediationTests(BusinessFixtures, TestCase):
         row = next(row for row in report['results'] if row['id'] == cancelled.pk)
         self.assertEqual(row['contract_amount'], '0.00')
         # 销售单保留签约事实，列表通过执行项目状态看出已取消。
-        sale = self.get('manager', f'sales/{SalesOrder.objects.get(project=cancelled).pk}/')
+        sale = self.get('general_manager', f'sales/{SalesOrder.objects.get(project=cancelled).pk}/')
         self.assertEqual((sale['status'], sale['project_status']), ('signed', 'cancelled'))
         self.post('manager', f'projects/{cancelled.pk}/reopen/', {'reason': '客户恢复'})
         self.assertEqual(self.get('admin', 'reports/')['summary']['contract_amount'], '15000.00')
@@ -215,7 +215,7 @@ class AuditRemediationTests(BusinessFixtures, TestCase):
     def test_project_edit_audits_full_changes_and_syncs_signed_sale(self):
         project = self.active_project()
         self.post(
-            'manager',
+            'general_manager',
             f'projects/{project.pk}/edit/',
             {'name': '二期装配线', 'due_date': '2026-12-31', 'requirements': '增加视觉检测', 'reason': '客户确认变更'},
         )
@@ -470,7 +470,7 @@ class AuditRemediationTests(BusinessFixtures, TestCase):
         self.users['manager'].display_name = '王经理'
         self.users['manager'].save()
         project = self.active_project()
-        self.post('manager', f'projects/{project.pk}/edit/', {'name': '改名', 'reason': '更正名称'})
+        self.post('manager', f'projects/{project.pk}/edit/', {'kickoff_date': TODAY, 'reason': '补开工日期'})
         results = self.get('admin', '/api/core/audit/', {'search': '王经理', 'operation': 'project.edit'})['results']
         self.assertEqual([(row['operation'], row['actor_name']) for row in results], [('project.edit', '王经理')])
         self.assertEqual(results[0]['resource_label'], project.code)
@@ -485,7 +485,7 @@ class AuditRemediationTests(BusinessFixtures, TestCase):
 
         before, _ = page_queries()
         other = self.active_project()
-        self.post('manager', f'projects/{other.pk}/edit/', {'name': '再改名', 'reason': '更正名称'})
+        self.post('general_manager', f'projects/{other.pk}/edit/', {'name': '再改名', 'reason': '更正名称'})
         after, rows = page_queries()
         self.assertEqual(after, before)
         self.assertEqual({row['resource_label'] for row in rows}, {project.code, other.code})

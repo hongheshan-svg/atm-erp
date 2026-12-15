@@ -95,7 +95,7 @@ const untouched = (r: Row) => !r.void_reason && Number(r.remaining_amount) === M
 export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'bank-accounts') return finance() ? ['编辑'] : []
   if (resource === 'reconciliations') return ['查看对账明细',
-    ...(r.status === 'draft' && r.valid && (r.kind === 'prepayment' ? can(['admin', 'manager']) : finance()) ? ['确认对账'] : []),
+    ...(r.status === 'draft' && r.valid && (r.kind === 'prepayment' ? can(['admin', 'general_manager', 'manager']) : finance()) ? ['确认对账'] : []),
     ...(r.status !== 'void' && finance() ? ['作废对账'] : [])]
   if (!finance()) return []
   return ['查看银行明细', ...(r.suggestion?.action ? ['确认匹配建议'] : []), ...(untouched(r) ? ['调整归属项目'] : []), ...(!r.void_reason ? [
@@ -168,7 +168,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       ...(s.contract ? [['合同编号', s.contract.contract_number || ''], ['现行合同金额', s.contract.amount]] : []),
     ].map(([label, value]) => ({ label, value }))
     // 预付款核准只有项目经理或管理员能确认；财务看不到「确认对账」时说明原因。
-    const confirmNote = d.kind === 'prepayment' && d.status === 'draft' && d.valid && !can(['admin', 'manager']) ? '预付款对账须由项目经理或管理员确认' : ''
+    const confirmNote = d.kind === 'prepayment' && d.status === 'draft' && d.valid && !can(['admin', 'general_manager', 'manager']) ? '预付款对账须由项目经理或管理员确认' : ''
     return { title: name, path: '', readonly: true, initial: { confirm_note: confirmNote, facts, lines: s.lines || [], payments: s.payments, deliveries: s.deliveries || [] },
       fields: [
         ...(confirmNote ? [{ key: 'confirm_note', label: '确认要求', readonly: true, displayOnly: true }] : []),

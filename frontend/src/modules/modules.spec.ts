@@ -167,6 +167,7 @@ describe('模块边界', () => {
   })
 
   it('销售表单不依赖项目或库存接口，签约负责交接人员', async () => {
+    user.value = { role: 'general_manager' }
     vi.mocked(all).mockImplementation(async (path) => {
       if (path.includes('/projects/') || path.includes('/stocks/'))
         throw new Error('无关模块不可用')
@@ -247,7 +248,9 @@ describe('模块边界', () => {
     expect(coded.prepare?.({ name: '电机', unit: '台' })).toEqual({ name: '电机', unit: '台', brand: '', part_type: '', purchase_url: '', safety_stock: '0', lead_days: '0' })
   })
 
-  it('签约后仅经理可签补充协议，财务仍只读', () => {
+  it('签约后仅总经理可签补充协议，项目经理与财务只读', () => {
+    expect(actionNames('sales', { status: 'signed', can_transfer: true })).toEqual(['查看明细', '打印报价单', '交付与回款', '变更记录', '关联单据', '补充协议记录', '附件'])
+    user.value = { role: 'general_manager' }
     expect(actionNames('sales', { status: 'signed', can_transfer: true })).toEqual(['查看明细', '打印报价单', '交付与回款', '变更记录', '关联单据', '补充协议记录', '修改需求说明', '签订补充协议', '转交负责人', '附件'])
     expect(actionNames('sales', { status: 'signed', can_transfer: false })).toEqual(['查看明细', '打印报价单', '交付与回款', '变更记录', '关联单据', '补充协议记录', '修改需求说明', '签订补充协议', '附件'])
     user.value = { role: 'finance' }
@@ -255,7 +258,9 @@ describe('模块边界', () => {
     expect(actionNames('sales', { status: 'quoted' })).toEqual(['查看明细', '打印报价单', '附件'])
   })
 
-  it('经理可撤销填错的已签约合同，销售负责人和财务看不到；撤销须填原因', async () => {
+  it('总经理可撤销填错的已签约合同，项目经理、销售负责人和财务看不到；撤销须填原因', async () => {
+    expect(actionNames('sales', { status: 'signed', can_unsign: true })).not.toContain('撤销签约')
+    user.value = { role: 'general_manager' }
     expect(actionNames('sales', { status: 'signed', can_unsign: true })).toContain('撤销签约')
     expect(actionNames('sales', { status: 'signed', can_unsign: false })).not.toContain('撤销签约')
     const command = await actionCommand('sales', { id: 3, code: 'SO-3', name: '填错合同', status: 'signed', can_unsign: true }, '撤销签约')

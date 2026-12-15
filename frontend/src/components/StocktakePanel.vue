@@ -14,7 +14,7 @@ const props = defineProps<{ revision?: number }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const canWarehouse = computed(() => can(['admin', 'warehouse']))
-const canApprove = computed(() => can(['admin', 'warehouse', 'manager']))
+const canApprove = computed(() => can(['admin', 'warehouse', 'general_manager', 'manager']))
 const isAdmin = computed(() => can(['admin']))
 
 // 1. 扫码定位 & 库位调拨 & 二维码打印

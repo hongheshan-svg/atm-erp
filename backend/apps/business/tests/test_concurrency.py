@@ -286,7 +286,7 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
             'warranty_months': 12,
             'milestones': [{'title': '追加', 'amount': '100', 'due_date': TODAY}],
         }
-        results = self.together([('manager', f'sales/{sale.pk}/amend/', payload)] * 2)
+        results = self.together([('general_manager', f'sales/{sale.pk}/amend/', payload)] * 2)
         self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
         self.assertEqual(ContractAmendment.objects.count(), 1)
         self.assertEqual(Entry.objects.filter(title='追加').count(), 1)
@@ -386,7 +386,7 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
         self.assertTrue(Document.all_objects.get(pk=document.pk).is_deleted)
 
     def test_sale_attachment_removal_and_amendment_lock_project_first(self):
-        manager = self.users['manager']
+        manager = self.users['general_manager']
         sale = self.project.sale
         contract = self.attachment(manager, project=self.project, category='contract')
         document = self.attachment(manager, sale=sale)
@@ -420,7 +420,7 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
             code='OLD-LOCK',
             name=project.name,
             customer=self.customer,
-            manager=manager,
+            manager=self.users['general_manager'],
             project=project,
             status='quoted',
             quote_amount=100,
@@ -428,7 +428,7 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
         edited, signed = self.while_project_locked(
             project,
             lambda: sales.sign(
-                User.objects.get(pk=manager.pk),
+                User.objects.get(pk=self.users['general_manager'].pk),
                 str(uuid.uuid4()),
                 sale.pk,
                 {'date': TODAY, 'milestones': [{'title': '合同款', 'amount': '100', 'due_date': TODAY}]},
@@ -472,21 +472,21 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
 
         sales = [
             self.post(
-                'manager',
+                'general_manager',
                 'sales/',
-                {'name': name, 'customer': self.customer.pk, 'manager': self.users['manager'].pk},
+                {'name': name, 'customer': self.customer.pk, 'manager': self.users['general_manager'].pk},
                 status=201,
             )
             for name in ['合同甲', '合同乙']
         ]
         for sale in sales:
-            self.post('manager', f'sales/{sale["id"]}/quote/', {'amount': '100', 'reason': '确认'})
+            self.post('general_manager', f'sales/{sale["id"]}/quote/', {'amount': '100', 'reason': '确认'})
         data = {
             'date': TODAY,
             'contract_number': 'HT-CONCURRENT',
             'milestones': [{'title': '款项', 'amount': '100', 'due_date': TODAY}],
         }
-        results = self.together([('manager', f'sales/{sale["id"]}/sign/', data) for sale in sales])
+        results = self.together([('general_manager', f'sales/{sale["id"]}/sign/', data) for sale in sales])
         self.assertEqual(sorted(status for status, _ in results), [200, 400])
         self.assertEqual(SalesOrder.objects.filter(contract_number='HT-CONCURRENT').count(), 1)
 
@@ -522,15 +522,15 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
         from apps.business.models import SalesOrder
 
         result = self.post(
-            'manager',
+            'general_manager',
             'sales/',
-            {'name': '原需求', 'customer': self.customer.pk, 'manager': self.users['manager'].pk},
+            {'name': '原需求', 'customer': self.customer.pk, 'manager': self.users['general_manager'].pk},
             status=201,
         )
         sale = SalesOrder.objects.get(pk=result['id'])
         payload = {'expected_updated_at': sale.updated_at.isoformat(), 'reason': '更正'}
         results = self.together(
-            [('manager', f'sales/{sale.pk}/edit/', {**payload, 'name': name}) for name in ['需求甲', '需求乙']]
+            [('general_manager', f'sales/{sale.pk}/edit/', {**payload, 'name': name}) for name in ['需求甲', '需求乙']]
         )
         self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
         sale.refresh_from_db()
@@ -538,18 +538,18 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
 
     def test_concurrent_signing_creates_one_project_and_receivable(self):
         sale = self.post(
-            'manager',
+            'general_manager',
             'sales/',
             {
                 'name': '并发签约',
                 'customer': self.customer.pk,
-                'manager': self.users['manager'].pk,
+                'manager': self.users['general_manager'].pk,
             },
             status=201,
         )
-        self.post('manager', f'sales/{sale["id"]}/quote/', {'amount': '100', 'reason': '确认'})
+        self.post('general_manager', f'sales/{sale["id"]}/quote/', {'amount': '100', 'reason': '确认'})
         payload = {'date': TODAY, 'milestones': [{'title': '首款', 'amount': '100', 'due_date': TODAY}]}
-        results = self.together([('manager', f'sales/{sale["id"]}/sign/', payload)] * 2)
+        results = self.together([('general_manager', f'sales/{sale["id"]}/sign/', payload)] * 2)
         self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
         project_id = next(data['project'] for status, data in results if status == 200)
         self.assertEqual(Entry.objects.filter(project_id=project_id).count(), 1)

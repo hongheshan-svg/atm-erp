@@ -75,20 +75,20 @@ class MoneyScopeFixtures(BusinessFixtures):
         self.own = self.active_project()
         self.outsider = User.objects.create_user(username='manager2', role='manager')
         sale = self.post(
-            'manager',
+            'general_manager',
             'sales/',
             {
                 'name': '外部项目',
                 'customer': self.customer.pk,
-                'manager': self.outsider.pk,
+                'manager': self.users['general_manager'].pk,
                 'equipment_quantity': 1,
                 'warranty_months': 12,
             },
             status=201,
         )
-        self.post('manager', f'sales/{sale["id"]}/quote/', {'amount': '20000.00', 'reason': '外部项目报价'})
+        self.post('general_manager', f'sales/{sale["id"]}/quote/', {'amount': '20000.00', 'reason': '外部项目报价'})
         signed = self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale["id"]}/sign/',
             {
                 'date': TODAY,
@@ -211,35 +211,28 @@ class MoneyScopeFixtures(BusinessFixtures):
 
 class MoneyScopeTests(MoneyScopeFixtures, TestCase):
     def sales_money_leaks(self, role='manager'):
-        """已签约且关联非参与项目的销售单：行可见，合同额、回款、补充协议金额及合同附件按项目金额范围隐藏。"""
+        """项目经理只看负责或参与项目关联的销售单：非参与项目的销售单、回款、补充协议和附件一律不可见。"""
         leaks = []
         listed = {row['id']: row for row in self.fetch('sales/', {'page_size': 200}, role).data['results']}
-        self.assertIn(self.sale_id, listed, '销售单行可见性不变')
-        row = listed[self.sale_id]
-        if SALE_MONEY & set(row) or row.get('amounts_visible') is not False:
-            leaks.append(f'销售列表含非参与项目合同额 {row.get("contract_amount")}')
-        own = listed[self.own.sale.pk]
-        if not SALE_MONEY <= set(own) or own['amounts_visible'] is not True:
-            leaks.append('销售列表误隐藏本人负责项目合同额')
-        detail = self.fetch(f'sales/{self.sale_id}/', role=role).data
-        self.assertEqual(detail['project'], self.other.pk)
-        if SALE_MONEY & set(detail):
-            leaks.append(f'销售详情含非参与项目合同额 {detail.get("contract_amount")}')
-        progress = self.fetch(f'sales/{self.sale_id}/progress/', role=role).data
-        if progress['receivables'] or progress.get('amounts_visible') is not False:
-            leaks.append(f'销售交付与回款含非参与项目回款 {progress["receivables"]}')
+        if self.sale_id in listed:
+            leaks.append('销售列表含非参与项目的销售单')
+        own = listed.get(self.own.sale.pk)
+        if own is None or not SALE_MONEY <= set(own) or own['amounts_visible'] is not True:
+            leaks.append('销售列表误隐藏本人负责项目的销售单或合同额')
+        for path in (
+            f'sales/{self.sale_id}/',
+            f'sales/{self.sale_id}/progress/',
+            f'sales/{self.sale_id}/amendments/',
+        ):
+            if self.fetch(path, role=role).status_code != 404:
+                leaks.append(f'非参与项目销售单可读 {path}')
         export = self.fetch('sales/export/', {'file_format': 'csv'}, role).content.decode('utf-8-sig')
-        if '20000' in export or self.other.sale.code not in export:
-            leaks.append('销售导出含非参与项目合同额或误删销售行')
-        history = self.fetch(f'sales/{self.sale_id}/amendments/', role=role).data
-        if any('amount' in {*record['before'], *record['after']} or record['document'] for record in history):
-            leaks.append(f'补充协议记录含非参与项目金额或合同附件 {history}')
+        if '20000' in export or self.other.sale.code in export:
+            leaks.append('销售导出含非参与项目销售单')
         sale_docs = {row['id'] for row in self.fetch('documents/', {'sale': self.sale_id}, role).data['results']}
         project_docs = {row['id'] for row in self.fetch('documents/', {'project': self.other.pk}, role).data['results']}
-        if self.sale_contract in sale_docs | project_docs:
-            leaks.append('附件列表含非参与项目销售合同')
-        if self.sale_technical not in sale_docs:
-            leaks.append('附件列表误隐藏销售技术附件')
+        if {self.sale_contract, self.sale_technical} & (sale_docs | project_docs):
+            leaks.append('附件列表含非参与项目销售单附件')
         for path in (f'documents/{self.sale_contract}/', f'documents/{self.sale_contract}/download/'):
             if self.fetch(path, role=role).status_code != 404:
                 leaks.append(f'非参与项目销售合同附件可读 {path}')
@@ -482,65 +475,60 @@ class MoneyScopeTests(MoneyScopeFixtures, TestCase):
         self.assertEqual(more, rows + 2)
         self.assertEqual(after, before)
 
-    def test_unsigned_and_own_sales_keep_amounts_for_managers(self):
+    def test_unrelated_sales_are_hidden_from_project_managers_but_owners_keep_amounts(self):
         draft = self.post(
             'admin',
             'sales/',
             {
                 'name': '外部需求',
                 'customer': self.customer.pk,
-                'manager': self.outsider.pk,
+                'manager': self.users['sales_manager'].pk,
                 'equipment_quantity': 1,
                 'warranty_months': 12,
             },
             status=201,
         )
         self.post('admin', f'sales/{draft["id"]}/quote/', {'amount': '3000.00', 'reason': '外部初步报价'})
-        owned = {}
-        for owner in ('manager', 'sales_manager'):
-            sale = self.post(
-                'admin',
-                'sales/',
-                {
-                    'name': f'{owner}负责的销售',
-                    'customer': self.customer.pk,
-                    'manager': self.users[owner].pk,
-                    'equipment_quantity': 1,
-                    'warranty_months': 12,
-                },
-                status=201,
-            )
-            self.post('admin', f'sales/{sale["id"]}/quote/', {'amount': '7000.00', 'reason': '本人报价'})
-            signed = self.post(
-                'admin',
-                f'sales/{sale["id"]}/sign/',
-                {
-                    'date': TODAY,
-                    'manager': self.outsider.pk,
-                    'members': [],
-                    'milestones': [{'title': '合同款', 'amount': '7000.00', 'due_date': TODAY}],
-                },
-            )
-            project = Project.objects.get(pk=signed['project'])
-            self.assertFalse(project_allowed(self.users[owner], project, MONEY_READERS))
-            owned[owner] = (sale['id'], self.upload_sale(sale['id'], 'contract'))
+        sale = self.post(
+            'admin',
+            'sales/',
+            {
+                'name': '销售经理负责的销售',
+                'customer': self.customer.pk,
+                'manager': self.users['sales_manager'].pk,
+                'equipment_quantity': 1,
+                'warranty_months': 12,
+            },
+            status=201,
+        )
+        self.post('admin', f'sales/{sale["id"]}/quote/', {'amount': '7000.00', 'reason': '本人报价'})
+        signed = self.post(
+            'admin',
+            f'sales/{sale["id"]}/sign/',
+            {
+                'date': TODAY,
+                'manager': self.outsider.pk,
+                'members': [],
+                'milestones': [{'title': '合同款', 'amount': '7000.00', 'due_date': TODAY}],
+            },
+        )
+        project = Project.objects.get(pk=signed['project'])
+        self.assertFalse(project_allowed(self.users['sales_manager'], project, MONEY_READERS))
+        document = self.upload_sale(sale['id'], 'contract')
+        # 项目经理（兼任采购、销售经理也一样）看不到与自己项目无关的销售单，未签约的也不行。
         for extras in ([], ['sales_manager'], ['purchaser']):
             with self.subTest(extras=extras):
                 self.act_as(*extras)
-                draft_detail = self.fetch(f'sales/{draft["id"]}/').data
-                self.assertEqual(draft_detail['quote_amount'], '3000.00')
-                self.assertTrue(draft_detail['amounts_visible'])
-                sale_id, document = owned['manager']
-                detail, _ = self.assert_sale_money_visible(sale_id=sale_id, document=document)
-                self.assertEqual(detail['contract_amount'], '7000.00')
+                for sale_id in (draft['id'], sale['id']):
+                    self.assertEqual(self.fetch(f'sales/{sale_id}/').status_code, 404)
                 self.assertEqual(self.sales_money_leaks(), [])
                 if extras == ['sales_manager']:
-                    bucket = {row['id']: row for row in self.fetch('workbench/').data['sales']['results']}
-                    self.assertFalse(SALE_MONEY & set(bucket[self.sale_id]))
-                    self.assertEqual(bucket[sale_id]['contract_amount'], '7000.00')
-        sale_id, document = owned['sales_manager']
-        detail, _ = self.assert_sale_money_visible('sales_manager', sale_id, document)
+                    bucket = {row['id'] for row in self.fetch('workbench/').data['sales']['results']}
+                    self.assertNotIn(self.sale_id, bucket)
+        # 销售负责人仍能看到本人负责销售单的合同额、回款与合同附件。
+        detail, _ = self.assert_sale_money_visible('sales_manager', sale['id'], document)
         self.assertEqual(detail['contract_amount'], '7000.00')
+        self.assertEqual(self.fetch(f'sales/{draft["id"]}/', role='sales_manager').data['quote_amount'], '3000.00')
 
     def test_amendment_amounts_follow_project_money_scope(self):
         detail = self.fetch(f'sales/{self.sale_id}/', role='admin').data
@@ -560,13 +548,8 @@ class MoneyScopeTests(MoneyScopeFixtures, TestCase):
             },
         )
         self.act_as('purchaser')
-        history = self.fetch(f'sales/{self.sale_id}/amendments/').data
-        self.assertEqual(len(history), 1)
-        self.assertEqual(history[0]['before'], {'equipment_quantity': 1, 'warranty_months': 12})
-        self.assertEqual(history[0]['after'], {'equipment_quantity': 1, 'warranty_months': 12})
-        self.assertIsNone(history[0]['document'])
-        self.assertIsNone(history[0]['document__original_name'])
-        self.assertEqual(history[0]['reason'], '增加调试范围')
+        # 非参与项目的项目经理看不到该销售单，补充协议记录同样不可读。
+        self.assertEqual(self.fetch(f'sales/{self.sale_id}/amendments/').status_code, 404)
         self.assertEqual(self.sales_money_leaks(), [])
         self.assertNotIn('25000', self.fetch('sales/export/', {'file_format': 'csv'}).content.decode('utf-8-sig'))
 
@@ -581,9 +564,8 @@ class MoneyScopeTests(MoneyScopeFixtures, TestCase):
     def test_non_member_manager_signed_sale_upload_foreign_warranty_expense_and_flags(self):
         from apps.business.models import Delivery, StockMove
 
-        # 未参与项目的项目经理不能向他人已签约销售单上传附件，且 can_upload_documents 为 False。
-        sale_detail = self.fetch(f'sales/{self.sale_id}/').data
-        self.assertFalse(sale_detail['can_upload_documents'])
+        # 未参与项目的项目经理看不到他人已签约销售单，也不能上传附件。
+        self.assertEqual(self.fetch(f'sales/{self.sale_id}/').status_code, 404)
         for category in ('contract', 'other'):
             response = self.clients['manager'].post(
                 '/api/business/documents/',

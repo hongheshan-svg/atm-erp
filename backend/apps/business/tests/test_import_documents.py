@@ -288,7 +288,7 @@ class DocumentTests(BusinessFixtures, TestCase):
 
     def test_order_attachment_permissions_apply_to_listing_export_and_download(self):
         sale = SalesOrder.objects.get(project=self.project)
-        sales_doc = self.owner_upload('manager', 'sale', sale.pk, category='other')['id']
+        sales_doc = self.owner_upload('general_manager', 'sale', sale.pk, category='other')['id']
         purchase = self.purchase(self.project)
         purchase_doc = self.owner_upload('purchaser', 'purchase', purchase.pk)['id']
         project_doc = self.upload(role='manager', category='contract')['id']
@@ -354,7 +354,7 @@ class DocumentTests(BusinessFixtures, TestCase):
         sale = SalesOrder.objects.get(project=self.project)
         purchase = self.purchase(self.project)
         purchase_doc = self.owner_upload('purchaser', 'purchase', purchase.pk)['id']
-        sales_doc = self.owner_upload('manager', 'sale', sale.pk)['id']
+        sales_doc = self.owner_upload('general_manager', 'sale', sale.pk)['id']
         payload = {
             'expected_updated_at': sale.updated_at.isoformat(),
             'document': purchase_doc,
@@ -364,8 +364,8 @@ class DocumentTests(BusinessFixtures, TestCase):
             'equipment_quantity': 2,
             'warranty_months': 12,
         }
-        self.post('manager', f'sales/{sale.pk}/amend/', payload, status=404)
-        self.post('manager', f'sales/{sale.pk}/amend/', {**payload, 'document': sales_doc})
+        self.post('general_manager', f'sales/{sale.pk}/amend/', payload, status=404)
+        self.post('general_manager', f'sales/{sale.pk}/amend/', {**payload, 'document': sales_doc})
         sale.refresh_from_db()
         self.assertEqual(sale.equipment_quantity, 2)
 

@@ -136,12 +136,13 @@ class TransferTests(BusinessFixtures, TestCase):
         self.commit('partners', partners)
         self.assertEqual(Partner.objects.get(name='往来').phone, '001234')
         detail = ['导入需求', 'C1', '刘经理', '说明', TODAY, '2', '12']
-        self.commit('sales', self.preview('sales', [detail]))
+        # 项目经理不能做销售负责人：销售单由总经理负责，项目仍由项目经理负责。
+        self.commit('sales', self.preview('sales', [['导入需求', 'C1', 'general_manager', *detail[3:]]]))
         self.assertEqual(SalesOrder.objects.get(name='导入需求').status, 'draft')
         self.commit('projects', self.preview('projects', [detail + ['吴兴广；mechanical_engineer']]))
         project = Project.objects.get(name='导入需求')
         self.assertEqual(project.manager_id, self.users['manager'].pk)
-        self.assertEqual(SalesOrder.objects.get(name='导入需求').manager_id, self.users['manager'].pk)
+        self.assertEqual(SalesOrder.objects.get(name='导入需求').manager_id, self.users['general_manager'].pk)
         self.assertTrue(project.members.filter(username='member').exists())
         self.assertTrue(project.members.filter(username='mechanical_engineer').exists())
         other = Item.objects.create(code='I2', name='第二物料')
@@ -553,7 +554,7 @@ class TransferTests(BusinessFixtures, TestCase):
                 '单位': '台',
             },
             'partners': {'往来单位': '模板供应商', '类型': '供应商', '采购账期': '月结30天', '电话': '00123'},
-            'sales': {'销售名称': '模板销售', '客户编码': 'C1', '负责人姓名或账号': 'manager', '设备数量': '1'},
+            'sales': {'销售名称': '模板销售', '客户编码': 'C1', '负责人姓名或账号': 'general_manager', '设备数量': '1'},
             'projects': {'项目名称': '模板项目', '客户编码': 'C1', '负责人姓名或账号': 'manager', '设备数量': '1'},
             'purchases': {
                 '分组号': 'G1',

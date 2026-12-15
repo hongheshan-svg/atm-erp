@@ -159,12 +159,17 @@ class PermissionQueryTests(BusinessFixtures, TestCase):
                 response = self.clients['manager'].get('/api/business/sales/', {'page_size': size})
             self.assertEqual(len(response.data['results']), size)
             counts.append(len(queries))
+            # 项目经理只看到负责或参与项目关联的销售单，金额随项目范围可见；其他项目的销售单不出现在列表中。
+            self.assertEqual(response.data['count'], len(inside))
             for row in response.data['results']:
-                self.assertEqual(row['amounts_visible'], row['project'] in inside)
-                self.assertEqual('contract_amount' in row, row['project'] in inside)
+                self.assertIn(row['project'], inside)
+                self.assertTrue(row['amounts_visible'])
+                self.assertIn('contract_amount', row)
         self.assertEqual(counts[0], counts[1], f'sales 20/200行查询数: {counts}')
-        outside = self.clients['manager'].get(f'/api/business/sales/{self.outside.sale.pk}/').data
-        self.assertEqual((outside['amounts_visible'], 'contract_amount' in outside), (False, False))
+        response = self.clients['manager'].get(f'/api/business/sales/{self.outside.sale.pk}/')
+        self.assertEqual(response.status_code, 404)
+        outside = self.clients['general_manager'].get(f'/api/business/sales/{self.outside.sale.pk}/').data
+        self.assertEqual((outside['amounts_visible'], 'contract_amount' in outside), (True, True))
 
         exports = []
         for extra in range(2):

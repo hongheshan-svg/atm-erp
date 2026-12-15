@@ -360,7 +360,7 @@ class UserSerializer(serializers.ModelSerializer):
             *attrs.get('additional_roles', self.instance.additional_roles if self.instance else []),
         }
         if report_access and 'manager' not in target_roles:
-            raise ValidationError({'management_reports': '总经理报表授权仅用于经理角色账号；管理员默认可查看。'})
+            raise ValidationError({'management_reports': '经营报表授权仅用于项目经理账号；管理员和总经理默认可查看。'})
         if not self.instance and 'password' not in attrs:
             raise ValidationError({'password': '新增用户必须设置密码。'})
         # Admin-assigned initial/reset passwords have no strength restrictions.

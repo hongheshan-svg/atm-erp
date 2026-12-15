@@ -27,7 +27,8 @@ test('真实角色处理同料多单元、退回修改、隔离品、补充协�
   await page.goto('/erp/settings')
   const people: Record<string, Page> = {}
   const errors: string[] = []
-  for (const role of ['manager', 'purchaser', 'warehouse', 'finance']) {
+  // 总经理建销售单、签约、签补充协议并管理项目；项目经理不经手销售单。
+  for (const role of ['general_manager', 'purchaser', 'warehouse', 'finance']) {
     await page.getByRole('button', { name: '新增用户', exact: true }).click()
     await fill(page, '用户名', `${role}review${suffix}`)
     await fill(page, '姓名', `${role}review${suffix}`)
@@ -41,7 +42,7 @@ test('真实角色处理同料多单元、退回修改、隔离品、补充协�
     await login(p, `${role}review${suffix}`, password)
     people[role] = p
   }
-  const { manager, purchaser, warehouse, finance } = people
+  const { general_manager: manager, purchaser, warehouse, finance } = people
   await purchaser.goto('/erp/masterdata')
   await purchaser.getByRole('button', { name: '新增物料', exact: true }).click()
   await fill(purchaser, '物料名称', `共用传感器${suffix}`)
@@ -64,7 +65,7 @@ test('真实角色处理同料多单元、退回修改、隔离品、补充协�
   await manager.getByRole('button', { name: '新建销售', exact: true }).click()
   await fill(manager, '销售名称', name)
   await choose(manager, '客户', `customer${suffix}`)
-  await choose(manager, '负责人', `managerreview${suffix}`)
+  await choose(manager, '负责人', `general_managerreview${suffix}`)
   await submitDialog(manager)
   await action(manager, row(manager, name), '报价')
   await fill(manager, '报价金额（元）', '1000')

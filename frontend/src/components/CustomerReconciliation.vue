@@ -32,7 +32,7 @@ const error = ref('')
 const command = ref<Command | null>(null)
 
 const canFinanceAct = computed(() => can(['admin', 'finance']))
-const canProjectLink = computed(() => can(['admin', 'finance', 'manager']))
+const canProjectLink = computed(() => can(['admin', 'finance', 'general_manager', 'manager']))
 
 interface ContractGroup { sale: number | string; first: Row; rows: Row[]; net: number; paid: number; balance: number }
 
@@ -87,7 +87,7 @@ function queryParams(includePage = true) {
 }
 
 async function load() {
-  if (!can(['admin', 'finance', 'manager', 'sales_manager'])) return
+  if (!can(['admin', 'finance', 'general_manager', 'manager', 'sales_manager'])) return
   const current = ++generation
   busy.value = true
   error.value = ''

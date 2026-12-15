@@ -19,6 +19,7 @@ from apps.core.permissions import (
     OPERATION_ROLES,
     PURCHASERS,
     SALES,
+    SALES_ADMINS,
     SALES_READERS,
     has_role,
     project_allowed,
@@ -26,6 +27,7 @@ from apps.core.permissions import (
     require_project,
     require_role,
     require_sale,
+    sales_for,
 )
 
 from ..models import Document, ExpenseClaim, HRRequest, Item, Project, PurchaseOrder, SalesOrder
@@ -45,13 +47,12 @@ def visible_documents(user, queryset):
             )
         allowed |= direct | Q(item__isnull=False)
     if has_role(user, SALES_READERS):
-        sales = SalesOrder.objects.all()
+        # 附件跟随销售单可见范围（项目经理只看关联项目的销售单）；
         # 销售合同附件与合同额同一口径：未签约或本人负责的销售可见，关联项目后按该项目金额读取范围。
+        sales = sales_for(user, SalesOrder.objects.all())
         money = Q(sale__project__isnull=True) | Q(sale__manager=user)
         if has_role(user, MONEY_READERS):
             money |= Q(sale__project__in=projects_for(user, Project.objects.all(), MONEY_READERS))
-        else:
-            sales = sales.filter(manager=user)
         allowed |= Q(sale__in=sales) & (~Q(category__in=MONEY_CATEGORIES) | money)
     if has_role(user, PURCHASERS | FINANCE):
         allowed |= Q(
@@ -268,7 +269,7 @@ def upload(
                 if owner == 'sale':
                     require_sale(user, source)
                     if project is not None and source.manager_id != user.pk:
-                        require_project(user, project, MANAGERS)
+                        require_project(user, project, SALES_ADMINS)
                 elif project:
                     require_project(user, project, roles)
                 context.update(project=project, source=source)
@@ -334,11 +335,13 @@ def removal_allowed(user, document, owner=None, project=None):
         project = project if project is not None else sale.project
         if not has_role(user, SALES):
             return False
-        if not has_role(user, MANAGERS) and sale.manager_id != user.pk:
+        if not has_role(user, SALES_ADMINS) and sale.manager_id != user.pk:
             return False
-        if project is not None and sale.manager_id != user.pk and not project_allowed(user, project, MANAGERS):
+        if project is not None and sale.manager_id != user.pk and not project_allowed(user, project, SALES_ADMINS):
             return False
-        manager_override = has_role(user, MANAGERS) if project is None else project_allowed(user, project, MANAGERS)
+        manager_override = (
+            has_role(user, SALES_ADMINS) if project is None else project_allowed(user, project, SALES_ADMINS)
+        )
         return document.created_by_id == user.pk or manager_override
     if document.purchase_id:
         purchase = owner or document.purchase
@@ -472,16 +475,17 @@ def _lock_for_removal(user, document_ids):
             elif document.sale_id:
                 require_sale(user, owner)
                 if project is not None and owner.manager_id != user.pk:
-                    require_project(user, project, MANAGERS)
+                    require_project(user, project, SALES_ADMINS)
             elif document.purchase_id:
                 require_project(user, project, PURCHASERS)
             elif project is not None and not project_allowed(user, project, MANAGERS):
                 require_project(user, project, removal_roles(document))
             if not document.hr_request_id and not document.expense_claim_id and not document.item_id:
+                override_roles = SALES_ADMINS if document.sale_id else MANAGERS
                 manager_override = (
-                    has_role(user, MANAGERS)
+                    has_role(user, override_roles)
                     if document.sale_id and project is None
-                    else (project is not None and project_allowed(user, project, MANAGERS))
+                    else (project is not None and project_allowed(user, project, override_roles))
                 )
                 if document.created_by_id != user.pk and not manager_override:
                     raise PermissionDenied('只能删除本人上传的附件；其他附件请由项目经理或管理员处理。')

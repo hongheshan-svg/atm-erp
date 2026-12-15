@@ -1450,22 +1450,27 @@ class ReceivableTriggerTests(ExecutionFixtures, TestCase):
 
     def signed(self, milestones, *, equipment=2):
         sale = self.post(
-            'manager',
+            'general_manager',
             'sales/',
             {
                 'name': '分批交付设备',
                 'customer': self.customer.pk,
-                'manager': self.users['manager'].pk,
+                'manager': self.users['general_manager'].pk,
                 'equipment_quantity': equipment,
             },
             status=201,
         )
         total = sum((Decimal(row['amount']) for row in milestones), Decimal('0'))
-        self.post('manager', f'sales/{sale["id"]}/quote/', {'amount': str(total)})
+        self.post('general_manager', f'sales/{sale["id"]}/quote/', {'amount': str(total)})
         result = self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale["id"]}/sign/',
-            {'date': TODAY, 'members': [self.users['member'].pk], 'milestones': milestones},
+            {
+                'date': TODAY,
+                'manager': self.users['manager'].pk,
+                'members': [self.users['member'].pk],
+                'milestones': milestones,
+            },
         )
         return Project.objects.get(pk=result['project'])
 
@@ -1597,12 +1602,12 @@ class ReceivableTriggerTests(ExecutionFixtures, TestCase):
 
     def test_invalid_trigger_rows_are_rejected_without_side_effects(self):
         sale = self.post(
-            'manager',
+            'general_manager',
             'sales/',
-            {'name': '校验', 'customer': self.customer.pk, 'manager': self.users['manager'].pk},
+            {'name': '校验', 'customer': self.customer.pk, 'manager': self.users['general_manager'].pk},
             status=201,
         )
-        self.post('manager', f'sales/{sale["id"]}/quote/', {'amount': '100'})
+        self.post('general_manager', f'sales/{sale["id"]}/quote/', {'amount': '100'})
         base = {'title': '合同款', 'amount': '100', 'due_date': TODAY}
         for row in (
             {**base, 'trigger': 'delivered'},
@@ -1610,7 +1615,7 @@ class ReceivableTriggerTests(ExecutionFixtures, TestCase):
             {**base, 'trigger': 'all_shipped', 'trigger_days': 366},
             {**base, 'trigger': 'all_shipped', 'trigger_days': -1},
         ):
-            self.post('manager', f'sales/{sale["id"]}/sign/', {'date': TODAY, 'milestones': [row]}, status=400)
+            self.post('general_manager', f'sales/{sale["id"]}/sign/', {'date': TODAY, 'milestones': [row]}, status=400)
         self.assertFalse(Entry.objects.exists())
         self.assertFalse(Project.objects.exists())
 

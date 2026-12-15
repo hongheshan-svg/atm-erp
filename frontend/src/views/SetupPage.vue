@@ -15,7 +15,7 @@ const steps = ['管理员账号', '公司资料', '人员与兼岗', '编号规�
 const stepHelp = [
   '请妥善保存管理员账号与新密码。完成配置后，需要使用新密码重新登录。',
   '此处信息将用于采购合同等业务单据，可在设置中维护。',
-  '岗位可兼任。系统没有单独的「总经理」岗位：总经理请选「项目经理」，再勾选「总经理经营报表授权」，日后可在用户管理中调整。',
+  '岗位可兼任。总经理请选「总经理」：拥有项目经理的全部权限且不限项目，可办理销售单，默认可看经营报表。项目经理只管负责或参与的项目，不经手销售单；如需看经营报表可另勾选授权，日后可在用户管理中调整。',
   '可直接使用默认规则。物料支持手填编码，编号规则只影响之后新建的单据。',
   '请核对公司与人员信息。启用后即可维护客户、物料并创建销售单。',
 ]
@@ -134,12 +134,12 @@ onBeforeRouteLeave(() => { clearPasswords() })
               <label class="field"><span>姓名</span><input v-model="person.display_name" required maxlength="80" autocomplete="off" /></label>
               <label class="field"><span>登录密码</span><InitialPasswordInput v-model="person.password" label="登录密码" required :disabled="busy" /><small>可随机生成或自行设置，不限制长度和字符组合。请通知用户登录后在“设置 → 我的账户”修改密码。</small></label>
               <fieldset class="role-checks"><legend>岗位（可多选）</legend><label v-for="(name, role) in roleNames" :key="role"><input v-model="person.roles" type="checkbox" :value="role" @change="person.management_reports = person.roles.includes('manager') && person.management_reports" />{{ name }}</label></fieldset>
-              <label v-if="person.roles.includes('manager')"><input v-model="person.management_reports" type="checkbox" />总经理经营报表授权</label>
+              <label v-if="person.roles.includes('manager')"><input v-model="person.management_reports" type="checkbox" />经营报表授权（项目经理）</label>
               <label class="field"><span>小时成本（元）</span><input v-model="person.hourly_cost" aria-label="小时成本（元）" required type="number" min="0" step="0.01" /><small>用于机械、电气、软件、装配及调试任务的人工成本核算；按企业统一口径填写。</small></label>
               <el-button type="danger" plain @click="team.splice(i, 1)">移除此人员</el-button>
             </section>
             <el-button :disabled="team.length >= 50" @click="addMember">添加人员</el-button>
-            <p class="muted">总经理报表权限默认关闭。自己提交的采购、付款等仍要由别人审批，兼任多个岗位也不例外。</p>
+            <p class="muted">项目经理的经营报表权限默认关闭，总经理默认可看。自己提交的采购、付款等仍要由别人审批，兼任多个岗位也不例外。</p>
           </template>
           <template v-else-if="step === 3">
             <p>直接使用默认规则即可。物料新增及导入也支持手填编码；实际合同编号在签约时填写。</p>

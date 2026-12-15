@@ -101,7 +101,7 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
         project = models.Project.objects.get(pk=signed['project'])
         sale_obj = models.SalesOrder.objects.get(pk=sale_id)
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale_id}/amend/',
             {
                 'expected_updated_at': sale_obj.updated_at.isoformat(),
@@ -436,7 +436,7 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
         self.assertGreater(before_entries, 0)
 
         # 所有非管理员角色（含兼岗）读写均返回 403
-        for role in ('manager', 'sales_manager', 'purchaser', 'warehouse', 'finance', 'member'):
+        for role in ('general_manager', 'manager', 'sales_manager', 'purchaser', 'warehouse', 'finance', 'member'):
             self.assertEqual(self.clients[role].get('/api/business/module-purge/').status_code, 403)
             self.post(
                 role,

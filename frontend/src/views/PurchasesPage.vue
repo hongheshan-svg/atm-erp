@@ -18,9 +18,9 @@ const tabs = computed(() => [
   { key: 'orders', label: '采购订单', resources: ['purchases'] },
   { key: 'expedite', label: '供应商催货看板' },
   ...(can(['admin', 'purchaser', 'purchase_manager']) ? [{ key: 'consolidate', label: '跨项目合单采购' }] : []),
-  ...(can(['admin', 'finance', 'manager', 'purchaser', 'purchase_manager']) ? [{ key: 'monthly', label: '供应商月度对账' }] : []),
+  ...(can(['admin', 'finance', 'general_manager', 'manager', 'purchaser', 'purchase_manager']) ? [{ key: 'monthly', label: '供应商月度对账' }] : []),
   // 询价、评价、协议价与后端 PURCHASE_MONEY_READERS 一致：涉及价格，仓管等不可见。
-  ...(can(['admin', 'finance', 'manager', 'purchaser', 'purchase_manager']) ? [
+  ...(can(['admin', 'finance', 'general_manager', 'manager', 'purchaser', 'purchase_manager']) ? [
     { key: 'inquiries', label: '询价比价' },
     { key: 'scorecard', label: '供应商评价' },
     { key: 'agreements', label: '协议价' },

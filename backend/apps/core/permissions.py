@@ -3,7 +3,9 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission
 
 ADMIN = {'admin'}
-MANAGERS = {'admin', 'manager'}
+# 总经理（general_manager）拥有经理的全部业务权限且不限项目；项目经理（manager）只管负责或参与的项目。
+GENERAL_MANAGERS = {'admin', 'general_manager'}
+MANAGERS = GENERAL_MANAGERS | {'manager'}
 PRODUCTION_MANAGERS = MANAGERS | {'production_manager'}
 PRODUCTION_TASK_KINDS = ('assembly', 'test', 'install', 'service')
 ENGINEERS = {'mechanical_engineer', 'electrical_engineer'}
@@ -14,23 +16,26 @@ ITEM_WRITERS = PURCHASERS | ENGINEERS
 WAREHOUSE = {'admin', 'warehouse'}
 FINANCE = {'admin', 'finance'}
 HR_ADMINS = {'admin', 'hr_admin'}
-HR_APPROVERS = HR_ADMINS | {'manager', 'production_manager', 'sales_manager', 'purchase_manager'}
+HR_APPROVERS = HR_ADMINS | {'manager', 'general_manager', 'production_manager', 'sales_manager', 'purchase_manager'}
 HR_SUMMARY_READERS = HR_ADMINS | FINANCE
-MONEY_READERS = {'admin', 'manager', 'finance'}
+MONEY_READERS = {'admin', 'general_manager', 'manager', 'finance'}
 PURCHASE_MONEY_READERS = MONEY_READERS | PURCHASERS
 PURCHASE_READERS = PURCHASERS | WAREHOUSE | FINANCE
 OPERATION_ROLES = PURCHASE_READERS | {'member', 'production_manager'} | ENGINEERS
 ALL_ROLES = OPERATION_ROLES | {'sales_manager', 'hr_admin'}
-SALES = MANAGERS | {'sales_manager'}
+# 销售单写入只归管理员、总经理和销售经理；项目经理只读负责或参与项目关联的销售单（见 sales_for）。
+# 撤销签约、更正合同、补充协议、转交负责人这类合同层面的操作只归管理员和总经理（SALES_ADMINS）。
+SALES = GENERAL_MANAGERS | {'sales_manager'}
+SALES_ADMINS = GENERAL_MANAGERS
 SALES_READERS = MONEY_READERS | {'sales_manager'}
 # 纯客户资料（联系人、税号、开户行）只给销售与收款相关岗位：采购、仓库、工程和生产岗位看不到客户，
-# 只看供应商和「客户及供应商」；能新建、修改纯客户的是管理员、总经理和销售经理。
-CUSTOMER_READERS = SALES | FINANCE
-CUSTOMER_WRITERS = SALES
-GLOBAL_PROJECT_ROLES = {'admin', 'purchaser', 'purchase_manager', 'warehouse', 'finance'}
+# 只看供应商和「客户及供应商」；能新建、修改纯客户的是管理员、总经理、项目经理和销售经理。
+CUSTOMER_READERS = SALES | FINANCE | {'manager'}
+CUSTOMER_WRITERS = SALES | {'manager'}
+GLOBAL_PROJECT_ROLES = {'admin', 'general_manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'}
 # 没有项目归属的库存金额（库存结存、期初与盘点流水）汇总了各项目的采购成本：只对管理员、财务和采购岗位开放，
-# 外加获授权的总经理（见 can_read_stock_value）；普通项目经理只看负责或参与项目的金额，仓管不可见成本。
-STOCK_VALUE_READERS = {'admin', 'finance', 'purchaser', 'purchase_manager'}
+# 外加总经理和获报表授权的项目经理（见 can_read_stock_value）；普通项目经理只看负责或参与项目的金额，仓管不可见成本。
+STOCK_VALUE_READERS = {'admin', 'general_manager', 'finance', 'purchaser', 'purchase_manager'}
 PURCHASE_ROLES = {'purchaser', 'purchase_manager'}
 # 采购业务的岗位范围：所需角色含采购岗位、且只在采购、仓库、财务、工程岗位内取值的动作（采购单、补库、采购合同、
 # 图纸包等）才算采购业务；含普通成员、生产主管的通用项目范围，以及只含经理、财务的项目金额与维护动作都不算。
@@ -38,13 +43,24 @@ PURCHASE_DOMAIN = PURCHASE_READERS | ENGINEERS
 
 
 def sales_for(user, queryset):
+    """可读销售单：管理员、总经理、财务看全部；销售经理看本人负责的；项目经理看负责或参与项目关联的（只读）。"""
     require_role(user, SALES_READERS)
-    return queryset if has_role(user, MONEY_READERS) else queryset.filter(manager=user)
+    if has_role(user, GLOBAL_PROJECT_ROLES & SALES_READERS):
+        return queryset
+    scope = Q(pk__in=[])
+    if has_role(user, {'sales_manager'}):
+        scope |= Q(manager=user)
+    if has_role(user, {'manager'}):
+        from apps.business.models import Project
+
+        # 子查询不产生重复行，调用方仍可 select_for_update（DISTINCT 不能与 FOR UPDATE 同用）。
+        scope |= Q(project__in=Project.objects.filter(Q(manager=user) | Q(members=user)).values('pk'))
+    return queryset.filter(scope)
 
 
 def require_sale(user, sale):
     require_role(user, SALES)
-    if not has_role(user, MANAGERS) and sale.manager_id != user.pk:
+    if not has_role(user, SALES_ADMINS) and sale.manager_id != user.pk:
         raise PermissionDenied('仅能操作自己负责的销售单。')
 
 
@@ -66,8 +82,8 @@ def require_role(user, allowed):
 
 
 def reports_allowed(user):
-    """经营报表：管理员默认可看；总经理沿用 manager 角色，由管理员显式开启 management_reports。"""
-    return has_role(user, ADMIN) or (has_role(user, MANAGERS) and user.management_reports)
+    """经营报表：管理员和总经理默认可看；项目经理由管理员显式开启 management_reports（兼容拆分总经理前的授权）。"""
+    return has_role(user, GENERAL_MANAGERS) or (has_role(user, MANAGERS) and user.management_reports)
 
 
 def require_reports(user):

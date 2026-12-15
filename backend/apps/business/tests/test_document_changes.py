@@ -116,10 +116,10 @@ class SaleChangeHistoryTests(BusinessFixtures, TestCase):
 
     def test_timeline_versions_and_requirement_edit(self):
         sale, project = self.signed()
-        form = self.get('manager', f'sales/{sale.pk}/correct/')
+        form = self.get('general_manager', f'sales/{sale.pk}/correct/')
         entry = Entry.objects.get(project=project, kind='receivable')
         self.post(
-            'manager',
+            'general_manager',
             f'sales/{sale.pk}/correct/',
             {
                 'expected_updated_at': form['updated_at'],

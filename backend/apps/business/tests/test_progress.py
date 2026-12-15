@@ -359,7 +359,11 @@ class ProgressTests(BusinessFixtures, TestCase):
         for index, role in enumerate(['admin', 'manager']):
             self.draft(entry, f'PRE-MULTI-{index}', self.users[role])
         handlers = self.progress(category='entries')['results'][0]['handlers']
-        self.assertEqual({person['id'] for person in handlers}, {self.users['admin'].pk, self.users['manager'].pk})
+        # 总经理不限项目，也是预付款对账的确认人。
+        self.assertEqual(
+            {person['id'] for person in handlers},
+            {self.users['admin'].pk, self.users['manager'].pk, self.users['general_manager'].pk},
+        )
 
     def test_stale_prepayment_draft_is_routed_to_finance_to_void_and_rebuild(self):
         purchase = BusinessFixtures.purchase(self, self.project)

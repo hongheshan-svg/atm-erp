@@ -5,7 +5,7 @@ import { test, expect, login, accountTokens, type Page } from './fixtures'
 // Expected navigation is deliberately independent of the production navigation helper.
 const identities = [
   { key: 'admin', roles: ['admin'], pages: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'settings'] },
-  { key: 'general_manager', roles: ['manager'], pages: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'settings'] },
+  { key: 'general_manager', roles: ['general_manager'], pages: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'settings'] },
   { key: 'manager', roles: ['manager'], pages: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'settings'] },
   { key: 'sales_manager', roles: ['sales_manager'], pages: ['workbench', 'sales', 'hr', 'masterdata', 'settings'] },
   { key: 'purchaser', roles: ['purchaser'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'settings'] },
@@ -83,7 +83,7 @@ test.beforeAll(async ({ request }) => {
   for (const identity of identities) {
     const response = await request.post('/api/auth/users/', { headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() }, data: {
       username: `audit_${identity.key}_${suffix}`, display_name: `岗位验收${identity.key}`,
-      roles: identity.roles, password, management_reports: identity.key === 'general_manager',
+      roles: identity.roles, password, management_reports: false,
     } })
     expect(response.status(), await response.text()).toBe(201)
     accounts[identity.key] = await response.json()

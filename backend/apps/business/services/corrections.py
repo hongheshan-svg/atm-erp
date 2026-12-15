@@ -9,6 +9,7 @@ from apps.core.permissions import (
     BOM_WRITERS,
     GLOBAL_PROJECT_ROLES,
     MANAGERS,
+    SALES_ADMINS,
     has_role,
     project_allowed,
     task_management_roles,
@@ -61,6 +62,9 @@ def sync_sale(user, project):
     if sale is None:
         return []
     changed = [field for field in SHARED_SALE_FIELDS if getattr(sale, field) != getattr(project, field)]
+    if changed and not has_role(user, SALES_ADMINS):
+        # 项目经理不改销售单：关联销售单的名称、客户、需求、交期、数量、质保由总经理或管理员修改，交期延误走「调整工期」。
+        raise PermissionDenied('该项目关联销售单，名称、需求、交期等合同信息须由总经理或管理员修改。')
     for field in changed:
         setattr(sale, field, getattr(project, field))
     if changed:

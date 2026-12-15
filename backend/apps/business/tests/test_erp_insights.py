@@ -94,7 +94,7 @@ class DocumentFlowTests(InsightFixtures, TestCase):
         self.assertNotIn('entries', {group['key'] for group in warehouse['downstream']})
         self.assertIsNone(next(g for g in warehouse['downstream'] if g['key'] == 'receipts')['nodes'][0]['amount'])
         sale = self.project.sale
-        flow = self.get('manager', f'sales/{sale.pk}/flow/')
+        flow = self.get('general_manager', f'sales/{sale.pk}/flow/')
         keys = [group['key'] for group in flow['downstream']]
         self.assertIn('project', keys)
         self.assertIn('entries', keys)

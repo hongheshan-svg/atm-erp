@@ -7,7 +7,7 @@ from apps.accounts.models import User
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
-from apps.core.permissions import ADMIN, MANAGERS, SALES, has_role, require_project, require_role, require_sale
+from apps.core.permissions import SALES, SALES_ADMINS, has_role, require_project, require_role, require_sale
 
 from ..models import Entry, Invoice, Partner, Project, SalesOrder
 from . import finance, projects
@@ -19,7 +19,7 @@ DETAIL_FIELDS = {'name', 'customer', 'manager', 'requirements', 'due_date', 'equ
 def detail_values(data):
     manager = lookup(User, data.get('manager'), 'manager', is_active=True)
     if not has_role(manager, SALES):
-        raise ValidationError({'manager': '销售负责人必须是管理员、项目经理或销售经理。'})
+        raise ValidationError({'manager': '销售负责人必须是管理员、总经理或销售经理。'})
     return {
         'name': text(data, 'name', maximum=150),
         'customer': lookup(Partner, data.get('customer'), 'customer', is_active=True, kind__in=['customer', 'both']),
@@ -46,13 +46,13 @@ def detail_snapshot(sale):
 def create(actor, key, data):
     def authorize(user):
         require_role(user, SALES)
-        if not has_role(user, MANAGERS) and identity(data.get('manager')) != user.pk:
+        if not has_role(user, SALES_ADMINS) and identity(data.get('manager')) != user.pk:
             raise PermissionDenied('销售经理只能为自己建立销售单。')
 
     def execute(user):
         fields(data, DETAIL_FIELDS | {'code', 'quote_amount', *(f'estimate_{key}' for key in ESTIMATES)})
         values = detail_values(data)
-        if not has_role(user, MANAGERS) and values['manager'].pk != user.pk:
+        if not has_role(user, SALES_ADMINS) and values['manager'].pk != user.pk:
             raise ValidationError({'manager': '销售经理只能为自己建立销售单。'})
         # 新建时可直接带报价（选填）：与先建单再点「报价」结果相同，同一事务内记录建单和报价两条审计。
         quoted = data.get('quote_amount') not in (None, '')
@@ -120,7 +120,7 @@ def action(actor, key, operation, sale_id, data, execute, *, project_first=False
         sale = locked()
         require_sale(user, sale)
         if sale.project_id and sale.manager_id != user.pk and not check:
-            require_project(user, sale.project, MANAGERS)
+            require_project(user, sale.project, SALES_ADMINS)
         if check:
             check(user, sale)
         # perform runs execute right after authorize in the same transaction; the rows stay locked.
@@ -216,8 +216,8 @@ def edit(actor, key, sale_id, data):
             raise Conflict('销售单已更新，请刷新后重新编辑。')
         before = detail_snapshot(sale)
         values = detail_values({**before, **{key: value for key, value in data.items() if key in DETAIL_FIELDS}})
-        if not has_role(user, MANAGERS) and values['manager'].pk != user.pk:
-            raise ValidationError({'manager': '销售单转交须由管理员或项目经理操作。'})
+        if not has_role(user, SALES_ADMINS) and values['manager'].pk != user.pk:
+            raise ValidationError({'manager': '销售单转交须由管理员或总经理操作。'})
         for field, value in values.items():
             setattr(sale, field, value)
         after = detail_snapshot(sale)
@@ -370,7 +370,7 @@ def unsign(actor, key, sale_id, data):
             )
         return audit(user, 'sale.unsign', sale, reason=reason, project=project.pk, receivables=voided, **previous)
 
-    return action(actor, key, 'sale.unsign', sale_id, data, execute, project_first=True, roles=MANAGERS)
+    return action(actor, key, 'sale.unsign', sale_id, data, execute, project_first=True, roles=SALES_ADMINS)
 
 
 CORRECTABLE_PROJECT = {'active', 'delivering', 'warranty'}
@@ -399,11 +399,11 @@ def entry_floor(entry, facts):
 def correction(actor, sale_id):
     """更正合同表单：当前合同信息和每个收款节点已发生的收款、开票、对账，用来提示改到多少为止。"""
     sale = lookup(SalesOrder, sale_id)
-    require_role(actor, MANAGERS)
+    require_role(actor, SALES_ADMINS)
     require_sale(actor, sale)
     if sale.status != 'signed' or not sale.project_id:
         raise Conflict('只有已签约的合同可以更正。')
-    require_project(actor, sale.project, MANAGERS)
+    require_project(actor, sale.project, SALES_ADMINS)
     rows = []
     for entry in contract_entries(sale.project):
         facts = entry_facts(entry)
@@ -588,7 +588,7 @@ def correct(actor, key, sale_id, data):
             removed=[{'entry': entry.pk, 'title': entry.title, 'amount': str(entry.amount)} for entry in removed],
         )
 
-    return action(actor, key, 'sale.correct', sale_id, data, execute, project_first=True, roles=MANAGERS)
+    return action(actor, key, 'sale.correct', sale_id, data, execute, project_first=True, roles=SALES_ADMINS)
 
 
 def budget_from_estimate(user, sale, project):
@@ -628,18 +628,15 @@ def cancel(actor, key, sale_id, data):
 
 
 def may_transfer(user, sale):
-    # 转交只限管理员或签约项目的负责人：兼任销售经理的项目经理不能把未参与项目的销售单转给自己，
-    # 借本人负责的身份读到按项目范围隐藏的合同额与回款。
-    return has_role(user, ADMIN) or (
-        has_role(user, MANAGERS) and sale.project_id is not None and sale.project.manager_id == user.pk
-    )
+    # 转交只限管理员和总经理：项目经理不经手销售单，兼任销售经理也不能借转交读到其他项目的合同额与回款。
+    return has_role(user, SALES_ADMINS)
 
 
 def transfer(actor, key, sale_id, data):
     def check(user, sale):
         # 未签约销售单没有项目，交由 execute 按状态返回 409；回放时同样重验当前项目负责人。
         if sale.project_id and not may_transfer(user, sale):
-            raise PermissionDenied('只有管理员或该项目负责人可以转交销售单。')
+            raise PermissionDenied('只有管理员或总经理可以转交销售单。')
 
     def execute(user, sale):
         fields(data, {'manager', 'reason'})
@@ -659,7 +656,9 @@ def transfer(actor, key, sale_id, data):
         return audit(user, 'sale.transfer', sale, before=before, after=target.pk, reason=reason)
 
     # 先锁项目再锁销售单：负责人校验读取项目经理，与项目编辑的改负责人互斥。
-    return action(actor, key, 'sale.transfer', sale_id, data, execute, project_first=True, roles=MANAGERS, check=check)
+    return action(
+        actor, key, 'sale.transfer', sale_id, data, execute, project_first=True, roles=SALES_ADMINS, check=check
+    )
 
 
 def info(actor, key, sale_id, data):

@@ -223,12 +223,8 @@ class PermissionScopeTests(MoneyScopeFixtures, TestCase):
         finance_rows = self.timeline('finance', f'purchaseorder:{self.approved.pk}').data['results']
         self.assertTrue(any(MONEY_KEYS & set(keys_in(row['detail'])) for row in finance_rows))
 
-        # 非参与项目的已签约销售单：经理能看到时间线，但报价前后金额与估算不显示。
-        rows = self.timeline('manager', f'salesorder:{self.sale_id}').data['results']
-        quote = next(row for row in rows if row['operation'] == 'sale.quote')
-        self.assertNotIn('after', quote['detail'])
-        self.assertFalse(MONEY_KEYS & set(keys_in(quote['detail'])))
-        self.assertEqual(quote['detail']['reason'], '外部项目报价')
+        # 非参与项目的已签约销售单：项目经理看不到该销售单，时间线同样拒绝。
+        self.assertEqual(self.timeline('manager', f'salesorder:{self.sale_id}').status_code, 403)
         admin_quote = next(
             row
             for row in self.timeline('admin', f'salesorder:{self.sale_id}').data['results']

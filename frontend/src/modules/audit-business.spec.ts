@@ -217,7 +217,7 @@ it('非参与项目的已签约销售显示“无权查看”，不出现空金�
   expect(contract.format?.({ id: 9, amounts_visible: false })).toBe('无权查看')
   expect(contract.format?.({ id: 9, amounts_visible: true, contract_amount: '20000.00' })).toBe('20,000.00')
   expect(contract.format?.({ id: 9, amounts_visible: true, contract_amount: null })).toBe('—')
-  user.value = { id: 1, roles: ['manager'] }
+  user.value = { id: 1, roles: ['general_manager'] }
   const hidden = { id: 9, manager: 2, project: 3, status: 'signed', amounts_visible: false }
   expect(salesActions(hidden)).toEqual(expect.arrayContaining(['查看明细', '交付与回款', '补充协议记录']))
   expect(salesActions(hidden)).not.toContain('签订补充协议')
@@ -243,15 +243,19 @@ it('非参与项目的已签约销售显示“无权查看”，不出现空金�
   expect(history.initial?.lines[0]).toMatchObject({ before_text: '设备数量：1；质保月数：12', after_text: '设备数量：2；质保月数：12', document__original_name: '无权查看' })
 })
 
-it('已签约销售单仅管理员与该项目负责人可见转交负责人，表单只含新负责人与原因且不能选自己', async () => {
+it('已签约销售单仅管理员与总经理可见转交负责人，表单只含新负责人与原因且不能选自己', async () => {
   const row = { id: 9, manager: 3, status: 'signed', can_transfer: true }
-  for (const role of ['admin', 'manager']) {
+  for (const role of ['admin', 'general_manager']) {
     user.value = { id: 1, roles: [role] }
     expect(salesActions(row)).toContain('转交负责人')
   }
-  // 后端按“管理员或该项目负责人”给出 can_transfer；未负责该项目的经理不显示入口。
-  user.value = { id: 1, roles: ['manager', 'sales_manager'] }
-  expect(salesActions({ ...row, can_transfer: false })).not.toContain('转交负责人')
+  // 项目经理（含兼任销售经理）不经手销售单：只读，没有转交、补充协议、更正、撤销等入口。
+  for (const roles of [['manager'], ['manager', 'sales_manager']]) {
+    user.value = { id: 1, roles }
+    const actions = salesActions({ ...row, can_unsign: true, can_correct: true, amounts_visible: true })
+    expect(actions).toContain('查看明细')
+    for (const name of ['转交负责人', '签订补充协议', '更正合同', '撤销签约', '修改需求说明']) expect(actions).not.toContain(name)
+  }
   for (const role of ['finance', 'sales_manager']) {
     user.value = { id: 3, roles: [role] }
     expect(salesActions(row)).not.toContain('转交负责人')

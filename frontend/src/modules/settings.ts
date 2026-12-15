@@ -13,7 +13,7 @@ export const userFields: Field[] = [
   { key: 'probation_end_date', label: '试用期到期日', type: 'date', optional: true },
   { key: 'contract_end_date', label: '劳动合同到期日', type: 'date', optional: true },
   { key: 'wecom_userid', label: '企业微信 UserId', optional: true, placeholder: '选填，绑定后支持企微扫码登录与审批卡片推送' },
-  { key: 'management_reports', label: '总经理报表权限（仅项目经理角色）', type: 'boolean', initial: false },
+  { key: 'management_reports', label: '经营报表权限（仅项目经理角色，总经理默认可看）', type: 'boolean', initial: false },
   { key: 'password', label: '密码', type: 'password', randomPassword: true, hint: '可随机生成或自行设置，不限制长度和字符组合。请通知用户登录后在“设置 → 我的账户”修改密码；编辑时留空则不修改，重设密码会同时解除登录锁定。' },
   { key: 'is_active', label: '启用', type: 'boolean' },
 ]
@@ -100,7 +100,7 @@ export const columns: Record<string, Column[]> = {
     C('hourly_cost', '小时成本'),
     C('hire_date', '入职日期'),
     C('contract_end_date', '合同到期'),
-    C('management_reports', '总经理报表权限'),
+    C('management_reports', '经营报表权限'),
     C('is_active', '启用'),
     // 连续输错密码会暂停该账号的密码登录，管理员可在操作里解除。
     { key: 'login_locked_until', label: '登录状态', format: r => r.login_locked_until ? `已锁定至 ${dateTimeText(r.login_locked_until)}` : '正常' },

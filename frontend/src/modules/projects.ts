@@ -11,7 +11,7 @@ import { project } from './shared'
 export const projectFields = (c: Catalog): Field[] => [
   t('name', '项目名称'),
   customer(),
-  select('manager', '负责人', options(c.users.filter(u => hasRoles(u, ['admin', 'manager'])))),
+  select('manager', '负责人', options(c.users.filter(u => hasRoles(u, ['admin', 'general_manager', 'manager'])))),
   // 成员决定谁能看到项目、被派工和当专业主管：用可搜索的多选，单击即可增减，不会误清空原有成员。
   { key: 'members', label: '项目成员', type: 'multi', searchableMulti: true, optional: true, options: options(c.users) },
   t('requirements', '需求说明', true),

@@ -12,7 +12,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import AuditLog
-from apps.core.permissions import MANAGERS, has_role, project_allowed, require_role
+from apps.core.permissions import SALES_ADMINS, has_role, project_allowed, require_role
 
 from ..models import Project, SalesOrder
 from .common import audit, day, fields, identity, save, state, text
@@ -23,14 +23,17 @@ OPEN = {'active', 'delivering'}
 
 
 def _allowed(user, sale, cause=None):
-    """项目经理 / 管理员（有该项目权限）可按任一原因调整；销售负责人只能登记客户原因。"""
-    if has_role(user, MANAGERS) and project_allowed(user, sale.project, MANAGERS):
+    """调整合同工期会改写销售单交期和收款节点：管理员、总经理可按任一原因调整；销售负责人只能登记客户原因。
+
+    项目经理不改销售单，延误需由总经理（我方原因）或销售负责人（客户原因）登记。
+    """
+    if has_role(user, SALES_ADMINS) and project_allowed(user, sale.project, SALES_ADMINS):
         return True
     if has_role(user, {'sales_manager'}) and sale.manager_id == user.pk:
         if cause == 'internal':
-            raise PermissionDenied('我方原因造成的延误由项目经理调整；销售负责人只能登记客户原因。')
+            raise PermissionDenied('我方原因造成的延误由总经理调整；销售负责人只能登记客户原因。')
         return True
-    raise PermissionDenied('只有项目经理、管理员或本合同的销售负责人可以调整工期。')
+    raise PermissionDenied('只有总经理、管理员或本合同的销售负责人可以调整工期。')
 
 
 def history(actor, sale_id):
@@ -61,7 +64,7 @@ def history(actor, sale_id):
         'due_date': project.due_date,
         'status': project.status,
         'totals': totals,
-        'can_internal': has_role(actor, MANAGERS) and project_allowed(actor, project, MANAGERS),
+        'can_internal': has_role(actor, SALES_ADMINS) and project_allowed(actor, project, SALES_ADMINS),
         'results': rows,
     }
 
@@ -71,7 +74,7 @@ def delay(actor, key, sale_id, data):
 
     def authorize(user):
         user.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
-        require_role(user, MANAGERS | {'sales_manager'})
+        require_role(user, SALES_ADMINS | {'sales_manager'})
         initial = get_object_or_404(SalesOrder.objects, pk=identity(sale_id))
         if not initial.project_id:
             raise Conflict('请先签约。')
