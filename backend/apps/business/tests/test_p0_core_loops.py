@@ -403,7 +403,7 @@ class P0CoreLoopsTests(BusinessFixtures, TestCase):
             (second.invoice_type, second.partner_id, second.project_id), ('vat_normal', self.customer.pk, None)
         )
 
-        # 行错误逐行提示：重复发票号、找不到销售单、缺少往来单位；整批不保存
+        # 已登记的发票号自动跳过；找不到销售单、缺少往来单位逐行提示，整批不保存
         bad = upload(
             [
                 {**rows[0]},
@@ -418,7 +418,7 @@ class P0CoreLoopsTests(BusinessFixtures, TestCase):
             ]
         )
         self.assertEqual(bad.status_code, 200, bad.data)
-        self.assertEqual(sorted(error['row'] for error in bad.data['errors']), [2, 3, 4])
+        self.assertEqual(sorted(error['row'] for error in bad.data['errors']), [3, 4])
         self.assertEqual(Invoice.objects.count(), 2)
 
     def test_cockpit_employer_payroll_company_expenses_and_bank_matching(self):

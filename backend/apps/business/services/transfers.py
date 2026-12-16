@@ -48,7 +48,18 @@ from ..models import (
     Stock,
     Task,
 )
-from . import execution, finance, inventory, invoices, masterdata, projects, reconciliation, sales, supply
+from . import (
+    execution,
+    finance,
+    inventory,
+    invoices,
+    masterdata,
+    projects,
+    reconciliation,
+    sales,
+    supply,
+    tax_invoices,
+)
 from .bom_import import message, read_file
 from .common import identity
 from .import_dedup import (
@@ -710,8 +721,19 @@ def expand_errors(resource, errors, display_records):
 
 
 def preview(actor, resource, upload):
-    display_records, headers, source_rows, source_columns = parse(actor, resource, upload, with_source=True)
-    records = executable_records(resource, display_records)
+    columns = schema(actor, resource)
+    tax = tax_invoices.convert(upload, [key for _, key in columns]) if resource == 'invoices' else None
+    excluded = {}
+    if tax is not None:
+        # 税务原表先转成本模板的行；不能登记的行只展示原因，不进入试跑和凭据。
+        display_records = [{'row': record['row'], 'data': record['data']} for record in tax['records']]
+        excluded = {record['row']: record['reason'] for record in tax['records'] if record['reason']}
+        headers, source_columns = [label for label, _ in columns], columns
+        by_row = {record['row']: list(record['data'].values()) for record in display_records}
+        source_rows = [[] if row in excluded else by_row.get(row, []) for row in range(2, max(by_row) + 1)]
+    else:
+        display_records, headers, source_rows, source_columns = parse(actor, resource, upload, with_source=True)
+    records = executable_records(resource, [record for record in display_records if record['row'] not in excluded])
     rows = {}
     if resource in ROW_DEDUP:
         # 先按导入前的数据逐行判重，确认是同一笔的行不再试跑：重复流水号在登记时会被拒绝，
@@ -744,6 +766,10 @@ def preview(actor, resource, upload):
             field: '；'.join(names[pk] for pk in (value if isinstance(value, list) else [value]) if pk in names)
             for field, value in people_by_row.get(record['row'], {}).items()
         }
+    if tax is not None:
+        for record, source in zip(display_records, tax['records'], strict=True):
+            if source['partner_name']:
+                record['matches'] = {**record.get('matches', {}), 'partner': source['partner_name']}
     digest = content_digest(resource, records) if not errors else None
     # 金额类导入逐行查重，取代整批“相同内容已导入”的提示。
     if errors:
@@ -754,6 +780,8 @@ def preview(actor, resource, upload):
             record['status'] = SKIPPED if rows[record['row']][0] == 'skip' else SUSPECT
         elif resource in ROW_DEDUP and not errors:
             record['status'] = '新增'
+        if record['row'] in excluded:
+            record['status'] = '不登记（跳过）'
     fresh = len(records) - sum(1 for verdict, _ in rows.values() if verdict == 'skip')
     token = (
         signing.dumps(
@@ -762,6 +790,7 @@ def preview(actor, resource, upload):
                 'resource': resource,
                 'records': records,
                 'nonce': str(uuid4()),
+                'excluded': [{'row': row, 'message': reason} for row, reason in sorted(excluded.items())],
                 'source': {
                     'headers': headers,
                     'rows': [
@@ -780,7 +809,7 @@ def preview(actor, resource, upload):
     )
     return feedback(
         {
-            'count': len(records),
+            'count': len(records) + len(excluded),
             'rows': display_records,
             'row_count': len(display_records),
             'columns': layout(actor, resource)['columns'],
@@ -788,8 +817,15 @@ def preview(actor, resource, upload):
             'can_import': not errors and fresh > 0,
             'token': token,
             'duplicate_rows': [
-                {'row': row, 'kind': verdict, 'message': reason} for row, (verdict, reason) in sorted(rows.items())
+                {'row': row, 'kind': verdict, 'message': reason}
+                for row, (verdict, reason) in sorted(
+                    {
+                        **rows,
+                        **{row: ('skip', f'第 {row} 行：{reason}') for row, reason in excluded.items()},
+                    }.items()
+                )
             ],
+            'source_notice': tax['message'] if tax else '',
             'note': NOTES[resource],
             'duplicate_import': {'message': DUPLICATE_MESSAGE} if duplicate else None,
         },
@@ -875,6 +911,7 @@ def confirm(actor, resource, token, *, allow_duplicate=False, confirm_rows=(), k
             ]
             dropped = {item['row'] for item in skipped}
             records = [record for record in records if record['row'] not in dropped]
+            skipped = sorted([*skipped, *batch.get('excluded', [])], key=lambda item: item['row'])
             if not records:
                 raise Conflict('文件中的记录都已登记，没有需要导入的新记录。')
         elif imported(resource, digest) and not allow_duplicate:

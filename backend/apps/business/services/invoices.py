@@ -22,7 +22,7 @@ from apps.core.permissions import (
 )
 
 from ..models import Document, Entry, Invoice, Partner, Project, PurchaseOrder, SalesOrder
-from . import tabular
+from . import tabular, tax_invoices
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, text
 
 INVOICE_READERS = MONEY_READERS | PURCHASERS | SALES_READERS
@@ -189,8 +189,8 @@ def list_invoices(user, params, *, export=False):
             '备注',
         ]
         body = []
-        for inv in all_rows:
-            row = serialize_invoice(inv)
+        serialized = [serialize_invoice(inv) for inv in all_rows]
+        for row in serialized:
             ref = row['sale_code'] or row['purchase_code'] or row['entry_title'] or ''
             body.append(
                 [
@@ -211,8 +211,16 @@ def list_invoices(user, params, *, export=False):
                     row['note'],
                 ]
             )
+        # 附页会让总行数翻倍；超出导出上限时只导出台账页，不因附页缩小原有的可导出范围。
+        tax_sheet = [tax_invoices.export_sheet(serialized)] if len(serialized) * 2 <= tabular.MAX_EXPORT else []
         return tabular.document(
-            'invoices', headers, body, str(params.get('file_format') or 'xlsx'), numeric={9, 10, 11, 12}
+            'invoices',
+            headers,
+            body,
+            str(params.get('file_format') or 'xlsx'),
+            numeric={9, 10, 11, 12},
+            sheet_name='发票台账',
+            extra_sheets=tax_sheet,
         )
 
     try:

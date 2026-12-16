@@ -143,6 +143,7 @@ MODULE_FILES = {
         'vouchers',
         'VoucherPanel',
         'invoices',
+        'tax_invoices',
         'InvoicePanel',
         'expenses',
         'ExpenseClaimPanel',

@@ -142,7 +142,20 @@ def _read_zip_member_bounded(archive, info, remaining, *, keep=True):
     return (b''.join(chunks) if keep else b''), read_bytes
 
 
-def read_xlsx(content, columns=3, *, max_rows=1001):
+def sheet_rows(sheet, columns, max_rows):
+    sheet.reset_dimensions()
+    result = []
+    for cells in sheet.iter_rows(max_row=max_rows + 1, max_col=columns + 1):
+        if any(cell.data_type == 'f' for cell in cells):
+            raise ValidationError({'file': '导入不接受公式，请粘贴为值后再导入。'})
+        result.append([cell.value for cell in cells])
+    while result and all(value in (None, '') for value in result[-1]):
+        result.pop()
+    return result
+
+
+def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
+    """读取唯一的数据工作表；every_sheet 时返回 {工作表名: 行}，供识别多工作表的外部原表。"""
     # Bound actual decompression bytes and reject entity declarations before openpyxl sees XML.
     allowed = {get_column_letter(i) for i in range(1, columns + 1)}
     row_limit_label = 1000 if max_rows == 1001 else max_rows
@@ -173,21 +186,15 @@ def read_xlsx(content, columns=3, *, max_rows=1001):
                             raise ValidationError({'file': f'表格只能包含{columns}列。'})
     workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=False, keep_links=False)
     try:
+        if every_sheet:
+            return {sheet.title: sheet_rows(sheet, columns, max_rows) for sheet in workbook.worksheets}
         if len(workbook.worksheets) == 1:
             sheet = workbook.worksheets[0]
         elif set(workbook.sheetnames) == {'数据', GUIDE_SHEET} and workbook[GUIDE_SHEET]['A1'].value == GUIDE_MARKER:
             sheet = workbook['数据']
         else:
             raise ValidationError({'file': '请只保留一个数据工作表；可附带系统模板自带的“填写说明”页。'})
-        sheet.reset_dimensions()
-        result = []
-        for cells in sheet.iter_rows(max_row=max_rows + 1, max_col=columns + 1):
-            if any(cell.data_type == 'f' for cell in cells):
-                raise ValidationError({'file': '导入不接受公式，请粘贴为值后再导入。'})
-            result.append([cell.value for cell in cells])
-        while result and all(value in (None, '') for value in result[-1]):
-            result.pop()
-        return result
+        return sheet_rows(sheet, columns, max_rows)
     finally:
         workbook.close()
 
