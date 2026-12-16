@@ -151,6 +151,7 @@ MODULES = (
             ('payment_evidences', '补录收付凭证', models.PaymentEvidence),
             ('payments', '收付款流水', models.Payment),
             ('reconciliations', '业务对账单', models.Reconciliation),
+            ('supplier_statements', '供应商月度对账登记', models.SupplierStatement),
             ('entries', '应收应付与费用', models.Entry),
         ),
     },
@@ -451,6 +452,7 @@ def purge(actor, key, data):
                     ('补录收付凭证', models.PaymentEvidence),
                     ('收付款流水', models.Payment),
                     ('业务对账单', models.Reconciliation),
+                    ('供应商月度对账登记', models.SupplierStatement),
                 ):
                     record_delete('finance', label, _delete_table(cursor, model))
                 if 'inventory' not in cleared:

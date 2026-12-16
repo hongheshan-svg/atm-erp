@@ -23,6 +23,7 @@ const emit = defineEmits<{ changed: [] }>()
 const narrow = useNarrow()
 const canWrite = computed(() => can(['admin', 'finance']))
 const direction = ref('')
+const invoiceType = ref('')
 const month = ref('')
 const search = ref('')
 const includeVoid = ref(false)
@@ -42,6 +43,7 @@ function queryParams(includePage = true) {
   return {
     ...(props.projectId ? { project: props.projectId } : {}),
     ...(direction.value ? { direction: direction.value } : {}),
+    ...(invoiceType.value ? { invoice_type: invoiceType.value } : {}),
     ...(month.value ? { month: month.value } : {}),
     ...(search.value.trim() ? { search: search.value.trim() } : {}),
     ...(includeVoid.value ? { include_void: 'true' } : {}),
@@ -73,6 +75,7 @@ function submitFilter() {
 
 function resetFilters() {
   direction.value = ''
+  invoiceType.value = ''
   month.value = ''
   search.value = ''
   includeVoid.value = false
@@ -164,7 +167,7 @@ function openCreate(dir: 'output' | 'input') {
       type: 'info',
       text: isOut
         ? '登记后自动计入「客户对账 → 合同已开票 / 未开票」及销项税额汇总。'
-        : '登记后自动计入「供应商月度对账 → 累计已收票 / 未收票」及进项抵扣估算。',
+        : '登记后自动计入「供应商月度对账 → 累计已收票 / 未收票」；只有专票税额计入进项抵扣估算，普票请改选发票类型。',
     },
   }
 }
@@ -226,7 +229,7 @@ void load()
     <div class="inv-head">
       <div>
         <h2>进项 / 销项发票台账</h2>
-        <p class="muted">补齐「货 — 票 — 款」闭环：销项开票同步汇总到客户对账，进项收票同步汇总到供应商对账，按筛选范围自动估算净增值税差额。</p>
+        <p class="muted">补齐「货 — 票 — 款」闭环：销项开票同步汇总到客户对账，进项收票同步汇总到供应商对账，按筛选范围自动估算净增值税差额（进项只计专票）。</p>
       </div>
       <div class="toolbar">
         <template v-if="canWrite">
@@ -241,8 +244,8 @@ void load()
 
     <div v-if="summary" class="inv-kpis" aria-label="发票汇总">
       <div class="inv-kpi"><span>有效销项开票</span><strong>¥ {{ money(summary.output_amount) }}</strong><small>销项税额 ¥ {{ money(summary.output_tax) }}</small></div>
-      <div class="inv-kpi"><span>有效进项收票</span><strong>¥ {{ money(summary.input_amount) }}</strong><small>进项税额 ¥ {{ money(summary.input_tax) }}</small></div>
-      <div class="inv-kpi" :class="{ 'is-risk': Number(summary.vat_net_estimate) > 0 }"><span>销项减进项税额差</span><strong>¥ {{ money(summary.vat_net_estimate) }}</strong><small>共 {{ summary.active_count }} 张有效发票（经营估算）</small></div>
+      <div class="inv-kpi"><span>有效进项收票</span><strong>¥ {{ money(summary.input_amount) }}</strong><small>专票税额（可抵扣估算）¥ {{ money(summary.input_special_tax) }}</small><small>普票及其他税额（不计抵扣）¥ {{ money(summary.input_other_tax) }}</small></div>
+      <div class="inv-kpi" :class="{ 'is-risk': Number(summary.vat_net_estimate) > 0 }"><span>销项减进项专票税额差</span><strong>¥ {{ money(summary.vat_net_estimate) }}</strong><small>共 {{ summary.active_count }} 张有效发票（经营估算，实际抵扣以税务系统勾选为准）</small></div>
     </div>
 
     <form class="toolbar inv-filters" @submit.prevent="submitFilter">
@@ -250,6 +253,12 @@ void load()
         <option value="">全部方向</option>
         <option value="output">销项开票（客户）</option>
         <option value="input">进项收票（供应商）</option>
+      </select>
+      <select v-model="invoiceType" aria-label="发票类型" @change="submitFilter">
+        <option value="">全部类型</option>
+        <option value="vat_special">增值税专票</option>
+        <option value="vat_normal">增值税普票</option>
+        <option value="other">其他票据</option>
       </select>
       <input v-model="month" type="month" aria-label="开票月份" @change="submitFilter" />
       <input v-model="search" type="search" class="inv-search" aria-label="搜索发票" placeholder="发票号、往来单位、项目或销售/采购单号" />

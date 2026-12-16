@@ -47,6 +47,7 @@ class PurchaseView(ImportableMixin, ReadView):
         'project_name': 'project__name',
         'status': 'status',
         'payment_due_date': 'payment_due_date',
+        'order_date': 'order_date',
         'created_at': 'created_at',
     }
 

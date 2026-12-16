@@ -7,6 +7,7 @@ from decimal import Decimal
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from openpyxl import Workbook, load_workbook
+from openpyxl.utils import get_column_letter
 
 from apps.business.models import Entry, Invoice, Partner, Project, SalesOrder
 from apps.business.services import tax_invoices
@@ -116,6 +117,10 @@ class TaxInvoiceImportTests(BusinessFixtures, TestCase):
             (sold.amount, sold.tax_amount, sold.tax_rate), (Decimal('1810000'), Decimal('208230.08'), Decimal('13'))
         )
         self.assertEqual((str(sold.invoice_date), sold.note), ('2026-11-16', '第一行；第二行'))
+        # 进项普票的税额不从销项税额里减。
+        summary = self.get('finance', 'invoices/')['summary']
+        self.assertEqual((summary['input_special_tax'], summary['input_other_tax']), ('0.00', '6.00'))
+        self.assertEqual(summary['vat_net_estimate'], '208230.08')
         bought = Invoice.objects.get(invoice_number=number(2))
         # 供应商档案没有税号时按名称匹配。
         self.assertEqual((bought.direction, bought.invoice_type, bought.partner), ('input', 'vat_normal', self.seller))
@@ -311,3 +316,26 @@ class TaxInvoiceImportTests(BusinessFixtures, TestCase):
         self.assertEqual(rows[number(2)][5:8], (SELLER[1], *OWN))
         again = self.preview(response.content)
         self.assertEqual([row['kind'] for row in again['duplicate_rows']], ['skip', 'skip'])
+
+    def test_edits_on_the_ledger_page_of_an_export_are_not_silently_ignored(self):
+        self.confirm(self.preview(workbook([invoice(1), invoice(2)])))
+        response = self.clients['finance'].get('/api/business/invoices/', {'file_format': 'xlsx'})
+        book = load_workbook(io.BytesIO(response.content))
+        sheet = book['发票台账']
+        column = [cell.value for cell in sheet[1]].index('发票号码') + 1
+        row = next(cell.row for cell in sheet[get_column_letter(column)] if cell.value == number(1))
+        sheet.cell(row=row, column=column).value = number(9)
+        output = io.BytesIO()
+        book.save(output)
+        detail = str(self.preview(output.getvalue(), status=400))
+        self.assertIn(f'「发票台账」有而「发票基础信息」没有：{number(9)}', detail)
+        self.assertIn(f'「发票基础信息」有而「发票台账」没有：{number(1)}', detail)
+        self.assertIn('下载模板', detail)
+
+    def test_original_file_names_the_page_it_reads_when_pages_differ(self):
+        details = [{**invoice(1), '税率': '13%', '货物或应税劳务名称': '*设备*甲'}]
+        preview = self.preview(workbook([invoice(1), invoice(2)], details))
+        self.assertEqual(preview['count'], 2)
+        self.assertIn('两页的发票不一致，本次以「发票基础信息」为准', preview['source_notice'])
+        same = self.preview(workbook([invoice(1)], details))
+        self.assertNotIn('不一致', same['source_notice'])

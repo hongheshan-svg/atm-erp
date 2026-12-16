@@ -806,7 +806,8 @@ class TransferTests(BusinessFixtures, TestCase):
             'quantity': '3',
             'unit_price': '10',
         }
-        self.assertEqual(transfers.SCHEMAS['purchases'][1][-1], ('超 BOM 采购原因', 'over_bom_reason'))
+        self.assertEqual(transfers.PREVIOUS_OVER_BOM_COLUMNS[-1], ('超 BOM 采购原因', 'over_bom_reason'))
+        self.assertEqual(transfers.SCHEMAS['purchases'][1][-1], ('下单日期', 'order_date'))
         # 不填原因：超出缺口的行被拒绝，错误落在原因列并写明超出数量。
         rejected = upload([row])
         self.assertEqual(rejected.status_code, 200, rejected.data)

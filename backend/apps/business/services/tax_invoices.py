@@ -46,6 +46,8 @@ NUMERIC = {9, 10, 11}
 REQUIRED = {'销方识别号', '销方名称', '购方识别号', '购买方名称', '开票日期', '金额', '税额'}
 NUMBER_HEADERS = ('数电发票号码', '发票号码')
 DETAIL_HEADER = '货物或应税劳务名称'
+# 本系统的台账导出页和导入模板页都有这些列；与税务格式页同在一个文件时，两页须一致。
+OWN_HEADERS = {'方向', '发票类型', '发票号码', '开票日期', '含税金额'}
 MAX_COLUMNS = 40
 MAX_DETAIL_ROWS = 10000
 MAX_INVOICES = 1000
@@ -143,6 +145,44 @@ def _rates(details):
                 rate *= 100
         result.setdefault(_text(_number(row)), set()).add(rate)
     return result
+
+
+def _own_numbers(rows):
+    """本系统台账页 / 模板页中的发票号码；不是这类页面返回 None。"""
+    headers = [_text(value) for value in rows[0]] if rows else []
+    if not OWN_HEADERS <= set(headers):
+        return None
+    index = headers.index('发票号码')
+    return {_text(row[index]) for row in rows[1:] if len(row) > index and _text(row[index])}
+
+
+def _listed(numbers):
+    numbers = sorted(numbers)
+    return '、'.join(numbers[:5]) + (f' 等 {len(numbers)} 张' if len(numbers) > 5 else '')
+
+
+def _check_own_pages(sheets, sheet, numbers):
+    """台账导出文件有两页发票，导入读税务格式页；只改了另一页时报错，不能悄悄按旧内容导入。"""
+    for title, rows in sheets.items():
+        own = _own_numbers(rows)
+        # 空白模板页没有填写内容，不构成冲突。
+        if not own or own == numbers:
+            continue
+        added, removed = own - numbers, numbers - own
+        detail = '；'.join(
+            part
+            for part in (
+                f'「{title}」有而「{sheet}」没有：{_listed(added)}' if added else '',
+                f'「{sheet}」有而「{title}」没有：{_listed(removed)}' if removed else '',
+            )
+            if part
+        )
+        raise ValidationError(
+            {
+                'file': f'文件里有两页发票且内容不一致，导入读取的是「{sheet}」页，在「{title}」页的增删不会生效。{detail}。'
+                f'登记新发票请点“下载模板”，在空白模板里填写；或直接上传税务系统导出的原文件。'
+            }
+        )
 
 
 def _merge(details):
@@ -268,21 +308,33 @@ def convert(upload, keys):
 
     返回 {'records': [{'row', 'data', 'reason', 'matches'}], 'message'}，reason 非空的行只展示、不导入。
     """
-    tables = {title: _table(rows) for title, rows in _sheets(upload).items()}
+    sheets = _sheets(upload)
+    tables = {title: _table(rows) for title, rows in sheets.items()}
     tables = {title: rows for title, rows in tables.items() if rows is not None}
     if not tables:
         return None
-    details, sheet, source = [], None, []
+    details, detail_sheet, sheet, source = [], None, None, []
     for title, rows in tables.items():
         rows = [(number, row) for number, row in rows if _is_invoice(row)]
         if any(DETAIL_HEADER in row for _, row in rows):
-            details = rows
+            details, detail_sheet = rows, title
             if sheet is None:
                 sheet, source = title, None
         else:
             sheet, source = title, rows
     if source is None:
         source = _merge(details)
+    numbers = {_text(_number(row)) for _, row in source} - {''}
+    _check_own_pages(sheets, sheet, numbers)
+    # 税务原表自带两页发票；在其中一页删了行、另一页没删时，说明实际读的是哪一页。
+    mismatch = ''
+    if details and sheet != detail_sheet:
+        in_details = {_text(_number(row)) for _, row in details} - {''}
+        if numbers != in_details:
+            mismatch = (
+                f'注意：「{sheet}」与「{detail_sheet}」两页的发票不一致，本次以「{sheet}」为准；'
+                f'在「{detail_sheet}」里删除或新增的行不会生效，需要增删请改「{sheet}」。'
+            )
     if not source:
         raise ValidationError({'file': '税务导出文件里没有发票明细。'})
     if len(source) > MAX_INVOICES:
@@ -358,7 +410,8 @@ def convert(upload, keys):
         'records': records,
         'message': f'已识别为税务系统导出的发票清单，按{place}读取 {len(records)} 张发票：'
         f'销项 {counts["output"]} 张、进项 {counts["input"]} 张可登记，价税合计 {amount:.2f} 元；自动关联单据 {counts["linked"]} 张'
-        + (f'；另有 {skipped} 张不登记，原因见下方。' if skipped else '。'),
+        + (f'；另有 {skipped} 张不登记，原因见下方。' if skipped else '。')
+        + mismatch,
     }
 
 

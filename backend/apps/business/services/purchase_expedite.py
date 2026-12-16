@@ -256,7 +256,7 @@ def _latest_prices(item_ids):
             purchase__is_deleted=False,
             purchase__status__in=['approved', 'partial', 'received'],
         )
-        .order_by('-purchase__created_at', '-pk')
+        .order_by('-purchase__order_date', '-purchase__created_at', '-pk')
         .values_list('item_id', 'unit_price', 'purchase__supplier__name')
     ):
         if item_id not in prices:

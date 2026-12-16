@@ -50,6 +50,7 @@ TARGETS = {
         'apps.business.tests.test_review_remediation',
         'apps.business.tests.test_operational_review',
         'apps.business.tests.test_reconciliation',
+        'apps.business.tests.test_supplier_monthly',
         'apps.business.tests.test_bank_import',
         'apps.business.tests.test_list_filters',
         'apps.business.tests.test_bank_identity',
@@ -177,6 +178,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'purchases': (
+        'supplier_monthly',
         'document_reversal',
         'ux_workspace',
         'procurement_controls',
@@ -245,6 +247,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'finance': (
+        'supplier_monthly',
         'ux_workspace',
         'procurement_controls',
         'erp_insights',

@@ -316,7 +316,7 @@ def agreement_overruns(purchase):
     """采购明细单价高于同一供应商有效协议价的行。"""
     lines = list(purchase.lines.select_related('item'))
     agreements = active_agreements(
-        {line.item_id for line in lines}, on=timezone.localdate(purchase.created_at), supplier=purchase.supplier_id
+        {line.item_id for line in lines}, on=purchase.order_date, supplier=purchase.supplier_id
     )
     overruns = []
     for line in lines:

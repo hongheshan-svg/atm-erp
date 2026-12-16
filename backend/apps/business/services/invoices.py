@@ -148,7 +148,7 @@ def list_invoices(user, params, *, export=False):
         )
 
     all_rows = list(qs)
-    output_amount = output_tax = input_amount = input_tax = ZERO
+    output_amount = output_tax = input_amount = input_tax = input_special_tax = ZERO
     active_count = 0
     for inv in all_rows:
         if inv.void_reason:
@@ -160,6 +160,8 @@ def list_invoices(user, params, *, export=False):
         else:
             input_amount += inv.amount
             input_tax += inv.tax_amount
+            if inv.invoice_type == Invoice.InvoiceType.VAT_SPECIAL:
+                input_special_tax += inv.tax_amount
 
     summary = {
         'active_count': active_count,
@@ -167,7 +169,10 @@ def list_invoices(user, params, *, export=False):
         'output_tax': f'{rounded(output_tax):.2f}',
         'input_amount': f'{rounded(input_amount):.2f}',
         'input_tax': f'{rounded(input_tax):.2f}',
-        'vat_net_estimate': f'{rounded(output_tax - input_tax):.2f}',
+        # 进项只有专票税额按可抵扣估算；普票和其他票据的税额计入成本，不从销项里减。
+        'input_special_tax': f'{rounded(input_special_tax):.2f}',
+        'input_other_tax': f'{rounded(input_tax - input_special_tax):.2f}',
+        'vat_net_estimate': f'{rounded(output_tax - input_special_tax):.2f}',
     }
 
     if export:

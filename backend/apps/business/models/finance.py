@@ -118,6 +118,34 @@ class Reconciliation(StatusFlow, LedgerModel):
         constraints = [models.CheckConstraint(condition=Q(approved_amount__gt=0), name='lean_reconcile_positive')]
 
 
+class SupplierStatement(LedgerModel):
+    """供应商某月「已对账」标记：只表示与对方账单核对无误，不是付款依据（付款依据见 Reconciliation）。
+
+    金额是核对当时的口径，之后收退货或付款有变化时据此提示重新核对。
+    """
+
+    supplier = models.ForeignKey('Partner', models.PROTECT, related_name='monthly_statements')
+    month = models.CharField(max_length=7)
+    opening = money()
+    received = money()
+    returned = money()
+    paid = money()
+    closing = money()
+    # 当月净付款中不是按本月对账单支付的部分：按本月对账单付款是对账的正常结果，不算对账后有变动。
+    paid_outside = money()
+    reason = models.CharField(max_length=500)
+    void_reason = models.CharField(max_length=500, blank=True)
+
+    class Meta(LedgerModel.Meta):
+        db_table = 'lean_supplier_statement'
+        verbose_name = '供应商月度对账'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['supplier', 'month'], condition=Q(void_reason=''), name='lean_supplier_statement_unique'
+            )
+        ]
+
+
 class BankAccount(BaseModel):
     """本公司的银行账户：账号对应开户行与简称，银行流水按账号显示「中国工商银行 基本户 ****0379」。"""
 

@@ -368,7 +368,7 @@ def item_cost_lookup(item_ids):
                 purchase__is_deleted=False,
                 purchase__status__in=['approved', 'partial', 'received'],
             )
-            .order_by('-purchase__created_at', '-pk')
+            .order_by('-purchase__order_date', '-purchase__created_at', '-pk')
             .values_list('item_id', 'unit_price')
         ):
             if item_id not in resolved:

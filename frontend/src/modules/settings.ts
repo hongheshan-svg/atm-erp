@@ -45,7 +45,7 @@ const auditActions: Record<string, string> = {
   close: '结项', reopen: '重开', budget: '调整预算', delivery_plan: '交付计划', notice_read: '已读提醒', 'notice-read': '已读提醒', ship: '发货', accept: '验收', pay: '登记收付款', reverse: '冲销',
   evidence: '上传付款凭证', match: '匹配', batch_match: '批量核销应付', match_payroll: '核销工资代发', match_company_expense: '核销公司费用', match_non_operating: '非经营往来核销', unmatch: '取消匹配', void: '作废', review: '复核', batch_review: '批量核实户名', issue: '领料', return_material: '项目退料', return_batch: '批量退料', reverse_slip: '冲回领料单', reverse_receipts: '冲回收货', return_purchase: '采购退货', opening: '期初入库', register: '登记现有库存', remark: '修改备注', contract_info: '修改合同信息', contract_archive: '归档合同', count: '盘点',
   wecom: '企业微信集成配置', wecom_login: '企业微信扫码登录', push_reminders: '推送企微预警提醒',
-  upload: '上传', download: '下载', remove: '移除', confirm: '确认', monthly_confirm: '月度对账确认', configure: '修改规则', lock: '锁账', unlock: '解锁', unlock_login: '解除登录锁定', partners: '往来单位导入', entries: '款项导入',
+  upload: '上传', download: '下载', remove: '移除', confirm: '确认', monthly_confirm: '月度对账确认', monthly_check: '登记已对账', monthly_uncheck: '撤销已对账', configure: '修改规则', lock: '锁账', unlock: '解锁', unlock_login: '解除登录锁定', partners: '往来单位导入', entries: '款项导入',
   'import-evidence': '导入凭证', 'return-unclaimed.reverse': '退回未认领款项冲销', 'return-unclaimed': '退回未认领款项', 'internal-transfer': '内部账户互转核销', 'internal-transfer.reverse': '撤销内部账户互转',
   import_confirm: '企微考勤导入', resolve: '核销差异', upsert: '设置额度', batch_init: '批量初始化', adjust: '登记调账',
   generate: '核算生成', edit_item: '调整明细', import_tax: '批量导入个税', finance_confirm: '财务复核确认', approve_pay: '批准发放',

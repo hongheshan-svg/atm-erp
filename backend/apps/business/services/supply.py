@@ -30,6 +30,7 @@ from .common import (
     ZERO,
     audit,
     day,
+    event_date,
     fields,
     identity,
     integer,
@@ -362,6 +363,7 @@ def build_purchase(user, project, data, *, replenish=False):
             'project',
             'is_stock_replenishment',
             'supplier',
+            'order_date',
             'due_date',
             'payment_due_date',
             'payment_term',
@@ -402,6 +404,7 @@ def build_purchase(user, project, data, *, replenish=False):
             code=CodeRule.generate_code('purchase', custom=text(data, 'code', default='', maximum=30)),
             project=project,
             supplier=supplier,
+            order_date=event_date(data, 'order_date') if data.get('order_date') else timezone.localdate(),
             due_date=day(data, 'due_date'),
             payment_due_date=day(data, 'payment_due_date') if data.get('payment_due_date') else None,
             note=text(data, 'note', default=''),
@@ -681,8 +684,8 @@ def receive(actor, key, purchase_id, data, *, from_quarantine=False):
         # Also check quarantine-only arrivals, which do not create a StockMove yet.
         check_dates(received_date)
         backfill_reason = text(data, 'backfill_reason', default='')
-        if received_date < timezone.localdate(purchase.created_at) and not backfill_reason:
-            raise ValidationError({'backfill_reason': '收货日期早于采购创建日期，请填写补录原因。'})
+        if received_date < purchase.order_date and not backfill_reason:
+            raise ValidationError({'backfill_reason': '收货日期早于下单日期，请填写补录原因。'})
         location = location_value(data)
         # 正常到货的说明选填（可写送货单号），缺省记为动作名；补录、退货、取消等纠错动作仍须写明原因。
         reason = text(data, 'reason', default='') or ('隔离品合格入库' if from_quarantine else '采购收货')
