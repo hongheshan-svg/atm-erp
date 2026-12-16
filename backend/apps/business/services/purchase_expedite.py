@@ -335,6 +335,7 @@ def consolidated_demand(user, params):
                     'quantity': row['quantity'],
                     'shortage': row['shortage'],
                     'required_date': req,
+                    'cancelled_order': row['cancelled_order'],
                 }
             )
 

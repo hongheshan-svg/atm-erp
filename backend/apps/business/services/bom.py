@@ -806,6 +806,7 @@ def demand(project):
     # 同图号在别的项目已换成新版：本项目仍用旧版的行标出来，由工程师决定是否跟着升版。
     latest = newer([line.item_id for line in lines])
     received_on = last_received(project, item_ids)
+    cancelled = cancelled_orders(project, {line.item_id for line in lines if shortage(line, plan[line.pk]) > ZERO})
     pending_by_line, pending_by_item, promised_by_line, promised_by_item = _schedule_from_groups(groups)
     for line in lines:
         entry = plan[line.pk]
@@ -857,6 +858,7 @@ def demand(project):
                 'quantity': str(line.quantity),
                 'change_note': line.change_note,
                 'remark': line.remark,
+                'cancelled_order': cancelled.get(line.item_id) if short_qty > ZERO else None,
                 'issued': str(used),
                 'incoming': str(ordered),
                 # 在途里仍是草稿或待批准的部分：缺料照常扣除，界面单独标出，免得草稿被遗忘后没人再提醒。
@@ -997,6 +999,62 @@ def unit_kitting(lines):
         'units': units,
         'bottleneck_lines': [_bottleneck_payload(row, unit) for unit, row in all_bottlenecks[:8]],
     }
+
+
+def cancelled_orders(project, item_ids):
+    """{物料: 本项目最近一次取消采购的说明}，只用于又回到缺料的行。
+
+    取消采购会把缺料放回来，看上去和从没下过单一样；不写明原因，采购会把设计已不要的料重新买一遍。
+    取消之后又有有效采购的不再提示；BOM 的读者不都能看采购单，这里不带单号。
+    """
+    from apps.core.models import AuditLog
+
+    rows = list(
+        PurchaseLine.objects.filter(
+            purchase__project=project, purchase__is_deleted=False, item_id__in=list(item_ids)
+        ).order_by('pk')
+    )
+    stopped = [line for line in rows if line.cancelled_quantity > ZERO]
+    if not stopped:
+        return {}
+    records = {}
+    for log in (
+        AuditLog.objects.filter(
+            operation='purchase.cancel_remainder',
+            resource__in={f'purchaseorder:{line.purchase_id}' for line in stopped},
+        )
+        .select_related('actor')
+        .order_by('pk')
+    ):
+        for row in log.detail.get('lines') or []:
+            records[row.get('line')] = log
+
+    def when(line):
+        return records[line.pk].created_at if line.pk in records else line.updated_at
+
+    lines = {}
+    for line in stopped:
+        if line.item_id not in lines or when(line) >= when(lines[line.item_id]):
+            lines[line.item_id] = line
+    # 只有取消之后新下的单才算重新采购；同一张单里没取消的其他单元不算。
+    for line in rows:
+        last = lines.get(line.item_id)
+        if last and line.cancelled_quantity <= ZERO and line.created_at > when(last):
+            del lines[line.item_id]
+    result = {}
+    for item_id, line in lines.items():
+        log = records.get(line.pk)
+        reason = str(log.detail.get('reason') or '') if log else ''
+        day = timezone.localtime(log.created_at).date().isoformat() if log else ''
+        person = (log.actor.display_name or log.actor.username) if log else ''
+        quantity = f'{line.cancelled_quantity.normalize():f}'
+        source = '，'.join(value for value in (day, person) if value)
+        result[item_id] = {
+            'quantity': str(line.cancelled_quantity),
+            'reason': reason,
+            'text': f'已取消采购 {quantity}' + (f'（{source}）' if source else '') + (f'：{reason}' if reason else ''),
+        }
+    return result
 
 
 def last_received(project, item_ids):

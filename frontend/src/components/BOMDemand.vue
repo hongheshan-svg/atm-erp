@@ -13,6 +13,8 @@ import { registerStockCommand, stockRegistrar } from '../modules/inventory'
 import { decimalDifference, today } from '../forms'
 import { bomEditor, engineer, purchaseReader, stockReader } from '../session'
 import type { Row, Command } from '../types'
+import { ElMessage } from 'element-plus'
+import { cancelledText, confirmReorder } from '../cancelled-order'
 import { message, requestKey } from '../utils/request'
 import ActionDialog from './ActionDialog.vue'
 import ListPagination from './ListPagination.vue'
@@ -266,7 +268,17 @@ async function exportRows(command: string) {
   } catch (e) { if (project === props.projectId) error.value = message(e) }
   finally { exporting.value = false }
 }
-function toggle(line: Row) { selected.value = selected.value.includes(line.bom_line) ? selected.value.filter(id => id !== line.bom_line) : [...selected.value, line.bom_line] }
+// 取消过采购的料不随全选带入，须逐行确认后再选。
+function selectFiltered() {
+  const rows = filtered.value.filter(eligible), held = rows.filter((line: Row) => cancelledText(line) && !selected.value.includes(line.bom_line))
+  selected.value = [...new Set([...selected.value, ...rows.filter((line: Row) => !cancelledText(line)).map((line: Row) => line.bom_line)])]
+  if (held.length) ElMessage({ type: 'warning', duration: 8000, showClose: true, message: `${held.length} 行物料取消过采购，未自动选中；确认仍需采购的请逐行勾选。` })
+}
+async function toggle(line: Row, event?: Event) {
+  if (selected.value.includes(line.bom_line)) { selected.value = selected.value.filter(id => id !== line.bom_line); return }
+  if (cancelledText(line) && !await confirmReorder(line)) { if (event?.target) (event.target as HTMLInputElement).checked = false; return }
+  if (!selected.value.includes(line.bom_line)) selected.value = [...selected.value, line.bom_line]
+}
 // 与采购页同名的唯一入口：带上已勾选的缺料行进入选料，未勾选时在选料页里再选。
 function purchase() { pickingBom.value = true }
 const impact = ref<Row | null>(null)
@@ -650,8 +662,9 @@ function saved() {
         <template #header><input type="checkbox" aria-label="选择本页BOM行" title="勾选后可批量改需求日期、改单元或移除" :checked="maintain.all(visibleLines)" :indeterminate="maintain.some(visibleLines)" :disabled="busy || !visibleLines.length" @change="maintain.togglePage(visibleLines)" /></template>
         <template #default="{ row }"><input type="checkbox" :aria-label="'选择BOM行 ' + row.item_code + ' ' + (row.assembly_unit || '')" :checked="maintain.has(row)" :disabled="busy || !maintain.selectable(row)" @change="maintain.toggle(row)" /></template>
       </el-table-column>
-      <el-table-column v-if="purchaseSelecting" :label="mobile ? '' : '选择'" :width="mobile ? 40 : 44" fixed="left"><template #default="{ row }"><input type="checkbox" :aria-label="`选择 ${row.item_code} ${row.assembly_unit || ''}`" :checked="selected.includes(row.bom_line)" :disabled="busy || !eligible(row)" :title="purchaseBlocked(row)" @change="toggle(row)" /></template></el-table-column>
+      <el-table-column v-if="purchaseSelecting" :label="mobile ? '' : '选择'" :width="mobile ? 40 : 44" fixed="left"><template #default="{ row }"><input type="checkbox" :aria-label="`选择 ${row.item_code} ${row.assembly_unit || ''}`" :checked="selected.includes(row.bom_line)" :disabled="busy || !eligible(row)" :title="purchaseBlocked(row)" @change="toggle(row, $event)" /></template></el-table-column>
       <el-table-column :label="mobile ? '物料' : '物料名称 / 编码'" :min-width="mobile ? 150 : view === 'purchase' ? 134 : 140" fixed="left"><template #default="{ row }"><strong>{{ row.item_name }}</strong><el-tag v-if="inactive(row)" size="small" type="info" class="bom-inactive-tag" :title="purchaseBlocked(row)">已停用</el-tag><el-tag v-else-if="row.newer_revision" size="small" type="warning" class="bom-inactive-tag" :title="`${newerText(row)}；本项目仍用旧版，需要时在「操作 → 升版」换成新版`">有新版 {{ row.newer_revision.drawing_revision || row.newer_revision.code }}</el-tag><el-tag v-if="stockCovered(row)" size="small" :type="contested(row) ? 'warning' : 'success'" class="bom-inactive-tag" :title="contested(row) ? `库存为全公司共享，不预留：另有 ${row.other_projects} 个项目待领 ${qty(row.other_demand)} ${row.unit || ''}，请先核对；归本项目用的尽早领料` : `可用库存 ${qty(row.available)} ${row.unit || ''}，无需下单，可直接领料`">库存满足{{ contested(row) ? ' · 待核对' : '' }}</el-tag><el-tag v-if="staleReusable(row)" size="small" type="warning" class="bom-inactive-tag" :title="staleTooltip(row)">呆滞可用 {{ qty(row.stale_stock.quantity) }}</el-tag><small class="bom-item-code" :class="{ 'is-inline': !mobile }">{{ row.item_code }}</small><a v-if="purchaseLink(row.purchase_url)" class="bom-buy-link" :href="purchaseLink(row.purchase_url)" target="_blank" rel="noopener noreferrer" :title="`在新标签页打开购买链接：${purchaseLink(row.purchase_url)}`" :aria-label="`${row.item_name} 的${linkLabel(purchaseLink(row.purchase_url))}购买链接`" @click.stop>{{ linkLabel(purchaseLink(row.purchase_url)) }} ↗</a>
+        <small v-if="cancelledText(row)" class="bom-cancelled-order" :title="cancelledText(row)">{{ cancelledText(row) }}</small>
         <small v-if="mobile && view === 'purchase'" class="bom-mobile-summary"><span><b :class="{ 'shortage-number': Number(row.shortage) > 0 }">缺 {{ qty(row.shortage) }}</b> · <i>在途 {{ qty(approvedIncoming(row)) }}</i><em v-if="unapproved(row) > 0" class="unapproved-inline">（待批 {{ qty(row.unapproved) }}）</em> · <i>可用 {{ qty(row.available) }}</i></span><span>{{ row.assembly_unit || '未分单元' }}<template v-if="row.required_date"> · <i>需 {{ row.required_date }}</i></template><template v-if="row.last_received_date"> · <i>入库 {{ row.last_received_date }}</i></template></span><strong v-if="overdue(row)" :class="Number(row.shortage) > 0 ? 'overdue-flag' : 'overdue-flag pending'">{{ overdue(row) }}</strong><button v-if="canRegister(row)" type="button" class="bom-link-button" @click.stop="registerStock(row)">登记库存</button></small>
         <small v-else-if="mobile" class="bom-mobile-summary"><span>{{ [row.specification, row.assembly_unit || '未分单元'].filter(Boolean).join(' · ') }}</span><span><i>需求 {{ qty(row.quantity) }}{{ row.unit ? ` ${row.unit}` : '' }}</i> · <b :class="{ 'shortage-number': Number(row.shortage) > 0 }">缺 {{ qty(row.shortage) }}</b><template v-if="row.required_date"> · <i>{{ row.required_date }}</i></template></span><strong v-if="overdue(row)" :class="Number(row.shortage) > 0 ? 'overdue-flag' : 'overdue-flag pending'">{{ overdue(row) }}</strong></small>
         <button v-if="mobile && canRemark" type="button" class="bom-link-button bom-remark is-empty" :aria-label="`修改备注 ${row.item_code} ${row.assembly_unit || ''}`" @click.stop="command = remarkCommand(row)">备注：{{ row.remark || '填写' }}</button>
@@ -677,7 +690,7 @@ function saved() {
         <el-table-column label="产品编码类别" min-width="125"><template #default="{ row }">{{ productCategories[row.product_category] || '未分类' }}</template></el-table-column>
         <el-table-column prop="application_date" label="申请日期" min-width="110" /><el-table-column prop="applicant" label="申请人" min-width="100" />
         <el-table-column prop="brand" label="品牌" min-width="95" /><el-table-column label="物料类别" min-width="100"><template #default="{ row }">{{ partTypeLabel(row.part_type) }}</template></el-table-column>
-        <el-table-column prop="change_note" label="变更说明" min-width="150" />
+        <el-table-column label="变更说明" min-width="170"><template #default="{ row }"><span v-if="cancelledText(row)" class="bom-cancelled-order is-full">{{ cancelledText(row) }}</span>{{ row.change_note }}</template></el-table-column>
         <template v-if="view === 'prepare'"><el-table-column prop="issued" label="已领" :formatter="qtyCell" /><el-table-column prop="incoming" label="在途（含待批）" min-width="110" :formatter="qtyCell" /><el-table-column prop="available" label="可用库存" :formatter="qtyCell" /><el-table-column prop="shortage" label="缺料" :formatter="qtyCell" /></template>
         <!-- 本项目采购最近一次合格入库的日期（反审冲回的不算）；没有采购到货写「—」。 -->
         <el-table-column label="本项目最近入库" min-width="120"><template #default="{ row }">{{ row.last_received_date || '—' }}</template></el-table-column>
@@ -725,7 +738,7 @@ function saved() {
     <RecordDeletionDialog v-if="deletionAllowed && (deleting || deletionHistory)" resource="bom" title="BOM明细" :rows="deleting || undefined" :project-id="projectId" :show-original="false" @close="deleting = null; deletionHistory = false" @saved="saved" />
     <p class="muted bom-export-scope" role="status" aria-label="BOM导出范围">当前筛选 {{ filtered.length }} 项，导出包含所有分页。<template v-if="exportSelection.length">已选 {{ exportSelection.length }} 项，可单独导出已选项。</template><strong v-if="hiddenSelectionCount">其中 {{ hiddenSelectionCount }} 项在当前筛选外；只需当前类别时请选择“筛选结果”导出。</strong></p>
     <ListPagination :page="page" :total="filtered.length" @change="page = $event" />
-    <footer v-if="purchaseSelecting" class="bom-selection-bar"><span>已选 <strong>{{ selected.length }}</strong> 项</span><el-button :aria-label="mobile ? '全选筛选结果' : undefined" :disabled="busy" @click="selected = [...new Set([...selected, ...filtered.filter(eligible).map((line: Row) => line.bom_line)])]">{{ mobile ? '全选' : '全选筛选结果' }}</el-button><el-button :aria-label="mobile ? '清空选择' : undefined" :disabled="busy || !selected.length" text @click="selected = []">{{ mobile ? '清空' : '清空选择' }}</el-button><el-button ref="selectionTrigger" type="primary" :loading="busy" @click="purchase">从 BOM 多选下单</el-button></footer>
+    <footer v-if="purchaseSelecting" class="bom-selection-bar"><span>已选 <strong>{{ selected.length }}</strong> 项</span><el-button :aria-label="mobile ? '全选筛选结果' : undefined" :disabled="busy" @click="selectFiltered">{{ mobile ? '全选' : '全选筛选结果' }}</el-button><el-button :aria-label="mobile ? '清空选择' : undefined" :disabled="busy || !selected.length" text @click="selected = []">{{ mobile ? '清空' : '清空选择' }}</el-button><el-button ref="selectionTrigger" type="primary" :loading="busy" @click="purchase">从 BOM 多选下单</el-button></footer>
     <el-dialog v-if="importOpen && !command" :model-value="true" title="导入BOM" class="bom-import-dialog" width="min(1200px, 94vw)" top="4vh" :close-on-click-modal="false" @update:model-value="closeImport" @opened="revealImportResult">
       <div class="import-preview" :aria-busy="busy">
         <p><strong>目标项目：{{ projectContext?.name ? `${projectContext.name}（${projectContext.code}）` : '当前页面所选项目' }}</strong> · 用于编制或修订本项目用料。预览不会保存业务数据。</p>

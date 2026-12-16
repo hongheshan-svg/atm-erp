@@ -60,6 +60,63 @@ class BOMSelectionTests(BusinessFixtures, TestCase):
         data['lines'][0]['bom_line'] = second.pk
         self.post('purchaser', 'purchases/', data, status=404)
 
+    def test_cancelled_purchase_is_explained_on_the_shortage_until_reordered(self):
+        BOMLine.objects.create(project=self.project, item=self.item, quantity=5, change_note='首版')
+
+        def row():
+            return self.get('member', f'projects/{self.project.pk}/demand/')['lines'][0]
+
+        self.assertIsNone(row()['cancelled_order'])
+        order = self.purchase(self.project)
+        self.post('purchaser', f'purchases/{order.pk}/cancel-remainder/', {'reason': '设计取消，不再需要'})
+        found = row()
+        self.assertEqual(found['shortage'], '5.000')
+        self.assertIn('已取消采购 5（', found['cancelled_order']['text'])
+        self.assertIn('设计取消，不再需要', found['cancelled_order']['text'])
+        # BOM 的读者不都能看采购单，说明里不带采购单号。
+        self.assertNotIn(order.code, str(found['cancelled_order']))
+        merged = self.get('purchaser', 'purchases/consolidated-demand/')['items'][0]['allocations'][0]
+        self.assertEqual(merged['cancelled_order'], found['cancelled_order'])
+        line = BOMLine.objects.get(project=self.project)
+        exported = self.clients['purchaser'].post(
+            '/api/business/bom/export/',
+            {'project': self.project.pk, 'ids': [line.pk], 'file_format': 'csv', 'layout': 'purchase'},
+            format='json',
+        )
+        self.assertIn('设计取消，不再需要；首版', exported.content.decode('utf-8-sig'))
+        # 重新下单后不再缺料，提示消失；之后因加量又缺料，旧的取消记录也不再提示。
+        self.purchase(self.project)
+        self.assertIsNone(row()['cancelled_order'])
+        BOMLine.objects.filter(pk=line.pk).update(quantity=8)
+        self.assertEqual((row()['shortage'], row()['cancelled_order']), ('3.000', None))
+
+    def test_cancelling_one_unit_keeps_the_note_when_another_unit_is_still_ordered(self):
+        units = [
+            BOMLine.objects.create(project=self.project, item=self.item, quantity=2, assembly_unit=unit)
+            for unit in ('上料', '检测')
+        ]
+        data = {
+            'project': self.project.pk,
+            'supplier': self.supplier.pk,
+            'due_date': TODAY,
+            'lines': [
+                {'item': self.item.pk, 'bom_line': unit.pk, 'quantity': '2', 'unit_price': '1'} for unit in units
+            ],
+        }
+        order = PurchaseOrder.objects.get(pk=self.post('purchaser', 'purchases/', data, status=201)['id'])
+        self.post('purchaser', f'purchases/{order.pk}/submit/')
+        self.post('manager', f'purchases/{order.pk}/approve/')
+        first = order.lines.order_by('pk').first()
+        self.post(
+            'purchaser',
+            f'purchases/{order.pk}/cancel-remainder/',
+            {'reason': '上料单元取消', 'lines': [{'line': first.pk}]},
+        )
+        rows = {row['bom_line']: row for row in self.get('member', f'projects/{self.project.pk}/demand/')['lines']}
+        self.assertIn('上料单元取消', rows[first.bom_line_id]['cancelled_order']['text'])
+        other = next(unit.pk for unit in units if unit.pk != first.bom_line_id)
+        self.assertIsNone(rows[other]['cancelled_order'])
+
     def test_editing_demand_purchase_cannot_buy_stock_already_available(self):
         line = BOMLine.objects.create(project=self.project, item=self.item, quantity=10)
         self.post(

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import ElementPlus, { ElMessage } from 'element-plus'
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import BOMPurchasePicker from './BOMPurchasePicker.vue'
 import { read, write } from '../api'
 import { user } from '../session'
@@ -96,6 +96,22 @@ async function selectMotor(wrapper: VueWrapper) {
 }
 
 describe('BOM 并排选料与采购草稿', () => {
+  it('取消过采购的料显示原因，不随全选带入，勾选时须确认', async () => {
+    demand.find(row => row.bom_line === 103)!.cancelled_order = { text: '已取消采购 8（2026-09-01，张三）：设计取消' }
+    const warning = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as never)
+    const wrapper = await picker()
+    expect(wrapper.text()).toContain('设计取消')
+    await button(wrapper, '全选筛选结果').trigger('click')
+    expect(wrapper.find('[aria-label="采购明细 2199000002 输送单元"]').exists()).toBe(false)
+    const box = wrapper.get('input[aria-label="选择 2199000002"]')
+    await box.setValue(true); await flushPromises()
+    expect(wrapper.find('[aria-label="采购明细 2199000002 输送单元"]').exists()).toBe(false)
+    expect((box.element as HTMLInputElement).checked).toBe(false)
+    await box.setValue(true); await flushPromises()
+    expect(wrapper.find('[aria-label="采购明细 2199000002 输送单元"]').exists()).toBe(true)
+    expect(warning).toHaveBeenCalledTimes(2)
+  })
+
   it('筛选外的选择和编辑保留，全选只增加有缺口的有效物料', async () => {
     const wrapper = await picker()
     await selectMotor(wrapper)

@@ -46,6 +46,19 @@ it('采购视图导出缺料清单：筛选跨页81项及所选子集，不夹�
   wrapper.unmount()
 })
 
+it('取消过采购的缺料行不随全选带入', async () => {
+  user.value = { roles: ['purchaser'] }
+  const row = { item_name: '减压阀', part_type: 'standard', shortage: '1' }
+  vi.mocked(read).mockResolvedValueOnce({ lines: [{ ...row, bom_line: 1, item_code: 'S1' }, { ...row, bom_line: 2, item_code: 'S2', cancelled_order: { text: '已取消采购 1：设计取消' } }] })
+  const wrapper = shallowMount(BOMDemand, { props: { projectId: 1, status: 'active' }, global: { plugins: [ElementPlus], renderStubDefaultSlot: true, stubs: { BusinessTable: { template: '<div />' } } } })
+  await flushPromises()
+  await wrapper.findAll('el-button-stub').find(button => button.text() === '全选筛选结果')!.trigger('click')
+  wrapper.getComponent({ name: 'ElDropdown' }).vm.$emit('command', 'selected:csv')
+  await flushPromises()
+  expect(downloadBOM).toHaveBeenLastCalledWith(1, [1], 'csv', '缺料清单_已选1项.csv', 'purchase')
+  wrapper.unmount()
+})
+
 it('工程师BOM维护和导入取当前项目权限，兼采购全局可读项目不扩写权限', async () => {
   user.value = { roles: ['mechanical_engineer', 'purchaser'] }
   const wrapper = shallowMount(BOMDemand, { props: { projectId: 1, status: 'active', canEditBom: false }, global: { plugins: [ElementPlus], renderStubDefaultSlot: true, stubs: { ImportFeedback: false, RouterLink: true, BusinessTable: { template: '<div />' } } } })

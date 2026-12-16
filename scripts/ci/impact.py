@@ -345,6 +345,8 @@ SHARED_UI_BROWSERS = (
 SHARED_PATHS = (
     # This API only downloads BOM rows; generic request/download paths remain shared below.
     (('frontend/src/api/bom.ts', 'frontend/src/api/bom.spec.ts'), ('bom',)),
+    # 缺料行的「已取消采购」提示，用于 BOM 缺料、选料下单和合并采购。
+    (('frontend/src/cancelled-order.ts',), ('bom', 'purchases')),
     (
         (
             'backend/apps/business/services/deletions.py',
