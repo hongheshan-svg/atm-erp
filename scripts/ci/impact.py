@@ -164,6 +164,7 @@ MODULE_FILES = {
         'bills',
         'bills_import',
         'bill_suggest',
+        'bill_identity',
         'AcceptanceBillSummary',
         'BankBatchReviewBar',
         'reconciliation',
