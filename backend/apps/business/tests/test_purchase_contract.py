@@ -68,6 +68,71 @@ class PurchaseContractTests(BusinessFixtures, TestCase):
         restored = self.preview()
         self.assertEqual((restored['project_code'], restored['buyer']['phone']), (self.project.code, '123'))
 
+    def test_contract_number_order_date_and_supplier_contact_follow_the_original_contract(self):
+        entry_title = f'采购 {self.purchase_order.code}'
+        entry = Entry.objects.get(purchase=self.purchase_order)
+        self.assertEqual(entry.title, entry_title)
+        old = self.purchase_order.code
+        url = self.url + 'contract-info/'
+        self.post(
+            'purchaser',
+            url,
+            {
+                'code': ' HT-2026-018 ',
+                'order_date': '2026-03-18',
+                'supplier_contact': '李工',
+                'supplier_phone': '13900000000',
+            },
+        )
+        changed = self.preview()
+        self.assertEqual((changed['code'], str(changed['date'])), ('HT-2026-018', '2026-03-18'))
+        self.assertEqual((changed['supplier']['contact'], changed['supplier']['phone']), ('李工', '13900000000'))
+        entry.refresh_from_db()
+        self.assertEqual(entry.title, '采购 HT-2026-018')
+        self.supplier.refresh_from_db()
+        self.assertEqual(self.supplier.phone, '456')
+        log = AuditLog.objects.filter(operation='purchase.contract_info').first()
+        self.assertEqual((log.detail['before']['code'], log.detail['after']['code']), (old, 'HT-2026-018'))
+        # 补录收货：不早于原下单日期就不用再写补录原因。
+        self.purchase_order.refresh_from_db()
+        line = self.purchase_order.lines.get()
+        receive = {'received_date': '2026-03-20', 'lines': [{'line': line.pk, 'quantity': '1'}]}
+        self.post('warehouse', self.url + 'receive/', receive)
+        self.post('warehouse', self.url + 'receive/', {**receive, 'received_date': '2026-03-17'}, status=400)
+        # 空号、未来日期、重号、别的采购单改掉的旧号都拒绝；同号重存不报重复。
+        other = self.purchase(self.project)
+        other_url = f'purchases/{other.pk}/contract-info/'
+        self.post('purchaser', url, {'code': 'HT-2026-018'})
+        for data in (
+            {'code': ''},
+            {'code': 'HT-2026-018'},
+            {'code': old},
+            {'code': 'X' * 31},
+            {'order_date': '2099-01-01'},
+        ):
+            self.post('purchaser', other_url, data, status=400)
+
+    def test_changing_the_contract_number_keeps_confirmed_payment_authority(self):
+        self.post(
+            'warehouse',
+            self.url + 'receive/',
+            {'lines': [{'line': self.purchase_order.lines.get().pk, 'quantity': '1'}]},
+        )
+        entry = Entry.objects.get(purchase=self.purchase_order)
+        created = self.post(
+            'finance',
+            'reconciliations/',
+            {'entry': entry.pk, 'counterparty_balance': str(entry.amount), 'approved_amount': '10.00'},
+            status=201,
+        )
+        self.post('finance', f'reconciliations/{created["id"]}/confirm/', {})
+        self.post('purchaser', self.url + 'contract-info/', {'code': 'HT-1'})
+        self.post(
+            'finance',
+            f'entries/{entry.pk}/pay/',
+            {'amount': '10.00', 'date': TODAY, 'reason': '付款', 'reconciliation': created['id']},
+        )
+
     def test_contract_info_rejects_other_roles_unknown_fields_and_cancelled_orders(self):
         url = self.url + 'contract-info/'
         for role in ('warehouse', 'finance', 'member'):

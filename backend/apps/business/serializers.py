@@ -563,6 +563,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
             'warranty_months',
             'next_delivery_date',
             'status',
+            'order_date',
             'due_date',
             'note',
             'lines',

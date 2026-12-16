@@ -80,7 +80,7 @@ def project_variance(user, project):
             revision_role__in=['rework_stock', 'rework_issued'],
         )
         .select_related('purchase', 'item')
-        .order_by('-purchase__created_at', '-pk')
+        .order_by('-purchase__order_date', '-purchase__created_at', '-pk')
     )
     rework_purchase = ZERO
     for line in rework_lines:
@@ -93,7 +93,7 @@ def project_variance(user, project):
         if amt > ZERO:
             ecn_details.append(
                 {
-                    'date': timezone.localdate(line.purchase.created_at).isoformat(),
+                    'date': line.purchase.order_date.isoformat(),
                     'kind': '返修采购单',
                     'item_code': line.item.code,
                     'item_name': line.item.name,
@@ -113,7 +113,7 @@ def project_variance(user, project):
             purchase__status__in=APPROVED_PO_STATUSES,
         )
         .select_related('purchase__supplier', 'item')
-        .order_by('purchase__created_at', 'pk')
+        .order_by('purchase__order_date', 'purchase__created_at', 'pk')
     )
     item_ids = {line.item_id for line in po_lines}
     agreements = active_agreements(item_ids) if item_ids else {}

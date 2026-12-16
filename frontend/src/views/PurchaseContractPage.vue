@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { all, read } from '../api'
 import { message } from '../utils/request'
+import { contractInfoCommand } from '../modules/purchases'
 import { termLabel } from '../modules/payment-terms'
 import type { Command, Row } from '../types'
 import ActionDialog from '../components/ActionDialog.vue'
@@ -75,29 +76,10 @@ const fileName = computed(() => {
   return printFileName('采购合同', d.supplier?.name, d.code, state)
 })
 watch(fileName, name => { if (name) document.title = name })
-// 项目号和甲方信息默认取项目与公司资料；采购可按单改写，只影响本单当前合同，已归档版本不变。
 async function editInfo() {
-  const purchaseId = route.params.id
-  const current = await read(`/business/purchases/${purchaseId}/contract-preview/`, { version: 'current' })
-  if (route.params.id !== purchaseId) return
-  const party = current.buyer || {}, last = current.contact_default || {}
-  command.value = {
-    title: '修改合同信息', subject: current.code, path: `/business/purchases/${purchaseId}/contract-info/`,
-    fields: [
-      { key: 'project_code', label: '合同项目号', optional: true, hint: '留空恢复为系统项目号。' },
-      { key: 'buyer_name', label: '甲方名称', optional: true, hint: '甲方各项留空即恢复为公司资料。' },
-      { key: 'buyer_address', label: '甲方地址', optional: true },
-      { key: 'buyer_contact', label: '甲方联系人', optional: true },
-      { key: 'buyer_phone', label: '甲方电话', optional: true },
-    ],
-    initial: {
-      project_code: current.project_code || '', buyer_name: party.name || '', buyer_address: party.address || '',
-      // 本单还没填联系人时，带出本人上一张合同填的联系人和电话。
-      buyer_contact: party.contact || last.contact || '', buyer_phone: (party.contact ? party.phone : last.phone || party.phone) || '',
-    },
-    prepare: values => Object.fromEntries(['project_code', 'buyer_name', 'buyer_address', 'buyer_contact', 'buyer_phone'].map(key => [key, values[key] ?? ''])),
-    notice: { type: 'info', text: '只改本单合同上显示的内容，不影响项目资料、公司资料和已归档的合同版本。' },
-  }
+  const purchaseId = String(route.params.id)
+  const next = await contractInfoCommand(purchaseId)
+  if (route.params.id === purchaseId) command.value = next
 }
 function saved() {
   // 改完合同信息后看到的是改后的当前合同，而不是旧归档。
@@ -144,7 +126,7 @@ async function archive() {
     <aside v-if="data" class="contract-toolbar contract-actions" aria-label="合同版本与打印">
       <el-button type="primary" :disabled="loading" @click="print">打印 / 另存为 PDF</el-button>
       <p class="contract-print-tip">在打印窗口的「打印机」里选「另存为 PDF」再保存，得到的就是 PDF 文件，文件名已按供应商和合同编号填好。浏览器菜单里的「另存为」存下的是网页，不是 PDF。</p>
-      <el-button v-if="buyer() && data.status !== 'cancelled'" :disabled="loading" @click="editInfo().catch(e => error = message(e))">修改项目号 / 甲方信息</el-button>
+      <el-button v-if="buyer() && data.status !== 'cancelled'" :disabled="loading" @click="editInfo().catch(e => error = message(e))">修改合同信息</el-button>
       <el-button v-if="data.signed_document" @click="openDocumentPreview(data.signed_document, '签署合同')">预览签署文件</el-button>
       <label>合同版本 <select v-model="selectedVersion" aria-label="合同版本" @change="load"><option value="">最新归档（无归档时当前资料）</option><option value="current">当前采购资料 · 待确认</option><option v-for="v in data.versions" :key="v.version" :value="String(v.version)">已归档第 {{ v.version }} 版</option></select></label>
       <el-button v-if="buyer() && !data.draft && data.status !== 'cancelled'" @click="archive().catch(e => error = message(e))">{{ data.versions?.length ? '归档新版本' : '归档签署版本' }}</el-button>
@@ -158,7 +140,7 @@ async function archive() {
     <div class="contract-pages">
     <article v-if="data" class="contract-paper" aria-label="采购合同预览">
       <h1>采购合同<span v-if="data.draft">（草稿 · 未批准）</span><span v-else-if="data.status === 'cancelled'">（已取消）</span></h1>
-      <div class="contract-meta"><span>合同编号：{{ data.code }}</span><span>制单日期：{{ data.date }}</span></div>
+      <div class="contract-meta"><span>合同编号：{{ data.code }}</span><span>下单日期：{{ data.date }}</span></div>
       <p v-if="Number(data.cancelled_amount) > 0" class="contract-state">已有取消余量，请结合原合同及变更记录核对。</p>
       <div class="contract-parties">
         <section><h2>甲方（采购方）</h2><p>名称：{{ data.buyer.name || '________________' }}</p><p>地址：{{ data.buyer.address || '________________' }}</p><p><template v-if="data.buyer.contact">联系人：{{ data.buyer.contact }}；</template>电话：{{ data.buyer.phone || '________________' }}</p></section>

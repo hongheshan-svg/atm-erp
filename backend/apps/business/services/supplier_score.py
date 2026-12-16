@@ -109,7 +109,7 @@ def scores(supplier_ids=None, *, since):
 def price_index(supplier_ids, *, since):
     """{供应商: 价格指数}：按数量加权，同物料至少两家供应商有成交时才可比。"""
     lines = list(
-        PurchaseLine.objects.filter(purchase__status__in=ACTIVE, purchase__created_at__date__gte=since).values(
+        PurchaseLine.objects.filter(purchase__status__in=ACTIVE, purchase__order_date__gte=since).values(
             'item_id', 'unit_price', 'quantity', supplier=F('purchase__supplier_id')
         )
     )

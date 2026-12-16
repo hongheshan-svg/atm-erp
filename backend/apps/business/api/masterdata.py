@@ -1,4 +1,3 @@
-from django.utils import timezone
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -96,7 +95,7 @@ class ItemView(MasterView):
                 purchase__status__in=['approved', 'partial', 'received'],
             )
             .select_related('purchase__supplier', 'purchase__project')
-            .order_by('-purchase__created_at', '-pk')[:limit]
+            .order_by('-purchase__order_date', '-purchase__created_at', '-pk')[:limit]
         )
         prices = [line.unit_price for line in lines]
         return Response(
@@ -124,7 +123,7 @@ class ItemView(MasterView):
                         'id': line.pk,
                         'purchase': line.purchase_id,
                         'po_code': line.purchase.code,
-                        'date': timezone.localdate(line.purchase.created_at).isoformat(),
+                        'date': line.purchase.order_date.isoformat(),
                         'supplier': line.purchase.supplier_id,
                         'supplier_name': line.purchase.supplier.name,
                         'project': line.purchase.project_id,

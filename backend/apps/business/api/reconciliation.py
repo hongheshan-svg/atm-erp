@@ -111,6 +111,11 @@ class SupplierMonthlyView(PermissionMixin, APIView):
         month = request.query_params.get('month')
         file_format = request.query_params.get('file_format')
         detail = str(request.query_params.get('detail') or '').lower() in {'true', '1', 'yes'}
+        if not supplier:
+            # 不选供应商：列出当月全部供应商及各自的对账状态。
+            if file_format:
+                return monthly.export_overview(request.user, month, file_format)
+            return Response(monthly.overview(request.user, month))
         if file_format:
             return monthly.export(request.user, supplier, month, file_format, detail=detail)
         if detail:
@@ -120,12 +125,35 @@ class SupplierMonthlyView(PermissionMixin, APIView):
                     'details': monthly.detail_rows(request.user, supplier, month),
                 }
             )
-        return Response(monthly.summary(request.user, supplier, month))
+        report = monthly.summary(request.user, supplier, month)
+        return Response({**report, 'statement': monthly.statement_of(report['supplier'], month)})
 
     def post(self, request):
         from ..services import monthly
 
         return Response(monthly.confirm(request.user, key(request), request.data))
+
+
+class SupplierMonthlyCheckView(PermissionMixin, APIView):
+    """登记供应商当月已对账：只作标记，不生成付款授权。"""
+
+    read_roles = write_roles = FINANCE
+
+    def post(self, request):
+        from ..services import monthly
+
+        return Response(monthly.check(request.user, key(request), request.data))
+
+
+class SupplierMonthlyUncheckView(PermissionMixin, APIView):
+    """撤销供应商当月的已对账标记，不影响付款授权和付款记录。"""
+
+    read_roles = write_roles = FINANCE
+
+    def post(self, request):
+        from ..services import monthly
+
+        return Response(monthly.uncheck(request.user, key(request), request.data))
 
 
 class BankSerializer(serializers.ModelSerializer):

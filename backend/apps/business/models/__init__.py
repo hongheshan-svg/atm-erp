@@ -16,6 +16,7 @@ from .finance import (
     Payment,
     PaymentEvidence,
     Reconciliation,
+    SupplierStatement,
 )
 from .hr import (
     HRAttendancePeriod,
@@ -71,6 +72,7 @@ __all__ = [
     'Payment',
     'PaymentEvidence',
     'Reconciliation',
+    'SupplierStatement',
     'BankAccount',
     'BankRecord',
     'BankMatch',

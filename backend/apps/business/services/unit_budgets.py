@@ -34,7 +34,7 @@ def reference_prices(item_ids):
     latest = {}
     for row in (
         PurchaseLine.objects.filter(item_id__in=item_ids, purchase__status__in=['approved', 'partial', 'received'])
-        .order_by('item_id', '-purchase__created_at', '-pk')
+        .order_by('item_id', '-purchase__order_date', '-purchase__created_at', '-pk')
         .values('item_id', 'unit_price')
     ):
         latest.setdefault(row['item_id'], row['unit_price'])

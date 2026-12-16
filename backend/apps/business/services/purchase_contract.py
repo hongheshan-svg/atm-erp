@@ -6,25 +6,26 @@ from decimal import Decimal, InvalidOperation
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import F, OuterRef, Subquery
-from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
-from apps.core.models import Company
+from apps.core.models import AuditLog, CodeRule, Company
 from apps.core.permissions import MONEY_READERS, PURCHASERS, require_project, require_role
 
-from ..models import Document, PurchaseContractVersion, PurchaseLine, PurchaseOrder
-from .common import ZERO, audit, fields, lookup, rounded, save, state, text
+from ..models import Document, Entry, PurchaseContractVersion, PurchaseLine, PurchaseOrder
+from .common import ZERO, audit, event_date, fields, lookup, rounded, save, state, text
 from .contract_clauses import TEMPLATE_VERSION, clauses
 from .supply import purchase_action, require_draft_owner, total
 
-# 采购可按单改写的合同信息及长度上限；留空即恢复默认（项目编号、公司资料），不回写项目和公司资料。
+# 采购可按单改写的合同信息及长度上限；留空即恢复默认（项目编号、公司与供应商资料），不回写这些资料。
 CONTRACT_FIELDS = {
     'project_code': 100,
     'buyer_name': 150,
     'buyer_address': 250,
     'buyer_contact': 80,
     'buyer_phone': 50,
+    'supplier_contact': 80,
+    'supplier_phone': 50,
 }
 
 
@@ -56,7 +57,7 @@ def preview(actor, purchase):
         'status': purchase.status,
         'status_label': purchase.get_status_display(),
         'draft': purchase.status in {'draft', 'submitted'},
-        'date': timezone.localdate(purchase.created_at),
+        'date': purchase.order_date,
         'updated_at': purchase.updated_at,
         'project': purchase.project.name,
         'project_code': custom.get('project_code') or purchase.project.code,
@@ -72,8 +73,8 @@ def preview(actor, purchase):
         'supplier': {
             'name': supplier.name,
             'address': supplier.address,
-            'contact': supplier.contact,
-            'phone': supplier.phone,
+            'contact': custom.get('supplier_contact') or supplier.contact,
+            'phone': custom.get('supplier_phone') or supplier.phone,
             'tax_id': supplier.tax_id,
             'bank_name': supplier.bank_name,
             'bank_account': supplier.bank_account,
@@ -141,9 +142,13 @@ def by_item(snapshot):
 
 def contract_changes(archived, current):
     """归档版本到当前采购资料的合同实质变化：各物料（含图档版本）的有效数量（扣除取消）、单价、交期，
-    以及整单交期、付款条件和甲方名称。收货进度、状态和双方联系方式不算合同变化。返回逐条中文说明，空列表表示一致。
+    以及合同编号、下单日期、整单交期、付款条件和甲方名称。收货进度、状态和双方联系方式不算合同变化。返回逐条中文说明，空列表表示一致。
     """
-    changes = []
+    changes = [
+        f'{label} {archived.get(field) or "—"} → {current.get(field) or "—"}'
+        for field, label in (('code', '合同编号'), ('date', '下单日期'))
+        if str(archived.get(field) or '') != str(current.get(field) or '')
+    ]
     old, new = by_item(archived), by_item(current)
 
     def name(line):
@@ -211,7 +216,7 @@ def contact_default(actor):
     """本人最近一次在合同上填写的甲方联系人和电话：下一张合同打开修改时带出，免得每单重填。"""
     latest = (
         PurchaseOrder.objects.filter(created_by=actor)
-        .exclude(contract_info={})
+        .filter(contract_info__has_any_keys=['buyer_contact', 'buyer_phone'])
         .order_by('-updated_at')
         .values_list('contract_info', flat=True)
         .first()
@@ -220,14 +225,43 @@ def contact_default(actor):
     return {'contact': latest.get('buyer_contact', ''), 'phone': latest.get('buyer_phone', '')}
 
 
+def change_code(user, purchase, value):
+    """改用原合同号：不能与其他采购单（含已删除）重复，也不能重用别的采购单改掉的旧号，以免与已打印的合同混淆。"""
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError({'code': '请填写合同号。'})
+    value = value.strip()
+    if value == purchase.code:
+        return
+    code = CodeRule.generate_code('purchase', custom=value)
+    if (
+        AuditLog.objects.filter(operation='purchase.contract_info', detail__before__code=code)
+        .exclude(resource=f'purchaseorder:{purchase.pk}')
+        .exists()
+    ):
+        raise ValidationError({'code': '该合同号曾被其他采购单使用后改掉，为避免与已打印合同混淆，不能再用。'})
+    # 应付款项的名称里写有采购单号，一并更新；改过名称的款项保持原样。
+    for entry in Entry.objects.select_for_update().filter(purchase=purchase, title=f'采购 {purchase.code}'):
+        entry.title = f'采购 {code}'
+        save(entry, user)
+    purchase.code = code
+
+
 def update_info(actor, key, purchase_id, data):
-    """改写本单合同上的项目号与甲方信息；只影响当前合同，已归档版本不变。"""
+    """改写本单的合同号、下单日期，以及合同上的项目号、甲方信息和乙方联系方式；已归档版本不变。
+
+    合同号就是采购单号：其他单据按关联实时显示，改后各处同步为新号。
+    """
 
     def execute(user, purchase):
-        fields(data, set(CONTRACT_FIELDS))
+        fields(data, {'code', 'order_date', *CONTRACT_FIELDS})
         state(purchase, {'draft', 'submitted', 'approved', 'partial', 'received'})
         if purchase.status in {'draft', 'submitted'}:
             require_draft_owner(user, purchase)
+        old = {'code': purchase.code, 'order_date': str(purchase.order_date)}
+        if 'code' in data:
+            change_code(user, purchase, data['code'])
+        if 'order_date' in data:
+            purchase.order_date = event_date(data, 'order_date')
         before = purchase.contract_info or {}
         values = {
             name: text(data, name, default=before.get(name, ''), maximum=maximum)
@@ -239,13 +273,23 @@ def update_info(actor, key, purchase_id, data):
             'buyer_name': company.name if company else '',
             'buyer_address': company.address if company else '',
             'buyer_phone': company.phone if company else '',
+            'supplier_contact': purchase.supplier.contact,
+            'supplier_phone': purchase.supplier.phone,
         }
-        # 与默认值相同的不另存，公司资料以后更新时合同照常跟随。
+        # 与默认值相同的不另存，公司或供应商资料以后更新时合同照常跟随。
         purchase.contract_info = {
             name: value for name, value in values.items() if value and value != defaults.get(name)
         }
         save(purchase, user)
-        return audit(user, 'purchase.contract_info', purchase, before=before, after=purchase.contract_info)
+        new = {'code': purchase.code, 'order_date': str(purchase.order_date)}
+        changed = [name for name in old if old[name] != new[name]]
+        return audit(
+            user,
+            'purchase.contract_info',
+            purchase,
+            before={**before, **{name: old[name] for name in changed}},
+            after={**purchase.contract_info, **{name: new[name] for name in changed}},
+        )
 
     return purchase_action(actor, key, 'purchase.contract_info', purchase_id, data, PURCHASERS, execute)
 

@@ -16,7 +16,7 @@ const base = {
 }
 const listing = {
   count: 2,
-  summary: { active_count: 2, output_amount: '43500.00', output_tax: '4889.38', input_amount: '0.00', input_tax: '0.00', vat_net_estimate: '4889.38' },
+  summary: { active_count: 2, output_amount: '43500.00', output_tax: '4889.38', input_amount: '0.00', input_tax: '0.00', input_special_tax: '0.00', input_other_tax: '0.00', vat_net_estimate: '4889.38' },
   results: [
     { ...base, id: 1, invoice_number: 'INV-NODE', project: 9, project_code: 'ATM2611', project_name: '消声瓶组装', entry: 31, entry_title: '验收款', document: 77, document_name: 'inv-node.pdf' },
     { ...base, id: 2, invoice_number: 'INV-LOOSE', sale: null, sale_code: '', project: null, project_code: '', project_name: '', entry: null, entry_title: '', document: null, document_name: '' },
@@ -90,5 +90,19 @@ it('采购员只读：可看附件，不能上传附件或作废', async () => {
   expect(labels).toContain('inv-node.pdf')
   expect(labels).not.toContain('更换附件')
   expect(labels).not.toContain('登记销项开票')
+  wrapper.unmount()
+})
+
+it('进项税额分开显示专票和普票，可按发票类型筛选', async () => {
+  user.value = { id: 4, roles: ['finance'] }
+  vi.mocked(read).mockResolvedValue({ ...listing, summary: { ...listing.summary, input_tax: '136.00', input_special_tax: '130.00', input_other_tax: '6.00' } })
+  const wrapper = mountPanel()
+  await flushPromises()
+  const kpis = wrapper.get('.inv-kpis').text()
+  expect(kpis).toContain('专票税额（可抵扣估算）¥ 130.00')
+  expect(kpis).toContain('普票及其他税额（不计抵扣）¥ 6.00')
+  await wrapper.get('select[aria-label="发票类型"]').setValue('vat_normal')
+  await flushPromises()
+  expect(read).toHaveBeenLastCalledWith('/business/invoices/', expect.objectContaining({ invoice_type: 'vat_normal' }))
   wrapper.unmount()
 })

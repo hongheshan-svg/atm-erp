@@ -406,6 +406,7 @@
   "lines",
   "next_delivery_date",
   "note",
+  "order_date",
   "payment_days",
   "payment_due_date",
   "payment_term",

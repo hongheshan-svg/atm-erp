@@ -68,7 +68,15 @@ from .api.procurement import (
 )
 from .api.projects import ProjectView
 from .api.purchases import PurchaseView
-from .api.reconciliation import BankAccountView, BankMatchView, BankView, ReconciliationView, SupplierMonthlyView
+from .api.reconciliation import (
+    BankAccountView,
+    BankMatchView,
+    BankView,
+    ReconciliationView,
+    SupplierMonthlyCheckView,
+    SupplierMonthlyUncheckView,
+    SupplierMonthlyView,
+)
 from .api.task_notices import TaskNoticeView
 from .api.unit_templates import (
     QuoteCostRollupView,
@@ -145,6 +153,8 @@ urlpatterns = [
     path('price-agreements/', PriceAgreementView.as_view()),
     path('price-agreements/<int:pk>/remove/', PriceAgreementRemoveView.as_view()),
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
+    path('reconciliations/supplier-monthly/check/', SupplierMonthlyCheckView.as_view()),
+    path('reconciliations/supplier-monthly/uncheck/', SupplierMonthlyUncheckView.as_view()),
     path('invoices/', InvoiceView.as_view()),
     path('invoices/match/', InvoiceMatchView.as_view()),
     path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),

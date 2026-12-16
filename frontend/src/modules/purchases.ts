@@ -23,6 +23,7 @@ export const purchaseFields = (): Field[] => [
   codeField('采购单号'),
   project(),
   supplierField(),
+  { ...date('order_date', '下单日期'), optional: true, hint: '默认今天；补录以前签的采购时填原合同的下单日期，采购单号填原合同号。' },
   date('due_date', '交期'),
   ...termFields(true),
   { ...date('payment_due_date', '付款到期日'), optional: true, initial: '', hint: '仅指定日期账期填写；现付/月结请留空，实际到期明细在应收应付中查看。历史手工账期留空仍沿用订单交期。' },
@@ -106,7 +107,7 @@ export const columns: Record<string, Column[]> = {
       flag: row => (row.status === 'draft' && row.returned_action ? { text: shortNote(String(row.returned_reason || row.returned_action)), risk: true, wrap: true } : undefined),
       tip: row => (row.status === 'draft' && row.returned_note ? String(row.returned_note) : undefined),
     },
-    C('next_delivery_date', '最近待到货日'), C('payment_due_date', '付款到期日'),
+    C('order_date', '下单日期'), C('next_delivery_date', '最近待到货日'), C('payment_due_date', '付款到期日'),
   ],
 }
 export function createLabel(resource: string) {
@@ -140,6 +141,7 @@ export function actionNames(resource: string, r: Row): string[] {
     if (editable || readableMoney) a.push('附件')
     if (editable || purchaseApprover(r)) a.push('下载图纸包')
     if (canReadContract(r)) a.push('预览采购合同')
+    if (canReadContract(r) && r.status !== 'cancelled' && (['draft', 'submitted'].includes(r.status) ? canEditDraft(r) : editable)) a.push('修改合同信息')
     if (['partial', 'received'].includes(r.status)) a.push('打印入库单')
     if (canEditDraft(r) && r.status === 'draft') a.push('修改采购', '提交采购')
     if (r.status === 'submitted') {
@@ -185,7 +187,37 @@ export function revisionTag(line: Row): string {
   if (line.revision_role === 'rework_issued') return `返修改制：已装机旧版 ${line.revision_from}`
   return ''
 }
+const contractKeys = ['code', 'order_date', 'project_code', 'buyer_name', 'buyer_address', 'buyer_contact', 'buyer_phone', 'supplier_contact', 'supplier_phone']
+// 合同号即采购单号；项目号、甲方信息和乙方联系方式默认取项目、公司和供应商资料，采购可按单改写，已归档版本不变。
+export async function contractInfoCommand(id: string | number): Promise<Command> {
+  const current = await read(`/business/purchases/${id}/contract-preview/`, { version: 'current' })
+  const party = current.buyer || {}, seller = current.supplier || {}, last = current.contact_default || {}
+  return {
+    title: '修改合同信息', subject: current.code, path: `/business/purchases/${id}/contract-info/`,
+    fields: [
+      { key: 'code', label: '合同号（采购单号）', hint: '补录以前签的合同时改成原合同号，最多 30 个字符，不能与其他采购单重复；各处单据同步显示新号。' },
+      { ...date('order_date', '下单日期'), hint: '按原合同日期填写，不能晚于今天；历史采购价按此日期排列。' },
+      { key: 'project_code', label: '合同项目号', optional: true, hint: '留空恢复为系统项目号。' },
+      { key: 'buyer_name', label: '甲方名称', optional: true, hint: '甲方各项留空即恢复为公司资料。' },
+      { key: 'buyer_address', label: '甲方地址', optional: true },
+      { key: 'buyer_contact', label: '甲方联系人', optional: true },
+      { key: 'buyer_phone', label: '甲方电话', optional: true },
+      { key: 'supplier_contact', label: '乙方联系人', optional: true, hint: '只改本单合同；留空即恢复为供应商资料。' },
+      { key: 'supplier_phone', label: '乙方电话', optional: true },
+    ],
+    initial: {
+      code: current.code, order_date: current.date,
+      project_code: current.project_code || '', buyer_name: party.name || '', buyer_address: party.address || '',
+      // 本单还没填联系人时，带出本人上一张合同填的联系人和电话。
+      buyer_contact: party.contact || last.contact || '', buyer_phone: (party.contact ? party.phone : last.phone || party.phone) || '',
+      supplier_contact: seller.contact || '', supplier_phone: seller.phone || '',
+    },
+    prepare: values => Object.fromEntries(contractKeys.map(key => [key, values[key] ?? ''])),
+    notice: { type: 'info', text: '合同号和下单日期改的是采购单本身；其余各项只改本单合同上显示的内容，不影响项目、公司和供应商资料。已归档的合同版本保持原样。' },
+  }
+}
 export async function actionCommand(resource: string, r: Row, name: string): Promise<Command> {
+  if (name === '修改合同信息') return contractInfoCommand(r.id)
   if (['申请修改', '处理修改申请', '查看修改申请'].includes(name)) {
     const detail = await read(`${endpoint(resource)}${r.id}/`)
     const pending = detail.change_request
@@ -517,6 +549,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         { key: 'project_label', label: '项目' },
         { key: 'receipt_status', label: '到货与检验状态' },
         { key: 'last_received_label', label: '最近入库日期' },
+        { key: 'order_date', label: '下单日期' },
         { key: 'due_date', label: '交期' },
         ...(canReadPurchaseMoney(detail) || canEditPurchase(detail) ? [{ key: 'total_label', label: '含税合计（元）' }] : []),
         { key: 'payment_term_label', label: '采购账期' },
@@ -543,14 +576,14 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     } else {
       const locations: string[] = name === '隔离品退回供应商' ? [] : await read('/business/stocks/locations/')
       // The API renders timestamps in the business timezone; preserve that date across browser timezones.
-      const createdDate = String(detail.created_at || '').slice(0, 10)
+      const createdDate = String(detail.order_date || detail.created_at || '').slice(0, 10)
       // 入库日期放在第一项：保存后写入库存流水，在库存流水、现有库存和采购明细中都能查到。
       fields = [
         ...(name === '隔离品退回供应商' ? [] : [
           { ...date('received_date', name === '收货' ? '入库日期（实际到货 / 合格收货日）' : '入库日期（检验合格日）'), hint: name === '收货' ? '按实际到货当天填写，记入库存流水，可在「库存流水」「现有库存」和采购明细中查到；仅隔离的到货也按实际日期登记。早于采购创建日期须填补录原因，锁账期间不能补录。' : '按检验合格当天填写，记入库存流水；不能早于该明细的隔离到货日期。早于采购创建日期须填补录原因，锁账期间不能补录。' },
           { key: 'location', label: '库位', initial: '主仓', suggestions: locations, hint: '从已有库位中选择；全角字符和多余空格会自动统一。' },
           { key: 'new_location', label: '新建库位', type: 'boolean' as const, initial: false, optional: true, hint: '仅首次使用某个库位时勾选，避免同一库位录成多种写法。' },
-          { key: 'backfill_reason', label: '补录原因', type: 'textarea' as const, optional: !createdDate, visibleWhen: (data: Row) => !createdDate || (!!data.received_date && data.received_date < createdDate), hint: `采购创建日期${createdDate ? `为 ${createdDate}` : '以前'}，请说明实际到货依据与迟录原因；补录保留审计。` },
+          { key: 'backfill_reason', label: '补录原因', type: 'textarea' as const, optional: !createdDate, visibleWhen: (data: Row) => !createdDate || (!!data.received_date && data.received_date < createdDate), hint: `下单日期${createdDate ? `为 ${createdDate}` : '以前'}，请说明实际到货依据与迟录原因；补录保留审计。` },
         ]),
         name === '隔离品退回供应商' ? reason : optionalReason(name === '收货' ? '送货单号 / 备注' : undefined, `选填，如送货单号、检验记录；不填按「${name === '收货' ? '采购收货' : '隔离品合格入库'}」记录`),
         { ...rows('lines', '本次收货', [

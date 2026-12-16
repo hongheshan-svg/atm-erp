@@ -142,13 +142,13 @@ it('合同显示项目号和甲方联系人，采购可按单修改；带出本�
   const { wrapper } = await mountContract()
   expect(wrapper.get('article').text()).toContain('项目号：ATM26001')
   expect(wrapper.get('.contract-parties').text()).not.toContain('上次联系人')
-  await wrapper.findAll('button').find(button => button.text() === '修改项目号 / 甲方信息')!.trigger('click')
+  await wrapper.findAll('button').find(button => button.text() === '修改合同信息')!.trigger('click')
   await flushPromises()
   const dialog = wrapper.findComponent(ActionDialog), command = dialog.props('command')!
   expect(command.path).toBe('/business/purchases/1/contract-info/')
-  expect(command.initial).toEqual({ project_code: 'ATM26001', buyer_name: '采购方', buyer_address: '公司地址', buyer_contact: '上次联系人', buyer_phone: '139' })
+  expect(command.initial).toMatchObject({ code: current.code, order_date: undefined, project_code: 'ATM26001', buyer_name: '采购方', buyer_address: '公司地址', buyer_contact: '上次联系人', buyer_phone: '139', supplier_contact: current.supplier.contact || '', supplier_phone: '' })
   // 清空的项提交空串，服务端据此恢复默认。
-  expect(command.prepare!({ project_code: 'X' })).toEqual({ project_code: 'X', buyer_name: '', buyer_address: '', buyer_contact: '', buyer_phone: '' })
+  expect(command.prepare!({ code: 'HT-1', order_date: '2026-03-18', project_code: 'X' })).toEqual({ code: 'HT-1', order_date: '2026-03-18', project_code: 'X', buyer_name: '', buyer_address: '', buyer_contact: '', buyer_phone: '', supplier_contact: '', supplier_phone: '' })
   vi.mocked(read).mockResolvedValue({ ...current, project_code: 'X', buyer: { ...current.buyer, contact: '张工', phone: '139' } })
   dialog.vm.$emit('saved', {})
   await flushPromises()
@@ -157,6 +157,6 @@ it('合同显示项目号和甲方联系人，采购可按单修改；带出本�
   wrapper.unmount()
   user.value = { id: 2, roles: ['finance'] }
   const readonly = await mountContract()
-  expect(readonly.wrapper.text()).not.toContain('修改项目号 / 甲方信息')
+  expect(readonly.wrapper.text()).not.toContain('修改合同信息')
   readonly.wrapper.unmount()
 })

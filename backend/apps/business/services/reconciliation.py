@@ -162,7 +162,8 @@ def economic_facts(data):
     ignored = {
         'entry': {'title'},
         'project': {'name', 'customer'},
-        'purchase': {'supplier', 'note'},
+        # 采购单号可更正为原合同号，不影响已核准的付款。
+        'purchase': {'code', 'supplier', 'note'},
         'contract': {'updated_at'},
         'lines': {'item__name'},
         'payments': {'reason'},

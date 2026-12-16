@@ -107,11 +107,8 @@ describe('审查问题回归', () => {
     // 供应商按输入远程搜索非客户单位（含已停用，仍可能待月结），不再整表下载往来单位。
     expect(all).not.toHaveBeenCalled()
     const picker = wrapper.findComponent(RemoteSelect)
-    expect(picker.props()).toMatchObject({ path: '/business/partners/', label: '对账供应商', required: true, commitOnSelect: true })
+    expect(picker.props()).toMatchObject({ path: '/business/partners/', label: '对账供应商', commitOnSelect: true })
     expect([{ kind: 'supplier' }, { kind: 'both' }, { kind: 'customer' }].map(picker.props('accept')!)).toEqual([true, true, false])
-    await wrapper.get('form').trigger('submit')
-    expect(read).not.toHaveBeenCalled()
-    expect(wrapper.findComponent({ name: 'ElAlert' }).props('title')).toBe('请选择供应商。')
     picker.vm.$emit('update:modelValue', 1)
     await wrapper.get('input[type=month]').setValue('2026-09')
     await wrapper.get('form').trigger('submit')
