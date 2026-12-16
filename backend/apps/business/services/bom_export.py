@@ -136,6 +136,7 @@ def template(lines, file_format):
             'unit': item.unit,
             'replaces': '',
             'purchase_url': item.purchase_url,
+            'remark': line.remark,
         }
         rows.append([values[key] for _, key in BOM_COLUMNS])
     return tabular.document('bom-template', [label for label, _ in BOM_COLUMNS], rows, file_format, numeric={2})

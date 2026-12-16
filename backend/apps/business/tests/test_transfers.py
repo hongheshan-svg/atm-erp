@@ -190,11 +190,14 @@ class TransferTests(BusinessFixtures, TestCase):
             'entries', self.preview('entries', [[project.code, '差旅', '100', TODAY]], role='finance'), role='finance'
         )
         entry = project.entries.get(kind='expense')
-        payment = self.preview('payments', [[str(entry.pk), '30', TODAY, '支付']], role='finance')
+        payment = self.preview('payments', [[str(entry.pk), '30', TODAY, '支付', '', 'A', 'R1']], role='finance')
+        # 结算方式留空按银行转账，没有账户和流水号就识别不了同一笔，不能导入。
+        missing = self.preview('payments', [[str(entry.pk), '30', TODAY, '支付']], role='finance')
+        self.assertIn('银行流水号', str(missing.data['errors']))
         self.commit('payments', payment, role='finance')
         self.assertEqual(Payment.objects.get(entry=entry).amount, 30)
         self.assertEqual(Payment.objects.get(entry=entry).method, 'bank')
-        excessive = self.preview('payments', [[str(entry.pk), '80', TODAY, '超付']], role='finance')
+        excessive = self.preview('payments', [[str(entry.pk), '80', TODAY, '超付', '', 'A', 'R2']], role='finance')
         self.assertFalse(excessive.data['can_import'])
         self.commit('stocks', self.preview('stocks', [['I1', '主仓', '2', '10', '期初']]))
         stock = Stock.objects.get(item=self.item)
@@ -575,6 +578,8 @@ class TransferTests(BusinessFixtures, TestCase):
                 '日期': TODAY,
                 '说明': '实际支付',
                 '结算方式': '银行转账',
+                '账户标识': 'A',
+                '银行流水号': 'R1',
             },
             'time': {'任务ID': str(task.pk), '人员姓名或账号': 'admin', '日期': TODAY, '工时': '1.25', '说明': '设计'},
             'deliveries': {

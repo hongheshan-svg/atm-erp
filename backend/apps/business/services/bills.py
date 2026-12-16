@@ -16,7 +16,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import FINANCE, require_role
 
 from ..models import AcceptanceBill, BillMatch, Entry, Payment, Project, Reconciliation
-from . import banking, finance
+from . import banking, bill_identity, finance
 from .common import ZERO, audit, day, event_date, fields, identity, lookup, number, project_action, rounded, save, text
 from .reconciliation import used as reconciliation_used
 
@@ -232,7 +232,9 @@ def match(actor, key, bill_id, data, *, allocate=False):
     def execute(user, project):
         fields(data, {'entry', 'amount', 'reason', 'reconciliation'} if allocate else {'payment', 'reason'})
         Entry.objects.select_for_update().get(pk=entry.pk)
-        bill = AcceptanceBill.objects.select_for_update().get(pk=lookup(AcceptanceBill, bill_id).pk)
+        target = lookup(AcceptanceBill, bill_id)
+        bill_identity.lock(target.bill_no)
+        bill = AcceptanceBill.objects.select_for_update().get(pk=target.pk)
         reason = text(data, 'reason', default='') or ('认领承兑汇票' if allocate else '匹配承兑汇票')
         if allocate:
             if bill.direction != AcceptanceBill.Direction.IN or bill.void_reason:
@@ -240,6 +242,7 @@ def match(actor, key, bill_id, data, *, allocate=False):
             amount = number(data.get('amount'), 'amount', positive=True)
             if amount > remaining(bill):
                 raise Conflict('认领金额超过承兑汇票待认领余额。')
+            bill_identity.check_claim(bill)
             is_refund = entry.kind != 'receivable'
             inner_key = hashlib.sha256(f'{bill.pk}:{key}'.encode()).hexdigest()
             result = finance.pay(
@@ -316,6 +319,7 @@ def batch_match(actor, key, bill_id, data):
             .filter(pk__in=seen)
             .order_by('pk')
         }
+        bill_identity.lock(bill_ref.bill_no)
         bill = AcceptanceBill.objects.select_for_update().get(pk=bill_ref.pk)
         if bill.void_reason or bill.direction != AcceptanceBill.Direction.OUT:
             raise Conflict('按已确认应付对账单批量核销必须使用有效的付票记录。')
@@ -339,6 +343,7 @@ def batch_match(actor, key, bill_id, data):
             total_amt += amt
         if total_amt > remaining(bill):
             raise Conflict(f'本次批量核销总额 {total_amt:.2f} 元超过承兑汇票待核销余额 {remaining(bill):.2f} 元。')
+        bill_identity.check_claim(bill)
         matched_ids = []
         for rec, amt in plan:
             sub_key = hashlib.sha256(f'{bill.pk}:{key}:rec:{rec.pk}'.encode()).hexdigest()

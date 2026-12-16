@@ -7,7 +7,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import FINANCE
 
 from ..models import Document, Entry, Payment, PaymentEvidence, StockMove, TimeEntry
-from . import bank_identity
+from . import bank_identity, bill_identity
 from .common import (
     MATERIAL_KINDS,
     RECEIPT_CREDIT_KINDS,
@@ -154,11 +154,28 @@ def pay(actor, key, entry_id, data, *, refund=False, bank_allocation=False):
             if refund
             else text(data, 'reason', default='') or ('登记收款' if entry.kind == 'receivable' else '登记付款')
         )
+        bill_payment = method in bill_identity.METHODS
+        if not bank_allocation and not reference and (bill_payment or method == 'bank'):
+            # 没有号码就认不出与银行流水、承兑台账或已有登记是同一笔，会重复入账。
+            raise ValidationError(
+                {
+                    'reference': '承兑汇票收付款请填写票据号码。'
+                    if bill_payment
+                    else '银行转账请填写银行流水号；现金收付请把结算方式改为“现金”。'
+                }
+            )
+        if not bank_allocation and method == 'bank' and not account:
+            # 银行流水按「账户 + 流水号」识别，缺账户时有流水号也对不上。
+            raise ValidationError({'account': '银行转账请填写本方账户，须与银行流水的账户一致。'})
+        if bill_payment and not bank_allocation:
+            bill_identity.lock(reference)
         # Project/entry locks alone do not serialize the same bank transfer split across projects.
         # Allocation already holds this account lock; transaction advisory locks are reentrant.
         if reference or method == 'bank':
             bank_identity.lock_accounts([account])
-        if not bank_allocation and reference:
+        if bill_payment and not bank_allocation:
+            bill_identity.check_manual(entry, reference, abs(amount), incoming=(entry.kind == 'receivable') != refund)
+        elif not bank_allocation and reference:
             duplicate_bank_payment(
                 entry, account, reference, abs(amount), date, incoming=(entry.kind == 'receivable') != refund
             )

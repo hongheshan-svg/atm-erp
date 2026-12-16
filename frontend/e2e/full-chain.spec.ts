@@ -41,6 +41,12 @@ async function read(p: Page, path: string) {
 async function reason(p: Page, text = '验收测试') {
   await fill(p, '原因 / 说明', text)
 }
+// 手工登记银行收付款必须写明本方账户和流水号，系统靠它们识别同一笔。
+let transferNo = 0
+async function transfer(p: Page) {
+  await fill(p, '账户标识', '基本户')
+  await fill(p, '银行流水号', `CHAIN-${Date.now()}-${++transferNo}`)
+}
 async function rejectSelfApproval(p: Page, purchase: { id: number; code: string }, overBudget: boolean, screenshotPath: string) {
   const before = await read(p, `business/purchases/${purchase.id}/`)
   const entries = await read(p, `business/entries/?project=${before.project}`)
@@ -246,6 +252,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await confirmSettlement(finance, manager, row(finance, po.code, '应收应付与费用'), true)
   await action(finance, row(finance, po.code, '应收应付与费用'), '登记收付款')
   await reason(finance)
+  await transfer(finance)
   await submitDialog(finance)
   await finance.getByRole('tab', { name: '收付款流水', exact: true }).click()
   await action(finance, row(finance, po.code, '收付款流水'), '冲销付款')
@@ -265,6 +272,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await confirmSettlement(finance, manager, row(finance, po.code, '应收应付与费用'), true)
   await action(finance, row(finance, po.code, '应收应付与费用'), '登记收付款')
   await reason(finance, '重新登记付款')
+  await transfer(finance)
   await submitDialog(finance)
   await warehouse.goto('/erp/purchases')
   await action(warehouse, row(warehouse, po.code), '查看明细')
@@ -286,6 +294,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await confirmSettlement(finance, finance, row(finance, po.code, '应收应付与费用'))
   await action(finance, row(finance, po.code, '应收应付与费用'), '退款')
   await reason(finance)
+  await transfer(finance)
   await submitDialog(finance)
   await purchaser.getByRole('button', { name: '新建采购', exact: true }).click()
   await fill(purchaser, '交期', day())
@@ -461,6 +470,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
     if (entry.purchase) await confirmSettlement(finance, finance, target)
     await action(finance, target, '登记收付款')
     await reason(finance)
+    await transfer(finance)
     await submitDialog(finance)
   }
   // 成本接口另含交付 / 售后分项，这里只核对合计口径。

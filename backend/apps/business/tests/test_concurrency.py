@@ -182,7 +182,14 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
         payment = self.post(
             'finance',
             f'entries/{entry.pk}/pay/',
-            {'amount': '400', 'date': TODAY, 'method': 'bank', 'account': 'BANK-A', 'reason': '已登记收款'},
+            {
+                'amount': '400',
+                'date': TODAY,
+                'method': 'bank',
+                'account': 'BANK-A',
+                'reference': 'B-002',
+                'reason': '已登记收款',
+            },
         )['id']
         results = self.together(
             [('finance', f'bank-records/{bank}/match/', {'payment': payment, 'reason': '并发匹配'})] * 2

@@ -21,7 +21,7 @@ def template_hint(headers):
         if headers in [[label for label, _ in columns] for columns in transfers.accepted_schemas(resource)]
     }
     if headers in [
-        [label for label, _ in BOM_COLUMNS],
+        *[[label for label, _ in BOM_COLUMNS[: len(BOM_COLUMNS) - cut]] for cut in range(4)],
         bom_import.HEADERS,
         bom_import.PREVIOUS_HEADERS,
         bom_import.LEGACY_HEADERS,

@@ -27,6 +27,18 @@ function cents(value: unknown): bigint {
   const scaled = toScaled(value, MONEY_SCALE) ?? 0n
   return scaled < 0n ? -scaled : scaled
 }
+const isBill = (data: Row) => ['bank_acceptance', 'commercial_acceptance'].includes(String(data.method))
+// 银行转账按「账户 + 流水号」、承兑按票据号码识别同一笔，与后端必填口径一致。
+function identityFields(accounts: Row[]): Field[] {
+  const registered = accounts.length ? { suggestions: accounts.map(a => String(a.account)), hint: `已登记：${accounts.map(a => a.label).join('；')}` } : { hint: '须与银行流水里的账户一致。' }
+  return [
+    { ...t('account', '账户标识'), ...registered, visibleWhen: data => data.method === 'bank' },
+    { ...t('account', '账户标识', true), visibleWhen: data => data.method !== 'bank' },
+    { ...t('reference', '银行流水号'), hint: '按银行回单或网银流水填写，用来识别同一笔款项、避免重复入账。', visibleWhen: data => data.method === 'bank' },
+    { ...t('reference', '票据号码'), hint: '填写承兑汇票号码，用来识别同一张票据、避免重复入账。', visibleWhen: isBill },
+    { ...t('reference', '收付编号', true), visibleWhen: data => data.method !== 'bank' && !isBill(data) },
+  ]
+}
 const amount = (value: bigint) => fromScaled(value, MONEY_SCALE)
 function cappedAmount(balance: unknown, allowance: unknown): string {
   const remaining = cents(balance), available = cents(allowance)
@@ -192,8 +204,9 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       r.due_date ? `到期 ${r.due_date}${overdue ? '（已逾期）' : ''}` : '',
     ].filter(Boolean).join(' · ') }
     const docs = await all('/business/documents/', { project: r.project, category: 'receipt' })
-    fields = [t('amount', '金额（元）'), date(), refund ? reason : optionalReason(undefined, `选填；不填按「${title}」记录`), { key: 'method', label: '结算方式', type: 'select', optional: true, options: [{ value: 'bank', label: '银行转账' }, { value: 'bank_acceptance', label: '银行承兑' }, { value: 'commercial_acceptance', label: '商业承兑' }, { value: 'cash', label: '现金' }, { value: 'other', label: '其他' }] }, t('account', '账户标识', true), { ...t('reference', '银行流水号', true), placeholder: '银行流水号或承兑汇票号码' }, { key: 'document', label: '结算凭证', type: 'select', upload: { context: { project: r.project }, category: 'receipt' }, optional: true, options: docs.map(d => ({ value: d.id, label: d.original_name })) }]
-    initial = { amount: String(r.balance).replace(/^-/, '') }
+    const accounts: Row[] = await all('/business/bank-accounts/', { is_active: true })
+    fields = [t('amount', '金额（元）'), date(), refund ? reason : optionalReason(undefined, `选填；不填按「${title}」记录`), { key: 'method', label: '结算方式', type: 'select', options: [{ value: 'bank', label: '银行转账' }, { value: 'bank_acceptance', label: '银行承兑' }, { value: 'commercial_acceptance', label: '商业承兑' }, { value: 'cash', label: '现金' }, { value: 'other', label: '其他' }] }, ...identityFields(accounts), { key: 'document', label: '结算凭证', type: 'select', upload: { context: { project: r.project }, category: 'receipt' }, optional: true, options: docs.map(d => ({ value: d.id, label: d.original_name })) }]
+    initial = { amount: String(r.balance).replace(/^-/, ''), method: 'bank' }
     const statements = await all('/business/reconciliations/', { entry: r.id, status: 'confirmed' })
     const eligible = statements.filter(s => s.valid && Number(s.remaining_amount) > 0 && (s.kind === 'refund') === (name === '退款'))
     if ((r.purchase || name === '退款') && !eligible.length) return {

@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { all, read } from '../api'
-import { defaults, payload } from '../forms'
+import { applicableFields, defaults, payload } from '../forms'
 import { user } from '../session'
 import { actionCommand, columns, createCommand } from './finance'
 
@@ -44,7 +44,7 @@ it.each([
 ])('单张有效对账默认取余额 %s 与额度 %s 的较小值', async (balance, remaining, expected) => {
   statements([{ ...statement, remaining_amount: remaining }, { ...statement, id: 2, valid: false }])
   const command = await actionCommand('entries', { ...entry, balance }, '登记收付款')
-  expect(command.initial).toEqual({ amount: expected, reconciliation: 1 })
+  expect(command.initial).toEqual({ amount: expected, method: 'bank', reconciliation: 1 })
   expect(command.fields.find(field => field.key === 'amount')?.hint).toContain(remaining.replace(/\B(?=(\d{3})+(?!\d))/g, ','))
 })
 
@@ -65,7 +65,7 @@ it('多张对账各自显示默认值，留空按所选额度提交且手填金�
 it('退款仅使用退款对账剩余额度，普通客户收款无对账时仍取待收余额', async () => {
   statements([statement, { ...statement, id: 2, kind: 'refund', remaining_amount: '80.20' }])
   const refund = await actionCommand('entries', { ...entry, balance: '-200.00' }, '退款')
-  expect(refund.initial).toEqual({ reconciliation: 2, amount: '80.20' })
+  expect(refund.initial).toEqual({ reconciliation: 2, method: 'bank', amount: '80.20' })
   statements([])
   const receipt = await actionCommand('entries', { ...entry, purchase: null }, '登记收付款')
   expect(receipt.initial?.amount).toBe('500.00')
@@ -121,4 +121,18 @@ it('登记费用可勾选已当场支付，一次提交费用和付款方式', a
   expect(payload(command.fields, unpaid)).toEqual({ project: 3, title: '打车', amount: '86', paid: false, due_date: unpaid.due_date })
   expect(payload(command.fields, { ...unpaid, paid: true, method: 'cash' })).toEqual({ project: 3, title: '打车', amount: '86', paid: true, due_date: unpaid.due_date, method: 'cash' })
   expect(command.fields.filter(field => field.key === 'due_date').map(field => field.label)).toEqual(['付款到期日', '支付日期'])
+})
+
+it('登记收付款按结算方式要求账户和流水号或票据号码，账户给出已登记的公司账户', async () => {
+  vi.mocked(all).mockImplementation(async path => path.includes('bank-accounts') ? [{ account: '6222', label: '工行 基本户' }] : [])
+  const command = await actionCommand('entries', { ...entry, purchase: null }, '登记收付款')
+  const shown = (method: string) => applicableFields(command.fields, { method })
+    .filter(field => ['account', 'reference'].includes(field.key)).map(field => [field.label, Boolean(field.optional)])
+  expect(shown('bank')).toEqual([['账户标识', false], ['银行流水号', false]])
+  expect(shown('bank_acceptance')).toEqual([['账户标识', true], ['票据号码', false]])
+  expect(shown('commercial_acceptance')).toEqual([['账户标识', true], ['票据号码', false]])
+  expect(shown('cash')).toEqual([['账户标识', true], ['收付编号', true]])
+  expect(command.fields.find(field => field.key === 'account')?.suggestions).toEqual(['6222'])
+  expect(payload(command.fields, { ...defaults(command.fields, command.initial), account: '6222', reference: 'R1' }))
+    .toMatchObject({ method: 'bank', account: '6222', reference: 'R1' })
 })

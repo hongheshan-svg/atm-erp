@@ -234,7 +234,10 @@ class BankIdentityTests(BusinessFixtures, TestCase):
     def test_matching_unidentified_payment_cannot_consume_other_manual_reservation(self):
         source = self.bank('100', 'IN')
         identified = self.pay('IN')
-        unidentified = self.pay('')
+        # 现在登记必填流水号；这里模拟以前登记、没有流水号的记录。
+        unidentified = Payment.objects.create(
+            entry=self.entry, amount=100, date=TODAY, reason='以前登记', method='bank', account='A'
+        )
         self.match(source, unidentified, status=409)
         self.match(source, identified)
         self.assertEqual(BankMatch.objects.count(), 1)

@@ -63,7 +63,7 @@ test('真实导入：项目上下文、字段纠错、确认重验、内容去�
   await openImport(page)
   dialog = page.getByRole('dialog', { name: '导入收付款记录', exact: true })
   await expect(dialog.locator('.import-context')).toContainText(project.code)
-  expect((await preview('payments', { entry: expense.id, amount: '10', date: today, reason: '待确认付款' }, '付款.csv')).can_import).toBe(true)
+  expect((await preview('payments', { entry: expense.id, amount: '10', date: today, reason: '待确认付款', method: '现金' }, '付款.csv')).can_import).toBe(true)
   await post(`business/entries/${expense.id}/pay/`, { amount: '20', date: today, reason: '预览期间款项已付清' }, 200)
   expectHttpError(page, '/api/business/payments/import-confirm/', 400)
   await dialog.getByRole('button', { name: '确认导入', exact: true }).click()
