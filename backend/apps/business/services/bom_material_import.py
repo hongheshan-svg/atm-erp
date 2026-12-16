@@ -17,9 +17,9 @@ from apps.core.api import Conflict
 from apps.core.models import CodeRule
 from apps.core.permissions import BOM_WRITERS, require_project
 
-from ..models import Item
+from ..models import BOMLine, Item
 from . import bom, bom_import, masterdata
-from .common import project_action
+from .common import audit, project_action
 from .import_feedback import feedback
 from .import_guides import BOM_COLUMNS
 
@@ -34,10 +34,11 @@ MATERIAL_FIELDS = (
     'unit',
 )
 HEADERS = [label for label, _ in BOM_COLUMNS]
-# v1.8.47 之前的模板没有末尾的「购买链接」列，v1.8.44 之前的还没有「替换原编码」列；都照常接受，缺的列按空处理。
-PREVIOUS_HEADERS = HEADERS[:-1]
-OLDER_HEADERS = HEADERS[:-2]
+# 末尾的「备注」「购买链接」「替换原编码」依次是 v1.8.89、v1.8.47、v1.8.44 加的；缺这些列的旧模板照常接受，按空处理。
+PREVIOUS_HEADERS = [HEADERS[:-1], HEADERS[:-2], HEADERS[:-3]]
 LINK_COLUMN = HEADERS.index('购买链接')
+REMARK_COLUMN = HEADERS.index('备注')
+REMARK_MAX = 500
 SALT = 'lean-bom-material-import-v1'
 BRAND_BACKFILLED = '沿用已有物料，补填品牌'
 CREATED = {'自动新建物料', '按填写编码新建物料', '升版新建物料'}
@@ -135,6 +136,55 @@ def lock_existing(records):
 def link_text(row):
     # 确认时的记录来自预览凭据；升级前生成的凭据没有链接列。
     return str(row[LINK_COLUMN] or '').strip() if len(row) > LINK_COLUMN else ''
+
+
+def remark_text(row):
+    return str(row[REMARK_COLUMN] or '').strip() if len(row) > REMARK_COLUMN else ''
+
+
+def plan_remarks(project, records, lines):
+    """给预览行标出要保存的备注，返回（{行号: 提示}，错误）；留空和没变化的行不动原备注。
+
+    备注与 BOM 修订分开：只改备注的行仍是「不变」，不要求变更说明。同料同单元的多行合并时，备注依次拼接。
+    """
+    texts = {}
+    for line in lines:
+        value = line['remark'] = remark_text(records[line['row'] - 2])
+        owned = texts.setdefault(line.get('merged_into', line['row']), [])
+        if value and value not in owned:
+            owned.append(value)
+    current = {
+        (item, unit): remark
+        for item, unit, remark in BOMLine.objects.filter(project=project).values_list(
+            'item_id', 'assembly_unit', 'remark'
+        )
+    }
+    hints, errors = {}, []
+    for line in lines:
+        value = '；'.join(texts.get(line['row'], []))
+        before = current.get((line['item'], line['assembly_unit']), '')
+        if line['bom_action'] == 'merged' or not value or value == before:
+            continue
+        if len(value) > REMARK_MAX:
+            errors.append({'row': line['row'], 'message': f'备注（含合并行）不能超过 {REMARK_MAX} 字符。'})
+            continue
+        line['save_remark'] = value
+        if before:
+            hints[line['row']] = f'备注由「{before}」改为「{value}」。'
+        elif line['bom_action'] == 'unchanged':
+            hints[line['row']] = '已补填备注。'
+    return hints, errors
+
+
+def save_remarks(user, project, lines):
+    """BOM 保存后写备注；与页面改备注一致，只更新这一列并留审计。"""
+    for row in lines:
+        value = row.get('save_remark')
+        if not value:
+            continue
+        line = BOMLine.objects.get(project=project, item_id=row['item'], assembly_unit=row['assembly_unit'])
+        BOMLine.objects.filter(pk=line.pk).update(remark=value)
+        audit(user, 'bom.remark', line, before=line.remark, after=value)
 
 
 def apply_link(actor, item, row, new):
@@ -334,11 +384,18 @@ def resolve(actor, project, records, expected, *, collect_errors=False):
     writer.writerow(bom_import.REVISION_HEADERS)
     writer.writerows(output)
     result = bom_import.preview(project, SimpleUploadedFile('bom.csv', stream.getvalue().encode()))
+    remark_hints, remark_errors = plan_remarks(project, records, result['lines'])
+    result['errors'] += remark_errors
     if errors and not actions:
         result['errors'] = []  # Material errors already explain why there are no valid lines.
-    if errors or any(action == BRAND_BACKFILLED or linked for _, action, _, _, linked in actions):
+    if (
+        errors
+        or remark_hints
+        or remark_errors
+        or any(action == BRAND_BACKFILLED or linked for _, action, _, _, linked in actions)
+    ):
         # 有物料问题时，「其余行与当前 BOM 一致」不是失败原因，不再另行提示；
-        # 只补填品牌或购买链接、BOM 用量不变时，这次导入照样有内容要保存。
+        # 只补填品牌、购买链接或备注、BOM 用量不变时，这次导入照样有内容要保存。
         result['errors'] = [error for error in result['errors'] if not error.get('unchanged')]
     result['errors'] = sorted([*errors, *result['errors']], key=lambda error: error.get('row', 0))
     result['can_import'] = bool(result['lines']) and not result['errors']
@@ -346,7 +403,8 @@ def resolve(actor, project, records, expected, *, collect_errors=False):
         raise ValidationError([f'第{error["row"]}行：{error["message"]}' for error in result['errors']])
     by_row = {index: (action, new, hint) for index, action, new, hint, _ in actions}
     for line in result['lines']:
-        line['material_action'], line['new_material'], line['material_hint'] = by_row[line['row']]
+        line['material_action'], line['new_material'], hint = by_row[line['row']]
+        line['material_hint'] = ' '.join(text for text in (hint, remark_hints.get(line['row'], '')) if text)
     result['summary']['new_materials'] = len(new_ids)
     if collect_errors:
         resolved = {line['row']: line for line in result['lines']}
@@ -373,8 +431,7 @@ def preview(actor, project, upload):
         upload,
         HEADERS,
         [
-            PREVIOUS_HEADERS,
-            OLDER_HEADERS,
+            *PREVIOUS_HEADERS,
             bom_import.HEADERS,
             bom_import.PREVIOUS_HEADERS,
             bom_import.LEGACY_HEADERS,
@@ -382,8 +439,8 @@ def preview(actor, project, upload):
         ],
         return_headers=True,
     )
-    if headers in (PREVIOUS_HEADERS, OLDER_HEADERS):
-        # 旧模板补上缺少的末尾列（替换原编码、购买链接）；带问题标注的回传文件也换成新表头。
+    if headers in PREVIOUS_HEADERS:
+        # 旧模板补上缺少的末尾列；带问题标注的回传文件也换成新表头。
         missing = len(HEADERS) - len(headers)
         headers, records = HEADERS, [[*row, *[''] * missing] for row in records]
     if headers != HEADERS:
@@ -499,7 +556,8 @@ def confirm(actor, project, data):
         ]
         replacements = [row for row in result['lines'] if row.get('bom_action') == 'replace']
         if not changed and not replacements:
-            # 只补填了品牌或购买链接：物料主数据已在 resolve 里保存，BOM 本身没有修订。
+            # 只补填了品牌、购买链接或备注：物料主数据已在 resolve 里保存，BOM 本身没有修订。
+            save_remarks(user, locked, result['lines'])
             return {'id': locked.pk, 'revision': bom.revision(locked), 'lines': result['lines']}
         saved = {'id': locked.pk}
         if changed:
@@ -510,6 +568,7 @@ def confirm(actor, project, data):
                 {'expected_revision': payload['revision'], 'lines': changed},
             )
         changes = [replace_row(user, locked, row) for row in replacements]
+        save_remarks(user, locked, result['lines'])
         return {**saved, 'revision': bom.revision(locked), 'lines': result['lines'], 'changes': changes}
 
     return project_action(

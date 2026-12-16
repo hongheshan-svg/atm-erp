@@ -552,7 +552,7 @@ class P1BEngineeringPrintsLedgerTests(TestCase):
         self.assertEqual(
             fin_cli.post(
                 f'/api/business/entries/{svc_entry.pk}/pay/',
-                {'amount': '5000', 'date': today.isoformat(), 'method': 'bank'},
+                {'amount': '5000', 'date': today.isoformat(), 'method': 'cash'},
                 format='json',
                 HTTP_IDEMPOTENCY_KEY='p1b-pay-svc',
             ).status_code,

@@ -212,7 +212,7 @@ class RowDedupTests(ImportDedupTests):
 
     def payment(self, **overrides):
         entry = Entry.objects.get(project=self.project, kind='receivable')
-        return {'entry': str(entry.pk), 'amount': '100', 'date': TODAY, 'reason': '回款', **overrides}
+        return {'entry': str(entry.pk), 'amount': '100', 'date': TODAY, 'reason': '回款', 'account': 'A', **overrides}
 
     def test_overlapping_payment_file_imports_only_new_rows(self):
         from apps.business.models import Payment
@@ -235,14 +235,14 @@ class RowDedupTests(ImportDedupTests):
     def test_payment_without_reference_is_suspect_and_imported_only_when_ticked(self):
         from apps.business.models import Payment
 
-        self.confirm(self.preview('payments', [self.payment()]), resource='payments')
-        preview = self.preview('payments', [self.payment(), self.payment(amount='50')])
+        self.confirm(self.preview('payments', [self.payment(method='现金')]), resource='payments')
+        preview = self.preview('payments', [self.payment(method='现金'), self.payment(method='现金', amount='50')])
         [suspect] = preview['duplicate_rows']
         self.assertEqual((suspect['row'], suspect['kind']), (2, 'suspect'))
         result = self.confirm(preview, resource='payments')
         self.assertEqual((result['count'], result['skipped']), (1, 1))
         self.assertEqual(Payment.objects.count(), 2)
-        ticked = self.preview('payments', [self.payment()])
+        ticked = self.preview('payments', [self.payment(method='现金')])
         self.assertEqual(self.confirm(ticked, resource='payments', confirm_rows=[2])['count'], 1)
         self.assertEqual(Payment.objects.filter(amount=100).count(), 2)
         # 同日同额但流水号不同是两笔，照常导入。

@@ -888,7 +888,7 @@ class ReconciliationTests(BusinessFixtures, TestCase):
             output = io.StringIO()
             writer = csv.writer(output)
             writer.writerow([label for label, _ in SCHEMAS['payments'][1]])
-            writer.writerow([entry.pk, '500', TODAY, '批量付款', '', '', '', '', statement])
+            writer.writerow([entry.pk, '500', TODAY, '批量付款', '', 'A', 'R1', '', statement])
             return self.clients['finance'].post(
                 '/api/business/payments/import-file/',
                 {'file': SimpleUploadedFile('payments.csv', output.getvalue().encode())},

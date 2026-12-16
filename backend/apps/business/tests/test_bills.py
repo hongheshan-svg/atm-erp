@@ -281,6 +281,47 @@ class AcceptanceBillTests(BusinessFixtures, TestCase):
         self.assertEqual(self.post('finance', 'acceptance-bills/confirm-suggestions/', {'ids': [bill_id]})['count'], 1)
         self.assertEqual(Payment.objects.count(), 1)
 
+    def _pay(self, entry, amount, status=200, **extra):
+        body = {'amount': amount, 'date': TODAY, 'method': 'bank_acceptance', **extra}
+        return self.post('finance', f'entries/{entry.pk}/pay/', body, status=status)
+
+    def test_bank_and_bill_payments_require_their_identity(self):
+        _, entry = self._make_project_with_receivable('1000.00')
+        for method in ('bank_acceptance', 'commercial_acceptance'):
+            self.assertIn('票据号码', str(self._pay(entry, '100', 400, method=method)))
+        self.assertIn('本方账户', str(self._pay(entry, '100', 400, method='bank', reference='R1')))
+        self.assertIn('银行流水号', str(self._pay(entry, '100', 400, method='bank', account='A1')))
+        self._pay(entry, '100', method='bank', account='A1', reference='R1')
+        self._pay(entry, '100', method='cash')
+        self.assertEqual(Payment.objects.count(), 2)
+
+    def test_claim_is_blocked_while_the_same_bill_is_registered_manually(self):
+        _, entry = self._make_project_with_receivable('1000.00')
+        # 账户、银承 / 商承选得不同，仍按票据号码认出是同一张。
+        payment = self._pay(entry, '300', reference='DUP-2', account='别的账户', method='commercial_acceptance')
+        bill_id = self._bill('in', '500', '背书人', bill_no='DUP-2', sub_range='1-500', account='本方账户')
+        claim = {'entry': entry.pk, 'amount': '300'}
+        detail = self.post('finance', f'acceptance-bills/{bill_id}/allocate/', claim, status=409)
+        self.assertIn('匹配已有收付款', str(detail))
+        self.assertEqual(Payment.objects.count(), 1)
+        self.post('finance', f'payments/{payment["id"]}/reverse/', {'date': TODAY, 'reason': '登记错'})
+        self.post('finance', f'acceptance-bills/{bill_id}/allocate/', claim)
+        # 票据余额 200：认领后再手工登记同一张票，只能登记剩下的部分，且同一款项不能登记两次。
+        self.assertIn('只剩 200.00', str(self._pay(entry, '300', 409, reference='DUP-2')))
+        self._pay(entry, '200', reference='DUP-2:1-500')
+        self.assertIn('请核对是否重复登记', str(self._pay(entry, '100', 409, reference='DUP-2')))
+
+    def test_batch_settlement_is_blocked_while_the_same_bill_is_registered_manually(self):
+        project_id, _ = self._make_project_with_receivable()
+        entry, rec_id = self._make_confirmed_payable(project_id, '500.00')
+        payment = self._pay(entry, '200', reference='OUT-1', reconciliation=rec_id)
+        bill_id = self._bill('out', '500', self.supplier.name, bill_no='OUT-1')
+        path, items = f'acceptance-bills/{bill_id}/batch-match/', [{'reconciliation': rec_id, 'amount': '300'}]
+        self.assertIn('手工登记过', str(self.post('finance', path, {'items': items}, status=409)))
+        self.post('finance', f'acceptance-bills/{bill_id}/match/', {'payment': payment['id']})
+        self.post('finance', path, {'items': items})
+        self.assertEqual(BillMatch.objects.count(), 2)
+
     def test_permissions_restrict_bills_to_finance_and_admin(self):
         for role in ('member', 'sales_manager', 'manager', 'purchaser', 'warehouse'):
             self.assertEqual(self.clients[role].get('/api/business/acceptance-bills/').status_code, 403)
@@ -729,6 +770,7 @@ class AcceptanceBillTests(BusinessFixtures, TestCase):
                 'amount': '20000.00',
                 'date': TODAY,
                 'method': 'bank_acceptance',
+                'reference': 'ISSUE-1',
                 'reconciliation': rec_issue,
                 'reason': '开具银承付货款',
             },

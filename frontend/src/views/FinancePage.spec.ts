@@ -54,6 +54,8 @@ it('登记收付款选择不同对账时，界面明示默认值且实际请求�
   expect(command.title).toBe('登记付款')
   expect(command.submitLabel).toBe('登记付款记录')
   await wrapper.get('input[aria-label="原因 / 说明"]').setValue('按核准支付')
+  await wrapper.get('input[aria-label="账户标识"]').setValue('6222')
+  await wrapper.get('input[aria-label="银行流水号"]').setValue('R1')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(write).toHaveBeenCalledWith('/business/entries/7/pay/', expect.objectContaining({ amount: '120.25', reconciliation: 2 }), expect.any(String), 'post')

@@ -525,10 +525,29 @@ class PurchaseLinkTests(BusinessFixtures, TestCase):
         return response.data
 
     @staticmethod
-    def row(code, name, spec, link, quantity='2', note=''):
-        # 列顺序见 BOM_COLUMNS：编码…单位（15 列）、替换原编码、购买链接。
+    def row(code, name, spec, link, quantity='2', note='', remark=''):
+        # 列顺序见 BOM_COLUMNS：编码…单位（15 列）、替换原编码、购买链接、备注。
         category = '' if code else '无图·标准件'
-        return [code, '上料', quantity, note, '', '', '', name, spec, '', '', category, '淘宝', '', 'PCS', '', link]
+        return [
+            code,
+            '上料',
+            quantity,
+            note,
+            '',
+            '',
+            '',
+            name,
+            spec,
+            '',
+            '',
+            category,
+            '淘宝',
+            '',
+            'PCS',
+            '',
+            link,
+            remark,
+        ]
 
     def test_item_link_keeps_only_the_url_from_share_text_and_rejects_non_links(self):
         created = self.post(
@@ -638,11 +657,45 @@ class PurchaseLinkTests(BusinessFixtures, TestCase):
         third.refresh_from_db()
         self.assertEqual(third.purchase_url, 'https://item.taobao.com/item.htm?id=4')
 
+    def test_bom_import_saves_remarks_without_requiring_a_change_note(self):
+        project = self.active_project()
+        kept, changed = (
+            Item.objects.create(
+                code=f'RM-{tail}', name=f'垫片{tail}', specification=f'M{tail}', unit='PCS', brand='淘宝'
+            )
+            for tail in (1, 2)
+        )
+        for item in (kept, changed):
+            BOMLine.objects.create(project=project, item=item, quantity=2, assembly_unit='上料', remark='原备注')
+        rows = [
+            self.row('RM-1', '垫片1', 'M1', ''),
+            self.row('RM-2', '垫片2', 'M2', '', remark='急件'),
+            self.row('', '定位销', 'Φ6*20', '', note='新增', remark='一号工位'),
+            self.row('', '定位销', 'Φ6*20', '', note='新增', remark='二号工位'),
+        ]
+        preview = self.link_preview(project, rows)
+        self.assertTrue(preview['can_import'], preview)
+        self.assertEqual(preview['lines'][0]['material_hint'], '')
+        self.assertEqual(preview['lines'][1]['material_hint'], '备注由「原备注」改为「急件」。')
+        self.assertEqual(preview['lines'][1]['bom_action'], 'unchanged')
+        self.post('manager', f'projects/{project.pk}/bom-import-confirm/', {'token': preview['token']})
+        remarks = dict(BOMLine.objects.filter(project=project).values_list('item__name', 'remark'))
+        self.assertEqual(remarks, {'垫片1': '原备注', '垫片2': '急件', '定位销': '一号工位；二号工位'})
+        # 只改备注的文件也能导入；与现有备注相同则没有变化。
+        only = self.link_preview(project, [self.row('RM-1', '垫片1', 'M1', '', remark='新备注')])
+        self.assertTrue(only['can_import'], only)
+        self.post('manager', f'projects/{project.pk}/bom-import-confirm/', {'token': only['token']})
+        self.assertEqual(BOMLine.objects.get(project=project, item=kept).remark, '新备注')
+        self.assertFalse(self.link_preview(project, rows[:1])['can_import'])
+        too_long = self.link_preview(project, [self.row('RM-1', '垫片1', 'M1', '', remark='x' * 501)])
+        self.assertFalse(too_long['can_import'])
+        self.assertIn('备注', str(too_long['errors']))
+
     def test_previous_bom_templates_without_link_column_still_import(self):
         from apps.business.services.bom_material_import import HEADERS
 
         project = self.active_project()
-        for headers in (HEADERS[:-1], HEADERS[:-2]):
+        for headers in (HEADERS[:-1], HEADERS[:-2], HEADERS[:-3]):
             with self.subTest(columns=len(headers)):
                 row = self.row('', f'旧模板物料{len(headers)}', f'OLD-{len(headers)}', '', note='新增')[: len(headers)]
                 preview = self.link_preview(project, [row], headers=headers)
@@ -665,7 +718,7 @@ class PurchaseLinkTests(BusinessFixtures, TestCase):
             brand='淘宝',
             purchase_url='https://item.taobao.com/item.htm?id=10',
         )
-        line = BOMLine.objects.create(project=project, item=item, quantity=1, assembly_unit='上料')
+        line = BOMLine.objects.create(project=project, item=item, quantity=1, assembly_unit='上料', remark='一号工位')
         lines = self.clients['manager'].get('/api/business/bom/', {'project': project.pk}).data
         lines = lines['results'] if isinstance(lines, dict) else lines
         self.assertEqual(lines[0]['purchase_url'], 'https://item.taobao.com/item.htm?id=10')
@@ -677,8 +730,9 @@ class PurchaseLinkTests(BusinessFixtures, TestCase):
         self.assertEqual(response.status_code, 200)
         sheet = load_workbook(io.BytesIO(response.content)).active
         header = [cell.value for cell in sheet[1]]
-        self.assertEqual(header[-1], '购买链接')
-        self.assertEqual(sheet.cell(row=2, column=len(header)).value, 'https://item.taobao.com/item.htm?id=10')
+        self.assertEqual(header[-2:], ['购买链接', '备注'])
+        self.assertEqual(sheet.cell(row=2, column=len(header) - 1).value, 'https://item.taobao.com/item.htm?id=10')
+        self.assertEqual(sheet.cell(row=2, column=len(header)).value, '一号工位')
         # 物料导入模板末尾多一列「购买链接」，带分享文字导入时只存链接；旧模板照常接受。
         from apps.business.services.transfers import SCHEMAS
 

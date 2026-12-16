@@ -79,7 +79,7 @@ function closeImport() {
 onBeforeUnmount(() => { importGeneration++ })
 const importColumns = [
   { key: 'item_code', label: '物料编码' }, { key: 'assembly_unit', label: '单元' },
-  { key: 'bom_change', label: '变更' }, { key: 'quantity', label: '需求数量' }, { key: 'change_note', label: '变更说明' },
+  { key: 'bom_change', label: '变更' }, { key: 'quantity', label: '需求数量' }, { key: 'change_note', label: '变更说明' }, { key: 'remark', label: '备注' },
   { key: 'required_date', label: '需求日期' }, { key: 'application_date', label: '申请日期' }, { key: 'applicant', label: '申请人' },
   { key: 'material_action', label: '物料处理方式' },
   { key: 'drawing_number', label: '图号' }, { key: 'drawing_revision', label: '图档版本' },
