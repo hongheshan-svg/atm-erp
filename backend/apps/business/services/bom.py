@@ -1371,9 +1371,9 @@ def change_log(project, params):
         .select_related('actor')
         .order_by('-id')
     )
-    for key, lookup in (('start', 'created_at__date__gte'), ('end', 'created_at__date__lte')):
+    for key, condition in (('start', 'created_at__date__gte'), ('end', 'created_at__date__lte')):
         if params.get(key):
-            logs = logs.filter(**{lookup: day(params, key)})
+            logs = logs.filter(**{condition: day(params, key)})
     return logs, found
 
 
