@@ -1,5 +1,6 @@
 import uuid
 from datetime import date
+from decimal import Decimal
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -172,19 +173,20 @@ class ProductCodingTests(BusinessFixtures, TestCase):
         handle.refresh_from_db()
         self.assertEqual(handle.name, '把手')
 
-        # 品牌栏是购买渠道时，同规格可能是不同零件：名称不同不自动复用，告诉人两条出路。
+        # 品牌栏是购买渠道时，同规格可能是不同零件：名称不同就另建物料并提示，不拦下整批导入。
         other = self.active_project()
-        blocked = self.auto_preview(other, [row('螺母', 'M6', '淘宝', '2')])
-        self.assertFalse(blocked['can_import'])
-        self.assertIn('购买渠道', blocked['errors'][0]['message'])
-        self.assertIn('在物料编码列填写 RM-002', blocked['errors'][0]['message'])
+        nut = self.auto_preview(other, [row('螺母', 'M6', '淘宝', '2')])
+        self.assertTrue(nut['can_import'], nut['errors'])
+        self.assertEqual(nut['lines'][0]['material_action'], '自动新建物料')
+        self.assertIn('物料 RM-002「垫片」相同但名称不同', nut['lines'][0]['material_hint'])
         same_name = self.auto_preview(other, [row('垫片', 'M6', '淘宝', '2')])
         self.assertEqual(same_name['lines'][0]['material_action'], '按型号复用已有物料')
         self.assertEqual(same_name['lines'][0]['material_hint'], '')
         # 同一文件内先后两行：预览时前一行的编号还没生成，提示指向行号。
         in_file = self.auto_preview(other, [row('开口销', 'M3*16', '淘宝', '1'), row('定位销', 'M3*16', '淘宝', '1')])
-        self.assertFalse(in_file['can_import'])
-        self.assertIn('把名称改成与第 2 行一致', in_file['errors'][0]['message'])
+        self.assertTrue(in_file['can_import'], in_file['errors'])
+        self.assertEqual(in_file['summary']['new_materials'], 2)
+        self.assertIn('与第 2 行「开口销」相同但名称不同', in_file['lines'][1]['material_hint'])
         self.assertEqual(washer.pk, Item.objects.get(specification='M6').pk)
 
     def test_bom_import_merged_total_decides_update_and_requires_note_once(self):
@@ -252,14 +254,53 @@ class ProductCodingTests(BusinessFixtures, TestCase):
         item.refresh_from_db()
         self.assertEqual(item.brand, '哈丁')
         self.assertEqual(BOMLine.objects.filter(project=project).count(), 1)
-        # 两个除品牌外相同的无品牌物料：不猜，要求填编码。
+        # 两个除品牌外相同的无品牌物料：用最早建的那个，预览写明还有哪些。
         Item.objects.create(code='DUP-A', name='直通接头', specification='PC6-01', unit='件', product_category='21')
         Item.objects.create(code='DUP-B', name='直通接头', specification='PC6-01', unit='件', product_category='21')
         ambiguous = self.auto_preview(
             project, [['', '上料', '1', '新增', '', '', '', '直通接头', 'PC6-01', '', '', '21', 'SMC', '', '件']]
         )
-        self.assertFalse(ambiguous['can_import'])
-        self.assertIn('请填写要补品牌的物料编码', str(ambiguous['errors']))
+        self.assertTrue(ambiguous['can_import'], ambiguous['errors'])
+        self.assertEqual(ambiguous['lines'][0]['item_code'], 'DUP-A')
+        self.assertIn('2 个相同物料（DUP-A、DUP-B），已使用 DUP-A', ambiguous['lines'][0]['material_hint'])
+
+    def test_bom_import_reuses_materials_other_projects_already_use(self):
+        def row(code, name, specification, brand, category='21', drawing=''):
+            revision = 'A' if drawing else ''
+            return [code, '', '2', '', '', '', '', name, specification, drawing, revision, category, brand, '', '件']
+
+        valve = row('V-01', '电磁阀', '4V210-08', '亚德客')
+        plate = row('P-01', '底板', '6061', '', '11', 'A26-01')
+        first = self.active_project()
+        preview = self.auto_preview(first, [valve, plate])
+        self.post('manager', f'projects/{first.pk}/bom-import-confirm/', {'token': preview['token']})
+        count = Item.objects.count()
+        # 另一个项目也用到：编码写法不同、编码留空、名称写法不同或图纸件规格写法不同，都沿用已有物料。
+        second = self.active_project()
+        again = self.auto_preview(
+            second,
+            [
+                ['Z-99', *valve[1:]],
+                row('Z-98', '电磁换向阀', '4V210-08', '亚德客'),
+                row('', '底板', '6061-T6', '', '11', 'A26-01'),
+            ],
+        )
+        self.assertTrue(again['can_import'], again['errors'])
+        self.assertEqual([line['item_code'] for line in again['lines']], ['V-01', 'V-01', 'P-01'])
+        self.assertIn('表中编码 Z-99 系统里没有，相同物料是 V-01', again['lines'][0]['material_hint'])
+        self.assertEqual(again['summary']['new_materials'], 0)
+        self.post('manager', f'projects/{second.pk}/bom-import-confirm/', {'token': again['token']})
+        self.assertEqual(Item.objects.count(), count)
+        self.assertEqual(
+            sorted(BOMLine.objects.filter(project=second).values_list('item__code', 'quantity')),
+            [('P-01', Decimal('2')), ('V-01', Decimal('4'))],
+        )
+        # 第一个项目的需求不受影响。
+        self.assertEqual(BOMLine.objects.get(project=first, item__code='V-01').quantity, 2)
+        # 停用的物料仍须先处理，不悄悄换用或重复建码。
+        Item.objects.filter(code='V-01').update(is_active=False)
+        stopped = self.auto_preview(self.active_project(), [['', *valve[1:]]])
+        self.assertIn('V-01 已停用', str(stopped['errors']))
 
     def test_bom_auto_creation_validation_failure_and_stale_token_are_atomic(self):
         project = self.active_project()

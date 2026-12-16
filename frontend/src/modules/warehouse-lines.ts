@@ -62,3 +62,25 @@ export function warehouseLines(kind: 'receipt' | 'issue', initial: Row[], option
 export function sumQuantities(values: string[]): string {
   return fromScaled(values.reduce((sum, value) => sum + (toScaled(value, QUANTITY_SCALE) ?? 0n), 0n), QUANTITY_SCALE)
 }
+
+// 按名称、编码、图号、型号搜索明细，忽略大小写。空格、逗号、顿号隔开的多个词任一命中即列出（与 WPS 筛选一致）；
+// 某个词与图号等完全相同时只取完全相同的行，粘贴 A-1 不会带出 A-10。rows 为空表示没有搜索。
+export function searchLines(items: Row[], keyword: string): { rows: Set<number> | null; missing: string[] } {
+  const text = keyword.trim().toLowerCase()
+  if (!text) return { rows: null, missing: [] }
+  const values = items.map(item => ['item_code', 'item_name', 'drawing_number', 'specification'].map(key => String(item[key] ?? '').trim().toLowerCase()).filter(Boolean))
+  const match = (word: string) => {
+    const exact = values.flatMap((list, i) => list.includes(word) ? [i] : [])
+    return exact.length ? exact : values.flatMap((list, i) => list.some(value => value.includes(word)) ? [i] : [])
+  }
+  // 名称或规格本身带空格时，先按整句找。
+  const whole = match(text)
+  if (whole.length) return { rows: new Set(whole), missing: [] }
+  const rows = new Set<number>(), missing: string[] = []
+  for (const word of new Set(keyword.trim().split(/[\s,，、;；]+/).filter(Boolean))) {
+    const hits = match(word.toLowerCase())
+    if (hits.length) hits.forEach(i => rows.add(i))
+    else missing.push(word)
+  }
+  return { rows, missing }
+}

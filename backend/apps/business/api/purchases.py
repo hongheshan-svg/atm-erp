@@ -40,7 +40,16 @@ class PurchaseView(ImportableMixin, ReadView):
     ).prefetch_related('lines__item', 'lines__bom_line', 'lines__revision__old_item', 'project__members')
     serializer_class = PurchaseSerializer
     filterset_fields = ['project', 'supplier', 'status']
-    search_fields = ['code', 'supplier__name', 'project__name']
+    # 也可按物料名称、编码、图号或规格找单：仓库凭送货单上的零件查是哪张采购单。
+    search_fields = [
+        'code',
+        'supplier__name',
+        'project__name',
+        'lines__item__name',
+        'lines__item__code',
+        'lines__item__drawing_number',
+        'lines__item__specification',
+    ]
     sortable = {
         'code': 'code',
         'supplier_name': 'supplier__name',

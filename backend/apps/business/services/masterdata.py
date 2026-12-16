@@ -112,7 +112,7 @@ def duplicates(data, exclude=None):
     ]
 
 
-def suspected_duplicates(data, exclude=None):
+def suspected_duplicates(data, exclude=None, limit=10):
     """相似只阻止未经核对的新建，不用于 BOM 自动复用。"""
     specification = comparison_key(data.get('specification', ''))
     if not specification:
@@ -134,7 +134,7 @@ def suspected_duplicates(data, exclude=None):
         ):
             continue
         result.append(item)
-        if len(result) == 10:
+        if limit and len(result) == limit:
             break
     return result
 

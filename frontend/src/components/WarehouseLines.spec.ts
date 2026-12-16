@@ -291,3 +291,27 @@ it('库存勾选批量领料：逐行显示库位，数量默认留空，可一�
   expect(wrapper.props('modelValue').map((row: Row) => row.quantity)).toEqual(['', ''])
   wrapper.unmount()
 })
+
+it('分批送货：粘贴送货单上的多个图号，只勾选这几行收货，完全相同的图号优先', async () => {
+  const codes = ['P-1', 'P-10', 'P-2', 'P-3', 'P-4', 'P-5', 'P-6']
+  const model: Row[] = codes.map((drawing_number, i) => ({
+    ...materialDetails({ item: i, item_code: `C${i}`, item_name: `零件${i}`, drawing_number, specification: drawing_number, unit: '件' }),
+    line: i + 1, selected: true, remaining: '4', quantity: '4', pending_quantity: '0', remark: '',
+  }))
+  const field = warehouseLines('receipt', model.map(row => ({ ...row })))
+  const wrapper = mount(WarehouseLines, { props: { field, prefix: 'lines', modelValue: model, context: {} } })
+  const search = wrapper.get('input[aria-label="搜索明细"]')
+  await search.trigger('paste', { clipboardData: { getData: () => 'P-1\r\nP-3\r\nX-9\r\n' } })
+  expect((search.element as HTMLInputElement).value).toBe('P-1 P-3 X-9')
+  expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+  expect(wrapper.get('.warehouse-search').text()).toContain('没找到：X-9')
+  await wrapper.findAll('button').find(b => b.text() === '只收这 2 行')!.trigger('click')
+  expect(model.filter(row => row.selected).map(row => row.drawing_number)).toEqual(['P-1', 'P-3'])
+  expect(model.filter(row => !row.selected).every(row => row.quantity === '0')).toBe(true)
+  // 出错的行不在搜索结果里时先清空搜索再定位。
+  await wrapper.vm.focusPath('lines.1.quantity')
+  expect((search.element as HTMLInputElement).value).toBe('')
+  await search.setValue('零件6')
+  expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+  wrapper.unmount()
+})

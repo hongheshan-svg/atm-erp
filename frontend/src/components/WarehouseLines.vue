@@ -2,7 +2,7 @@
 import TableScroll from './TableScroll.vue'
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type Directive } from 'vue'
 import { read } from '../api'
-import { sumQuantities, type SharedConflict } from '../modules/warehouse-lines'
+import { searchLines, sumQuantities, type SharedConflict } from '../modules/warehouse-lines'
 import { message } from '../utils/request'
 import { quantityText } from '../utils/quantity'
 import { fromScaled, QUANTITY_SCALE, toScaled } from '../utils/decimal'
@@ -39,17 +39,33 @@ const filters = computed(() => {
   return [{ key: 'all' as const, label: '全部', count: model.value.length },
     ...(Object.keys(groupLabels) as Group[]).filter(key => counts[key]).map(key => ({ key, label: groupLabels[key], count: counts[key] }))]
 })
+// 一张采购单几十行、分多次送货：按名称、编码、图号或型号找行，可一次粘贴送货单上的多个图号。
+const keyword = ref('')
+const searchable = computed(() => model.value.length > 5)
+const found = computed(() => searchLines(model.value.map(source), keyword.value))
+function onPaste(event: ClipboardEvent) {
+  const text = event.clipboardData?.getData('text') || ''
+  if (!/[\r\n\t]/.test(text)) return
+  // 从 Excel 复制的一列带换行，单行输入框会把换行直接去掉、几个图号连成一串，这里换成空格。
+  event.preventDefault()
+  const input = event.target as HTMLInputElement
+  const from = input.selectionStart ?? keyword.value.length, to = input.selectionEnd ?? from
+  keyword.value = `${keyword.value.slice(0, from)}${text.replace(/[\r\n\t]+/g, ' ').trim()}${keyword.value.slice(to)}`
+}
+watch(keyword, () => { page.value = 0; anchor = null })
 const conflictByStock = computed(() => new Map(props.sharedConflicts?.map(row => [String(row.stock), row])))
 const conflictOf = (row: Row) => conflictByStock.value.get(String(row.stock))
 const visible = computed(() => {
   const flagged: number[] = [], other: number[] = []
   model.value.forEach((row, i) => {
+    if (found.value.rows && !found.value.rows.has(i)) return
     if (filter.value === 'all' || group(row) === filter.value) (conflictOf(row) ? flagged : other).push(i)
   })
   return [...flagged, ...other]
 })
 watch(() => props.sharedConflicts, async conflicts => {
   if (!conflicts?.length) return
+  keyword.value = ''
   setFilter('all')
   await nextTick()
   const scroller = root.value?.querySelector('.warehouse-scroll')
@@ -93,7 +109,7 @@ const pickedRows = computed(() => model.value.filter(picked))
 const visibleRows = computed(() => visible.value.map(i => model.value[i]!))
 const allPicked = computed(() => visibleRows.value.length > 0 && visibleRows.value.every(picked))
 const somePicked = computed(() => visibleRows.value.some(picked))
-const pickAllLabel = computed(() => receipt.value ? '全选本次到货明细' : filter.value === 'all' ? '全选本次领用明细' : `全选${groupLabels[filter.value]}`)
+const pickAllLabel = computed(() => keyword.value.trim() ? '全选搜到的明细' : receipt.value ? '全选本次到货明细' : filter.value === 'all' ? '全选本次领用明细' : `全选${groupLabels[filter.value]}`)
 const summary = computed(() => receipt.value
   ? `${props.context.received_date ? `入库日期 ${props.context.received_date} · ` : ''}已勾选 ${pickedRows.value.length}/${model.value.length} 行，本次合格 ${quantityText(sum(pickedRows.value.map(row => row.quantity)), '0')} / 待收 ${quantityText(sum(pickedRows.value.map(row => source(row).remaining)), '0')}`
   : batch.value
@@ -156,6 +172,12 @@ function conflictNote(row: Row) {
   const projects = hit.projects.map(p => `${p.project}（待领 ${quantityText(p.quantity)} ${unit}）`).join('、')
   return `上次核对拟领 ${quantityText(hit.requested)} ${unit}，其中 ${quantityText(hit.overlap)} ${unit} 会占用其他项目到货。涉及项目：${projects}`
 }
+// 只办理搜到的这几行：搜到的勾上，其余全部取消勾选。
+function pickOnlyFound() {
+  const keep = new Set(visible.value)
+  model.value.forEach((row, i) => { if (picked(row) !== keep.has(i)) pick(row, keep.has(i)) })
+  anchor = null
+}
 function unpickAll() { for (const row of model.value) if (picked(row)) pick(row, false) }
 // 按住 Shift 点勾选框：从上一次点的行到这一行（当前筛选下列出的）一起勾上或取消。
 // click 时勾选状态已切换，在 click 里按 Shift 处理；随后的 change 对同一行再处理一次不改变结果。
@@ -167,7 +189,7 @@ function onPick(i: number, on: boolean, shift = false) {
 }
 function onPickClick(i: number, event: MouseEvent) { onPick(i, (event.target as HTMLInputElement).checked, event.shiftKey) }
 function fill(mode: 'pending' | 'zero' | 'clear') {
-  for (const row of model.value) {
+  for (const row of visibleRows.value) {
     if (selectable.value && mode === 'pending') row.selected = true
     if (mode === 'zero' || mode === 'clear') row.quantity = mode === 'zero' ? '0' : ''
     else row.quantity = source(row).remaining
@@ -212,7 +234,7 @@ onBeforeUnmount(() => { generation++ })
 async function focusPath(target: string) {
   const [index, key] = target.slice(props.prefix.length + 1).split('.')
   // 出错的行不在当前筛选里时先切回全部，再翻到所在页。
-  if (!visible.value.includes(Number(index))) { filter.value = 'all'; anchor = null }
+  if (!visible.value.includes(Number(index))) { filter.value = 'all'; keyword.value = ''; anchor = null; await nextTick() }
   page.value = Math.floor(visible.value.indexOf(Number(index)) / 20)
   await nextTick()
   const input = root.value?.querySelector<HTMLElement>(`[id="${inputId(Number(index), key!)}"]`)
@@ -236,6 +258,10 @@ defineExpose({ focusPath })
     <div v-if="batch && conflictByStock.size" data-shared-conflicts class="warehouse-summary warehouse-fill">
       <button type="button" :disabled="disabled || !pickedRows.some(conflictOf)" @click="skipConflicts">取消勾选全部占用行（{{ conflictByStock.size }}）</button>
       <span>可逐行取消或调小数量，然后确认剩余物料出库。缺口可在项目 BOM 的「采购缺料」查看。</span>
+    </div>
+    <div v-if="searchable" class="warehouse-search">
+      <input v-model="keyword" type="search" aria-label="搜索明细" placeholder="搜名称、编码、图号或型号；可粘贴多个图号" autocomplete="off" @paste="onPaste" @keydown.enter.prevent />
+      <template v-if="found.rows"><span role="status">找到 {{ visible.length }} 行</span><button v-if="selectable" type="button" :disabled="disabled || !visible.length" @click="pickOnlyFound">只{{ receipt ? '收' : '领' }}这 {{ visible.length }} 行</button><small v-if="found.missing.length" class="field-error">没找到：{{ found.missing.join('、') }}</small></template>
     </div>
     <TableScroll :label="field.label"><div data-table-scroll class="warehouse-scroll" tabindex="0" :aria-label="`${field.label}明细表，可左右滚动`">
       <table :aria-label="`${field.label}明细`">
@@ -292,6 +318,11 @@ th:first-child, td:first-child { min-width: 36px; }
 .warehouse-fill { display: inline-flex; gap: 6px; }
 .warehouse-fill button { min-height: 30px; padding: 4px 12px; font: inherit; font-size: 13px; color: var(--brand-ink); background: var(--paper, #fff); border: 1px solid var(--field-line); border-radius: 5px; cursor: pointer; }
 .warehouse-fill button:disabled { cursor: not-allowed; opacity: .6; }
+.warehouse-search { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0; font-size: 13px; }
+.warehouse-search input { flex: 0 1 380px; width: auto; min-width: 200px; }
+.warehouse-search button { min-height: 34px; padding: 4px 12px; font: inherit; color: var(--brand-ink); background: var(--paper, #fff); border: 1px solid var(--brand); border-radius: 5px; cursor: pointer; }
+.warehouse-search button:disabled { cursor: not-allowed; opacity: .6; }
+.warehouse-search small { margin: 0; font-size: 12px; }
 .warehouse-filter { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .warehouse-filter button { min-height: 30px; padding: 4px 12px; font: inherit; font-size: 13px; color: var(--ink-3); background: var(--paper, #fff); border: 1px solid var(--field-line); border-radius: 15px; cursor: pointer; }
 .warehouse-filter button.active { color: var(--brand-ink); border-color: var(--brand); background: var(--brand-wash, var(--subtle-2)); font-weight: 600; }
@@ -327,6 +358,8 @@ small { display: block; color: var(--mute); font-size: 11px; line-height: 1.4; m
   .warehouse-lines { padding: 8px; }
   .warehouse-fill { display: flex; width: 100%; }
   .warehouse-fill button { flex: 1 1 0; min-height: 40px; }
+  .warehouse-search input { flex: 1 1 100%; }
+  .warehouse-search button { min-height: 40px; }
   .warehouse-filter { display: flex; width: 100%; }
   .warehouse-filter button { flex: 1 1 auto; min-height: 40px; }
   tr { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-flow: row dense; margin-bottom: 10px; }
