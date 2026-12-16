@@ -44,7 +44,7 @@ export const extraFilters: Record<string, ExtraFilter[]> = {
 }
 export const searchableResources = ['sales', 'projects', 'tasks', 'purchases', 'items', 'partners', 'documents', 'reconciliations', 'bank-records', 'acceptance-bills', 'users', 'stocks', 'entries', 'audit', 'issue-slips', 'payments', 'deliveries', 'time', 'moves']
 // 带开始、结束日期筛选的列表（查询参数 date_from / date_to）。
-export const datedResources = ['audit', 'issue-slips', 'payments', 'acceptance-bills', 'time']
+export const datedResources = ['audit', 'issue-slips', 'payments', 'acceptance-bills', 'time', 'moves']
 // 项目与销售同一套：长表单（新建项目）占满工作区，短操作在右侧面板，不再单独弹居中对话框。
 export const sidePanelResources = ['projects', 'sales', 'purchases', 'items', 'partners', 'users', 'company', 'codes', 'audit', 'stocks', 'tasks', 'deliveries', 'entries', 'reconciliations', 'bank-records', 'acceptance-bills', 'payments']
 
@@ -67,7 +67,7 @@ export const sortableColumns: Record<string, string[]> = {
   items: ['code', 'name', 'specification', 'brand', 'drawing_number', 'unit', 'is_active'],
   partners: ['code', 'name', 'kind', 'contact', 'is_active'],
   tasks: ['title', 'status', 'due_date', 'assignee_name', 'project_name'],
-  'issue-slips': ['code', 'project_name', 'created_at', 'recipient'],
+  'issue-slips': ['code', 'project_name', 'issued_on', 'recipient'],
 }
 // 有独立单据页的资源：列表里可「在单据页打开」。
 export const recordPages: Record<string, string> = { purchases: '/purchases', sales: '/sales' }

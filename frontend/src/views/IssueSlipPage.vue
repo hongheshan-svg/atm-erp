@@ -5,6 +5,7 @@ import { read } from '../api'
 import { message } from '../utils/request'
 import { quantityText } from '../utils/quantity'
 import { dateTimeText } from '../utils/datetime'
+import { businessDay } from '../modules/inventory'
 import { printFileName } from '../utils/print'
 import { useCompanyLogo } from '../utils/logo'
 import type { Row } from '../types'
@@ -51,12 +52,13 @@ watch(() => slip.value && printFileName('领料单', slip.value.code, slip.value
       <p v-else-if="slip.replaces" class="slip-note">本单改正自 <router-link :to="`/inventory/issue-slips/${slip.replaces}`">{{ slip.replaces_code }}</router-link>。</p>
       <dl class="slip-meta">
         <div><dt>单号</dt><dd>{{ slip.code }}</dd></div>
-        <div><dt>领料时间</dt><dd>{{ dateTimeText(slip.created_at) }}</dd></div>
+        <div><dt>领料日期</dt><dd>{{ businessDay(slip) }}</dd></div>
         <div class="slip-wide"><dt>项目</dt><dd>{{ project || '—' }}</dd></div>
         <div v-if="slip.task_title" class="slip-wide"><dt>售后任务</dt><dd>{{ slip.task_title }}</dd></div>
         <div><dt>领料人</dt><dd>{{ slip.recipient || '—' }}</dd></div>
         <div class="slip-wide"><dt>领料说明</dt><dd>{{ slip.reason || '—' }}</dd></div>
         <div><dt>经办仓管</dt><dd>{{ slip.created_by_name || '—' }}</dd></div>
+        <div><dt>登记时间</dt><dd>{{ dateTimeText(slip.created_at) }}</dd></div>
         <div><dt>明细行数</dt><dd>{{ lines.length }} 行</dd></div>
       </dl>
       <div class="slip-table-wrap" role="region" aria-label="领料明细" tabindex="0">

@@ -238,7 +238,7 @@ def tracked(user, params):
         row['receipt_dates'].append(received_date or timezone.localdate(created_at))
         if reason not in DEFAULT_RECEIPT_REASONS:
             row['delivery_notes'].append(reason)
-    for project_id, item_id, kind, quantity, created_at, slip_id, slip_code, recipient, slip_reason in (
+    for project_id, item_id, kind, quantity, issued_on, created_at, slip_id, slip_code, recipient, slip_reason in (
         StockMove.objects.filter(project_id__in=project_ids, stock__item_id__in=item_ids, kind__in=['issue', 'return'])
         .exclude(task__kind='service')
         .order_by('pk')
@@ -247,6 +247,7 @@ def tracked(user, params):
             'stock__item_id',
             'kind',
             'quantity',
+            'received_date',
             'created_at',
             'slip_id',
             'slip__code',
@@ -260,7 +261,7 @@ def tracked(user, params):
         row['issued_value'] -= quantity
         if kind != 'issue':
             continue
-        row['issue_dates'].append(timezone.localdate(created_at))
+        row['issue_dates'].append(issued_on or timezone.localdate(created_at))
         if slip_id:
             row['slips'].append((slip_id, slip_code))
         row['recipients'].append(recipient or '')

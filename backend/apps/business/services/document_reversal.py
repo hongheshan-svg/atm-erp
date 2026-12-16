@@ -28,6 +28,7 @@ from .common import (
     identity,
     lock_items,
     lookup,
+    move_day,
     project_action,
     rounded,
     save,
@@ -81,7 +82,7 @@ def slip_moves(slip):
 def slip_review(user, slip, moves):
     """返回（方式、改为红冲的原因、不能办理的原因）。"""
     service = slip.task_id is not None and slip.task.kind == 'service'
-    reasons = [period_reason(timezone.localdate(slip.created_at))]
+    reasons = [period_reason(move_day(moves[0][0]) if moves else timezone.localdate(slip.created_at))]
     if any(returned for _, returned in moves):
         reasons.append('已有退料')
     reasons = [reason for reason in reasons if reason]

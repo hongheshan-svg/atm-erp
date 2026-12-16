@@ -28,7 +28,7 @@ from ..models import (
     TimeEntry,
 )
 from . import bom, finance
-from .common import ZERO, identity, rounded
+from .common import ZERO, identity, move_day, rounded
 from .procurement_rules import active_agreements
 
 BORROW_READERS = BOM_WRITERS | PURCHASERS | WAREHOUSE | PRODUCTION_MANAGERS
@@ -63,7 +63,7 @@ def project_variance(user, project):
         if amt > ZERO:
             ecn_details.append(
                 {
-                    'date': timezone.localdate(move.created_at).isoformat(),
+                    'date': move_day(move).isoformat(),
                     'kind': kind_label,
                     'item_code': move.stock.item.code,
                     'item_name': move.stock.item.name,

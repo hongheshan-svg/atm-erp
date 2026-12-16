@@ -284,6 +284,7 @@ BROWSERS = {
     ),
     'inventory': (
         'document-reversal',
+        'stock-backdating',
         'cancel-actions-audit',
         'import-surface-audit',
         'warehouse-lines',

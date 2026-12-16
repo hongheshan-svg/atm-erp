@@ -5,7 +5,7 @@ import type { Command } from '../types'
 import type { Field } from '../types'
 import type { Row } from '../types'
 import type { Column } from '../types'
-import { t } from './shared'
+import { date, t } from './shared'
 import { display } from './shared'
 import { select } from './shared'
 import { reason } from './shared'
@@ -24,8 +24,11 @@ import { endpoint } from './shared'
 import { remote, rows } from './shared'
 import { documentReverser, reverseReceiptsCommand, reverseSlipCommand } from './document-reversal'
 const positiveQuantity: Field = { ...qty, numeric: { scale: 3, min: 0.001 } }
-// 采购收货流水的入库日期取收货时填写的实际到货 / 合格收货日；历史流水没有填写时按登记当天（接口时间已是业务时区）。
-export const receivedDate = (row: Row) => (row.kind === 'receipt' ? row.received_date || String(row.created_at || '').slice(0, 10) || '—' : '—')
+// 业务日期：收货、领料、退料等实际发生的日期，补录时按填写的日期；没有填写的按登记当天（接口时间已是业务时区）。
+export const businessDay = (row: Row) => String(row.business_date || row.issued_on || dateTimeText(row.created_at, '').slice(0, 10) || '—')
+// 出入库的业务日期：默认今天，补录往年数据时改成实际日期。成本始终按录入当时的库存均价计算。
+export const moveDate = (label: string, hint = ''): Field => ({ ...date('date', label), wide: false, hint: `${hint}默认今天，补录以前的记录时改成实际日期；不能选未来日期，已锁账的期间不能补录。` })
+const issueDate = moveDate('领料日期', '成本按录入时的库存均价计算，补录请先收货、再领料。')
 // 领料单打印页；领料成功提示、领料单列表和库存流水都链到这里。
 export const slipRoute = (id: number | string) => ({ path: `/inventory/issue-slips/${id}` })
 // 领料人：实际来仓库领料的人（班组、装配人员，不一定有系统账号），记在领料单上；经办仓管另由系统记录。
@@ -46,13 +49,13 @@ export const columns: Record<string, Column[]> = {
     { key: 'item_name', label: '物料', format: row => [row.item_code, row.item_name].filter(Boolean).join(' · ') || '—' },
     C('kind', '类型'),
     { key: 'quantity', label: '数量', format: row => (row.quantity == null ? '—' : `${quantityText(row.quantity)}${row.unit ? ` ${row.unit}` : ''}`) },
-    { key: 'received_date', label: '入库日期', format: receivedDate },
+    { key: 'business_date', label: '业务日期', format: businessDay },
     { key: 'project_name', label: '项目', format: row => [row.project_code, row.project_name].filter(Boolean).join(' · ') || '—', link: projectLink },
-    // 收货、采购退货链到采购单，领料链到所属领料单；与「入库日期」列共存，1366 宽不出整页横向滚动。
+    // 收货、采购退货链到采购单，领料链到所属领料单；与「业务日期」列共存，1366 宽不出整页横向滚动。
     { key: 'purchase_code', label: '关联单据', format: row => row.purchase_code || row.slip_code || '—', link: row => purchaseLink(row) || (row.slip ? slipRoute(row.slip) : undefined) },
     C('location', '库位'),
     C('reason', '说明'),
-    { key: 'created_at', label: '时间', format: row => dateTimeText(row.created_at) },
+    { key: 'created_at', label: '登记时间', format: row => dateTimeText(row.created_at) },
     C('created_by_name', '操作人'),
     C('remark', '备注'),
   ],
@@ -68,7 +71,7 @@ export const columns: Record<string, Column[]> = {
     { key: 'recipient', label: '领料人', format: row => row.recipient || '—' },
     C('reason', '领料说明'),
     C('created_by_name', '经办仓管'),
-    { key: 'created_at', label: '领料时间', format: row => dateTimeText(row.created_at) },
+    { key: 'issued_on', label: '领料日期', format: businessDay },
   ],
 }
 // BOM 缺料行「登记现有库存」：实物在库房、系统里没有时由仓管或采购经理补录，登记后缺料自动扣减。
@@ -85,6 +88,7 @@ export async function registerStockCommand(line: Row): Promise<Command> {
       { key: 'location', label: '库位', initial: '主仓', suggestions: locations },
       { key: 'new_location', label: '新建库位', type: 'boolean', initial: false, optional: true, hint: '仅首次使用某个库位时勾选，避免同一库位录成多种写法。' },
       { key: 'unit_cost', label: '单位成本（元）', numeric: { scale: 2, min: 0 }, hint: '按原采购单价填写，领料时计入项目材料成本；查不到时与采购核对估价，确无成本填 0。' },
+      moveDate('入库日期'),
       { ...reason, label: '说明', type: 'textarea', placeholder: '如：上个项目余料，已清点' },
     ],
     initial: { quantity: quantityText(line.shortage, ''), location: '主仓' },
@@ -109,6 +113,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
       { key: 'location', label: '库位', initial: '主仓', suggestions: locations, hint: '期初可建立新库位；全角字符和多余空格会自动统一。' },
       positiveQuantity,
       t('unit_cost', '单位成本（元）'),
+      moveDate('期初日期'),
       optionalReason(undefined, '选填；不填按「期初库存」记录'),
     ]
   }
@@ -170,6 +175,7 @@ export async function stockIssueCommand(selected: Row[]): Promise<Command> {
     submitLabel: `确认领料出库（${lines.length} 行）`,
     fields: [
       project(),
+      issueDate,
       serviceTask(tasks),
       warehouseLines('issue', lines, { location: true }),
       recipientField,
@@ -212,6 +218,7 @@ export async function bomIssueCommand(projectId?: number): Promise<Command> {
     ...base, subject: [data.project_code, data.project_name].filter(Boolean).join(' · '),
     fields: [
       { key: 'project', label: '项目', hidden: true },
+      issueDate,
       warehouseLines('issue', lines, { batch: true }),
       recipientField,
       optionalReason(undefined, '选填；不填按「项目领料」记录'),
@@ -263,6 +270,7 @@ export async function batchReturnCommand(projectId?: number): Promise<Command> {
           { key: 'location', label: '退回库位（可改为余料仓）', optional: true },
         ],
       },
+      moveDate('退料日期', '不能早于原领料日期。'),
       reason,
     ],
     initial: { lines: rows },
@@ -311,6 +319,7 @@ async function reissueCommand(r: Row): Promise<Command> {
     title: '重新领料', subject: `改正 ${slip.code}`, path: '/business/stocks/bom-issue/', submitLabel: '确认领料出库',
     fields: [
       project(),
+      issueDate,
       serviceTask(tasks),
       rows('lines', '领料明细', [
         remote('stock', '物料与库位', '/business/stocks/', {
@@ -327,7 +336,7 @@ async function reissueCommand(r: Row): Promise<Command> {
       overBomReason,
     ],
     initial: {
-      project: slip.project, task: slip.task || '', recipient: slip.recipient, reason: slip.reason,
+      project: slip.project, date: businessDay(slip), task: slip.task || '', recipient: slip.recipient, reason: slip.reason,
       lines: (slip.lines || []).map((line: Row) => ({ stock: line.stock, quantity: quantityText(line.quantity), remark: line.remark })),
     },
     notice: { type: 'info', text: `已带出原单 ${slip.code} 的内容，改正填错的项目、物料或数量后提交，生成新的领料单；原单保留「${slip.reversal_label}」记录。` },
@@ -362,6 +371,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const tasks = await all('/business/tasks/', { kind: 'service', status: 'open' })
     fields = [
       project(),
+      issueDate,
       serviceTask(tasks),
       warehouseLines('issue', lines),
       recipientField,
@@ -392,10 +402,11 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       { ...reason, label: '批准原因', hint: '如原项目延期、已安排补采；会留痕备查。' },
     ]
   }
-  if (name === '退料') fields = [positiveQuantity, reason]
+  if (name === '退料') fields = [positiveQuantity, moveDate('退料日期', '不能早于原领料日期。'), reason]
   if (name === '采购退货') {
     fields = [
       positiveQuantity,
+      moveDate('退货日期', '不能早于原收货日期。'),
       reason,
       {
         key: 'replace_expected',

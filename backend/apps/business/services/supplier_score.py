@@ -11,7 +11,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db.models import F, Sum
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -64,8 +64,8 @@ def scores(supplier_ids=None, *, since):
             current['on_time'] += 1
         else:
             current['late_days'] += (row['received_date'] - row['promised']).days
-    returns = StockMove.objects.filter(
-        kind='purchase_return', created_at__date__gte=since, source__purchase_line__isnull=False
+    returns = StockMove.objects.annotate(day=Coalesce('received_date', TruncDate('created_at'))).filter(
+        kind='purchase_return', day__gte=since, source__purchase_line__isnull=False
     )
     if supplier_ids is not None:
         returns = returns.filter(source__purchase_line__purchase__supplier_id__in=supplier_ids)

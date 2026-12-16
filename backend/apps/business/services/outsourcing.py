@@ -19,7 +19,20 @@ from apps.core.permissions import (
 )
 
 from ..models import Item, Partner, Project, Stock, StockMove
-from .common import ZERO, audit, fields, identity, location_value, lock_stocks, lookup, number, rounded, save, text
+from .common import (
+    ZERO,
+    audit,
+    fields,
+    identity,
+    location_value,
+    lock_stocks,
+    lookup,
+    move_date,
+    number,
+    rounded,
+    save,
+    text,
+)
 from .inventory import take_value
 
 KINDS = ('outsource_issue', 'outsource_return')
@@ -52,7 +65,7 @@ def custody(partner_id, item_id):
 
 def issue(actor, key, data):
     def execute(user):
-        fields(data, {'partner', 'stock', 'quantity', 'project', 'reason', 'remark'})
+        fields(data, {'partner', 'stock', 'quantity', 'project', 'reason', 'remark', 'date'})
         partner = _partner(data)
         project = _project(user, data)
         source = lookup(Stock, data.get('stock'), 'stock')
@@ -75,6 +88,7 @@ def issue(actor, key, data):
                 value=-value,
                 reason=reason,
                 remark=text(data, 'remark', default='')[:500],
+                received_date=move_date(data),
             ),
             user,
         )
@@ -92,7 +106,7 @@ def issue(actor, key, data):
 
 def return_material(actor, key, data):
     def execute(user):
-        fields(data, {'partner', 'item', 'quantity', 'location', 'new_location', 'project', 'reason', 'remark'})
+        fields(data, {'partner', 'item', 'quantity', 'location', 'new_location', 'project', 'reason', 'remark', 'date'})
         partner = _partner(data)
         project = _project(user, data)
         item = lookup(Item, data.get('item'), 'item')
@@ -116,6 +130,7 @@ def return_material(actor, key, data):
                 value=value,
                 reason=text(data, 'reason', default='') or f'委外回料：{partner.name}',
                 remark=text(data, 'remark', default='')[:500],
+                received_date=move_date(data),
             ),
             user,
         )

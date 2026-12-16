@@ -31,6 +31,7 @@ from ..serializers import (
 )
 from ..services import document_reversal, inventory, outsourcing, procurement_rules, scan_ops, warehouse_ops
 from ..services.common import live_receipts
+from ..services.stock_summary import with_issued_on
 from .common import ImportableMixin, ReadView, key
 
 # 每个库位行最近一次采购合格入库的日期（历史流水无实际收货日时按登记当天），列表一条子查询带出。
@@ -192,17 +193,28 @@ class StocktakeCancelView(PermissionMixin, APIView):
         return Response(warehouse_ops.cancel_stocktake(request.user, key(request), batch_id, request.data))
 
 
+class MoveFilter(filters.FilterSet):
+    # 按业务日期筛选：补录的按填写的日期，其余按登记当天（本地日期）。
+    date_from = filters.DateFilter(field_name='day', lookup_expr='gte')
+    date_to = filters.DateFilter(field_name='day', lookup_expr='lte')
+
+    class Meta:
+        model = StockMove
+        fields = ['project', 'partner', 'stock', 'kind', 'slip']
+
+
 class MoveView(ImportableMixin, ReadView):
     read_roles = PURCHASE_READERS
     # reversed：采购收货已冲回，或领料单已整单冲回，前端不再提供「采购退货」「退料」。
     queryset = StockMove.objects.select_related(
         'stock__item', 'project', 'partner', 'purchase_line__purchase', 'slip', 'created_by'
     ).annotate(
+        day=Coalesce('received_date', TruncDate('created_at')),
         reversed=Exists(StockMove.objects.filter(source=OuterRef('pk'), kind='receipt_reversal'))
-        | (Q(kind='issue') & Exists(StockReversal.objects.filter(slip=OuterRef('slip'))))
+        | (Q(kind='issue') & Exists(StockReversal.objects.filter(slip=OuterRef('slip')))),
     )
     serializer_class = MoveSerializer
-    filterset_fields = ['project', 'partner', 'stock', 'kind', 'slip']
+    filterset_class = MoveFilter
     search_fields = [
         'stock__item__code',
         'stock__item__name',
@@ -225,9 +237,9 @@ class MoveView(ImportableMixin, ReadView):
 
 
 class IssueSlipFilter(filters.FilterSet):
-    # 按领料日期（本地日期）筛选。
-    date_from = filters.DateFilter(field_name='created_at', lookup_expr='date__gte')
-    date_to = filters.DateFilter(field_name='created_at', lookup_expr='date__lte')
+    # 按领料日期筛选：补录的按填写的日期，其余按登记当天（本地日期）。
+    date_from = filters.DateFilter(field_name='issued_on', lookup_expr='gte')
+    date_to = filters.DateFilter(field_name='issued_on', lookup_expr='lte')
 
     class Meta:
         model = IssueSlip
@@ -239,9 +251,11 @@ class IssueSlipView(ReadView):
 
     read_roles = PURCHASE_READERS
     write_roles = document_reversal.ROLES
-    queryset = IssueSlip.objects.select_related(
-        'project', 'task', 'created_by', 'reversal__created_by', 'replaces', 'replacement'
-    ).prefetch_related(Prefetch('moves', queryset=StockMove.objects.select_related('stock__item').order_by('pk')))
+    queryset = (
+        with_issued_on(IssueSlip.objects)
+        .select_related('project', 'task', 'created_by', 'reversal__created_by', 'replaces', 'replacement')
+        .prefetch_related(Prefetch('moves', queryset=StockMove.objects.select_related('stock__item').order_by('pk')))
+    )
     serializer_class = IssueSlipSerializer
     filterset_class = IssueSlipFilter
     search_fields = [
@@ -252,7 +266,7 @@ class IssueSlipView(ReadView):
         'moves__stock__item__code',
         'moves__stock__item__name',
     ]
-    sortable = {'code': 'code', 'project_name': 'project__name', 'created_at': 'created_at', 'recipient': 'recipient'}
+    sortable = {'code': 'code', 'project_name': 'project__name', 'issued_on': 'issued_on', 'recipient': 'recipient'}
 
     def get_serializer_class(self):
         return IssueSlipDetailSerializer if self.action == 'retrieve' else IssueSlipSerializer

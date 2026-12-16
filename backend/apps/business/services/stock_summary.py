@@ -2,7 +2,7 @@
 
 借鉴复式库存的思路但不改库存结构：每条库存流水本身带正负号（收为正、发为负），按业务日期累加即得期初和期末；
 收入、发出按流水类型归类，就是复式库存里「对方库位」（供应商、项目、盘点差异、报废……）的口径。
-库位调拨在同一物料内一出一进、合计为零，不计入收发。业务日期取收货日期，没有收货日期的按登记日期。
+库位调拨在同一物料内一出一进、合计为零，不计入收发。业务日期取登记时填写的收货、领料等日期，没有填写的按登记日期。
 
 平衡核对：全部流水按物料累计后应等于当前库存结存；不一致的物料数在 checks.mismatched 中返回，正常应为 0。
 金额只对能看库存成本的岗位返回（见 can_read_stock_value），仓管只看数量。
@@ -11,7 +11,7 @@
 from datetime import date
 from decimal import Decimal
 
-from django.db.models import Q, Sum
+from django.db.models import OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -43,6 +43,12 @@ def period(params):
 
 def moves():
     return StockMove.objects.annotate(day=Coalesce('received_date', TruncDate('created_at')))
+
+
+def with_issued_on(slips):
+    """领料单的业务日期 issued_on：同一张单的领料流水日期相同，取其中一条；没有填写的按登记当天。"""
+    issued = StockMove.objects.filter(slip=OuterRef('pk'), kind='issue').order_by('pk').values('received_date')[:1]
+    return slips.annotate(issued_on=Coalesce(Subquery(issued), TruncDate('created_at')))
 
 
 def totals(queryset, *keys):

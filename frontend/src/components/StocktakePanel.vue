@@ -6,6 +6,7 @@ import { can } from '../session'
 import { quantityText } from '../utils/quantity'
 import { message, requestKey } from '../utils/request'
 import type { Command, Row } from '../types'
+import { moveDate } from '../modules/inventory'
 import ActionDialog from './ActionDialog.vue'
 import BusinessTable from './BusinessTable.vue'
 import QRLabelDialog from './QRLabelDialog.vue'
@@ -93,6 +94,7 @@ async function openTransfer(stockRow?: Row) {
           })),
         },
         { key: 'quantity', label: '调拨数量', initial: stockRow ? String(stockRow.quantity) : '1' },
+        moveDate('调拨日期'),
         {
           key: 'target_location',
           label: '目标库位',

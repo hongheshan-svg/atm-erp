@@ -181,7 +181,9 @@ describe('列表创建入口', () => {
       const move = { id: 1, project: 4, project_code: 'ATM2680', project_name: '上料线', purchase: 8, purchase_code: 'PO-8', item_code: 'M-1', item_name: '伺服电机', quantity: '2.000', unit: '台', created_at: '2026-11-11T09:30:00+08:00' }
       expect(mv.mobileSummary(move)).toEqual(['2 台 · 2026-11-11 09:30'])
       // 采购收货流水在摘要里带入库日期（实际到货日），与登记时间区分。
-      expect(mv.mobileSummary({ ...move, kind: 'receipt', received_date: '2026-11-10' })).toEqual(['2 台 · 入库 2026-11-10 · 2026-11-11 09:30'])
+      expect(mv.mobileSummary({ ...move, kind: 'receipt', business_date: '2026-11-10' })).toEqual(['2 台 · 入库 2026-11-10 · 2026-11-11 09:30'])
+      // 补录的领料写出业务日期；当天登记的不重复写。
+      expect(mv.mobileSummary({ ...move, kind: 'issue', business_date: '2025-03-04' })).toEqual(['2 台 · 日期 2025-03-04 · 2026-11-11 09:30'])
       expect(mv.mobileLinks(move)).toEqual([
         { text: 'ATM2680 · 上料线', to: '/projects/4' },
         { text: 'PO-8', to: { path: '/purchases', query: { resource: 'purchases', focus: '8', project: '4' } } },

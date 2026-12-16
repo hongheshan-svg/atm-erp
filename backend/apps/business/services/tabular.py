@@ -26,6 +26,8 @@ LABELS = {
     'payment_days': '月结天数',
     'payment_schedule': '未结到期明细',
     'due_amount': '当前到期金额',
+    'business_date': '业务日期',
+    'issued_on': '领料日期',
     'received_date': '实际合格收货日期',
     'last_received_date': '最近入库日期',
     'next_delivery_date': '最近待到货日',
