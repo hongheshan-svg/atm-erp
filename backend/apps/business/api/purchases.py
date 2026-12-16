@@ -348,9 +348,7 @@ class PurchaseView(ImportableMixin, ReadView):
         purchase = self.get_object()
         if request.method == 'GET':
             return Response(document_reversal.check_receipts(request.user, purchase))
-        return Response(
-            document_reversal.reverse_receipts(request.user, key(request), purchase.pk, request.data)
-        )
+        return Response(document_reversal.reverse_receipts(request.user, key(request), purchase.pk, request.data))
 
     @action(detail=True, methods=['post'], url_path='cancel-remainder')
     def cancel_remainder(self, request, pk=None):

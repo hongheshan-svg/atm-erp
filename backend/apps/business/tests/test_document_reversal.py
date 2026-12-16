@@ -236,7 +236,9 @@ class ReceiptReversalTests(ReversalFixtures, TestCase):
         receipt = self.receive('5')
         entry = Entry.objects.get(purchase=self.order)
         statement = self.reconciliation_data(entry, prepayment=True)
-        self.post('finance', f'entries/{entry.pk}/pay/', {'amount': '100', 'date': TODAY, 'reason': '付款', **statement})
+        self.post(
+            'finance', f'entries/{entry.pk}/pay/', {'amount': '100', 'date': TODAY, 'reason': '付款', **statement}
+        )
         row = self.check('manager')[0]
         self.assertEqual((row['mode'], row['mode_reasons'], row['problems']), ('red', ['本单已有付款'], []))
         self.reverse(receipt, mode='red', status=403)

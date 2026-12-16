@@ -241,9 +241,7 @@ class IssueSlipView(ReadView):
     write_roles = document_reversal.ROLES
     queryset = IssueSlip.objects.select_related(
         'project', 'task', 'created_by', 'reversal__created_by', 'replaces', 'replacement'
-    ).prefetch_related(
-        Prefetch('moves', queryset=StockMove.objects.select_related('stock__item').order_by('pk'))
-    )
+    ).prefetch_related(Prefetch('moves', queryset=StockMove.objects.select_related('stock__item').order_by('pk')))
     serializer_class = IssueSlipSerializer
     filterset_class = IssueSlipFilter
     search_fields = [
@@ -265,9 +263,7 @@ class IssueSlipView(ReadView):
 
     @action(detail=True, methods=['post'])
     def reverse(self, request, pk=None):
-        return Response(
-            document_reversal.reverse_slip(request.user, key(request), self.get_object().pk, request.data)
-        )
+        return Response(document_reversal.reverse_slip(request.user, key(request), self.get_object().pk, request.data))
 
     def retrieve(self, request, *args, **kwargs):
         data = self.get_serializer(self.get_object()).data
