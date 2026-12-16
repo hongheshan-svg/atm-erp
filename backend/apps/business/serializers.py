@@ -35,7 +35,7 @@ from .models import (
     TimeEntry,
 )
 from .services import payment_terms
-from .services.common import ZERO, live_receipts, rounded
+from .services.common import ZERO, live_receipts, move_day, rounded
 from .services.execution import stage_cancel_block
 from .services.finance import balance, paid
 from .services.task_supervision import can_confirm_task, supervisor_id
@@ -648,8 +648,18 @@ class MoveSerializer(MoneyFilter, serializers.ModelSerializer):
     slip_code = serializers.CharField(source='slip.code', read_only=True, default='')
     recipient = serializers.CharField(source='slip.recipient', read_only=True, default='')
     created_by_name = PersonNameField(source='created_by')
+    # 业务日期：收货、领料、退料等实际发生的日期，补录时与登记时间（created_at）不同。
+    business_date = serializers.SerializerMethodField()
+    received_date = serializers.SerializerMethodField()
     # 采购收货已在反审时冲回（列表查询带注解；其他读取默认未冲回）。
     reversed = serializers.BooleanField(read_only=True, default=False)
+
+    def get_business_date(self, obj):
+        return move_day(obj).isoformat()
+
+    def get_received_date(self, obj):
+        # 只有采购收货才有实际收货日期；其他出入库补录的日期看 business_date。
+        return obj.received_date.isoformat() if obj.received_date and obj.kind == 'receipt' else None
 
     class Meta:
         model = StockMove
@@ -678,6 +688,7 @@ class MoveSerializer(MoneyFilter, serializers.ModelSerializer):
             'quantity',
             'value',
             'supplier_credit',
+            'business_date',
             'received_date',
             'reason',
             'remark',
@@ -695,6 +706,7 @@ class IssueSlipSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source='project.name', read_only=True)
     task_title = serializers.CharField(source='task.title', read_only=True, default='')
     created_by_name = PersonNameField(source='created_by')
+    issued_on = serializers.DateField(read_only=True, default=None)
     line_count = serializers.SerializerMethodField()
     items_summary = serializers.SerializerMethodField()
     # 冲回状态：reverse 反审、red 红冲，未冲回为空；原单与重新领料的新单互相指向。
@@ -744,6 +756,7 @@ class IssueSlipSerializer(serializers.ModelSerializer):
             'task_title',
             'reason',
             'recipient',
+            'issued_on',
             'line_count',
             'items_summary',
             'reversal_mode',

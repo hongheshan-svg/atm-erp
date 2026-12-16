@@ -319,7 +319,13 @@ class ProjectView(ImportableMixin, ReadView):
         page = self.paginate_queryset(records.order_by('-contribution', '-pk'))
         return self.get_paginated_response(
             [
-                {'id': row.pk, 'description': describe(row), 'amount': str(row.contribution), 'date': row.created_at}
+                {
+                    'id': row.pk,
+                    'description': describe(row),
+                    'amount': str(row.contribution),
+                    # 材料按出入库的业务日期显示，补录的领料不记成登记当天。
+                    'date': getattr(row, 'received_date', None) or row.created_at,
+                }
                 for row in page
             ]
         )

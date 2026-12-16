@@ -321,6 +321,9 @@ SCHEMAS['purchases'][1].append(('超 BOM 采购原因', 'over_bom_reason'))
 # 下单日期列加在最后；不含此列的上一版模板仍可导入，按导入当天计。
 PREVIOUS_OVER_BOM_COLUMNS = SCHEMAS['purchases'][1][:]
 SCHEMAS['purchases'][1].append(('下单日期', 'order_date'))
+# 业务日期列加在最后，补录以前的期初和领料时填写；之前下载的模板即 PREVIOUS_SCHEMAS，照常接受，按导入当天计。
+SCHEMAS['stocks'][1].append(('入库日期', 'date'))
+SCHEMAS['moves'][1].append(('领料日期', 'date'))
 
 TABLE_KEYS = {
     'item': ['item_code', 'item_name'],

@@ -21,6 +21,7 @@ from ..models import (
     Reconciliation,
     StockMove,
 )
+from .stock_summary import with_issued_on
 
 PURCHASE_STATUS = dict(PurchaseOrder.Status.choices)
 MOVE_KINDS = dict(StockMove.Kind.choices)
@@ -278,11 +279,13 @@ def sale_flow(user, sale, *, amounts_visible):
                             row.code,
                             code=row.code,
                             status=f'已{row.reversal.get_mode_display()}' if hasattr(row, 'reversal') else '领料',
-                            date=row.created_at,
+                            date=row.issued_on,
                             note=row.recipient or row.reason,
                             link=f'/inventory/issue-slips/{row.pk}',
                         )
-                        for row in IssueSlip.objects.filter(project=project).select_related('reversal').order_by('pk')
+                        for row in with_issued_on(IssueSlip.objects.filter(project=project))
+                        .select_related('reversal')
+                        .order_by('pk')
                     ],
                 }
             )

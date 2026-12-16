@@ -40,6 +40,7 @@ from .common import (
     lock_items,
     lock_stocks,
     lookup,
+    move_date,
     number,
     project_action,
     rounded,
@@ -59,7 +60,7 @@ def take_value(stock, qty):
 
 def opening(actor, key, data):
     def execute(user):
-        fields(data, {'item', 'location', 'quantity', 'unit_cost', 'reason'})
+        fields(data, {'item', 'location', 'quantity', 'unit_cost', 'reason', 'date'})
         from ..models import Item
 
         item = lookup(Item, data.get('item'), 'item', is_active=True)
@@ -74,7 +75,12 @@ def opening(actor, key, data):
         reason = text(data, 'reason', default='') or '期初库存'
         stock.quantity, stock.value = qty, value
         save(stock, user)
-        move = save(StockMove(stock=stock, kind='opening', quantity=qty, value=value, reason=reason), user)
+        move = save(
+            StockMove(
+                stock=stock, kind='opening', quantity=qty, value=value, reason=reason, received_date=move_date(data)
+            ),
+            user,
+        )
         return audit(user, 'stock.opening', move)
 
     return perform(
@@ -95,7 +101,7 @@ def register(actor, key, data):
     bom_line = lookup(BOMLine, data.get('bom_line') if isinstance(data, dict) else None, 'bom_line')
 
     def execute(user, project):
-        fields(data, {'bom_line', 'location', 'new_location', 'quantity', 'unit_cost', 'reason'})
+        fields(data, {'bom_line', 'location', 'new_location', 'quantity', 'unit_cost', 'reason', 'date'})
         state(project, BOM_STATES | {'warranty'})
         line = lookup(BOMLine, bom_line.pk, 'bom_line', project=project)
         if not line.item.is_active:
@@ -109,7 +115,10 @@ def register(actor, key, data):
         stock.quantity += qty
         stock.value += value
         save(stock, user)
-        move = save(StockMove(stock=stock, kind=kind, quantity=qty, value=value, reason=reason), user)
+        move = save(
+            StockMove(stock=stock, kind=kind, quantity=qty, value=value, reason=reason, received_date=move_date(data)),
+            user,
+        )
         result = audit(
             user,
             'stock.register',
@@ -360,6 +369,7 @@ def take_issue(
     allow_over_bom=False,
     over_bom_reason='',
     batch=None,
+    date=None,
 ):
     """在已加锁的项目内按领料单出库一条：校验 BOM 剩余（售后任务或已说明原因的超 BOM 领料除外）、库存与共享到货，写库存流水和审计。
 
@@ -418,6 +428,7 @@ def take_issue(
             value=-value,
             reason=slip.reason,
             remark=move_remark[:500],
+            received_date=date,
         ),
         user,
     )
@@ -428,6 +439,7 @@ def take_issue(
         shared_from=shared,
         slip=slip.code,
         recipient=slip.recipient,
+        **({'date': str(date)} if date else {}),
         **(
             {}
             if over_bom_excess <= ZERO
@@ -479,6 +491,7 @@ def issue(actor, key, data):
                 'over_bom_reason',
                 'remark',
                 'recipient',
+                'date',
             },
         )
         confirm_shared = confirmation(data)
@@ -493,6 +506,7 @@ def issue(actor, key, data):
         reason = text(data, 'reason', default='') or ('售后领料' if task and task.kind == 'service' else '项目领料')
         remark = text(data, 'remark', default='')
         recipient = recipient_of(data)
+        issued_on = move_date(data)
         # 单行领料也开一张单行领料单，领料记录不再零散。
         slip = open_slip(user, project, task, reason, recipient)
         move = take_issue(
@@ -505,6 +519,7 @@ def issue(actor, key, data):
             confirm_shared=confirm_shared,
             allow_over_bom=allow_over_bom,
             over_bom_reason=over_bom_reason,
+            date=issued_on,
         )
         return {'id': move.pk, **slip_result(slip, [move])}
 
@@ -593,6 +608,7 @@ def issue_batch(actor, key, data):
                 'over_bom_reason',
                 'recipient',
                 'replaces',
+                'date',
             },
         )
         confirm_shared = confirmation(data)
@@ -608,6 +624,7 @@ def issue_batch(actor, key, data):
         task = issue_task(project, data)
         reason = text(data, 'reason', default='') or ('售后领料' if task and task.kind == 'service' else '项目领料')
         recipient = recipient_of(data)
+        issued_on = move_date(data)
         prepared, seen = [], set()
         # 所选库存行连同物料一次读出；不存在的行仍在原来的位置按单条查询返回 404。
         candidates = set()
@@ -657,6 +674,7 @@ def issue_batch(actor, key, data):
                 allow_over_bom=allow_over_bom,
                 over_bom_reason=over_bom_reason,
                 batch=batch,
+                date=issued_on,
             )
             for source, qty, remark in ordered
         ]
@@ -669,13 +687,14 @@ def return_material(actor, key, source_id, data):
     source = lookup(StockMove, source_id, kind='issue')
 
     def execute(user, project):
-        fields(data, {'quantity', 'reason'})
+        fields(data, {'quantity', 'reason', 'date'})
         original = get_object_or_404(StockMove.objects, pk=source.pk, project=project, kind='issue')
         allowed_states = {'active', 'delivering', 'warranty'} | (
             {'closed'} if original.task_id and original.task.kind == 'service' else set()
         )
         state(project, allowed_states)
         qty = number(data.get('quantity'), 'quantity', 3, positive=True)
+        returned_on = move_date(data, original)
         returned = original.returns.filter(kind='return').aggregate(total=Sum('quantity'))['total'] or ZERO
         if qty + returned > -original.quantity:
             raise Conflict('退料数量超过原领料可退余量。')
@@ -710,6 +729,7 @@ def return_material(actor, key, source_id, data):
                 quantity=qty,
                 value=value,
                 reason=text(data, 'reason'),
+                received_date=returned_on,
             ),
             user,
         )
@@ -724,7 +744,7 @@ def return_batch(actor, key, data):
     """一次事务批量退回同一项目的多条领料余料，可选退回目标库位（默认退回原库位）。"""
 
     def execute(user, project):
-        fields(data, {'project', 'reason', 'lines'})
+        fields(data, {'project', 'reason', 'lines', 'date'})
         state(project, {'active', 'delivering', 'warranty'})
         reason = text(data, 'reason')
         prepared, seen = [], set()
@@ -754,6 +774,7 @@ def return_batch(actor, key, data):
             original = originals_map.get(move_id)
             if original is None or original.project_id != project.pk or original.kind != 'issue':
                 raise ValidationError({'lines': {index: {'move': '请选择本项目的有效领料流水。'}}})
+            returned_on = move_date(data, original)
             prepared.append((original, qty, target_loc or original.stock.location))
 
         # 逐条核对原领料可退余量，并按物料累计校验已交付设备必留领料。
@@ -808,6 +829,7 @@ def return_batch(actor, key, data):
                     quantity=qty,
                     value=value,
                     reason=reason,
+                    received_date=returned_on,
                 ),
                 user,
             )
@@ -1008,7 +1030,7 @@ def return_purchase(actor, key, source_id, data):
     def execute(user, project):
         from .supply import receiving_status
 
-        fields(data, {'quantity', 'reason', 'confirm_shared', 'replace_expected'})
+        fields(data, {'quantity', 'reason', 'confirm_shared', 'replace_expected', 'date'})
         confirm_shared = confirmation(data)
         replace_expected = data.get('replace_expected', False)
         if not isinstance(replace_expected, bool):
@@ -1021,6 +1043,7 @@ def return_purchase(actor, key, source_id, data):
         line = PurchaseLine.objects.select_for_update().get(pk=original.purchase_line_id, purchase=purchase)
         entry = Entry.objects.select_for_update().get(purchase=purchase)
         qty = number(data.get('quantity'), 'quantity', 3, positive=True)
+        returned_on = move_date(data, original)
         returned = -(original.returns.filter(kind='purchase_return').aggregate(total=Sum('quantity'))['total'] or ZERO)
         if qty + returned > original.quantity:
             raise Conflict('采购退货数量超过原收货可退余量。')
@@ -1055,6 +1078,7 @@ def return_purchase(actor, key, source_id, data):
                 supplier_credit=credit,
                 reason=text(data, 'reason'),
                 remark='退货待供应商补发' if replace_expected else '',
+                received_date=returned_on,
             ),
             user,
         )

@@ -452,7 +452,7 @@ function mobileSummary(row: Row): string[] {
   if (props.resource === 'entries') return lines(`待结算 ${cell(row, 'balance')}`, mobileTasks.value ? joined(row.partner_name, props.projectId ? '' : row.project_name, row.due_date ? `到期 ${row.due_date}` : '') : '')
   if (props.resource === 'payments' && !mobileTasks.value) return [`${cell(row, 'amount')} 元 · ${row.date}`]
   // 库存流水：首行「数量 · 日期」；项目与来源采购单在下一行以链接显示（mobileLinks）。
-  if (props.resource === 'moves' && mobileTasks.value) return [joined(columnText(row, 'quantity'), row.kind === 'receipt' ? `入库 ${columnText(row, 'received_date')}` : '', columnText(row, 'created_at'))]
+  if (props.resource === 'moves' && mobileTasks.value) return [joined(columnText(row, 'quantity'), row.kind === 'receipt' ? `入库 ${columnText(row, 'business_date')}` : columnText(row, 'business_date') === columnText(row, 'created_at').slice(0, 10) ? '' : `日期 ${columnText(row, 'business_date')}`, columnText(row, 'created_at'))]
   // 状态已有独立的列，窄屏的名称格下改写成「计划日期 · 执行人」，不再把状态重复一遍。
   // 项目名已在任务名下面的副行里；只由本人执行的任务不必每张卡片再写自己的名字，多人共同执行时照常列出全部执行人。
   if (props.resource === 'tasks') return lines(joined(row.due_date ? `计划 ${row.due_date}` : '', onlyMine(row) ? '' : row.assignee_name), mobileTasks.value ? joined(row.stage_label, row.milestone_label) : '')
@@ -477,8 +477,8 @@ function mobileSummary(row: Row): string[] {
       return lines(joined(row.date, columns[props.resource]?.find(col => col.key === 'amount')?.format?.(row), ledger === '有效' ? '' : ledger), joined(row.partner_name, row.reconciliation_code, props.projectId ? '' : row.project_name))
     }
     if (props.resource === 'users') return lines((row.roles || [row.role]).map((role: string) => labels[role] || role).join('、'))
-    // 领料单：首行「项目 · 领料时间」，次行「物料摘要 · 售后任务 · 经办人」。
-    if (props.resource === 'issue-slips') return lines(joined(props.projectId ? '' : row.project_code, columnText(row, 'created_at')), joined(columnText(row, 'items_summary'), row.task_title, row.created_by_name))
+    // 领料单：首行「项目 · 领料日期」，次行「物料摘要 · 售后任务 · 经办人」。
+    if (props.resource === 'issue-slips') return lines(joined(props.projectId ? '' : row.project_code, columnText(row, 'issued_on')), joined(columnText(row, 'items_summary'), row.task_title, row.created_by_name))
     const rest = hiddenColumns.value.filter(col => !['roles', 'management_reports'].includes(col.key)).map(col => col.format ? col.format(row) : cell(row, col.key))
     return lines(joined(...rest))
   }

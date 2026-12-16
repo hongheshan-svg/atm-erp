@@ -96,6 +96,26 @@ def day(data, key, *, optional=False):
         raise ValidationError({key: '请填写有效日期 YYYY-MM-DD。'})
 
 
+def move_day(move):
+    """库存流水的业务日期：补录时填写的日期，没有填写的按登记当天。"""
+    from django.utils import timezone
+
+    return move.received_date or timezone.localdate(move.created_at)
+
+
+def move_date(data, source=None):
+    """出入库可选的业务日期，写入 StockMove.received_date；不填为空，即按登记当天。
+
+    source：退料、退货对应的原流水，日期不能早于它。锁账由保存流水时的期间检查拦截。
+    """
+    if data.get('date') in (None, ''):
+        return None
+    result = event_date(data)
+    if source is not None and result < move_day(source):
+        raise ValidationError({'date': f'日期不能早于原单据日期 {move_day(source)}。'})
+    return result
+
+
 def event_date(data, field='date'):
     """已发生的业务事实日期，不能晚于今天。"""
     from django.utils import timezone

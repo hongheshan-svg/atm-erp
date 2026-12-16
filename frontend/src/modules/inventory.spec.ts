@@ -3,7 +3,7 @@ import { all, read } from '../api'
 import { defaults, fieldIssues, payload } from '../forms'
 import { industryCommand } from '../industry-forms'
 import { user } from '../session'
-import { actionCommand, actionNames, columns, createCommand, issueSelectable, receivedDate, stockIssueCommand } from './inventory'
+import { actionCommand, actionNames, columns, createCommand, issueSelectable, businessDay, stockIssueCommand } from './inventory'
 
 vi.mock('../api', () => ({ all: vi.fn(), read: vi.fn() }))
 
@@ -60,12 +60,13 @@ it('非零库存盘点不出现零库存处理提示', async () => {
   expect(command.fields.find(field => field.key === 'quantity')?.hint).toBeUndefined()
 })
 
-it('库存流水显示采购收货的入库日期，现有库存显示最近入库日期', () => {
-  expect(receivedDate({ kind: 'receipt', received_date: '2026-11-03', created_at: '2026-11-05T10:00:00+08:00' })).toBe('2026-11-03')
-  // 历史流水没有实际收货日时按登记当天。
-  expect(receivedDate({ kind: 'receipt', received_date: null, created_at: '2026-11-05T01:00:00+08:00' })).toBe('2026-11-05')
-  expect(receivedDate({ kind: 'issue', received_date: null, created_at: '2026-11-05T01:00:00+08:00' })).toBe('—')
-  expect(columns.moves!.map(c => c.label)).toContain('入库日期')
+it('库存流水显示业务日期，现有库存显示最近入库日期', () => {
+  expect(businessDay({ business_date: '2025-03-03', created_at: '2026-11-05T10:00:00+08:00' })).toBe('2025-03-03')
+  expect(businessDay({ issued_on: '2025-03-04', created_at: '2026-11-05T10:00:00+08:00' })).toBe('2025-03-04')
+  // 没有业务日期时按登记当天。
+  expect(businessDay({ created_at: '2026-11-05T01:00:00+08:00' })).toBe('2026-11-05')
+  expect(columns.moves!.map(c => c.label)).toEqual(expect.arrayContaining(['业务日期', '登记时间']))
+  expect(columns['issue-slips']!.map(c => c.label)).toContain('领料日期')
   const last = columns.stocks!.find(c => c.key === 'last_received_date')!
   expect(last.label).toBe('最近入库日期')
   expect([last.format!({ last_received_date: '2026-11-08' }), last.format!({ last_received_date: null })]).toEqual(['入库 2026-11-08', '—'])
@@ -93,7 +94,7 @@ describe('库存勾选批量领料', () => {
     expect(command.submitLabel).toBe('确认领料出库（2 行）')
     expect(command.notice).toMatchObject({ type: 'warning' })
     expect(command.notice?.text).toContain('另有 1 行已无可用库存')
-    expect(command.fields.map(field => field.key)).toEqual(['project', 'task', 'lines', 'recipient', 'reason', 'confirm_shared', 'allow_over_bom', 'over_bom_reason'])
+    expect(command.fields.map(field => field.key)).toEqual(['project', 'date', 'task', 'lines', 'recipient', 'reason', 'confirm_shared', 'allow_over_bom', 'over_bom_reason'])
     const lines = command.fields.find(field => field.key === 'lines')!
     expect(lines.fields!.find(field => field.key === 'location')?.label).toBe('库位')
     expect(lines.fields!.find(field => field.key === 'remaining')?.label).toBe('本库位可用')
@@ -119,8 +120,11 @@ describe('库存勾选批量领料', () => {
     data.lines[1].quantity = '4'
     data.lines[1].remark = '夹爪'
     expect(fieldIssues(command.fields, data)).toEqual([])
+    // 领料日期默认今天，补录时可改成过去的日期。
+    expect(data.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    data.date = '2025-03-04'
     expect(command.prepare!(payload(command.fields, data))).toEqual({
-      project: 7, task: 41, recipient: '装配班 张师傅', reason: '售后换件', confirm_shared: true, allow_over_bom: false,
+      project: 7, date: '2025-03-04', task: 41, recipient: '装配班 张师傅', reason: '售后换件', confirm_shared: true, allow_over_bom: false,
       lines: [{ stock: 1, quantity: '2' }, { stock: 2, quantity: '4', remark: '夹爪' }],
     })
     data.task = ''

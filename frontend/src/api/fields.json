@@ -237,6 +237,7 @@
   "created_by",
   "created_by_name",
   "id",
+  "issued_on",
   "items_summary",
   "line_count",
   "project",
@@ -275,6 +276,7 @@
   "updated_at"
  ],
  "/business/moves/": [
+  "business_date",
   "created_at",
   "created_by",
   "created_by_name",

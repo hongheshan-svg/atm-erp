@@ -7,6 +7,7 @@ import { message } from '../utils/request'
 import { quantityText } from '../utils/quantity'
 import { money } from '../utils/money'
 import type { Command, Row } from '../types'
+import { moveDate } from '../modules/inventory'
 import BusinessTable from './BusinessTable.vue'
 import ActionDialog from './ActionDialog.vue'
 import RemoteSelect from './RemoteSelect.vue'
@@ -55,6 +56,7 @@ function openIssue() {
       { key: 'partner', label: '外协加工厂（供应商）', type: 'select', remotePath: '/business/partners/', remoteParams: { is_active: true }, remoteFilter: notCustomer },
       { key: 'stock', label: '发出库存行', type: 'select', remotePath: '/business/stocks/', remoteLabel: (s: Row) => `${s.item_code} · ${s.item_name}（${s.location}，在库 ${quantityText(s.quantity)}）` },
       { key: 'quantity', label: '发料数量', numeric: { scale: 3, min: 0.001 } },
+      moveDate('发料日期'),
       { key: 'project', label: '关联项目（选填）', type: 'select', optional: true, remotePath: '/business/projects/', remoteFilter: (p: Row) => !['closed', 'cancelled'].includes(String(p.status)) },
       { key: 'reason', label: '外协工序 / 说明', optional: true, placeholder: '如：喷涂、阳极氧化、热处理' },
       { key: 'remark', label: '备注', optional: true },
@@ -76,6 +78,7 @@ async function openReturn(row?: Row) {
         { key: 'item', label: '回料物料', type: 'select' as const, remotePath: '/business/items/' },
       ]),
       { key: 'quantity', label: '回料数量', numeric: { scale: 3, min: 0.001 }, initial: row ? String(row.held) : '' },
+      moveDate('回料日期'),
       { key: 'location', label: '入库库位', initial: locs[0] || '主仓', placeholder: locs.length ? `已有库位：${locs.slice(0, 6).join('、')}` : '主仓' },
       { key: 'new_location', label: '确认使用新库位（库位未曾用过时勾选）', type: 'boolean', optional: true, initial: false },
       { key: 'reason', label: '回料说明', optional: true, placeholder: '如：氧化加工完成回厂验收合格' },

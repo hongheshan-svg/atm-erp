@@ -21,7 +21,20 @@ from apps.core.permissions import (
 )
 
 from ..models import Stock, StockMove, StocktakeBatch, StocktakeLine
-from .common import ZERO, audit, fields, identity, location_value, lock_items, lookup, number, rounded, save, text
+from .common import (
+    ZERO,
+    audit,
+    fields,
+    identity,
+    location_value,
+    lock_items,
+    lookup,
+    move_date,
+    number,
+    rounded,
+    save,
+    text,
+)
 from .inventory import take_value
 
 STOCKTAKE_READERS = PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS
@@ -32,7 +45,8 @@ def transfer(actor, key, data):
     """同物料库位间原子调拨：按源库位加权平均成本等额转出与转入，净成本与全仓总数不变。"""
 
     def execute(user):
-        fields(data, {'stock', 'quantity', 'target_location', 'new_location', 'reason'})
+        fields(data, {'stock', 'quantity', 'target_location', 'new_location', 'reason', 'date'})
+        moved_on = move_date(data)
         source_ref = lookup(Stock, data.get('stock'), 'stock')
         target_location = location_value(
             {'location': data.get('target_location', ''), 'new_location': data.get('new_location', False)}
@@ -72,6 +86,7 @@ def transfer(actor, key, data):
                 value=-val,
                 reason=reason,
                 remark=f'调出至 {dst.location}',
+                received_date=moved_on,
             ),
             user,
         )
@@ -84,6 +99,7 @@ def transfer(actor, key, data):
                 value=val,
                 reason=reason,
                 remark=f'由 {src.location} 调入',
+                received_date=moved_on,
             ),
             user,
         )

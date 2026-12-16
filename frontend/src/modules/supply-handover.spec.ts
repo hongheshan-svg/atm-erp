@@ -99,7 +99,8 @@ it('按 BOM 领料：未选项目先提示，选项目后按服务端候选预�
   expect(fieldIssues(command.fields, data)).toEqual([])
   expect(() => command.prepare!(payload(command.fields, data))).toThrow('请先勾选')
   Object.assign(data.lines[0], { selected: true, quantity: '2.000', remark: '一号工位' })
-  expect(command.prepare!(payload(command.fields, data))).toEqual({ project: 6, confirm_shared: false, lines: [{ stock: 11, quantity: '2.000', remark: '一号工位' }] })
+  data.date = '2025-03-04'
+  expect(command.prepare!(payload(command.fields, data))).toEqual({ project: 6, date: '2025-03-04', confirm_shared: false, lines: [{ stock: 11, quantity: '2.000', remark: '一号工位' }] })
   // 勾了但数量清成 0：指出是哪一行。
   data.lines[0].quantity = '0'
   expect(() => command.prepare!(payload(command.fields, data))).toThrow('第 1 行 伺服电机（主仓）已勾选，请填写本次领料数量')

@@ -26,6 +26,7 @@ TARGETS = {
         'apps.business.tests.test_commercial_chain',
         'apps.business.tests.test_inventory',
         'apps.business.tests.test_document_reversal',
+        'apps.business.tests.test_stock_backdating',
         'apps.business.tests.test_execution',
         'apps.business.tests.test_task_supervision',
         'apps.business.tests.test_milestones',
@@ -218,6 +219,7 @@ MODULE_TESTS = {
     ),
     'inventory': (
         'document_reversal',
+        'stock_backdating',
         'ux_workspace',
         'procurement_controls',
         'erp_insights',
