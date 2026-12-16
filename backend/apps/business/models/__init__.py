@@ -27,7 +27,7 @@ from .hr import (
     HRPayrollPeriod,
     HRRequest,
 )
-from .inventory import IssueSlip, ReservationRelease, Stock, StockMove, StocktakeBatch, StocktakeLine
+from .inventory import IssueSlip, ReservationRelease, Stock, StockMove, StockReversal, StocktakeBatch, StocktakeLine
 from .masterdata import Item, Partner, PriceAgreement, UnitTemplate, UnitTemplateLine
 from .procurement import (
     Inquiry,
@@ -65,6 +65,7 @@ __all__ = [
     'TaskNotice',
     'IssueSlip',
     'StockMove',
+    'StockReversal',
     'RevisionDisposition',
     'Entry',
     'Payment',

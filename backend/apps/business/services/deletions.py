@@ -65,6 +65,7 @@ RELATED_LABELS = {
     models.PurchaseContractVersion: '归档的采购合同',
     models.ContractAmendment: '补充协议',
     models.IssueSlip: '领料单',
+    models.StockReversal: '单据冲回登记',
     models.PurchaseWarranty: '采购质保',
     models.PaymentEvidence: '补录的收付凭证',
     models.BankOffset: '银行退回登记',

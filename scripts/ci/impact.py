@@ -110,6 +110,7 @@ MODULE_FILES = {
         'PurchaseExpeditePanel',
         'ConsolidatedPurchasePanel',
         'unapprove',
+        'document_reversal',
         'contract_clauses',
         'payment_terms',
         'payment-terms',
@@ -121,6 +122,7 @@ MODULE_FILES = {
     ),
     'inventory': (
         'inventory',
+        'document_reversal',
         'outsourcing',
         'OutsourcePanel',
         'warehouse_ops',

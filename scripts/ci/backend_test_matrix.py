@@ -25,6 +25,7 @@ TARGETS = {
         'apps.business.tests.test_budgets',
         'apps.business.tests.test_commercial_chain',
         'apps.business.tests.test_inventory',
+        'apps.business.tests.test_document_reversal',
         'apps.business.tests.test_execution',
         'apps.business.tests.test_task_supervision',
         'apps.business.tests.test_milestones',

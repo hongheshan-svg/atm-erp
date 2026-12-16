@@ -142,7 +142,7 @@ describe('库存勾选批量领料', () => {
 it('领料单列表链到打印页；库存流水的关联单据按类型链到采购单或领料单', () => {
   const code = columns['issue-slips']!.find(column => column.key === 'code')!
   expect(code.link!({ id: 9 })).toEqual({ path: '/inventory/issue-slips/9' })
-  expect(actionNames('issue-slips', { id: 9 })).toEqual(['查看 / 打印'])
+  expect(actionNames('issue-slips', { id: 9 })).toEqual(['查看 / 打印', '反审领料单'])
   const related = columns.moves!.find(column => column.key === 'purchase_code')!
   expect(related.label).toBe('关联单据')
   user.value = { id: 2, roles: ['purchaser'] }

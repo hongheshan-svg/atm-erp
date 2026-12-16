@@ -73,10 +73,17 @@ def problems(purchase, lines, moves, stocks, entry):
         result.append('本单已有采购退货（已冲减应付），不能反审；单价或数量有误请与供应商按退货、补单处理。')
     if PurchaseWarranty.objects.filter(receipt_id__in=ids).exists():
         result.append('本单已登记采购质保，不能反审。')
+    return result + stock_problems(purchase.project, moves, stocks, returned)
+
+
+def stock_problems(project, moves, stocks, returned=None):
+    """冲回这些收货时库存够不够、会不会占用其他项目已到货的物料；整单反审与按次冲回共用。"""
+    returned = returned or {}
+    result = []
     # 已退回供应商的数量不在库里，按退货后的净到货核对库存够不够冲回。
     needed = defaultdict(lambda: ZERO)
     for move in moves:
-        needed[move.stock_id] += move.quantity - returned[move.pk]
+        needed[move.stock_id] += move.quantity - returned.get(move.pk, ZERO)
     by_item, items, short = defaultdict(lambda: ZERO), {}, set()
     for stock_id, qty in needed.items():
         stock = stocks[stock_id]
@@ -90,7 +97,7 @@ def problems(purchase, lines, moves, stocks, entry):
             )
     # 库存不按项目预留：数量够冲回，但冲回后不够其他项目已到货未领的量，说明被领走的其实是本单的货。
     for item_id, qty in by_item.items():
-        claims = {} if item_id in short else claimed_by_others(purchase.project, item_id)
+        claims = {} if item_id in short else claimed_by_others(project, item_id)
         if not claims:
             continue
         on_hand = sum((stock.quantity for stock in Stock.objects.filter(item_id=item_id)), ZERO)

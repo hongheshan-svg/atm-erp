@@ -1,4 +1,4 @@
-from django.db.models import Exists, OuterRef, Prefetch, Subquery
+from django.db.models import Exists, OuterRef, Prefetch, Q, Subquery
 from django.db.models.functions import Coalesce, TruncDate
 from django_filters import rest_framework as filters
 from rest_framework.decorators import action
@@ -21,6 +21,7 @@ from ..models import (
     IssueSlip,
     Stock,
     StockMove,
+    StockReversal,
 )
 from ..serializers import (
     IssueSlipDetailSerializer,
@@ -28,7 +29,7 @@ from ..serializers import (
     MoveSerializer,
     StockSerializer,
 )
-from ..services import inventory, outsourcing, procurement_rules, scan_ops, warehouse_ops
+from ..services import document_reversal, inventory, outsourcing, procurement_rules, scan_ops, warehouse_ops
 from ..services.common import live_receipts
 from .common import ImportableMixin, ReadView, key
 
@@ -193,10 +194,13 @@ class StocktakeCancelView(PermissionMixin, APIView):
 
 class MoveView(ImportableMixin, ReadView):
     read_roles = PURCHASE_READERS
-    # reversed：采购收货已在反审时冲回，前端不再提供「采购退货」。
+    # reversed：采购收货已冲回，或领料单已整单冲回，前端不再提供「采购退货」「退料」。
     queryset = StockMove.objects.select_related(
         'stock__item', 'project', 'partner', 'purchase_line__purchase', 'slip', 'created_by'
-    ).annotate(reversed=Exists(StockMove.objects.filter(source=OuterRef('pk'), kind='receipt_reversal')))
+    ).annotate(
+        reversed=Exists(StockMove.objects.filter(source=OuterRef('pk'), kind='receipt_reversal'))
+        | (Q(kind='issue') & Exists(StockReversal.objects.filter(slip=OuterRef('slip'))))
+    )
     serializer_class = MoveSerializer
     filterset_fields = ['project', 'partner', 'stock', 'kind', 'slip']
     search_fields = [
@@ -231,10 +235,13 @@ class IssueSlipFilter(filters.FilterSet):
 
 
 class IssueSlipView(ReadView):
-    """领料单只读：读取范围与库存流水相同（采购、仓库、财务等岗位；按项目范围过滤）。"""
+    """领料单：读取范围与库存流水相同（采购、仓库、财务等岗位；按项目范围过滤）；填错时整单反审或红冲。"""
 
     read_roles = PURCHASE_READERS
-    queryset = IssueSlip.objects.select_related('project', 'task', 'created_by').prefetch_related(
+    write_roles = document_reversal.ROLES
+    queryset = IssueSlip.objects.select_related(
+        'project', 'task', 'created_by', 'reversal__created_by', 'replaces', 'replacement'
+    ).prefetch_related(
         Prefetch('moves', queryset=StockMove.objects.select_related('stock__item').order_by('pk'))
     )
     serializer_class = IssueSlipSerializer
@@ -251,6 +258,16 @@ class IssueSlipView(ReadView):
 
     def get_serializer_class(self):
         return IssueSlipDetailSerializer if self.action == 'retrieve' else IssueSlipSerializer
+
+    @action(detail=True, methods=['get'], url_path='reverse-check')
+    def reverse_check(self, request, pk=None):
+        return Response(document_reversal.check_slip(request.user, self.get_object()))
+
+    @action(detail=True, methods=['post'])
+    def reverse(self, request, pk=None):
+        return Response(
+            document_reversal.reverse_slip(request.user, key(request), self.get_object().pk, request.data)
+        )
 
     def retrieve(self, request, *args, **kwargs):
         data = self.get_serializer(self.get_object()).data
