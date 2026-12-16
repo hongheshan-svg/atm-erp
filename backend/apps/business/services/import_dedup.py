@@ -108,7 +108,7 @@ DUPLICATE_MESSAGE = '相同业务归属和内容已成功导入。请先核对�
 
 
 # 涉及金额的导入逐笔查重：整批摘要只认出完全相同的一批，部分重叠的文件会把旧行重复登记。
-ROW_DEDUP = {'payments', 'entries', 'reconciliations'}
+ROW_DEDUP = {'payments', 'entries', 'reconciliations', 'invoices'}
 SKIPPED = '已登记（跳过）'
 SUSPECT = '疑似重复（默认跳过，勾选后仍导入）'
 
@@ -206,7 +206,45 @@ def _reconciliation(data):
     )
 
 
-CHECKS = {'payments': _payment, 'entries': _entry, 'reconciliations': _reconciliation}
+def _invoice_partner(data):
+    """与 create_invoice 一致：未填往来单位时由销售单、采购单或收付款节点带出。"""
+    from ..models import Entry, PurchaseOrder, SalesOrder
+
+    if data.get('partner'):
+        return Partner.objects.filter(code=data['partner']).values_list('pk', flat=True).first()
+    if data.get('sale'):
+        return SalesOrder.objects.filter(code=data['sale']).values_list('customer_id', flat=True).first()
+    if data.get('purchase'):
+        return PurchaseOrder.objects.filter(code=data['purchase']).values_list('supplier_id', flat=True).first()
+    entry = _pk(data.get('entry'))
+    if entry is not None:
+        path = 'project__sale__customer_id' if data.get('direction') == 'output' else 'purchase__supplier_id'
+        return Entry.objects.filter(pk=entry).values_list(path, flat=True).first()
+    return None
+
+
+def _invoice(data):
+    from ..models import Invoice
+
+    number, partner, amount = data.get('invoice_number'), _invoice_partner(data), _decimal(data.get('amount'))
+    if not number or partner is None or amount is None:
+        return None, ''
+    found = list(
+        Invoice.objects.filter(direction=data.get('direction'), partner_id=partner, invoice_number=number).values_list(
+            'amount', 'void_reason'
+        )
+    )
+    active = next((value for value, voided in found if not voided), None)
+    if active is not None:
+        if active == amount:
+            return 'skip', f'发票 {number} 已在台账登记'
+        return 'skip', f'发票 {number} 已在台账登记，但台账含税金额 {active:.2f} 与本行 {amount:.2f} 不一致，请核对'
+    if found:
+        return 'suspect', f'发票 {number} 曾登记后作废（{found[0][1]}），请确认是否需要重新登记'
+    return None, ''
+
+
+CHECKS = {'payments': _payment, 'entries': _entry, 'reconciliations': _reconciliation, 'invoices': _invoice}
 
 
 def row_duplicates(resource, records):
@@ -226,8 +264,8 @@ def row_duplicates(resource, records):
         if verdict is None:
             key = encoded(data)
             if key in seen:
-                # 同一文件里流水号也相同的重复行必是同一笔；没有流水号的可能是两笔，交给用户确认。
-                verdict = 'skip' if data.get('reference') else 'suspect'
+                # 同一文件里流水号（发票号码）也相同的重复行必是同一笔；没有流水号的可能是两笔，交给用户确认。
+                verdict = 'skip' if data.get('reference') or data.get('invoice_number') else 'suspect'
                 reason = f'与本文件第 {seen[key]} 行内容完全相同'
             else:
                 seen[key] = record['row']
