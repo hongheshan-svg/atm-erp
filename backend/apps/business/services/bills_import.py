@@ -21,6 +21,7 @@ from apps.core.permissions import FINANCE, project_allowed, require_role
 
 from ..models import AcceptanceBill, Project
 from . import bills
+from .bank_suggest import Context
 from .bom_import import MAX_BYTES, message, read_xlsx
 from .import_feedback import template_hint
 from .import_guides import guide, template_document
@@ -683,6 +684,7 @@ def confirm(actor, token, *, key=None):
         with transaction.get_connection().cursor() as cursor:
             cursor.execute('SELECT pg_advisory_xact_lock(%s)', [731960919])
         created = skipped_existing = skipped_invalid = 0
+        suggest_ctx = Context()
         results = []
         for item in batch['records']:
             if item['skip'] == 'invalid' or not item['payload']:
@@ -705,6 +707,7 @@ def confirm(actor, token, *, key=None):
                 user,
                 payload,
                 import_evidence={'fingerprint': item['fingerprint'], 'source': item['source']},
+                suggest_ctx=suggest_ctx,
             )
             created += 1
             results.append({'id': bill.pk})

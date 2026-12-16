@@ -26,7 +26,7 @@ from ..serializers import (
     ambiguous_people,
     person_name,
 )
-from ..services import budgets, purchase_amend, purchase_changes, supply, unapprove
+from ..services import budgets, document_reversal, purchase_amend, purchase_changes, supply, unapprove
 from ..services.common import live_receipts
 from .common import ImportableMixin, ReadView, key
 
@@ -215,6 +215,7 @@ class PurchaseView(ImportableMixin, ReadView):
                 'purchase.request_change',
                 'purchase.review_change',
                 'purchase.unapprove',
+                'purchase.reverse_receipts',
                 'purchase.cancel_remainder',
                 'purchase.revision_convert',
                 'purchase.revision_confirm',
@@ -273,6 +274,8 @@ class PurchaseView(ImportableMixin, ReadView):
                     if log.operation == 'purchase.quality_return'
                     else '采购修改后重新提交审批；批准后仓库重新收货'
                     if log.operation == 'purchase.unapprove'
+                    else '仓库核对后按实际数量重新收货'
+                    if log.operation == 'purchase.reverse_receipts'
                     else '',
                 }
                 for log in page
@@ -338,6 +341,14 @@ class PurchaseView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'])
     def unapprove(self, request, pk=None):
         return Response(unapprove.unapprove(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get', 'post'], url_path='reverse-receipts')
+    def reverse_receipts(self, request, pk=None):
+        """GET 列出可冲回的收货；POST 按次冲回，采购单保持已批准，可重新收货。"""
+        purchase = self.get_object()
+        if request.method == 'GET':
+            return Response(document_reversal.check_receipts(request.user, purchase))
+        return Response(document_reversal.reverse_receipts(request.user, key(request), purchase.pk, request.data))
 
     @action(detail=True, methods=['post'], url_path='cancel-remainder')
     def cancel_remainder(self, request, pk=None):

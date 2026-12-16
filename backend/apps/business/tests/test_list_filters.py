@@ -278,6 +278,21 @@ class BankSuggestionTests(BusinessFixtures, TestCase):
         self.assertEqual(banking.remaining(BankRecord.objects.get(pk=exact)), 0)
         self.assertIsNone(self.row(exact)['suggestion'])
 
+    def test_order_number_in_memo_narrows_to_that_order(self):
+        first, second = self.project, self.active_project()
+        # 同一客户两个项目应收同额：只看金额无法确定，摘要写了单号才能对上。
+        self.assertIsNone(self.row(self.bank('10000', '客户'))['suggestion'])
+        bank_id = self.bank('10000', '客户', reason=f'{second.code} 验收款')
+        found = self.row(bank_id)['suggestion']
+        self.assertEqual((found['action'], found['target']), ('allocate', second.entries.get(kind='receivable').pk))
+        self.assertIn(second.code, found['basis'])
+        # 写有单号但金额对不上时，只标到该项目。
+        row = self.row(self.bank('3000', '客户', reason=f'合同 {first.code}'))
+        self.assertEqual((row['project'], row['suggestion']['action']), (first.pk, ''))
+        # 导入文件名里的字样不算摘要。
+        named = self.bank('3000', '客户', reason=f'银行导入：{first.code}.xlsx第2行；货款')
+        self.assertIsNone(self.row(named)['suggestion'])
+
     def test_registered_payment_is_suggested_for_matching_not_claiming_again(self):
         entry = self.project.entries.get(kind='receivable')
         reference = 'HK-0001'

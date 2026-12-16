@@ -126,6 +126,7 @@ MODULES = (
             ('reservation_releases', '长周期件挪用批准', models.ReservationRelease),
             ('stocktake_lines', '盘点明细', models.StocktakeLine),
             ('stocktake_batches', '批量盘点单', models.StocktakeBatch),
+            ('stock_reversals', '单据冲回登记', models.StockReversal),
             ('stock_moves', '库存流水', models.StockMove),
             ('issue_slips', '领料单', models.IssueSlip),
             ('stocks', '库存余额', models.Stock),

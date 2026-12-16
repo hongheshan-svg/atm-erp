@@ -47,6 +47,8 @@ watch(() => slip.value && printFileName('领料单', slip.value.code, slip.value
       <div v-if="logoSrc" style="text-align: center; margin-bottom: 6px"><img :src="logoSrc" alt="公司 Logo" style="max-height: 44px; max-width: 160px; object-fit: contain" /></div>
       <p v-if="slip.company_name" class="slip-company">{{ slip.company_name }}</p>
       <h1>领料单</h1>
+      <p v-if="slip.reversal_label" class="slip-reversed">{{ slip.reversal_label }}：{{ slip.reversed_by_name }} {{ dateTimeText(slip.reversed_at) }}，{{ slip.reversal_reason }}<template v-if="slip.replacement">。重新领料单 <router-link :to="`/inventory/issue-slips/${slip.replacement}`">{{ slip.replacement_code }}</router-link></template></p>
+      <p v-else-if="slip.replaces" class="slip-note">本单改正自 <router-link :to="`/inventory/issue-slips/${slip.replaces}`">{{ slip.replaces_code }}</router-link>。</p>
       <dl class="slip-meta">
         <div><dt>单号</dt><dd>{{ slip.code }}</dd></div>
         <div><dt>领料时间</dt><dd>{{ dateTimeText(slip.created_at) }}</dd></div>
@@ -87,6 +89,7 @@ watch(() => slip.value && printFileName('领料单', slip.value.code, slip.value
 .issue-slip-page .slip-toolbar > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .issue-slip-page .slip-toolbar h1 { margin: 0 0 0 8px; font-size: 20px; }
 .issue-slip-page .slip-toolbar .el-button + .el-button { margin-left: 0; }
+.slip-paper .slip-reversed { margin: 0 0 12px; padding: 6px 10px; border: 1px solid var(--risk); color: var(--risk); font-weight: 600; }
 .issue-slip-page .slip-print-tip { margin: -8px 0 12px; font-size: 12px; line-height: 1.6; color: var(--ink-3); }
 .slip-paper { box-sizing: border-box; max-width: 210mm; margin: 0 auto 20px; padding: 14mm 12mm; background: white; color: var(--ink); box-shadow: 0 4px 24px #16283a12; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .slip-paper .slip-company { margin: 0; text-align: center; font-size: 14px; color: var(--ink-3); }

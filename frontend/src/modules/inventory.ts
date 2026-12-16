@@ -21,6 +21,8 @@ import { partTypeLabel } from '../product-categories'
 import { dateTimeText } from '../utils/datetime'
 import { item } from './shared'
 import { endpoint } from './shared'
+import { remote, rows } from './shared'
+import { documentReverser, reverseReceiptsCommand, reverseSlipCommand } from './document-reversal'
 const positiveQuantity: Field = { ...qty, numeric: { scale: 3, min: 0.001 } }
 // 采购收货流水的入库日期取收货时填写的实际到货 / 合格收货日；历史流水没有填写时按登记当天（接口时间已是业务时区）。
 export const receivedDate = (row: Row) => (row.kind === 'receipt' ? row.received_date || String(row.created_at || '').slice(0, 10) || '—' : '—')
@@ -55,7 +57,11 @@ export const columns: Record<string, Column[]> = {
     C('remark', '备注'),
   ],
   'issue-slips': [
-    { key: 'code', label: '领料单号', link: row => slipRoute(row.id) },
+    {
+      key: 'code', label: '领料单号', link: row => slipRoute(row.id),
+      // 已反审 / 红冲的原单仍列出；重新领过的写明新单号。
+      flag: row => (row.reversal_label ? { text: `${row.reversal_label}${row.replacement_code ? `，改为 ${row.replacement_code}` : ''}`, risk: true, wrap: true } : row.replaces_code ? { text: `改正自 ${row.replaces_code}` } : undefined),
+    },
     { key: 'project_name', label: '项目', format: row => [row.project_code, row.project_name].filter(Boolean).join(' · ') || '—', link: projectLink },
     { key: 'items_summary', label: '物料', format: row => row.items_summary ? `${row.items_summary}（${row.line_count} 行）` : '—' },
     { key: 'task_title', label: '售后/任务', format: row => row.task_title || '—' },
@@ -282,15 +288,59 @@ export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'stocks' && warehouse()) a.push(...(issueSelectable(r) ? ['领料'] : []), '盘点')
   // 长周期件预留：采购经理或经理批准某项目挪用的额度，仓管凭额度领用（管理员两者都能做）。
   if (resource === 'stocks' && can(['admin', 'general_manager', 'manager', 'purchase_manager'])) a.push('批准挪用')
-  if (resource === 'issue-slips') a.push('查看 / 打印')
+  if (resource === 'issue-slips') {
+    a.push('查看 / 打印')
+    if (!r.reversal_mode && documentReverser()) a.push('反审领料单')
+    if (r.reversal_mode && !r.replacement && warehouse()) a.push('重新领料')
+  }
   if (resource === 'moves' && warehouse()) {
-    if (r.kind === 'issue') a.push('退料')
+    if (r.kind === 'issue' && !r.reversed) a.push('退料')
     // 采购反审已冲回的收货不能再退货（服务端同样拒绝）。
     if (r.kind === 'receipt' && !r.reversed) a.push('采购退货')
   }
+  if (resource === 'moves' && documentReverser() && r.kind === 'receipt' && r.purchase && !r.reversed) a.push('反审入库')
   return a
 }
+// 原领料单冲回后改正重领：带出原单的项目、领料人和明细，物料、库位、数量、项目都可改，新单与原单互相关联。
+async function reissueCommand(r: Row): Promise<Command> {
+  const [slip, tasks] = await Promise.all([
+    read(`/business/issue-slips/${r.id}/`),
+    all('/business/tasks/', { kind: 'service', status: 'open' }),
+  ])
+  return {
+    title: '重新领料', subject: `改正 ${slip.code}`, path: '/business/stocks/bom-issue/', submitLabel: '确认领料出库',
+    fields: [
+      project(),
+      serviceTask(tasks),
+      rows('lines', '领料明细', [
+        remote('stock', '物料与库位', '/business/stocks/', {
+          remoteFilter: issueSelectable,
+          remoteLabel: row => `${row.item_code} · ${row.item_name}${row.specification ? ` · ${row.specification}` : ''} · ${row.location}（可用 ${quantityText(row.quantity)}）`,
+        }),
+        positiveQuantity,
+        t('remark', '备注', true),
+      ]),
+      recipientField,
+      optionalReason('领料说明', '选填；不填按「项目领料」记录'),
+      { ...sharedArrival, hint: sharedHint },
+      allowOverBom,
+      overBomReason,
+    ],
+    initial: {
+      project: slip.project, task: slip.task || '', recipient: slip.recipient, reason: slip.reason,
+      lines: (slip.lines || []).map((line: Row) => ({ stock: line.stock, quantity: quantityText(line.quantity), remark: line.remark })),
+    },
+    notice: { type: 'info', text: `已带出原单 ${slip.code} 的内容，改正填错的项目、物料或数量后提交，生成新的领料单；原单保留「${slip.reversal_label}」记录。` },
+    prepare: ({ lines, ...data }) => ({
+      ...data, replaces: slip.id,
+      lines: ((lines || []) as Row[]).map(row => ({ stock: row.stock, quantity: row.quantity, ...(row.remark ? { remark: row.remark } : {}) })),
+    }),
+  }
+}
 export async function actionCommand(resource: string, r: Row, name: string): Promise<Command> {
+  if (name === '反审领料单') return reverseSlipCommand(r)
+  if (name === '重新领料') return reissueCommand(r)
+  if (name === '反审入库') return reverseReceiptsCommand(r.purchase, r.id)
   let path = endpoint(resource) + r.id + '/'
   let fields: Field[] = [reason]
   let initial: Row = {}

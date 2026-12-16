@@ -110,6 +110,8 @@ MODULE_FILES = {
         'PurchaseExpeditePanel',
         'ConsolidatedPurchasePanel',
         'unapprove',
+        'document_reversal',
+        'document-reversal',
         'contract_clauses',
         'payment_terms',
         'payment-terms',
@@ -121,6 +123,8 @@ MODULE_FILES = {
     ),
     'inventory': (
         'inventory',
+        'document_reversal',
+        'document-reversal',
         'outsourcing',
         'OutsourcePanel',
         'warehouse_ops',
@@ -143,6 +147,9 @@ MODULE_FILES = {
         'vouchers',
         'VoucherPanel',
         'invoices',
+        'tax_invoices',
+        'invoice_matching',
+        'InvoiceMatchDialog',
         'InvoicePanel',
         'expenses',
         'ExpenseClaimPanel',
@@ -156,6 +163,7 @@ MODULE_FILES = {
         'bank_suggest',
         'bills',
         'bills_import',
+        'bill_suggest',
         'AcceptanceBillSummary',
         'BankBatchReviewBar',
         'reconciliation',
@@ -255,6 +263,7 @@ BROWSERS = {
         'import-feedback',
     ),
     'purchases': (
+        'document-reversal',
         'purchase-changes',
         'procurement-controls',
         'document-changes',
@@ -273,6 +282,7 @@ BROWSERS = {
         'import-surface-audit',
     ),
     'inventory': (
+        'document-reversal',
         'cancel-actions-audit',
         'import-surface-audit',
         'warehouse-lines',
@@ -335,6 +345,8 @@ SHARED_UI_BROWSERS = (
 SHARED_PATHS = (
     # This API only downloads BOM rows; generic request/download paths remain shared below.
     (('frontend/src/api/bom.ts', 'frontend/src/api/bom.spec.ts'), ('bom',)),
+    # 缺料行的「已取消采购」提示，用于 BOM 缺料、选料下单和合并采购。
+    (('frontend/src/cancelled-order.ts',), ('bom', 'purchases')),
     (
         (
             'backend/apps/business/services/deletions.py',

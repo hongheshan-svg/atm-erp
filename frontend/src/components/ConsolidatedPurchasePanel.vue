@@ -10,6 +10,7 @@ import { today } from '../forms'
 import { quantityText as qty } from '../utils/quantity'
 import { message, requestKey } from '../utils/request'
 import type { Row } from '../types'
+import { cancelledText, confirmReorder } from '../cancelled-order'
 import RemoteSelect from './RemoteSelect.vue'
 import BusinessTable from './BusinessTable.vue'
 
@@ -102,15 +103,21 @@ function isSelected(bomLine: number) {
 
 function isItemAllSelected(itemRow: Row) {
   const allocs = (itemRow.allocations || []) as Row[]
-  return allocs.length > 0 && allocs.every(a => isSelected(Number(a.bom_line)))
+  const usual = allocs.filter(a => !cancelledText(a))
+  // 取消过采购的不随整料勾选，全选状态只看其余各行。
+  return usual.length > 0 && usual.every(a => isSelected(Number(a.bom_line)))
 }
 
-function toggleAllocation(itemRow: Row, alloc: Row) {
+async function toggleAllocation(itemRow: Row, alloc: Row, event?: Event) {
   const key = Number(alloc.bom_line)
   if (key in selected.value) {
     const next = { ...selected.value }
     delete next[key]
     selected.value = next
+    return
+  }
+  if (cancelledText(alloc) && !await confirmReorder({ ...itemRow, cancelled_order: alloc.cancelled_order })) {
+    if (event?.target) (event.target as HTMLInputElement).checked = false
     return
   }
   const itemId = Number(itemRow.item)
@@ -149,7 +156,8 @@ function toggleWholeItem(itemRow: Row) {
   for (const alloc of allocs) {
     const key = Number(alloc.bom_line)
     if (allOn) delete next[key]
-    else if (!(key in next)) {
+    // 取消过采购的不随整料勾选带入，须逐行确认。
+    else if (!(key in next) && !cancelledText(alloc)) {
       next[key] = {
         bom_line: key,
         project: alloc.project,
@@ -299,7 +307,7 @@ async function copyConsolidatedSheet() {
           <article v-for="itemRow in items" :key="itemRow.item" class="consolidate-item">
             <header class="consolidate-item-head">
               <label class="consolidate-item-check">
-                <input type="checkbox" :aria-label="`全选物料 ${itemRow.item_code}`" :checked="isItemAllSelected(itemRow)" @change="toggleWholeItem(itemRow)" />
+                <input type="checkbox" :aria-label="`全选物料 ${itemRow.item_code}`" :checked="isItemAllSelected(itemRow)" :disabled="(itemRow.allocations || []).every(cancelledText)" @change="toggleWholeItem(itemRow)" />
                 <span>
                   <strong>{{ itemRow.item_name }}</strong>
                   <small class="c-code">{{ [itemRow.item_code, itemRow.specification, itemRow.brand].filter(Boolean).join(' · ') }}</small>
@@ -319,10 +327,11 @@ async function copyConsolidatedSheet() {
             <ul class="consolidate-allocs">
               <li v-for="alloc in itemRow.allocations" :key="alloc.bom_line">
                 <label>
-                  <input type="checkbox" :aria-label="`选择 ${alloc.project_code} ${itemRow.item_code}`" :checked="isSelected(alloc.bom_line)" @change="toggleAllocation(itemRow, alloc)" />
+                  <input type="checkbox" :aria-label="`选择 ${alloc.project_code} ${itemRow.item_code}`" :checked="isSelected(alloc.bom_line)" @change="toggleAllocation(itemRow, alloc, $event)" />
                   <span class="c-proj">{{ alloc.project_code }} · {{ alloc.project_name }}</span>
                   <span class="muted">{{ alloc.assembly_unit || '未分单元' }}</span>
                   <strong class="c-short">缺 {{ qty(alloc.shortage) }} {{ itemRow.unit }}</strong>
+                  <small v-if="cancelledText(alloc)" class="bom-cancelled-order is-full">{{ cancelledText(alloc) }}</small>
                   <small v-if="alloc.required_date" class="muted">需 {{ alloc.required_date }}</small>
                 </label>
               </li>

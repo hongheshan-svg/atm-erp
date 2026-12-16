@@ -56,6 +56,7 @@ watch([() => props.resource, scopedProject, () => user.value?.id], async (_, __,
 const importable = computed(() => props.allowImport && canImportResource(props.resource) && (props.resource !== 'time' || manager() || canImportTime.value))
 const bankImport = computed(() => props.resource === 'bank-records')
 const billImport = computed(() => props.resource === 'acceptance-bills')
+const invoiceImport = computed(() => props.resource === 'invoices')
 const duplicateRows = computed<Row[]>(() => preview.value?.duplicate_rows || [])
 // 全部行都会被跳过（已登记或疑似重复未勾选）时没有可导入的记录。
 const nothingNew = computed(() => !!duplicateRows.value.length && duplicateRows.value.length >= Number(preview.value?.count || 0) && duplicateRows.value.every((item: Row) => item.kind === 'skip' || !confirmRows.value.includes(item.row)))
@@ -174,7 +175,7 @@ async function confirm() {
     if (id !== generation) return
     result.value = billImport.value
       ? `成功导入 ${data.count} 条承兑汇票${data.skipped ? `，跳过 ${data.skipped} 条（已登记 ${data.skipped_existing ?? 0} 条，未生效/非收付票 ${data.skipped_invalid ?? 0} 条）` : ''}`
-      : `成功导入 ${data.count} 条记录${bankImport.value || data.skipped != null ? `，跳过已导入 ${data.skipped ?? 0} 条` : ''}`
+      : `成功导入 ${data.count} 条记录${bankImport.value || data.skipped != null ? `，跳过${invoiceImport.value ? '' : '已导入'} ${data.skipped ?? 0} 条` : ''}`
     resultData.value = data
     preview.value = null
     emit('changed')
@@ -235,6 +236,7 @@ async function confirm() {
         <el-button v-if="lastFile && bankAccount" type="primary" size="small" :loading="busy" @click="retryWithAccount">使用该账号重新预览</el-button>
       </div>
       <p v-else-if="billImport">支持下载标准承兑汇票模板（CSV / XLSX）填写，也支持直接上传企业网银导出的原始电票明细表（CSV / XLS / XLSX，自动识别银承/商承、收票/付票，并自动跳过失败或对方拒绝签收的记录），单文件最多 3000 行、5 MB。</p>
+      <p v-else-if="invoiceImport">可直接上传税务系统（电子税务局 / 数电票平台）「全量发票查询」导出的原文件，无需改表头、删工作表或合计行；也可下载本系统模板填写。支持 CSV / XLSX，一次最多 1000 张发票、5 MB。作废、红字及往来单位未建档的发票会注明原因并跳过，不影响其他发票导入。</p>
       <p v-else>下载模板后填写，支持 CSV / XLSX，最多 1000 行、5 MB。人员可填姓名或账号，重名请填姓名（用户名）；其他引用使用编号，标明 ID 的列可从对应列表导出获取。日期填写 YYYY-MM-DD。</p>
       <template v-if="layout">
         <p><strong>{{ layout.title }}导入</strong> · {{ layout.entry }}</p>
@@ -263,12 +265,14 @@ async function confirm() {
           <label><input v-model="allowDuplicate" type="checkbox" :disabled="busy" />我已核对现有记录，确认再次导入并新增相同内容</label>
         </div>
         <div v-if="duplicateRows.length" class="import-duplicate import-duplicate-rows">
-          <p>以下行与已登记记录重复：「已登记」的行确认时自动跳过；「疑似重复」的行默认跳过，确认不是同一笔的请勾选，勾选后仍会导入。</p>
+          <p v-if="invoiceImport">以下发票不会直接导入：标注「跳过」的行请按说明处理；曾登记后作废的发票默认跳过，确需重新登记请勾选。</p>
+          <p v-else>以下行与已登记记录重复：「已登记」的行确认时自动跳过；「疑似重复」的行默认跳过，确认不是同一笔的请勾选，勾选后仍会导入。</p>
           <template v-for="item in duplicateRows" :key="item.row">
             <label v-if="item.kind === 'suspect'"><input v-model="confirmRows" type="checkbox" :value="item.row" :disabled="busy" />{{ item.message }}，仍要导入</label>
             <p v-else>{{ item.message }}，跳过</p>
           </template>
         </div>
+        <p v-if="preview.source_notice" class="import-source-notice" role="status"><strong>{{ preview.source_notice }}</strong></p>
         <p>共 {{ preview.count }} 条，确认时再次校验；任一行失败，整批不保存。预览有效期 30 分钟。<span v-if="resource === 'purchases'">文件 {{ preview.row_count }} 行明细合并为 {{ preview.count }} 张采购草稿，下方按原文件逐行显示。</span></p>
         <p v-if="preview.summary">{{ billImport ? '收票' : '收入' }} {{ preview.summary.income_count }} 笔 / {{ preview.summary.income }} 元；{{ billImport ? '付票' : '支出' }} {{ preview.summary.expense_count }} 笔 / {{ preview.summary.expense }} 元。{{ preview.summary.check }}</p>
         <!-- 银行导入：与已删除记录为同一笔的行照常跳过，这里说明原记录去向。 -->

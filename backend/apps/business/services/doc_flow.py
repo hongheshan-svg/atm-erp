@@ -277,12 +277,12 @@ def sale_flow(user, sale, *, amounts_visible):
                         node(
                             row.code,
                             code=row.code,
-                            status='领料',
+                            status=f'已{row.reversal.get_mode_display()}' if hasattr(row, 'reversal') else '领料',
                             date=row.created_at,
                             note=row.recipient or row.reason,
                             link=f'/inventory/issue-slips/{row.pk}',
                         )
-                        for row in IssueSlip.objects.filter(project=project).order_by('pk')
+                        for row in IssueSlip.objects.filter(project=project).select_related('reversal').order_by('pk')
                     ],
                 }
             )

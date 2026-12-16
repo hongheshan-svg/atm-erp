@@ -92,7 +92,14 @@ def document(lines, file_format, layout='standard'):
                 line.required_date,
                 line.application_date,
                 line.applicant,
-                line.change_note,
+                '；'.join(
+                    value
+                    for value in (
+                        (demand.get(line.pk, {}).get('cancelled_order') or {}).get('text', ''),
+                        line.change_note,
+                    )
+                    if value
+                ),
                 item.purchase_url,
                 line.remark,
             ]

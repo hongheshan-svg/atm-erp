@@ -210,6 +210,77 @@ class AcceptanceBillTests(BusinessFixtures, TestCase):
         self.post('finance', f'reconciliations/{rec["id"]}/confirm/', {'reason': '确认'})
         return entry, rec['id']
 
+    def _bill(self, direction, amount, counterparty, **extra):
+        return self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': direction,
+                'bill_no': uuid.uuid4().hex[:30],
+                'amount': amount,
+                'trade_date': TODAY,
+                'counterparty': counterparty,
+                **extra,
+            },
+            status=201,
+        )['id']
+
+    def _suggestion(self, bill_id):
+        return self.get('finance', 'acceptance-bills/suggestions/', {'ids': str(bill_id)}).get(str(bill_id))
+
+    def test_bills_are_matched_to_receivable_and_purchase_then_confirmed(self):
+        project_id, entry = self._make_project_with_receivable('150000.00')
+        _, rec_id = self._make_confirmed_payable(project_id, '50000.00')
+        sale_code = Project.objects.get(pk=project_id).sale.code
+        received = self._bill('in', '150000', self.customer.name)
+        paid = self._bill('out', '50000', self.supplier.name)
+        partial = self._bill('in', '1000', self.customer.name)
+        unknown = self._bill('in', '150000', '陌生单位')
+        # 登记时只对上唯一项目的自动标项目，不动款项。
+        self.assertEqual(
+            set(AcceptanceBill.objects.filter(project_id=project_id).values_list('pk', flat=True)),
+            {received, paid, partial},
+        )
+        found = self._suggestion(received)
+        self.assertEqual((found['action'], found['target']), ('allocate', entry.pk))
+        self.assertIn(sale_code, found['label'])
+        found = self._suggestion(paid)
+        self.assertEqual((found['action'], found['target']), ('batch', rec_id))
+        self.assertIn('采购单', found['label'])
+        self.assertEqual(self._suggestion(partial)['action'], '')
+        self.assertIsNone(self._suggestion(unknown))
+        listed = self.get('finance', 'acceptance-bills/', {'state': 'suggested'})['results']
+        self.assertEqual({row['id'] for row in listed}, {received, paid, partial})
+
+        self.post('purchaser', 'acceptance-bills/confirm-suggestions/', {'ids': [received]}, status=403)
+        result = self.post(
+            'finance', 'acceptance-bills/confirm-suggestions/', {'ids': [received, paid, partial, unknown]}
+        )
+        self.assertEqual(result['count'], 2, result)
+        self.assertEqual({row['id'] for row in result['failed']}, {partial, unknown})
+        self.assertEqual(BillMatch.objects.count(), 2)
+        self.assertEqual(Payment.objects.get(entry=entry).amount, Decimal('150000'))
+        self.assertIsNone(self._suggestion(received))
+
+    def test_bill_with_registered_payment_is_matched_not_claimed_again(self):
+        _, entry = self._make_project_with_receivable('150000.00')
+        self.post(
+            'finance',
+            f'entries/{entry.pk}/pay/',
+            {
+                'amount': '20000',
+                'date': TODAY,
+                'reason': '先登记',
+                'method': 'bank_acceptance',
+                'reference': 'DUP-BILL-1',
+            },
+        )
+        bill_id = self._bill('in', '20000', '背书人甲', bill_no='DUP-BILL-1')
+        self.assertEqual(self._suggestion(bill_id)['action'], 'match')
+        self.assertEqual(self.post('finance', 'acceptance-bills/confirm-suggestions/', {'ids': [bill_id]})['count'], 1)
+        self.assertEqual(Payment.objects.count(), 1)
+
     def test_permissions_restrict_bills_to_finance_and_admin(self):
         for role in ('member', 'sales_manager', 'manager', 'purchaser', 'warehouse'):
             self.assertEqual(self.clients[role].get('/api/business/acceptance-bills/').status_code, 403)

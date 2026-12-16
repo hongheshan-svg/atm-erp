@@ -64,6 +64,10 @@ EXPORT_EXCLUDED = {
     'change_request',
     'newer_revision',
     'snapshot',
+    # 领料单导出用中文冲回状态（reversal_label）和单号。
+    'reversal_mode',
+    'replaces',
+    'replacement',
     'download_url',
 }
 

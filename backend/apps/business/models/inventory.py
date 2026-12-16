@@ -38,6 +38,8 @@ class IssueSlip(ImmutableLedger):
     reason = models.CharField(max_length=500)
     # 实际来仓库领料的人（班组、装配人员等，不一定是系统用户）；经办仓管另记在 created_by。历史领料单为空。
     recipient = models.CharField(max_length=80, blank=True, default='')
+    # 原单反审或红冲后重新领料的新单指回原单；一张原单只能重开一次。
+    replaces = models.OneToOneField('self', models.PROTECT, null=True, blank=True, related_name='replacement')
 
     class Meta(ImmutableLedger.Meta):
         db_table = 'lean_issue_slip'
@@ -87,6 +89,32 @@ class StockMove(ImmutableLedger):
             models.CheckConstraint(
                 condition=~Q(kind__in=['outsource_issue', 'outsource_return']) | Q(partner__isnull=False),
                 name='lean_move_outsource_partner',
+            )
+        ]
+
+
+class StockReversal(ImmutableLedger):
+    """单据冲回登记：一张领料单或一次采购收货只能冲回一次，原单与反向流水都保留。
+
+    反审用于当月、没有后续业务的单据；跨月、已锁账或已有后续业务的按红冲，见 services/document_reversal.py。
+    """
+
+    class Mode(models.TextChoices):
+        REVERSE = 'reverse', '反审'
+        RED = 'red', '红冲'
+
+    project = models.ForeignKey('Project', models.PROTECT, related_name='stock_reversals')
+    slip = models.OneToOneField(IssueSlip, models.PROTECT, null=True, blank=True, related_name='reversal')
+    receipt = models.OneToOneField(StockMove, models.PROTECT, null=True, blank=True, related_name='reversal')
+    mode = models.CharField(max_length=10, choices=Mode.choices)
+    reason = models.CharField(max_length=500)
+
+    class Meta(ImmutableLedger.Meta):
+        db_table = 'lean_stock_reversal'
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(slip__isnull=False, receipt__isnull=True) | Q(slip__isnull=True, receipt__isnull=False),
+                name='lean_stock_reversal_target',
             )
         ]
 

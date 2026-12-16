@@ -325,11 +325,16 @@ def issue_task(project, data):
     return task
 
 
-def open_slip(user, project, task, reason, recipient=''):
+def open_slip(user, project, task, reason, recipient='', replaces=None):
     """开一张领料单（项目→单据→物料的加锁顺序：在锁物料、扣库存之前取号）；事务回滚时单据和号码一起撤销。"""
     return save(
         IssueSlip(
-            code=CodeRule.generate_code('issue_slip'), project=project, task=task, reason=reason, recipient=recipient
+            code=CodeRule.generate_code('issue_slip'),
+            project=project,
+            task=task,
+            reason=reason,
+            recipient=recipient,
+            replaces=replaces,
         ),
         user,
     )
@@ -587,6 +592,7 @@ def issue_batch(actor, key, data):
                 'allow_over_bom',
                 'over_bom_reason',
                 'recipient',
+                'replaces',
             },
         )
         confirm_shared = confirmation(data)
@@ -624,7 +630,13 @@ def issue_batch(actor, key, data):
             seen.add(stock_id)
             prepared.append((sources.get(stock_id) or lookup(Stock, stock_id, 'stock'), qty, remark))
         # 项目→单据→物料：先取领料单号，再按物料顺序统一加锁、逐库位扣减，与单行领料、收货的加锁顺序一致。
-        slip = open_slip(user, project, task, reason, recipient)
+        # replaces：原单反审或红冲后改正重领，新单指回原单（可换项目、物料和数量）。
+        replaces = None
+        if data.get('replaces') is not None:
+            from .document_reversal import replaced_slip
+
+            replaces = replaced_slip(user, data['replaces'])
+        slip = open_slip(user, project, task, reason, recipient, replaces)
         lock_items({source.item_id for source, _, _ in prepared})
         ordered = sorted(prepared, key=lambda row: (row[0].item_id, row[0].location, row[0].pk))
         # 领料单号的全局锁要持有到事务结束：锁内的读取按物料一次完成，不再逐行查库。

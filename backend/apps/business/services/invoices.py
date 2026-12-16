@@ -22,8 +22,9 @@ from apps.core.permissions import (
 )
 
 from ..models import Document, Entry, Invoice, Partner, Project, PurchaseOrder, SalesOrder
-from . import tabular
+from . import tabular, tax_invoices
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, text
+from .invoice_matching import Matcher
 
 INVOICE_READERS = MONEY_READERS | PURCHASERS | SALES_READERS
 DIRECTION_LABELS = dict(Invoice.Direction.choices)
@@ -189,8 +190,8 @@ def list_invoices(user, params, *, export=False):
             '备注',
         ]
         body = []
-        for inv in all_rows:
-            row = serialize_invoice(inv)
+        serialized = [serialize_invoice(inv) for inv in all_rows]
+        for row in serialized:
             ref = row['sale_code'] or row['purchase_code'] or row['entry_title'] or ''
             body.append(
                 [
@@ -211,8 +212,16 @@ def list_invoices(user, params, *, export=False):
                     row['note'],
                 ]
             )
+        # 附页会让总行数翻倍；超出导出上限时只导出台账页，不因附页缩小原有的可导出范围。
+        tax_sheet = [tax_invoices.export_sheet(serialized)] if len(serialized) * 2 <= tabular.MAX_EXPORT else []
         return tabular.document(
-            'invoices', headers, body, str(params.get('file_format') or 'xlsx'), numeric={9, 10, 11, 12}
+            'invoices',
+            headers,
+            body,
+            str(params.get('file_format') or 'xlsx'),
+            numeric={9, 10, 11, 12},
+            sheet_name='发票台账',
+            extra_sheets=tax_sheet,
         )
 
     try:
@@ -228,6 +237,71 @@ def list_invoices(user, params, *, export=False):
         'summary': summary,
         'results': [serialize_invoice(inv) for inv in all_rows[start : start + page_size]],
     }
+
+
+def _resolve_links(direction, data):
+    """校验并补全发票的销售单 / 采购单 / 款项 / 项目 / 往来单位，登记和事后关联共用。"""
+    sale = lookup(SalesOrder, data['sale'], 'sale') if data.get('sale') not in (None, '') else None
+    purchase = lookup(PurchaseOrder, data['purchase'], 'purchase') if data.get('purchase') not in (None, '') else None
+    entry = lookup(Entry, data['entry'], 'entry') if data.get('entry') not in (None, '') else None
+    project = lookup(Project, data['project'], 'project') if data.get('project') not in (None, '') else None
+    partner = lookup(Partner, data['partner'], 'partner') if data.get('partner') not in (None, '') else None
+
+    if direction == Invoice.Direction.OUTPUT:
+        if purchase is not None:
+            raise ValidationError({'purchase': '销项开票不能关联采购单。'})
+        if entry is not None:
+            if entry.kind != 'receivable':
+                raise ValidationError({'entry': '销项开票只能关联客户应收款项。'})
+            if project is not None and project.pk != entry.project_id:
+                raise ValidationError({'entry': '收款节点不属于所选项目。'})
+            entry_sale = getattr(entry.project, 'sale', None)
+            if sale is not None and (entry_sale is None or entry_sale.pk != sale.pk):
+                raise ValidationError({'entry': '收款节点不属于所选销售单。'})
+            project = project or entry.project
+            if getattr(entry.project, 'sale', None) and not entry.project.sale.is_deleted:
+                sale = sale or entry.project.sale
+        if sale is not None:
+            if sale.status != 'signed':
+                raise Conflict('仅已签约销售单可登记销项开票。')
+            partner = partner or sale.customer
+            if sale.project_id:
+                if project is not None and project.pk != sale.project_id:
+                    raise ValidationError({'project': '所选项目与销售单的项目不一致。'})
+                project = project or sale.project
+        elif project is not None:
+            partner = partner or project.customer
+        if partner is None:
+            raise ValidationError({'partner': '请选择客户或关联销售单/应收款项。'})
+        if partner.kind == Partner.Kind.SUPPLIER:
+            raise ValidationError({'partner': '销项开票往来单位须为客户。'})
+    else:
+        if sale is not None:
+            raise ValidationError({'sale': '进项收票不能关联销售单。'})
+        if entry is not None:
+            if entry.kind != 'payable':
+                raise ValidationError({'entry': '进项收票只能关联采购应付款项。'})
+            if purchase is not None and entry.purchase_id != purchase.pk:
+                raise ValidationError({'entry': '应付款项不属于所选采购单。'})
+            if project is not None and project.pk != entry.project_id:
+                raise ValidationError({'entry': '应付款项不属于所选项目。'})
+            project = project or entry.project
+            if entry.purchase_id:
+                purchase = purchase or entry.purchase
+        if purchase is not None:
+            if purchase.status in {'draft', 'submitted', 'cancelled'}:
+                raise Conflict('仅已批准的采购单可登记进项收票。')
+            partner = partner or purchase.supplier
+            if project is not None and project.pk != purchase.project_id:
+                raise ValidationError({'project': '所选项目与采购单的项目不一致。'})
+            project = project or purchase.project
+            if entry is None and hasattr(purchase, 'entry'):
+                entry = purchase.entry
+        if partner is None:
+            raise ValidationError({'partner': '请选择供应商或关联采购单/应付款项。'})
+        if partner.kind == Partner.Kind.CUSTOMER:
+            raise ValidationError({'partner': '进项收票往来单位须为供应商。'})
+    return sale, purchase, entry, project, partner
 
 
 def create_invoice(actor, key, data):
@@ -273,68 +347,7 @@ def create_invoice(actor, key, data):
     note = text(data, 'note', default='', maximum=500)
 
     def execute(user):
-        sale = lookup(SalesOrder, data['sale'], 'sale') if data.get('sale') not in (None, '') else None
-        purchase = (
-            lookup(PurchaseOrder, data['purchase'], 'purchase') if data.get('purchase') not in (None, '') else None
-        )
-        entry = lookup(Entry, data['entry'], 'entry') if data.get('entry') not in (None, '') else None
-        project = lookup(Project, data['project'], 'project') if data.get('project') not in (None, '') else None
-        partner = lookup(Partner, data['partner'], 'partner') if data.get('partner') not in (None, '') else None
-
-        if direction == Invoice.Direction.OUTPUT:
-            if purchase is not None:
-                raise ValidationError({'purchase': '销项开票不能关联采购单。'})
-            if entry is not None:
-                if entry.kind != 'receivable':
-                    raise ValidationError({'entry': '销项开票只能关联客户应收款项。'})
-                if project is not None and project.pk != entry.project_id:
-                    raise ValidationError({'entry': '收款节点不属于所选项目。'})
-                entry_sale = getattr(entry.project, 'sale', None)
-                if sale is not None and (entry_sale is None or entry_sale.pk != sale.pk):
-                    raise ValidationError({'entry': '收款节点不属于所选销售单。'})
-                project = project or entry.project
-                if getattr(entry.project, 'sale', None) and not entry.project.sale.is_deleted:
-                    sale = sale or entry.project.sale
-            if sale is not None:
-                if sale.status != 'signed':
-                    raise Conflict('仅已签约销售单可登记销项开票。')
-                partner = partner or sale.customer
-                if sale.project_id:
-                    if project is not None and project.pk != sale.project_id:
-                        raise ValidationError({'project': '所选项目与销售单的项目不一致。'})
-                    project = project or sale.project
-            elif project is not None:
-                partner = partner or project.customer
-            if partner is None:
-                raise ValidationError({'partner': '请选择客户或关联销售单/应收款项。'})
-            if partner.kind == Partner.Kind.SUPPLIER:
-                raise ValidationError({'partner': '销项开票往来单位须为客户。'})
-        else:
-            if sale is not None:
-                raise ValidationError({'sale': '进项收票不能关联销售单。'})
-            if entry is not None:
-                if entry.kind != 'payable':
-                    raise ValidationError({'entry': '进项收票只能关联采购应付款项。'})
-                if purchase is not None and entry.purchase_id != purchase.pk:
-                    raise ValidationError({'entry': '应付款项不属于所选采购单。'})
-                if project is not None and project.pk != entry.project_id:
-                    raise ValidationError({'entry': '应付款项不属于所选项目。'})
-                project = project or entry.project
-                if entry.purchase_id:
-                    purchase = purchase or entry.purchase
-            if purchase is not None:
-                if purchase.status in {'draft', 'submitted', 'cancelled'}:
-                    raise Conflict('仅已批准的采购单可登记进项收票。')
-                partner = partner or purchase.supplier
-                if project is not None and project.pk != purchase.project_id:
-                    raise ValidationError({'project': '所选项目与采购单的项目不一致。'})
-                project = project or purchase.project
-                if entry is None and hasattr(purchase, 'entry'):
-                    entry = purchase.entry
-            if partner is None:
-                raise ValidationError({'partner': '请选择供应商或关联采购单/应付款项。'})
-            if partner.kind == Partner.Kind.CUSTOMER:
-                raise ValidationError({'partner': '进项收票往来单位须为供应商。'})
+        sale, purchase, entry, project, partner = _resolve_links(direction, data)
 
         document = None
         if data.get('document') not in (None, ''):
@@ -447,6 +460,121 @@ def attach_document(actor, key, invoice_id, data):
         key=key,
         operation='invoice.attach',
         payload={'invoice': inv_id, 'document': document_id},
+        authorize=lambda user: require_role(user, FINANCE),
+        execute=execute,
+    )
+
+
+def match_suggestions(user):
+    """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
+    require_role(user, FINANCE)
+    matcher, results, unmatched = Matcher(), [], []
+    rows = Invoice.objects.filter(void_reason='', sale=None, purchase=None, entry=None).select_related('partner')
+    for inv in rows.order_by('invoice_date', 'pk'):
+        found = matcher.find(inv.direction, inv.partner, inv.note, inv.amount)
+        row = {
+            'invoice': inv.pk,
+            'direction': inv.direction,
+            'direction_label': DIRECTION_LABELS[inv.direction],
+            'invoice_number': inv.invoice_number,
+            'invoice_date': str(inv.invoice_date),
+            'partner_name': inv.partner.name,
+            'amount': f'{inv.amount:.2f}',
+        }
+        if found and inv.project_id:
+            # 登记时已选过项目的，只接受同一项目下的单据。
+            model = SalesOrder if inv.direction == Invoice.Direction.OUTPUT else PurchaseOrder
+            if not model.objects.filter(pk=found['id'], project_id=inv.project_id).exists():
+                found = None
+        if found is None:
+            unmatched.append(row)
+            continue
+        results.append(
+            {
+                **row,
+                'target': found['id'],
+                'target_code': found['code'],
+                'target_name': found['name'],
+                'entry': found['entry'],
+                'entry_title': found['entry_title'],
+                'basis': found['basis'],
+            }
+        )
+    return {'results': results, 'unmatched': unmatched}
+
+
+def link_invoices(actor, key, data):
+    """给已登记的发票补关联或更换销售单 / 采购单，任一张不合规则整批不保存。"""
+    fields(data, {'links'})
+    links = data.get('links')
+    if not isinstance(links, list) or not 1 <= len(links) <= 1000 or not all(isinstance(row, dict) for row in links):
+        raise ValidationError({'links': '请选择 1 至 1000 张要关联的发票。'})
+    for row in links:
+        fields(row, {'invoice', 'sale', 'purchase', 'entry'})
+    ids = [identity(row.get('invoice'), 'invoice') for row in links]
+    if len(set(ids)) != len(ids):
+        raise ValidationError({'links': '同一张发票不能重复提交。'})
+
+    def execute(user):
+        found = {
+            inv.pk: inv
+            for inv in Invoice.objects.select_for_update(of=('self',))
+            .select_related('partner', 'project', 'document')
+            .filter(pk__in=ids)
+            .order_by('pk')
+        }
+        for pk, row in zip(ids, links, strict=True):
+            inv = found.get(pk)
+            if inv is None:
+                raise ValidationError({'links': '有发票已不存在，请刷新后重试。'})
+            label = f'发票 {inv.invoice_number}'
+            if inv.void_reason:
+                raise Conflict(f'{label} 已作废，不能关联单据。')
+            target = 'sale' if inv.direction == Invoice.Direction.OUTPUT else 'purchase'
+            if row.get(target) in (None, ''):
+                raise ValidationError({target: f'{label} 请选择要关联的{"销售单" if target == "sale" else "采购单"}。'})
+            had_link = inv.sale_id or inv.purchase_id or inv.entry_id
+            # 首次关联时保留登记时选的项目作校验；更换单据时项目随新单据走。
+            keep = {'project': inv.project_id} if inv.project_id and not had_link else {}
+            sale, purchase, entry, project, _ = _resolve_links(
+                inv.direction,
+                {
+                    **{name: value for name, value in row.items() if name != 'invoice'},
+                    'partner': inv.partner_id,
+                    **keep,
+                },
+            )
+            owner = sale.customer_id if target == 'sale' else purchase.supplier_id
+            if owner != inv.partner_id:
+                raise ValidationError({target: f'{label} 的往来单位是「{inv.partner.name}」，与所选单据不一致。'})
+            if inv.document_id:
+                _check_document(inv.document, project)
+            before = {
+                'sale': inv.sale_id,
+                'purchase': inv.purchase_id,
+                'entry': inv.entry_id,
+                'project': inv.project_id,
+            }
+            inv.sale, inv.purchase, inv.entry, inv.project = sale, purchase, entry, project
+            save(inv, user)
+            audit(
+                user,
+                'invoice.link',
+                inv,
+                invoice_number=inv.invoice_number,
+                before=before,
+                sale=inv.sale_id,
+                purchase=inv.purchase_id,
+                entry=inv.entry_id,
+                project=inv.project_id,
+            )
+        return {'count': len(ids)}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='invoice.link',
+        payload=data,
         authorize=lambda user: require_role(user, FINANCE),
         execute=execute,
     )

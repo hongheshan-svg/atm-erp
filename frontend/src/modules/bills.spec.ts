@@ -120,3 +120,14 @@ it('在手承兑汇票汇总条展示银承/商承在手余额、30天内到期�
   expect(wrapper.text()).toContain('1 笔付票待核销应付')
   wrapper.unmount()
 })
+
+it('票据列表补取匹配建议，有可入账建议时提供确认操作', async () => {
+  const { read } = await import('../api')
+  vi.mocked(read).mockResolvedValueOnce({ 7: { action: 'allocate', label: '认领到 P1 · 销售单 SO1', exact: true } })
+  const [row, done] = await (await import('./bills')).enrichRows('acceptance-bills', [
+    { id: 7, remaining_amount: '10', amount: '10', direction: 'in' }, { id: 8, remaining_amount: '0', amount: '5', direction: 'in' },
+  ])
+  expect(read).toHaveBeenLastCalledWith('/business/acceptance-bills/suggestions/', { ids: '7' })
+  expect((await import('./bills')).actionNames('acceptance-bills', row!)).toContain('确认匹配建议')
+  expect((await import('./bills')).actionNames('acceptance-bills', done!)).not.toContain('确认匹配建议')
+})

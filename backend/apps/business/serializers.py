@@ -696,6 +696,33 @@ class IssueSlipSerializer(serializers.ModelSerializer):
     created_by_name = PersonNameField(source='created_by')
     line_count = serializers.SerializerMethodField()
     items_summary = serializers.SerializerMethodField()
+    # 冲回状态：reverse 反审、red 红冲，未冲回为空；原单与重新领料的新单互相指向。
+    reversal_mode = serializers.SerializerMethodField()
+    reversal_label = serializers.SerializerMethodField()
+    reversal_reason = serializers.SerializerMethodField()
+    reversed_at = serializers.SerializerMethodField()
+    reversed_by_name = PersonNameField(source='reversal.created_by', default='')
+    replaces_code = serializers.CharField(source='replaces.code', read_only=True, default='')
+    replacement = serializers.SerializerMethodField()
+    replacement_code = serializers.SerializerMethodField()
+
+    def get_reversal_mode(self, obj):
+        return obj.reversal.mode if hasattr(obj, 'reversal') else ''
+
+    def get_reversal_label(self, obj):
+        return f'已{obj.reversal.get_mode_display()}' if hasattr(obj, 'reversal') else ''
+
+    def get_reversal_reason(self, obj):
+        return obj.reversal.reason if hasattr(obj, 'reversal') else ''
+
+    def get_reversed_at(self, obj):
+        return timezone.localtime(obj.reversal.created_at).isoformat() if hasattr(obj, 'reversal') else None
+
+    def get_replacement(self, obj):
+        return obj.replacement.pk if hasattr(obj, 'replacement') else None
+
+    def get_replacement_code(self, obj):
+        return obj.replacement.code if hasattr(obj, 'replacement') else ''
 
     def get_line_count(self, obj):
         return len(obj.moves.all())
@@ -718,6 +745,15 @@ class IssueSlipSerializer(serializers.ModelSerializer):
             'recipient',
             'line_count',
             'items_summary',
+            'reversal_mode',
+            'reversal_label',
+            'reversal_reason',
+            'reversed_at',
+            'reversed_by_name',
+            'replaces',
+            'replaces_code',
+            'replacement',
+            'replacement_code',
             'created_at',
             'created_by',
             'created_by_name',

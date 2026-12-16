@@ -11,8 +11,8 @@ from rest_framework.response import Response
 from apps.core.permissions import FINANCE
 
 from ..models import AcceptanceBill, BillMatch
-from ..services import bills, bills_import
-from ..services.common import fields, lookup
+from ..services import bank_suggest, bill_suggest, bills, bills_import
+from ..services.common import fields, identity, lookup
 from .common import ImportThrottle, ReadView, key
 
 
@@ -109,6 +109,7 @@ class AcceptanceBillView(ReadView):
         'void': lambda q: q.exclude(void_reason=''),
         'done': lambda q: q.filter(void_reason='', net_remaining=0),
         'open': lambda q: q.filter(void_reason='', net_remaining__gt=0),
+        'suggested': bill_suggest.with_suggestions,
     }
 
     def filter_queryset(self, queryset):
@@ -120,6 +121,21 @@ class AcceptanceBillView(ReadView):
 
     def create(self, request):
         return Response(bills.create(request.user, key(request), request.data), status=201)
+
+    @action(detail=False, methods=['get'])
+    def suggestions(self, request):
+        """本页待核销票据的匹配建议：?ids=1,2,3，最多 100 张。"""
+        raw = [value for value in str(request.query_params.get('ids', '')).split(',') if value.strip()]
+        if len(raw) > 100:
+            raise ValidationError({'ids': '一次最多查询 100 张承兑汇票的建议。'})
+        ids = [identity(value, 'bill') for value in raw]
+        ctx = bank_suggest.Context()
+        rows = self.get_queryset().filter(pk__in=ids, void_reason='', net_remaining__gt=0)
+        return Response({str(bill.pk): found for bill in rows if (found := bill_suggest.suggest(bill, ctx))})
+
+    @action(detail=False, methods=['post'], url_path='confirm-suggestions')
+    def confirm_suggestions(self, request):
+        return Response(bill_suggest.confirm(request.user, key(request), request.data))
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
