@@ -383,3 +383,34 @@ it('收付款类模板导入提示网银流水的正确入口，银行流水入�
   expect(bank.text()).not.toContain('无需套用本模板')
   bank.unmount()
 })
+
+it('发票入口说明可直接上传税务原文件，预览展示识别结果和跳过原因', async () => {
+  vi.clearAllMocks()
+  user.value = { roles: ['finance'] }
+  vi.mocked(read).mockResolvedValue({ title: '发票', columns: [] })
+  vi.mocked(write).mockResolvedValueOnce({
+    count: 2, rows: [], errors: [], can_import: true, token: 't', source_notice: '已识别为税务系统导出的发票清单',
+    duplicate_rows: [{ row: 3, kind: 'skip', message: '第 3 行：税务状态为“已作废”，不登记' }],
+  }).mockResolvedValueOnce({ count: 1, skipped: 1, results: [] })
+  const wrapper = shallowMount(TransferTools, { props: { resource: 'invoices', path: '/business/invoices/' }, global: {
+    plugins: [ElementPlus], renderStubDefaultSlot: true,
+    stubs: { RouterLink: RouterLinkStub, ElDialog: { template: '<section><slot /><slot name="footer" /></section>' }, ElTableColumn: true },
+  } })
+  wrapper.findComponent({ name: 'ElDropdown' }).vm.$emit('command', 'import')
+  await flushPromises()
+  expect(wrapper.text()).toContain('全量发票查询')
+  const input = wrapper.get('input[type=file]')
+  Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'tax.xlsx')] })
+  await input.trigger('change')
+  await flushPromises()
+  expect(wrapper.text()).toContain('已识别为税务系统导出的发票清单')
+  expect(wrapper.text()).toContain('不登记，跳过')
+  expect(wrapper.text()).not.toContain('以下行与已登记记录重复')
+  // 2 张里只有 1 张跳过，仍可确认导入。
+  const button = wrapper.findAll('el-button-stub').find(item => item.text() === '确认导入')!
+  expect(button.attributes('disabled')).toBe('false')
+  await button.trigger('click')
+  await flushPromises()
+  expect(wrapper.getComponent({ name: 'ElAlert' }).props('title')).toBe('成功导入 1 条记录，跳过 1 条')
+  wrapper.unmount()
+})
