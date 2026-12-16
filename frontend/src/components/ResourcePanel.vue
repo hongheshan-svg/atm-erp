@@ -823,7 +823,7 @@ async function inspect(row: Row) {
       </div></Teleport>
     </header>
     <form v-if="searchableResources.includes(resource)" class="resource-search" @submit.prevent="searchRecords">
-      <input v-model="search" type="search" :aria-label="`搜索${title}`" placeholder="输入名称、编号或关键词" />
+      <input v-model="search" type="search" :aria-label="`搜索${title}`" :placeholder="resource === 'purchases' ? '单号、供应商、项目、零件名称或图号' : '输入名称、编号或关键词'" />
       <el-button v-if="collapsible" class="filter-toggle" :aria-expanded="filtersOpen" :aria-controls="`${filterId}-filters`" @click="filtersOpen = !filtersOpen">筛选{{ activeFilters ? ` · ${activeFilters}` : '' }} {{ filtersOpen ? '▴' : '▾' }}</el-button>
       <div :id="`${filterId}-filters`" class="resource-filter-group" :class="{ 'is-collapsed': collapsible && !filtersOpen }">
       <select v-if="resource === 'users' && filterConfig" v-model="filterValue" aria-label="筛选用户角色" @change="searchRecords"><option value="">全部角色</option><option v-for="(label, value) in filterConfig.options" :key="value" :value="value">{{ label }}</option></select>

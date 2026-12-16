@@ -159,3 +159,35 @@ test('按 BOM 领料：非标件和标准件分开筛，只领勾选的行，Shi
   const issued = await api(wh, `business/moves/?project=${project.id}&kind=issue`)
   expect(issued.results.map((move: { item_name: string }) => move.item_name).sort()).toEqual([`${custom[0]}${suffix}`, `${custom[2]}${suffix}`].sort())
 })
+
+test('一张采购单分次送货：粘贴送货单图号只收这几行，其余留待下次；采购列表可按图号找单', async ({ page }, info) => {
+  const suffix = `${Date.now()}${info.project.name}`
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  const admin = await api(page, 'auth/me/')
+  const partner = await api(page, 'business/partners/', { name: `分批供应商${suffix}`, kind: 'both' }, 201)
+  const project = await api(page, 'business/projects/', { name: `分批送货${suffix}`, customer: partner.id, manager: admin.id }, 201)
+  const drawing = (n: number) => `FP${suffix}-${n}`
+  const items = []
+  for (let n = 1; n <= 8; n++) items.push(await api(page, 'business/items/', { name: `分批件${n}`, unit: '件', specification: drawing(n), drawing_number: drawing(n), product_category: '11' }, 201))
+  const demand = await api(page, `business/projects/${project.id}/demand/`)
+  await api(page, `business/projects/${project.id}/revise-bom/`, { expected_revision: demand.revision, lines: items.map(item => ({ item: item.id, quantity: '20' })) })
+  const purchase = await api(page, 'business/purchases/', { project: project.id, supplier: partner.id, due_date: businessDate(), lines: items.map(item => ({ item: item.id, quantity: '20', unit_price: '1' })) }, 201)
+  await api(page, `business/purchases/${purchase.id}/submit/`, {})
+  await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '分批收货验收' })
+
+  await page.goto('/erp/purchases?resource=purchases')
+  await page.getByRole('searchbox', { name: /^搜索/ }).first().fill(drawing(3))
+  await page.getByRole('searchbox', { name: /^搜索/ }).first().press('Enter')
+  const order = page.locator('.el-table__body tr:visible').filter({ hasText: partner.name })
+  await expect(order).toHaveCount(1)
+  await openRowAction(page, order, '收货')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('搜索明细').fill(`${drawing(2)} ${drawing(5)}`)
+  await dialog.getByRole('button', { name: '只收这 2 行' }).click()
+  await dialog.getByLabel('本次合格数量').first().fill('5').catch(() => dialog.locator('td.col-quantity input:visible').first().fill('5'))
+  await page.screenshot({ path: info.outputPath('partial-receive.png'), fullPage: true })
+  await submitDialog(page, `business/purchases/${purchase.id}/receive/`)
+  const saved = await api(page, `business/purchases/${purchase.id}/`)
+  expect(saved.status).toBe('partial')
+  expect(saved.lines.map((line: { received_quantity: string }) => Number(line.received_quantity)).filter(Boolean).sort((a: number, b: number) => a - b)).toEqual([5, 20])
+})

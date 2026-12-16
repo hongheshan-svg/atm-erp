@@ -104,31 +104,67 @@ def drawing_label(item):
     return f'图号 {item.drawing_number}{revision}'
 
 
+def same_name(item, data):
+    return masterdata.comparison_key(item.name) == masterdata.comparison_key(data['name'])
+
+
+def choose(items, data):
+    """从相同物料里选定一个：名称一致的优先，其次最早建的；返回（物料，有多个时的提示）。全部停用则拦下。"""
+    active = sorted((item for item in items if item.is_active), key=lambda item: (not same_name(item, data), item.pk))
+    if not active:
+        raise ValidationError(
+            f'相同物料 {"、".join(item.code for item in items[:10])} 已停用，请先核对主数据，不能自动重复建码。'
+        )
+    if len(active) == 1:
+        return active[0], ''
+    codes = '、'.join(item.code for item in active[:10])
+    return (
+        active[0],
+        f'系统中有 {len(active)} 个相同物料（{codes}），已使用 {active[0].code}；要用其他编码请在物料编码列填写。',
+    )
+
+
+def by_drawing(data, code):
+    """一个图号版本只对应一个物料：名称一致就按系统编码沿用并写明；名称不同多半是图号填错，拦下并写出系统编码。"""
+    owner = drawing_owner(data)
+    if owner is None:
+        return None
+    label = drawing_label(owner)
+    if not owner.is_active:
+        raise ValidationError(
+            f'{label}已是物料 {owner.code}「{owner.name}」，该物料已停用；请先核对主数据，不能重复建码。'
+        )
+    if data['name'] and not same_name(owner, data):
+        fix = f'把编码改成 {owner.code}' if code else f'在物料编码列填写 {owner.code}'
+        raise ValidationError(
+            f'{label}已是物料 {owner.code}「{owner.name}」，与本行物料名称「{data["name"]}」不同；请核对图号，或{fix}。'
+        )
+    start = f'表中编码 {code} 系统里没有；' if code else ''
+    note = f'{start}同图号同版本的物料是 {owner.code}，已按系统编码使用。'
+    extra = kept(owner, [field for field in differences(owner, data) if field != 'name'])
+    return owner, '按图号使用已有物料', f'{note}{extra}'
+
+
 def lock_existing(records):
     """按主键顺序先锁住这批文件可能沿用或补填品牌的现有物料。
 
     逐行补填品牌会按文件行序加锁，随后保存 BOM 又按主键顺序锁物料；
     与其他按主键加锁的单据交错时会形成死锁，所以在逐行处理前一次锁齐。
     """
-    codes, ids = set(), set()
+    codes, ids = {row[0].strip() for row in records} - {''}, set()
+    known = set(Item.objects.filter(code__in=codes, is_active=True).values_list('code', flat=True))
     for row in records:
-        if not any(row):
+        if not any(row) or row[0].strip() in known:
             continue
-        code = row[0].strip()
-        if code:
-            codes.add(code)
-            # 编码系统里没有、按图号沿用已有物料的行，可能给它补填链接。
-            owner = drawing_owner(row_data(row))
-            if owner is not None:
-                ids.add(owner.pk)
-            continue
+        # 编码留空或系统里没有的行，会按图号、完整资料或型号沿用已有物料，并可能补填品牌和链接。
         data = row_data(row)
+        owner = drawing_owner(data)
+        if owner is not None:
+            ids.add(owner.pk)
         ids.update(item.pk for item in masterdata.duplicates(data))
         if data['brand']:
             ids.update(item.pk for item in masterdata.duplicates({**data, 'brand': ''}))
-        if link_text(row):
-            # 带链接的行可能给按型号复用的已有物料补填链接，一并先锁。
-            ids.update(item.pk for item in masterdata.suspected_duplicates(data))
+        ids.update(item.pk for item in masterdata.suspected_duplicates(data, limit=None))
     ids.update(Item.objects.filter(code__in=codes).values_list('pk', flat=True))
     list(Item.objects.select_for_update().filter(pk__in=ids).order_by('pk').only('pk'))
 
@@ -247,23 +283,9 @@ def material(actor, row, created=None):
             return item, '使用已有编码', kept(item, changed)
         if Item.all_objects.filter(code=code).exists():
             raise ValidationError('填写的物料编码已停用或已删除，请先核对主数据，不能重复占用该编码。')
-        # 一个图号版本只对应一个物料编码。表里的编码系统里没有、同图号同版本的物料已在系统里（多是表里沿用了
-        # 自己的旧编号）：名称一致就按系统编码沿用，预览写明；名称不同多半是图号填错，拦下并写出系统编码。
-        owner = drawing_owner(data)
-        if owner is not None:
-            label = drawing_label(owner)
-            if not owner.is_active:
-                raise ValidationError(
-                    f'{label}已是物料 {owner.code}「{owner.name}」，该物料已停用；请先核对主数据，不能重复建码。'
-                )
-            if data['name'] and masterdata.comparison_key(owner.name) != masterdata.comparison_key(data['name']):
-                raise ValidationError(
-                    f'{label}已是物料 {owner.code}「{owner.name}」，与本行物料名称「{data["name"]}」不同；'
-                    f'请核对图号，或把编码改成 {owner.code}。'
-                )
-            note = f'表中编码 {code} 系统里没有；同图号同版本的物料是 {owner.code}，已按系统编码使用。'
-            extra = kept(owner, [field for field in differences(owner, data) if field != 'name'])
-            return owner, '按图号使用已有物料', f'{note}{extra}'
+        found = by_drawing(data, code)
+        if found:
+            return found
     required = ('name', 'specification', 'unit') + (() if code else ('product_category',))
     errors = {field: '新增物料时必填。' for field in required if not data[field]}
     if data['product_category'] and data['product_category'] not in Item.ProductCategory.values:
@@ -274,61 +296,54 @@ def material(actor, row, created=None):
         errors['part_type'] = '请填写标准件或非标件，未分类可留空；机加、钣金属于产品编码类别。'
     if errors:
         raise ValidationError(errors)
-    if code:
-        result = masterdata.masterdata(actor, str(uuid.uuid4()), Item, {**data, 'code': code})
-        return Item.objects.get(pk=result['id']), '按填写编码新建物料', ''
+    # 同一物料用在多个项目是正常情况：已有相同物料时直接沿用，不要求先到基础资料核对或填写独立建码原因。
+    prefix = f'表中编码 {code} 系统里没有，' if code else ''
     matches = masterdata.duplicates(data)
-    if len(matches) > 1:
-        raise ValidationError('存在多个相同物料，请明确填写要复用的物料编码。')
     if matches:
-        if not matches[0].is_active:
-            raise ValidationError('相同物料已停用，请先核对主数据，不能自动重复建码。')
-        return matches[0], '复用相同物料', ''
+        match, several = choose(matches, data)
+        used = f'相同物料是 {match.code}，已按系统编码使用。' if code and match.pk not in created else ''
+        return match, '复用相同物料', several or (prefix + used if used else '')
     if data['brand']:
         # 原始 BOM 表补上品牌、编码仍留空再导入：除品牌外完全相同、原来没有品牌的物料就是同一物料，
         # 补填品牌后复用，不另建一批重复物料（否则 BOM 会多出新行，需求量翻倍）。
         unbranded = masterdata.duplicates({**data, 'brand': ''})
-        if len(unbranded) > 1:
-            raise ValidationError('存在多个除品牌外相同、且没有品牌的物料，请填写要补品牌的物料编码。')
         if unbranded:
-            if not unbranded[0].is_active:
-                raise ValidationError('相同物料已停用，请先核对主数据，不能自动重复建码。')
-            masterdata.masterdata(actor, str(uuid.uuid4()), Item, {'brand': data['brand']}, unbranded[0].pk)
-            return Item.objects.get(pk=unbranded[0].pk), BRAND_BACKFILLED, ''
+            match, several = choose(unbranded, data)
+            masterdata.masterdata(actor, str(uuid.uuid4()), Item, {'brand': data['brand']}, match.pk)
+            return Item.objects.get(pk=match.pk), BRAND_BACKFILLED, several
+    if not code:
+        found = by_drawing(data, code)
+        if found:
+            return found
     # 型号、品牌、单位相同的已有物料（含本文件前面刚建的）就是同一物料的另一种写法：直接复用并在预览里
-    # 标明差异，不再要求先到基础资料填写独立建码原因——导入表里没有地方填，这一行以前无法处理。
-    similar = masterdata.suspected_duplicates(data)
-    if len(similar) > 1:
-        raise ValidationError(
-            f'系统中有多个规格、品牌、单位相同的物料（{"、".join(item.code for item in similar)}），'
-            '请核对后在物料编码列填写要使用的那个编码。'
-        )
-    if similar:
-        match = similar[0]
-        if not match.is_active:
-            raise ValidationError(f'规格相同的物料 {match.code} 已停用，请先核对主数据，不能自动重复建码。')
-        renamed = masterdata.comparison_key(match.name) != masterdata.comparison_key(data['name'])
-        # 预览时本文件新建的物料编号尚未生成（预览整体回滚），提示里只能指行号。
-        source = f'第 {created[match.pk]} 行' if match.pk in created else f'物料 {match.code}'
-        if renamed and masterdata.comparison_key(data['brand']) in CHANNEL_BRANDS:
-            same = (
-                f'把名称改成与第 {created[match.pk]} 行一致'
-                if match.pk in created
-                else f'在物料编码列填写 {match.code}'
-            )
-            raise ValidationError(
-                f'规格、品牌、单位与{source}「{match.name}」相同，但名称不同；品牌「{data["brand"]}」'
-                '是购买渠道，同规格可能是不同零件，系统不自动合并。'
-                f'是同一物料：{same}；不是同一物料：把规格写完整（如加上品名、材质或标准号）以便区分。'
-            )
+    # 标明差异。品牌栏是购买渠道时同规格可能是不同零件，名称也相同才复用，否则另建物料并提示。
+    similar = masterdata.suspected_duplicates(data, limit=None)
+    channel = masterdata.comparison_key(data['brand']) in CHANNEL_BRANDS
+    same = [item for item in similar if not channel or same_name(item, data)]
+    if same:
+        match, several = choose(same, data)
         changed = differences(match, data)
         if match.pk in created:
+            # 预览时本文件新建的物料编号尚未生成（预览整体回滚），提示里只能指行号。
+            source = f'第 {created[match.pk]} 行'
             labels = '、'.join(FIELD_LABELS[field] for field in changed)
             hint = f'与{source}规格、品牌、单位相同，按同一物料处理'
             return match, MODEL_REUSED, hint + (f'；{labels}以{source}为准。' if labels else '。')
-        return match, MODEL_REUSED, kept(match, changed)
+        used = f'{prefix}规格、品牌、单位相同的物料是 {match.code}，已按系统编码使用。' if code else ''
+        return match, MODEL_REUSED, (several or used) + kept(match, changed)
+    hint = ''
+    if code:
+        data['code'] = code
+    if similar:
+        other = similar[0]
+        source = f'第 {created[other.pk]} 行' if other.pk in created else f'物料 {other.code}'
+        hint = (
+            f'规格、品牌、单位与{source}「{other.name}」相同但名称不同，品牌「{data["brand"]}」是购买渠道，已按不同物料新建；'
+            '如果是同一物料，请把名称改成一致后重新预览。'
+        )
+        data['duplicate_reason'] = 'BOM 导入：品牌栏为购买渠道，同规格但名称不同，按不同物料建码'
     result = masterdata.masterdata(actor, str(uuid.uuid4()), Item, data)
-    return Item.objects.get(pk=result['id']), '自动新建物料', ''
+    return Item.objects.get(pk=result['id']), '按填写编码新建物料' if code else '自动新建物料', hint
 
 
 def revision_material(actor, row):
