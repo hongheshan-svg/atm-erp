@@ -14,6 +14,7 @@ import { decimalDifference, today } from '../forms'
 import { bomEditor, engineer, purchaseReader, stockReader } from '../session'
 import type { Row, Command } from '../types'
 import { ElMessage } from 'element-plus'
+import { dateTimeText } from '../utils/datetime'
 import { cancelledText, confirmReorder } from '../cancelled-order'
 import { message, requestKey } from '../utils/request'
 import ActionDialog from './ActionDialog.vue'
@@ -317,7 +318,6 @@ function openChanges() {
 }
 watch(pageSize, () => { if (changesOpen.value) void loadChanges(1) })
 watch(() => props.projectId, () => { changesOpen.value = false; changeGeneration++ })
-const changeTime = (value: string) => String(value || '').replace('T', ' ').slice(0, 16)
 const page = ref(1)
 const visibleLines = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 // 改了一行、删了几行后重新读取需求，留在原来那一页（超出末页时退到最后一页），不跳回第 1 页；
@@ -721,9 +721,9 @@ function saved() {
       </form>
       <el-alert v-if="changeError" :title="changeError" type="error" :closable="false" role="alert" />
       <BusinessTable label="BOM变更记录" :data="changeRows" :numbered="!mobile" :row-offset="(changePage - 1) * pageSize" :max-height="mobile ? undefined : 420" :empty-text="changeLoading ? '正在加载……' : '暂无变更记录'">
-        <el-table-column v-if="mobile" label="变更"><template #default="{ row }"><span class="bom-change-head"><el-tag size="small" :type="row.action === 'remove' ? 'danger' : row.action === 'create' ? 'warning' : 'info'">{{ changeActions[row.action] || row.action }}</el-tag><strong>{{ row.item_name }}</strong></span><small class="bom-item-code">{{ row.item_code }} · {{ row.assembly_unit || '未分单元' }}</small><small class="bom-mobile-summary"><span>数量 {{ row.before ?? '—' }} → {{ row.after ?? '移除' }}</span><span>{{ changeTime(row.created_at) }} · {{ row.actor }}</span><span>{{ row.reason || '—' }}</span><span v-for="detail in row.details" :key="detail">{{ detail }}</span></small></template></el-table-column>
+        <el-table-column v-if="mobile" label="变更"><template #default="{ row }"><span class="bom-change-head"><el-tag size="small" :type="row.action === 'remove' ? 'danger' : row.action === 'create' ? 'warning' : 'info'">{{ changeActions[row.action] || row.action }}</el-tag><strong>{{ row.item_name }}</strong></span><small class="bom-item-code">{{ row.item_code }} · {{ row.assembly_unit || '未分单元' }}</small><small class="bom-mobile-summary"><span>数量 {{ row.before ?? '—' }} → {{ row.after ?? '移除' }}</span><span>{{ dateTimeText(row.created_at) }} · {{ row.actor }}</span><span>{{ row.reason || '—' }}</span><span v-for="detail in row.details" :key="detail">{{ detail }}</span></small></template></el-table-column>
         <template v-else>
-        <el-table-column label="时间" width="140"><template #default="{ row }">{{ changeTime(row.created_at) }}</template></el-table-column>
+        <el-table-column label="时间" width="140"><template #default="{ row }">{{ dateTimeText(row.created_at) }}</template></el-table-column>
         <el-table-column prop="actor" label="操作人" width="96" />
         <el-table-column label="动作" width="70"><template #default="{ row }"><el-tag size="small" :type="row.action === 'remove' ? 'danger' : row.action === 'create' ? 'warning' : 'info'">{{ changeActions[row.action] || row.action }}</el-tag></template></el-table-column>
         <el-table-column label="物料" min-width="170"><template #default="{ row }"><strong>{{ row.item_name }}</strong><small class="bom-item-code">{{ row.item_code }}</small></template></el-table-column>

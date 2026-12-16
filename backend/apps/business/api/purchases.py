@@ -1,4 +1,5 @@
 from django.db.models import Exists, OuterRef, Prefetch
+from django.utils import timezone
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -399,7 +400,7 @@ class PurchaseView(ImportableMixin, ReadView):
                     'unit': line.item.unit,
                     'location': move.stock.location,
                     'quantity': str(move.quantity),
-                    'received_date': (move.received_date or move.created_at.date()).isoformat(),
+                    'received_date': (move.received_date or timezone.localdate(move.created_at)).isoformat(),
                     'remark': move.remark or move.reason or '',
                     'receiver': person_name(move.created_by, ambiguous) if move.created_by else '',
                 }

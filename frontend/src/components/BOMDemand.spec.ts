@@ -423,7 +423,8 @@ it('变更记录从更多菜单打开，按项目分页读取并显示改前改�
   const wrapper = mountFull([{ bom_line: 1, item: 1, item_code: 'A', item_name: '支架', assembly_unit: '01', quantity: '2', shortage: '0' }])
   await flushPromises()
   vi.mocked(read).mockResolvedValueOnce({ count: 1, results: [
-    { id: 5, created_at: '2026-11-10T09:30:12+08:00', actor: '张工', action: 'update', item_code: 'A', item_name: '支架', assembly_unit: '01', before: '2.000', after: '3.000', reason: 'ECN-12', details: ['需求日期 2026-11-06 → 2026-11-20'] },
+    // 接口返回 UTC，页面须按北京时间显示。
+    { id: 5, created_at: '2026-11-10T01:30:12.123456Z', actor: '张工', action: 'update', item_code: 'A', item_name: '支架', assembly_unit: '01', before: '2.000', after: '3.000', reason: 'ECN-12', details: ['需求日期 2026-11-06 → 2026-11-20'] },
   ] })
   wrapper.findAllComponents({ name: 'ElDropdown' }).find(dropdown => dropdown.text().includes('更多'))!.vm.$emit('command', 'changes')
   await flushPromises()

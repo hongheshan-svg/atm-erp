@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dateTimeText } from '../utils/datetime'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { read } from '../api'
@@ -53,7 +54,7 @@ function print() { window.print() }
       <h1>报 价 单</h1>
       <dl class="slip-meta">
         <div><dt>报价单号</dt><dd>{{ data.sale?.code }}</dd></div>
-        <div><dt>报价日期</dt><dd>{{ (data.sale?.updated_at || '').slice(0, 10) || '—' }}</dd></div>
+        <div><dt>报价日期</dt><dd>{{ dateTimeText(data.sale?.updated_at).slice(0, 10) }}</dd></div>
         <div class="slip-wide"><dt>客户名称</dt><dd>{{ data.customer?.name }}<template v-if="data.customer?.contact">（联系人：{{ data.customer.contact }} {{ data.customer.phone }}）</template></dd></div>
         <div v-if="data.customer?.address" class="slip-wide"><dt>客户地址</dt><dd>{{ data.customer.address }}</dd></div>
         <div class="slip-wide"><dt>项目 / 设备名称</dt><dd>{{ data.sale?.name }}</dd></div>

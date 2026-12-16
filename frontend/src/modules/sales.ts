@@ -8,6 +8,7 @@ import { today } from '../forms'
 import type { Command, Field, Row, Column } from '../types'
 import { customer, display } from './shared'
 import { money } from '../utils/money'
+import { dateTimeText } from '../utils/datetime'
 import { fromScaled, MONEY_SCALE, toScaled } from '../utils/decimal'
 // 已签约销售关联未参与的项目时，后端按项目金额范围不返回合同额、回款与协议附件（amounts_visible=false）。
 const HIDDEN = '无权查看'
@@ -264,7 +265,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     const info = await read(`${path}${row.id}/change-history/`)
     const value = (item: unknown) => (item === null || item === undefined || item === '' ? '—' : String(item))
     const lines = [...info.events].reverse().map((event: Row) => ({
-      date: String(event.date).slice(0, 16).replace('T', ' '),
+      date: dateTimeText(event.date),
       version: event.version ? `第 ${event.version} 版` : '',
       label: event.label,
       changes: (event.changes as Row[]).map(change => `${change.field}：${value(change.before)} → ${value(change.after)}`).join('\n') || '—',
@@ -294,7 +295,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     return {
       title: action, path: '', readonly: true, subject: `${row.code} · ${row.name}`,
       notice: { type: 'info', text: `当前交期 ${info.due_date || '未设'}；累计延误：客户原因 ${info.totals.customer} 天，我方原因 ${info.totals.internal} 天。` },
-      initial: { lines: info.results.map((item: Row) => ({ ...item, created_at: String(item.created_at).slice(0, 10), change: `${item.before || '未设'} → ${item.after}（${item.days > 0 ? '+' : ''}${item.days} 天）`, moved: `任务 ${item.shifted} 项，收款节点 ${item.receivables} 个` })) },
+      initial: { lines: info.results.map((item: Row) => ({ ...item, created_at: dateTimeText(item.created_at).slice(0, 10), change: `${item.before || '未设'} → ${item.after}（${item.days > 0 ? '+' : ''}${item.days} 天）`, moved: `任务 ${item.shifted} 项，收款节点 ${item.receivables} 个` })) },
       fields: [{ key: 'lines', label: '调整记录', type: 'rows', fields: [{ key: 'created_at', label: '日期' }, { key: 'cause_label', label: '原因归属' }, { key: 'change', label: '交期变化' }, { key: 'moved', label: '一并顺延' }, { key: 'reason', label: '说明' }, { key: 'actor', label: '调整人' }] }],
     }
   }
