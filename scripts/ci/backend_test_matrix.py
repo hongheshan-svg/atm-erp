@@ -176,6 +176,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'purchases': (
+        'document_reversal',
         'ux_workspace',
         'procurement_controls',
         'erp_insights',
@@ -213,6 +214,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'inventory': (
+        'document_reversal',
         'ux_workspace',
         'procurement_controls',
         'erp_insights',

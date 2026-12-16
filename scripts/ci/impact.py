@@ -111,6 +111,7 @@ MODULE_FILES = {
         'ConsolidatedPurchasePanel',
         'unapprove',
         'document_reversal',
+        'document-reversal',
         'contract_clauses',
         'payment_terms',
         'payment-terms',
@@ -123,6 +124,7 @@ MODULE_FILES = {
     'inventory': (
         'inventory',
         'document_reversal',
+        'document-reversal',
         'outsourcing',
         'OutsourcePanel',
         'warehouse_ops',
@@ -257,6 +259,7 @@ BROWSERS = {
         'import-feedback',
     ),
     'purchases': (
+        'document-reversal',
         'purchase-changes',
         'procurement-controls',
         'document-changes',
@@ -275,6 +278,7 @@ BROWSERS = {
         'import-surface-audit',
     ),
     'inventory': (
+        'document-reversal',
         'cancel-actions-audit',
         'import-surface-audit',
         'warehouse-lines',
