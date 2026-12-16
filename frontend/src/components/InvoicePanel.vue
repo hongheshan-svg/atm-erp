@@ -13,6 +13,7 @@ import { message } from '../utils/request'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
 import BusinessTable from './BusinessTable.vue'
+import InvoiceMatchDialog from './InvoiceMatchDialog.vue'
 import ListPagination from './ListPagination.vue'
 import TransferTools from './TransferTools.vue'
 
@@ -32,6 +33,7 @@ const summary = ref<Row | null>(null)
 const busy = ref(false)
 const error = ref('')
 const command = ref<Command | null>(null)
+const matching = ref(false)
 
 let generation = 0
 onBeforeUnmount(() => { generation++ })
@@ -167,6 +169,32 @@ function openCreate(dir: 'output' | 'input') {
   }
 }
 
+const linked = (row: Row) => Boolean(row.sale || row.purchase || row.entry)
+function openLink(row: Row) {
+  const isOut = row.direction === 'output'
+  command.value = {
+    title: `${linked(row) ? '更换关联单据' : '关联单据'} · ${row.invoice_number}`,
+    path: '/business/invoices/match/',
+    subject: `${row.direction_label} · ${row.partner_name} · ¥ ${money(row.amount)}`,
+    fields: isOut
+      ? [
+          remote('sale', '销售单', '/business/sales/', { remoteParams: { customer: row.partner, status: 'signed' } }),
+          remote('entry', '收款节点（选填，按预付款、验收款等节点开票）', '/business/entries/', {
+            optional: true,
+            remoteParams: { kind: 'receivable' },
+            remoteLabel: (entry: Row) => `${entry.project_name} · ${entry.title} · ¥ ${money(entry.amount)}`,
+            hint: '须属于所选销售单，否则不能保存。',
+          }),
+        ]
+      : [remote('purchase', '采购单', '/business/purchases/', { remoteParams: { supplier: row.partner } })],
+    initial: isOut ? { ...(row.sale ? { sale: row.sale } : {}), ...(row.entry ? { entry: row.entry } : {}) } : { ...(row.purchase ? { purchase: row.purchase } : {}) },
+    prepare: data => ({
+      links: [{ invoice: row.id, ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== '' && v != null)) }],
+    }),
+    notice: { type: 'info', text: `关联后计入${isOut ? '该合同的已开票' : '该采购单的已收票'}金额，项目随单据带出，并记录审计。` },
+  }
+}
+
 function openVoid(row: Row) {
   command.value = {
     title: `作废发票 · ${row.invoice_number}`,
@@ -204,6 +232,7 @@ void load()
         <template v-if="canWrite">
           <el-button type="primary" @click="openCreate('output')">登记销项开票</el-button>
           <el-button type="primary" plain @click="openCreate('input')">登记进项收票</el-button>
+          <el-button @click="matching = true">自动匹配单据</el-button>
         </template>
         <TransferTools resource="invoices" path="/business/invoices/" export-path="/business/invoices/" :params="queryParams(false)" @changed="onImported" />
         <el-button :loading="busy" @click="load">刷新</el-button>
@@ -270,10 +299,11 @@ void load()
           <span v-else class="muted">—</span>
         </template>
       </el-table-column>
-      <el-table-column v-if="canWrite" label="操作" width="150" fixed="right">
+      <el-table-column v-if="canWrite" label="操作" width="180" fixed="right">
         <template #default="{ row }">
           <template v-if="!row.voided">
             <el-button v-if="row.project" size="small" text @click="openAttach(row)">{{ row.document ? '更换附件' : '上传附件' }}</el-button>
+            <el-button size="small" text @click="openLink(row)">{{ linked(row) ? '更换关联' : '关联单据' }}</el-button>
             <el-button size="small" type="danger" text @click="openVoid(row)">作废</el-button>
           </template>
           <span v-else class="muted">已作废</span>
@@ -294,6 +324,7 @@ void load()
           <el-button v-if="row.document" size="small" plain @click="previewAttachment(row)">查看附件</el-button>
           <template v-if="canWrite && !row.voided">
             <el-button v-if="row.project" size="small" plain @click="openAttach(row)">{{ row.document ? '更换附件' : '上传附件' }}</el-button>
+            <el-button size="small" plain @click="openLink(row)">{{ linked(row) ? '更换关联' : '关联单据' }}</el-button>
             <el-button size="small" type="danger" plain @click="openVoid(row)">作废发票</el-button>
           </template>
         </div>
@@ -301,6 +332,7 @@ void load()
     </ul>
 
     <ListPagination v-if="count > 0" :page="page" :total="count" @change="page = $event; load()" />
+    <InvoiceMatchDialog v-if="matching" v-model="matching" @saved="onSaved" />
     <ActionDialog :command="command" @close="command = null" @saved="onSaved" />
   </section>
 </template>

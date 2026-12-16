@@ -768,8 +768,7 @@ def preview(actor, resource, upload):
         }
     if tax is not None:
         for record, source in zip(display_records, tax['records'], strict=True):
-            if source['partner_name']:
-                record['matches'] = {**record.get('matches', {}), 'partner': source['partner_name']}
+            record['matches'] = {key: value for key, value in source['matches'].items() if value}
     digest = content_digest(resource, records) if not errors else None
     # 金额类导入逐行查重，取代整批“相同内容已导入”的提示。
     if errors:

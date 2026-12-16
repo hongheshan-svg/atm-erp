@@ -16,8 +16,9 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.models import Company
 
-from ..models import Invoice, Partner, PurchaseOrder, SalesOrder
+from ..models import Invoice, Partner
 from .bom_import import MAX_BYTES, read_xlsx
+from .invoice_matching import Matcher
 
 BASE_SHEET = '发票基础信息'
 HEADERS = [
@@ -212,37 +213,6 @@ class _Partners:
         return usable[0], ''
 
 
-class _Orders:
-    """备注里写了合同号、销售单号、项目号或采购单号时带出关联单据；只认同一往来单位且唯一命中的。"""
-
-    def __init__(self):
-        self.cache = {}
-
-    def candidates(self, direction, partner):
-        key = (direction, partner.pk)
-        if key not in self.cache:
-            if direction == Invoice.Direction.OUTPUT:
-                rows = SalesOrder.objects.filter(customer=partner, status='signed').values_list(
-                    'code', 'contract_number', 'project__code'
-                )
-            else:
-                rows = (
-                    PurchaseOrder.objects.filter(supplier=partner)
-                    .exclude(status__in=['draft', 'submitted', 'cancelled'])
-                    .values_list('code')
-                )
-            self.cache[key] = [(row[0], [value for value in row if value and len(value) >= 4]) for row in rows]
-        return self.cache[key]
-
-    def find(self, direction, partner, note):
-        hits = {
-            code
-            for code, names in self.candidates(direction, partner)
-            if any(re.search(rf'(?<![A-Za-z0-9-]){re.escape(name)}(?![A-Za-z0-9-])', note, re.I) for name in names)
-        }
-        return hits.pop() if len(hits) == 1 else ''
-
-
 def _company():
     return Company.objects.filter(pk=1).first() or Company()
 
@@ -296,7 +266,7 @@ def _unregistrable(row, direction, number, raw_number, net, tax, total):
 def convert(upload, keys):
     """识别税务原表并转成发票导入行；不是税务原表返回 None。
 
-    返回 {'records': [{'row', 'data', 'reason', 'partner_name'}], 'message'}，reason 非空的行只展示、不导入。
+    返回 {'records': [{'row', 'data', 'reason', 'matches'}], 'message'}，reason 非空的行只展示、不导入。
     """
     tables = {title: _table(rows) for title, rows in _sheets(upload).items()}
     tables = {title: rows for title, rows in tables.items() if rows is not None}
@@ -328,7 +298,7 @@ def convert(upload, keys):
                 '请管理员先在「设置 → 公司资料」填写与税务系统一致的公司名称和纳税人识别号，再重新上传。'
             }
         )
-    rates, partners, orders = _rates(details), _Partners(), _Orders()
+    rates, partners, orders = _rates(details), _Partners(), Matcher()
     records, counts, amount = [], Counter(), Decimal('0')
     for (line, row), direction in zip(source, directions, strict=True):
         raw_number = _number(row)
@@ -345,7 +315,11 @@ def convert(upload, keys):
         partner = None
         if not reason:
             partner, reason = partners.find(direction, _tax_id(_text(row.get(other[0]))), name)
-        order = orders.find(direction, partner, note) if partner else ''
+        # 已登记的发票稍后会跳过，不能占用节点和余额。
+        order = None
+        if partner and not _registered(direction, number):
+            order = orders.find(direction, partner, note, total)
+        code = order['code'] if order else ''
         data = {
             'direction': {'output': '销项开票', 'input': '进项收票'}.get(direction, ''),
             'invoice_type': _invoice_type(_text(row.get('发票票种'))),
@@ -354,8 +328,9 @@ def convert(upload, keys):
             'amount': '' if total is None else str(total),
             'tax_rate': str(_tax_rate(net, tax, rates.get(number, set()))) if net and tax is not None else '',
             'tax_amount': '' if tax is None else str(tax),
-            'sale': order if own_is_seller else '',
-            'purchase': '' if own_is_seller else order,
+            'sale': code if own_is_seller else '',
+            'purchase': '' if own_is_seller else code,
+            'entry': str(order['entry']) if order and order['entry'] else '',
             # 不登记的行没有匹配到编码，直接显示原表名称，便于核对是哪一家。
             'partner': partner.code if partner else name,
             'note': note[:500],
@@ -365,18 +340,24 @@ def convert(upload, keys):
                 'row': line,
                 'data': {key: data.get(key, '') for key in keys},
                 'reason': reason,
-                'partner_name': name if partner else '',
+                'matches': {
+                    'partner': name if partner else '',
+                    ('sale' if own_is_seller else 'purchase'): f'{order["name"]}（{order["basis"]}）' if order else '',
+                    'entry': order['entry_title'] if order else '',
+                },
             }
         )
         if not reason:
             counts[direction] += 1
+            counts['linked'] += bool(order)
             amount += total
     place = f'工作表「{sheet}」' if sheet else '文件'
-    skipped = len(records) - sum(counts.values())
+    usable = counts['output'] + counts['input']
+    skipped = len(records) - usable
     return {
         'records': records,
         'message': f'已识别为税务系统导出的发票清单，按{place}读取 {len(records)} 张发票：'
-        f'销项 {counts["output"]} 张、进项 {counts["input"]} 张可登记，价税合计 {amount:.2f} 元'
+        f'销项 {counts["output"]} 张、进项 {counts["input"]} 张可登记，价税合计 {amount:.2f} 元；自动关联单据 {counts["linked"]} 张'
         + (f'；另有 {skipped} 张不登记，原因见下方。' if skipped else '。'),
     }
 

@@ -148,6 +148,8 @@ MODULE_FILES = {
         'VoucherPanel',
         'invoices',
         'tax_invoices',
+        'invoice_matching',
+        'InvoiceMatchDialog',
         'InvoicePanel',
         'expenses',
         'ExpenseClaimPanel',

@@ -53,7 +53,7 @@ from .api.inventory import (
     StocktakeSubmitView,
     StockView,
 )
-from .api.invoices import InvoiceAttachView, InvoiceImportView, InvoiceView, InvoiceVoidView
+from .api.invoices import InvoiceAttachView, InvoiceImportView, InvoiceMatchView, InvoiceView, InvoiceVoidView
 from .api.masterdata import ItemView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
 from .api.module_purge import ModulePurgeView
@@ -146,6 +146,7 @@ urlpatterns = [
     path('price-agreements/<int:pk>/remove/', PriceAgreementRemoveView.as_view()),
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     path('invoices/', InvoiceView.as_view()),
+    path('invoices/match/', InvoiceMatchView.as_view()),
     path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),
     path('invoices/<int:invoice_id>/attach/', InvoiceAttachView.as_view()),
     path('company-expenses/', CompanyExpenseView.as_view()),

@@ -8,7 +8,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from openpyxl import Workbook, load_workbook
 
-from apps.business.models import Invoice, Partner, SalesOrder
+from apps.business.models import Entry, Invoice, Partner, Project, SalesOrder
 from apps.business.services import tax_invoices
 from apps.core.models import Company
 
@@ -210,6 +210,7 @@ class TaxInvoiceImportTests(BusinessFixtures, TestCase):
 
         wanted = sale('SO-T1', '7000000001')
         sale('SO-T2', '70000000012')
+        sale('SO-T4', '7000000004')
         sale('SO-T3', 'OTHER-9', customer=self.customer)
         preview = self.preview(
             workbook(
@@ -223,6 +224,72 @@ class TaxInvoiceImportTests(BusinessFixtures, TestCase):
         self.assertEqual([row['data']['sale'] for row in preview['rows']], ['SO-T1', '', ''])
         self.confirm(preview)
         self.assertEqual(Invoice.objects.get(invoice_number=number(1)).sale, wanted)
+
+    def signed(self, code, amount, nodes=(), contract=None):
+        project = Project.objects.create(
+            code=f'PJ-{code}', name=f'项目{code}', customer=self.buyer, manager=self.users['manager'], status='active'
+        )
+        for title, value in nodes:
+            Entry.objects.create(project=project, kind='receivable', title=title, amount=value, due_date=TODAY)
+        return SalesOrder.objects.create(
+            code=code,
+            contract_number=contract,
+            name=code,
+            customer=self.buyer,
+            manager=self.users['sales_manager'],
+            status='signed',
+            project=project,
+            contract_amount=amount,
+        )
+
+    def linked(self, preview):
+        return [row['data']['sale'] for row in preview['rows']]
+
+    def test_amount_matches_node_then_balance_and_batch_does_not_reuse_them(self):
+        self.signed('SO-A', 10000, [('预付款', 1130), ('验收款', 8870)])
+        self.signed('SO-B', 2260)
+        preview = self.preview(workbook([invoice(1), invoice(2, net=2000, tax=260), invoice(3)]))
+        self.assertEqual(self.linked(preview), ['SO-A', 'SO-B', 'SO-A'])
+        self.assertIn('预付款', preview['rows'][0]['matches']['entry'])
+        self.assertIn('金额与未开票', preview['rows'][0]['matches']['sale'])
+        # SO-B 已开满，只剩 SO-A 一份未开完，第三张按此依据匹配且不再占用节点。
+        self.assertIn('仅有这一张', preview['rows'][2]['matches']['sale'])
+        self.assertEqual(preview['rows'][2]['data']['entry'], '')
+        self.confirm(preview)
+        first = Invoice.objects.get(invoice_number=number(1))
+        self.assertEqual((first.sale.code, first.entry.title, first.project.code), ('SO-A', '预付款', 'PJ-SO-A'))
+
+    def test_ambiguous_or_foreign_reference_stays_unlinked(self):
+        self.signed('SO-A', 10000, contract='7000000001')
+        self.assertEqual(self.linked(self.preview(workbook([invoice(1, 备注='PO：7999999999 30%')]))), [''])
+        self.assertEqual(self.linked(self.preview(workbook([invoice(1, net=20000, tax=2600)]))), [''])
+        self.signed('SO-B', 20000)
+        self.assertEqual(self.linked(self.preview(workbook([invoice(1)]))), [''])
+
+    def test_existing_invoices_can_be_matched_and_relinked(self):
+        self.confirm(self.preview(workbook([invoice(1), invoice(2, net=50000, tax=6500)])))
+        sale = self.signed('SO-A', 10000, [('预付款', 1130)])
+        self.get('purchaser', 'invoices/match/', status=403)
+        found = self.get('finance', 'invoices/match/')
+        [row] = found['results']
+        self.assertEqual((row['target'], row['entry_title'], len(found['unmatched'])), (sale.pk, '预付款', 1))
+        link = {'invoice': row['invoice'], 'sale': row['target'], 'entry': row['entry']}
+        self.post('purchaser', 'invoices/match/', {'links': [link]}, status=403)
+        self.assertEqual(self.post('finance', 'invoices/match/', {'links': [link]})['count'], 1)
+        inv = Invoice.objects.get(pk=row['invoice'])
+        self.assertEqual((inv.sale, inv.entry_id, inv.project), (sale, row['entry'], sale.project))
+        self.assertEqual(self.get('finance', 'invoices/match/')['results'], [])
+
+        other = self.signed('SO-B', 5000)
+        self.post('finance', 'invoices/match/', {'links': [{'invoice': inv.pk, 'sale': other.pk}]})
+        inv.refresh_from_db()
+        self.assertEqual((inv.sale, inv.entry, inv.project), (other, None, other.project))
+        # 别的客户的销售单、缺少目标、已作废的发票都不能关联。
+        SalesOrder.objects.filter(pk=sale.pk).update(customer=self.customer)
+        self.post('finance', 'invoices/match/', {'links': [{'invoice': inv.pk, 'sale': sale.pk}]}, status=400)
+        self.post('finance', 'invoices/match/', {'links': [{'invoice': inv.pk}]}, status=400)
+        self.post('finance', f'invoices/{inv.pk}/void/', {'reason': '录错'})
+        self.post('finance', 'invoices/match/', {'links': [{'invoice': inv.pk, 'sale': other.pk}]}, status=409)
 
     def test_company_must_be_identifiable_and_only_finance_imports(self):
         content = workbook([invoice(1)])

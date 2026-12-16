@@ -34,6 +34,19 @@ class InvoiceVoidView(PermissionMixin, APIView):
         return Response(invoices.void_invoice(request.user, key(request), invoice_id, request.data))
 
 
+class InvoiceMatchView(PermissionMixin, APIView):
+    """未关联发票的自动匹配建议（GET）与确认关联（POST）。"""
+
+    read_roles = FINANCE
+    write_roles = FINANCE
+
+    def get(self, request):
+        return Response(invoices.match_suggestions(request.user))
+
+    def post(self, request):
+        return Response(invoices.link_invoices(request.user, key(request), request.data))
+
+
 class InvoiceAttachView(PermissionMixin, APIView):
     read_roles = FINANCE
     write_roles = FINANCE
