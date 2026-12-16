@@ -141,6 +141,7 @@ class HardeningTests(BusinessFixtures, TestCase):
             {'reason': '部分收货', 'lines': [{'line': purchase.lines.get().pk, 'quantity': '2'}]},
         )
         path = 'reconciliations/supplier-monthly/'
+        self.check_month(str(timezone.localdate())[:7])
         report = self.get('finance', path, {'supplier': self.supplier.pk, 'month': str(timezone.localdate())[:7]})
         self.assertEqual(report['totals']['closing'], '200.00')
         data = {

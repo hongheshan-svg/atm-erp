@@ -802,6 +802,7 @@ class EntrySerializer(serializers.ModelSerializer):
     partner_name = serializers.SerializerMethodField()
     status = serializers.SerializerMethodField()
     prepaid_excess = serializers.SerializerMethodField()
+    monthly_settled = serializers.BooleanField(source='purchase.monthly_settled', read_only=True, default=False)
     trigger_label = serializers.CharField(source='get_trigger_display', read_only=True)
     awaiting_trigger = serializers.BooleanField(read_only=True)
 
@@ -892,6 +893,7 @@ class EntrySerializer(serializers.ModelSerializer):
             'due_amount',
             'balance',
             'prepaid_excess',
+            'monthly_settled',
             'due_date',
             'agreed_payment_date',
             'trigger',

@@ -86,6 +86,18 @@ it('采购付款和退款必选有效对账，客户收款可不选', async () =
   expect(next.prepare?.({}).kind).toBe('refund')
 })
 
+it('月结采购不能单张对账付款，引导到供应商月度对账；预付款和退款不受影响', async () => {
+  const entry = { id: 7, project: 1, purchase: 9, balance: '20', monthly_settled: true }
+  const pay = await paymentCommand('entries', entry, '登记收付款')
+  expect(pay.blocked).toContain('请采购先在「供应商月度对账」')
+  expect(pay.alternatives?.map(a => a.label)).toEqual(['申请预付款核准'])
+  expect(pay.links?.[0]?.path).toBe('/purchases?section=monthly')
+  expect((await reconciliationCommand(entry)).blocked).toContain('账期为月结')
+  expect((await reconciliationCommand(entry, true)).blocked).toBeUndefined()
+  expect((await reconciliationCommand({ ...entry, balance: '-20' })).blocked).toBeUndefined()
+  expect((await reconciliationCommand({ ...entry, monthly_settled: false })).blocked).toBeUndefined()
+})
+
 it('已核对或支出银行记录不提供认领到账操作', () => {
   const row = { amount: '500', remaining_amount: '0', matches: [], returns: [] }
   expect(actionNames('bank-records', row)).not.toContain('认领到账')

@@ -451,7 +451,8 @@ class P1AWeComSupplyTests(BusinessFixtures, TestCase):
             len(detail_rows), 5
         )  # header + 1 receipt(po1) + 1 receipt + 1 return + 1 repl receipt(po2)
 
-        # 月度确认生成 2 张已确认对账单
+        # 采购完成对账后，月度确认生成 2 张已确认对账单
+        self.check_month(month_str)
         conf = self.post(
             'finance',
             'reconciliations/supplier-monthly/',

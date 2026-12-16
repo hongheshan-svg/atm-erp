@@ -111,6 +111,11 @@ class PurchaseOrder(StatusFlow, BaseModel):
             )
         ]
 
+    @property
+    def monthly_settled(self):
+        """账期为月结（含自定义天数）：结算付款须先由采购完成供应商月度对账。"""
+        return self.payment_term not in (PaymentTerm.MANUAL, PaymentTerm.CASH)
+
 
 class PurchaseLine(BaseModel):
     purchase = models.ForeignKey(PurchaseOrder, models.PROTECT, related_name='lines')

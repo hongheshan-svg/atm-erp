@@ -82,6 +82,7 @@ class ReconciliationTests(BusinessFixtures, TestCase):
         entry = self.purchase_entry()
         month = str(timezone.localdate())[:7]
         path = 'reconciliations/supplier-monthly/'
+        self.check_month(month)
         report = self.clients['finance'].get('/api/business/' + path, {'supplier': self.supplier.pk, 'month': month})
         data = {
             'supplier': self.supplier.pk,
@@ -1667,6 +1668,7 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
         )
 
         path = 'reconciliations/supplier-monthly/'
+        self.check_month(month)
         report = self.get('finance', path, {'supplier': self.supplier.pk, 'month': month})
         self.assertEqual(len(report['rows']), 2)
         self.assertEqual(report['totals']['closing'], '300.00')

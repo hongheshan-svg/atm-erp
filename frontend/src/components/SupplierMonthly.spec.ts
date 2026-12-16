@@ -9,10 +9,10 @@ import SupplierMonthly from './SupplierMonthly.vue'
 
 vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn(), download: vi.fn(), all: vi.fn() }))
 const PATH = '/business/reconciliations/supplier-monthly/'
-const amounts = { opening: '0.00', received: '500.00', returned: '0.00', paid: '0.00', closing: '500.00' }
+const amounts = { opening: '0.00', received: '500.00', returned: '0.00', paid: '0.00', closing: '500.00', invoiced: '500.00', uninvoiced: '0.00' }
 const row = (supplier: number, name: string, status: string, label: string, extra = {}) => ({
   supplier, supplier_name: name, supplier_code: `S${supplier}`, orders: 1, active: true, ...amounts,
-  status, status_label: label, confirmed_by: status === 'pending' ? '' : '财务甲', confirmed_at: null, check_hash: `h${supplier}`, ...extra,
+  status, status_label: label, confirmed_by: status === 'pending' ? '' : '采购甲', confirmed_at: null, check_reason: '', checked_uninvoiced: status === 'pending' ? null : '0.00', check_hash: `h${supplier}`, ...extra,
 })
 const overview = { month: '2026-12', through: '2026-12-16', rows: [
   row(1, '甲供应商', 'pending', '未对账'), row(2, '乙供应商', 'confirmed', '已对账'), row(3, '丙供应商', 'changed', '对账后有变动'),
@@ -27,8 +27,8 @@ const button = (wrapper: ReturnType<typeof mountPanel>, text: string) => wrapper
 beforeEach(() => { vi.resetAllMocks(); vi.mocked(read).mockResolvedValue(overview) })
 afterEach(() => { user.value = null; document.body.innerHTML = '' })
 
-it('不选供应商列出当月全部供应商，对账只登记标记', async () => {
-  user.value = { id: 1, roles: ['finance'] }
+it('不选供应商列出当月全部供应商，采购核对后完成对账', async () => {
+  user.value = { id: 1, roles: ['purchaser'] }
   const wrapper = mountPanel()
   await flushPromises()
   expect(vi.mocked(read).mock.calls[0]![0]).toBe(PATH)
@@ -45,22 +45,52 @@ it('不选供应商列出当月全部供应商，对账只登记标记', async (
   await button(wrapper, '对账')[0]!.trigger('click')
   const dialog = wrapper.getComponent(ActionDialog), command = dialog.props('command') as Command
   expect(command.path).toBe(`${PATH}check/`)
-  expect(command.notice?.text).toContain('不生成付款依据')
+  expect(command.notice?.text).toContain('由财务确认并付款')
+  expect(command.fields[0]).toMatchObject({ key: 'reason', optional: true })
   expect(command.prepare!({ reason: '' })).toMatchObject({ supplier: 1, expected_snapshot: 'h1' })
   dialog.vm.$emit('saved', { id: 9 })
   await flushPromises()
-  expect(wrapper.text()).toContain('已登记对账')
+  expect(wrapper.text()).toContain('对账已完成')
   await button(wrapper, '导出 Excel')[0]!.trigger('click')
   expect(vi.mocked(download).mock.calls[0]![2]).not.toHaveProperty('supplier')
   wrapper.unmount()
 })
 
-it('采购只能查看状态，不能对账或撤销', async () => {
-  user.value = { id: 2, roles: ['purchaser'] }
+it('发票未收齐时，对账必须写明原因', async () => {
+  user.value = { id: 2, roles: ['purchase_manager'] }
+  vi.mocked(read).mockResolvedValue({ ...overview, rows: [row(1, '甲供应商', 'pending', '未对账', { invoiced: '300.00', uninvoiced: '200.00' })] })
   const wrapper = mountPanel()
   await flushPromises()
-  expect(wrapper.text()).toContain('已对账')
+  await button(wrapper, '对账')[0]!.trigger('click')
+  const command = wrapper.getComponent(ActionDialog).props('command') as Command
+  expect(command.notice).toMatchObject({ type: 'warning' })
+  expect(command.notice?.text).toContain('200.00 元已收货未收票')
+  expect(command.fields[0]).toMatchObject({ key: 'reason', label: '发票未齐的原因' })
+  expect(command.fields[0]!.optional).toBeFalsy()
+  wrapper.unmount()
+})
+
+it('财务不能代替采购对账，采购完成对账后才能确认付款', async () => {
+  user.value = { id: 3, roles: ['finance'] }
+  const detail = (status: string, extra = {}) => ({ supplier: 1, month: '2026-12', through: '2026-12-16', totals: amounts, snapshot_hash: 's',
+    rows: [{ entry: 1, purchase: 1, code: 'PO-1', project_name: '项目', ...amounts }],
+    statement: { status, status_label: '', confirmed_by: '', confirmed_at: null, check_reason: '', checked_uninvoiced: null, ...extra } })
+  let current = detail('pending')
+  vi.mocked(read).mockImplementation(async (path, params) => path === PATH ? (params as { supplier?: number }).supplier ? current : overview : { name: '甲供应商' })
+  const wrapper = mountPanel()
+  await flushPromises()
   for (const name of ['对账', '重新对账', '撤销']) expect(button(wrapper, name)).toHaveLength(0)
-  expect(button(wrapper, '查看明细')).toHaveLength(3)
+  const open = async () => { await button(wrapper, '查看明细')[0]!.trigger('click'); await flushPromises() }
+  await open()
+  expect(button(wrapper, '确认月度对账')).toHaveLength(0)
+  expect(wrapper.text()).toContain('采购尚未完成本月对账')
+  for (const [status, count] of [['changed', 0], ['confirmed', 1]] as const) {
+    await button(wrapper, '← 返回当月全部供应商')[0]!.trigger('click')
+    await flushPromises()
+    current = detail(status, status === 'confirmed' ? { check_reason: '余款次月开票', checked_uninvoiced: '80.00' } : {})
+    await open()
+    expect(button(wrapper, '确认月度对账')).toHaveLength(count)
+  }
+  expect(wrapper.text()).toContain('对账时未收票 80.00 元，采购说明：余款次月开票')
   wrapper.unmount()
 })
