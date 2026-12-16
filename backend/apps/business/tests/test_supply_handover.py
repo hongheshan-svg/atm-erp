@@ -446,6 +446,7 @@ class OptionalForwardReasonTests(SupplyFixtures, TestCase):
         )
         path = 'reconciliations/supplier-monthly/'
         month = str(timezone.localdate())[:7]
+        self.check_month(month)
         report = self.get('finance', path, {'supplier': self.supplier.pk, 'month': month})
         result = self.post(
             'finance',

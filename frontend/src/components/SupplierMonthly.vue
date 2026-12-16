@@ -30,12 +30,15 @@ const canEntryLink = () => can(['admin', 'finance', 'general_manager', 'manager'
 watch([supplier, month], () => { generation++; data.value = null; overview.value = null; command.value = null; busy.value = false; feedback.value = '' }, { flush: 'sync' })
 onBeforeUnmount(() => { generation++ })
 onMounted(() => { void load() })
-const canCheck = () => can(['admin', 'finance'])
+// 对账由采购办理，确认付款由财务办理；管理员两样都能做。
+const canCheck = () => can(['admin', 'purchaser', 'purchase_manager'])
+const canConfirm = () => can(['admin', 'finance'])
 const allRows = computed<Row[]>(() => overview.value?.rows || [])
 const idleCount = computed(() => allRows.value.filter(row => !row.active).length)
 const shownRows = computed(() => allRows.value.filter(row => (showIdle.value || row.active) && (!statusFilter.value || row.status === statusFilter.value)))
 const checkedCount = computed(() => allRows.value.filter(row => row.active && row.status === 'confirmed').length)
-const amountColumns = { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末' }
+const amountColumns = { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末', invoiced: '已收票', uninvoiced: '未收票' }
+const missing = (row: Row) => Number(row.uninvoiced) > 0
 // 已对账绿色、未对账橙色、对账后收退货或付款有变动红色。
 const tone = (status: unknown) => ({ confirmed: 'confirmed', changed: 'overdue' } as Record<string, string>)[String(status)] || 'pending'
 const checkedNote = (row: Row) => (row.confirmed_at ? `${row.confirmed_by} ${dateTimeText(row.confirmed_at, '')}`.trim() : '')
@@ -47,14 +50,16 @@ function backToAll() {
   supplier.value = undefined
   void load()
 }
-// 「对账」只登记已与供应商账单核对无误，不生成付款依据；付款仍走明细里的「确认月度对账」。
+// 采购核对收货、发票与供应商账单后「对账」；财务据此在明细里「确认月度对账」并付款。发票没收齐时必须写明原因。
 function check(row: Row, name: string) {
   command.value = {
-    title: '登记已对账', submitLabel: '金额无误，已对账', path: '/business/reconciliations/supplier-monthly/check/',
+    title: '采购对账', submitLabel: missing(row) ? '发票未齐，仍完成对账' : '收货、发票无误，完成对账', path: '/business/reconciliations/supplier-monthly/check/',
     subject: `${name} · ${month.value}`,
-    fields: [{ key: 'reason', label: '备注', type: 'textarea', optional: true, placeholder: '选填，如供应商对账单编号' }],
+    fields: [missing(row)
+      ? { key: 'reason', label: '发票未齐的原因', type: 'textarea', placeholder: '如：现金零采无票、余款次月开票' }
+      : { key: 'reason', label: '备注', type: 'textarea', optional: true, placeholder: '选填，如供应商对账单编号' }],
     prepare: values => ({ supplier: row.supplier, month: month.value, expected_snapshot: row.check_hash, ...(values.reason ? { reason: values.reason } : {}) }),
-    notice: { type: 'info', text: `请与供应商对账单核对：期初 ${money(row.opening)} ＋ 收货 ${money(row.received)} － 退货 ${money(row.returned)} － 净付款 ${money(row.paid)} ＝ 期末 ${money(row.closing)} 元。只登记已核对，不生成付款依据。` },
+    notice: { type: missing(row) ? 'warning' : 'info', text: `${missing(row) ? `还有 ${money(row.uninvoiced)} 元已收货未收票，请先催票并登记；确实无票或暂不开票的，写明原因后才能完成。` : '已收货部分的发票已收齐。'}请与供应商对账单核对：期初 ${money(row.opening)} ＋ 收货 ${money(row.received)} － 退货 ${money(row.returned)} － 净付款 ${money(row.paid)} ＝ 期末 ${money(row.closing)} 元。完成后由财务确认并付款。` },
   }
 }
 function uncheck(row: Row, name: string) {
@@ -62,7 +67,7 @@ function uncheck(row: Row, name: string) {
     title: '撤销对账', path: '/business/reconciliations/supplier-monthly/uncheck/', subject: `${name} · ${month.value}`,
     fields: [{ key: 'reason', label: '撤销原因', type: 'textarea' }],
     prepare: values => ({ supplier: row.supplier, month: month.value, reason: values.reason }),
-    notice: { type: 'info', text: '只撤销已核对标记，不影响已生成的付款依据和付款记录。' },
+    notice: { type: 'info', text: '撤销后财务不能确认本月付款。财务已生成付款依据的，须先由财务作废对应对账单。' },
   }
 }
 const detailRow = computed<Row>(() => ({ ...data.value?.statement, ...data.value?.totals, supplier: data.value?.supplier }))
@@ -107,7 +112,7 @@ function confirm() {
 }
 function saved(result: Row) {
   if (!Array.isArray(result.reconciliations)) {
-    feedback.value = command.value?.path.endsWith('/uncheck/') ? '已撤销对账标记。' : '已登记对账。'
+    feedback.value = command.value?.path.endsWith('/uncheck/') ? '已撤销对账。' : '对账已完成，财务可以确认并付款。'
     void load()
     return
   }
@@ -130,7 +135,7 @@ function saved(result: Row) {
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="feedback" :title="feedback" type="info" :closable="false" />
     <template v-if="overview">
-      <p>{{ overview.month }} 截至 {{ overview.through }}：当月有往来的供应商 {{ allRows.length - idleCount }} 家，已对账 {{ checkedCount }} 家。<span class="muted">按供应商对账单逐家核对，金额无误点「对账」登记；点「查看明细」可看逐单金额。</span></p>
+      <p>{{ overview.month }} 截至 {{ overview.through }}：当月有往来的供应商 {{ allRows.length - idleCount }} 家，已对账 {{ checkedCount }} 家。<span class="muted">采购逐家核对收货、发票和供应商对账单，齐全后点「对账」；完成后财务在「查看明细」里确认并付款。</span></p>
       <div class="toolbar">
         <label class="idle-check">对账状态 <select v-model="statusFilter" aria-label="对账状态"><option value="">全部</option><option value="pending">未对账</option><option value="confirmed">已对账</option><option value="changed">对账后有变动</option></select></label>
         <label v-if="idleCount" class="idle-check"><input v-model="showIdle" type="checkbox">显示当月无往来、仍有余额的 {{ idleCount }} 家</label>
@@ -139,24 +144,26 @@ function saved(result: Row) {
       <p v-if="!shownRows.length" class="muted" role="status">没有符合条件的供应商。</p>
       <BusinessTable v-else-if="!narrow" label="当月供应商对账" :data="shownRows" max-height="560" stripe>
         <el-table-column label="供应商" min-width="200"><template #default="{ row }"><strong>{{ row.supplier_name }}</strong><small class="record-secondary">{{ row.supplier_code }} · {{ row.orders }} 张采购单</small></template></el-table-column>
-        <el-table-column v-for="(label, key) in amountColumns" :key="key" :label="label" min-width="105" align="right"><template #default="{ row }">{{ money(row[key]) }}</template></el-table-column>
-        <el-table-column label="对账状态" min-width="150"><template #default="{ row }"><StatusBadge :value="tone(row.status)" :text="row.status_label" /><small v-if="checkedNote(row)" class="record-secondary">{{ checkedNote(row) }}</small></template></el-table-column>
-        <el-table-column label="操作" width="230"><template #default="{ row }"><el-button v-if="canCheck() && row.status !== 'confirmed'" link type="primary" @click="check(row, row.supplier_name)">{{ row.status === 'changed' ? '重新对账' : '对账' }}</el-button><el-button v-if="canCheck() && row.status !== 'pending'" link @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button link type="primary" @click="openDetail(row)">查看明细</el-button></template></el-table-column>
+        <el-table-column label="对账状态" min-width="150"><template #default="{ row }"><StatusBadge :value="tone(row.status)" :text="row.status_label" /><small v-if="checkedNote(row)" class="record-secondary">{{ checkedNote(row) }}</small><small v-if="Number(row.checked_uninvoiced) > 0" class="record-secondary">未齐票：{{ row.check_reason }}</small></template></el-table-column>
+        <el-table-column v-for="(label, key) in amountColumns" :key="key" :label="label" min-width="95" align="right"><template #default="{ row }">{{ money(row[key]) }}</template></el-table-column>
+        <el-table-column label="操作" width="220" fixed="right"><template #default="{ row }"><el-button v-if="canCheck() && row.status !== 'confirmed'" link type="primary" @click="check(row, row.supplier_name)">{{ row.status === 'changed' ? '重新对账' : '对账' }}</el-button><el-button v-if="canCheck() && row.status !== 'pending'" link @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button link type="primary" @click="openDetail(row)">查看明细</el-button></template></el-table-column>
       </BusinessTable>
-      <ul v-else class="monthly-cards" aria-label="当月供应商对账"><li v-for="row in shownRows" :key="row.supplier"><strong>{{ row.supplier_name }}</strong><StatusBadge :value="tone(row.status)" :text="row.status_label" /> <small v-if="checkedNote(row)" class="muted">{{ checkedNote(row) }}</small><dl><template v-for="(label, key) in amountColumns" :key="key"><div><dt>{{ label }}</dt><dd>{{ money(row[key]) }}</dd></div></template></dl><div class="card-actions"><el-button v-if="canCheck() && row.status !== 'confirmed'" type="primary" plain @click="check(row, row.supplier_name)">{{ row.status === 'changed' ? '重新对账' : '对账' }}</el-button><el-button v-if="canCheck() && row.status !== 'pending'" @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button @click="openDetail(row)">查看明细</el-button></div></li></ul>
+      <ul v-else class="monthly-cards" aria-label="当月供应商对账"><li v-for="row in shownRows" :key="row.supplier"><strong>{{ row.supplier_name }}</strong><StatusBadge :value="tone(row.status)" :text="row.status_label" /> <small v-if="checkedNote(row)" class="muted">{{ checkedNote(row) }}</small><small v-if="Number(row.checked_uninvoiced) > 0" class="record-secondary">未齐票：{{ row.check_reason }}</small><dl><template v-for="(label, key) in amountColumns" :key="key"><div><dt>{{ label }}</dt><dd>{{ money(row[key]) }}</dd></div></template></dl><div class="card-actions"><el-button v-if="canCheck() && row.status !== 'confirmed'" type="primary" plain @click="check(row, row.supplier_name)">{{ row.status === 'changed' ? '重新对账' : '对账' }}</el-button><el-button v-if="canCheck() && row.status !== 'pending'" @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button @click="openDetail(row)">查看明细</el-button></div></li></ul>
     </template>
     <template v-if="data">
       <el-button link type="primary" @click="backToAll">← 返回当月全部供应商</el-button>
       <p>当前报告：{{ supplierName || `供应商 #${data.supplier}` }} · {{ data.month }}<template v-if="data.statement"> · <StatusBadge :value="tone(data.statement.status)" :text="data.statement.status_label" /> <small class="muted">{{ checkedNote(data.statement) }}</small></template></p>
       <p>截至 {{ data.through }}；期初 {{ data.totals.opening }} ＋ 收货 {{ data.totals.received }} － 退货 {{ data.totals.returned }} － 净付款 {{ data.totals.paid }} ＝ 期末 {{ data.totals.closing }} 元<template v-if="data.totals.invoiced != null">；累计已收票 {{ data.totals.invoiced }} 元，未收票 {{ data.totals.uninvoiced }} 元</template>。</p>
-      <p class="muted">按该供应商跨项目汇总，不受外层项目筛选影响；仅具项目经理身份时查看负责或参与项目。以合格收货及退货供应商贷项计账，隔离品、未收货合同额不计入；负余额表示预付净额。采购可查询与导出对账单核对差异，「对账」只登记已与供应商核对；需要付款时由财务「确认月度对账」生成付款依据。</p>
+      <p v-if="Number(data.statement?.checked_uninvoiced) > 0" class="uninvoiced-note">对账时未收票 {{ money(data.statement.checked_uninvoiced) }} 元，采购说明：{{ data.statement.check_reason }}</p>
+      <el-alert v-if="canConfirm() && data.rows.length && data.statement && data.statement.status !== 'confirmed'" :title="data.statement.status === 'changed' ? '采购对账后收退货、付款或发票有变动，请采购重新对账后再确认付款。' : '采购尚未完成本月对账，完成后才能确认付款。'" type="warning" :closable="false" />
+      <p class="muted">按该供应商跨项目汇总，不受外层项目筛选影响；仅具项目经理身份时查看负责或参与项目。以合格收货及退货供应商贷项计账，隔离品、未收货合同额不计入；负余额表示预付净额。采购核对收货和发票后完成「对账」，财务再「确认月度对账」生成付款依据。</p>
       <div class="toolbar">
         <router-link class="el-button" :to="{ path: '/purchases/statement-print', query: { kind: 'supplier', supplier: String(data.supplier), month: String(data.month) } }">打印对账函</router-link>
         <el-button :loading="exporting" @click="exportReport('xlsx')">导出 Excel</el-button>
         <el-button :loading="exporting" @click="exportReport('xlsx', true)">导出收退货明细 (Excel)</el-button>
         <el-button :loading="exporting" @click="exportReport('csv')">导出 CSV</el-button>
         <el-button v-if="canCheck() && data.rows.length && data.statement && data.statement.status !== 'confirmed'" type="primary" plain @click="check(detailRow, supplierName || `供应商 #${data.supplier}`)">{{ data.statement.status === 'changed' ? '重新对账' : '对账' }}</el-button>
-        <el-button v-if="can(['admin', 'finance']) && data.rows.length" type="primary" @click="confirm">确认月度对账</el-button>
+        <el-button v-if="canConfirm() && data.rows.length && data.statement?.status === 'confirmed'" type="primary" @click="confirm">确认月度对账</el-button>
       </div>
       <BusinessTable v-if="!narrow" label="供应商月结" :data="data.rows" max-height="450" stripe><el-table-column prop="project_name" label="项目" /><el-table-column prop="code" label="采购单" /><el-table-column v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末', invoiced: '已收票', uninvoiced: '未收票' }" :key="key" :prop="key" :label="label" /><el-table-column label="原单"><template #default="{ row }"><router-link v-if="canEntryLink()" :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link><router-link v-else :to="{ path: '/purchases', query: { section: 'orders', resource: 'purchases', focus: row.purchase } }">查看采购单</router-link></template></el-table-column></BusinessTable>
       <ul v-else class="monthly-cards" aria-label="供应商月结明细"><li v-for="row in data.rows" :key="row.code"><strong>{{ row.code }} · {{ row.project_name }}</strong><dl><template v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末', invoiced: '已收票', uninvoiced: '未收票' }" :key="key"><div><dt>{{ label }}</dt><dd>{{ row[key] }}</dd></div></template></dl><router-link v-if="canEntryLink()" :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link><router-link v-else :to="{ path: '/purchases', query: { section: 'orders', resource: 'purchases', focus: row.purchase } }">查看采购单</router-link></li></ul>
@@ -192,4 +199,5 @@ function saved(result: Row) {
   .toolbar label.idle-check select { flex: 1; }
   .toolbar .el-button { min-height: 40px; }
 }
+.uninvoiced-note { overflow-wrap: anywhere; }
 </style>

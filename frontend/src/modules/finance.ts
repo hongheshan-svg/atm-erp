@@ -20,7 +20,7 @@ import { ledgerStatus } from './shared'
 import { all, download, read } from '../api'
 import { today } from '../forms'
 import { receivableDueText } from './sales'
-import { reconciliationCommand } from './settlement'
+import { monthlyCheckLink, monthlyCheckText, reconciliationCommand } from './settlement'
 
 // 按绝对值取「分」：待退款余额为负，登记和对账额度都填正数；无法解析时按 0。
 function cents(value: unknown): bigint {
@@ -211,9 +211,9 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const eligible = statements.filter(s => s.valid && Number(s.remaining_amount) > 0 && (s.kind === 'refund') === (name === '退款'))
     if ((r.purchase || name === '退款') && !eligible.length) return {
       title, path, fields: [], subject: r.title,
-      blocked: name === '退款' ? '尚无可用的已确认退款对账单。请先生成退款对账并确认，再登记退款。' : '尚无可用的已确认对账或预付款核准。已收货款先对账；未收货预付款按合同申请核准。',
-      alternatives: [{ label: '生成对账单', open: () => entryReconciliationCommand(r) }, ...(r.purchase && name !== '退款' ? [{ label: '申请预付款核准', open: () => entryReconciliationCommand(r, true) }] : [])],
-      links: [{ label: '查看已有对账与核准', path: `/projects/${r.project}?tab=finance&section=reconciliations` }],
+      blocked: name === '退款' ? '尚无可用的已确认退款对账单。请先生成退款对账并确认，再登记退款。' : r.monthly_settled ? `尚无可用的已确认对账或预付款核准。${monthlyCheckText}未收货预付款按合同申请核准。` : '尚无可用的已确认对账或预付款核准。已收货款先对账；未收货预付款按合同申请核准。',
+      alternatives: [...(r.monthly_settled && name !== '退款' ? [] : [{ label: '生成对账单', open: () => entryReconciliationCommand(r) }]), ...(r.purchase && name !== '退款' ? [{ label: '申请预付款核准', open: () => entryReconciliationCommand(r, true) }] : [])],
+      links: [...(r.monthly_settled && name !== '退款' ? [monthlyCheckLink] : []), { label: '查看已有对账与核准', path: `/projects/${r.project}?tab=finance&section=reconciliations` }],
     }
     fields.push({ key: 'reconciliation', label: '已确认对账 / 预付款核准', type: 'select', optional: !(r.purchase || name === '退款'), options: eligible.map(s => ({ value: s.id, label: `${s.code} · 可用 ${formatMoney(s.remaining_amount)} · 本次默认 ${formatMoney(cappedAmount(r.balance, s.remaining_amount))}` })), hint: r.purchase || name === '退款' ? '先从款项操作生成对账单，再到业务对账页确认。预付款由项目经理或管理员核准。' : '客户到账可直接登记，不强制先对账。' })
     if (eligible.length === 1) {

@@ -202,6 +202,18 @@ def difference(statement):
     return statement.counterparty_balance - Decimal(statement.snapshot['balance'])
 
 
+def require_purchasing_check(purchase, month):
+    """月结采购的结算付款以采购完成对账为准，财务不能单张绕过；预付款核准和退款不走这里。"""
+    from .monthly import require_checked
+
+    if month:
+        require_checked(purchase.supplier_id, month)
+    elif purchase.monthly_settled:
+        raise Conflict(
+            '该采购单账期为月结：请采购先在「采购 → 供应商月度对账」完成对账，再由财务在该供应商明细里「确认月度对账」后付款。'
+        )
+
+
 def create(actor, key, data, *, prepared=None):
     """prepared: a snapshot the caller already took for this entry's settlement under the same locks."""
     entry = lookup(Entry, data.get('entry'), 'entry')
@@ -239,6 +251,9 @@ def create(actor, key, data, *, prepared=None):
             raise ValidationError({'kind': '请选择普通结算、预付款核准或退款对账。'})
         if kind == 'prepayment' and not source.purchase_id:
             raise ValidationError({'kind': '预付款核准仅适用于采购应付。'})
+        if kind == 'settlement' and source.purchase_id and prepared is None:
+            # 月结确认入口（带 prepared）已整体校验过；单张和导入的在这里校验。
+            require_purchasing_check(source.purchase, month)
         doc = lookup(Document, data['document'], 'document') if data.get('document') else None
         if doc and doc.project_id and doc.category not in {'contract', 'receipt'}:
             raise ValidationError({'document': '项目对账附件请使用合同或结算凭证分类，避免向无金额权限人员公开。'})
@@ -282,7 +297,8 @@ def create(actor, key, data, *, prepared=None):
     return project_action(actor, key, 'reconciliation.create', entry.project_id, data, FINANCE, execute)
 
 
-def action(actor, key, statement_id, data, *, void=False):
+def action(actor, key, statement_id, data, *, void=False, checked=False):
+    """checked: 月结确认已在同一事务内校验过采购对账，不必逐单重复。"""
     initial = lookup(Reconciliation, statement_id)
 
     def execute(user, project):
@@ -305,6 +321,8 @@ def action(actor, key, statement_id, data, *, void=False):
             require_role(user, MANAGERS if statement.kind == 'prepayment' else FINANCE)
             if statement.kind == 'prepayment':
                 self_approval = independent_approval(user, {statement.created_by_id}, reason)
+            if statement.kind == 'settlement' and statement.entry.purchase_id and not checked:
+                require_purchasing_check(statement.entry.purchase, statement.settlement_month)
             if not current(statement):
                 raise Conflict('原单据、收退货或资金流水已变化，请作废后重新生成对账单。')
             if difference(statement) != 0:

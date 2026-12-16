@@ -6,7 +6,14 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.core.permissions import FINANCE, MANAGERS, MONEY_READERS, PURCHASE_MONEY_READERS, PermissionMixin
+from apps.core.permissions import (
+    FINANCE,
+    MANAGERS,
+    MONEY_READERS,
+    PURCHASE_MONEY_READERS,
+    SUPPLIER_CHECKERS,
+    PermissionMixin,
+)
 
 from ..bank_codes import BANKS, bank_label, masked
 from ..models import BankAccount, BankMatch, BankOffset, BankRecord, Reconciliation
@@ -99,7 +106,7 @@ class ReconciliationView(ImportableMixin, ReadView):
 
 
 class SupplierMonthlyView(PermissionMixin, APIView):
-    """供应商月度对账：采购与金额可读岗位查询/导出，仅财务与管理员可确认并生成付款授权。"""
+    """供应商月度对账：采购与金额可读岗位查询/导出，采购完成对账后，财务与管理员才能确认并生成付款授权。"""
 
     read_roles = PURCHASE_MONEY_READERS
     write_roles = FINANCE
@@ -135,9 +142,9 @@ class SupplierMonthlyView(PermissionMixin, APIView):
 
 
 class SupplierMonthlyCheckView(PermissionMixin, APIView):
-    """登记供应商当月已对账：只作标记，不生成付款授权。"""
+    """采购核对收货和发票后完成当月对账：财务确认月结的前提，本身不生成付款授权。"""
 
-    read_roles = write_roles = FINANCE
+    read_roles = write_roles = SUPPLIER_CHECKERS
 
     def post(self, request):
         from ..services import monthly
@@ -146,9 +153,9 @@ class SupplierMonthlyCheckView(PermissionMixin, APIView):
 
 
 class SupplierMonthlyUncheckView(PermissionMixin, APIView):
-    """撤销供应商当月的已对账标记，不影响付款授权和付款记录。"""
+    """采购撤销当月对账；财务已生成付款授权的须先作废。"""
 
-    read_roles = write_roles = FINANCE
+    read_roles = write_roles = SUPPLIER_CHECKERS
 
     def post(self, request):
         from ..services import monthly

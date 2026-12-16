@@ -210,7 +210,7 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   await expect(smPanel.getByRole('button', { name: '发起对账', exact: true })).toHaveCount(0)
   await expect(smPanel.getByRole('button', { name: '确认对账', exact: true })).toHaveCount(0)
 
-  // 3) 采购员在「采购 → 供应商月度对账」可查跨项目月结并导出，但无「确认月度对账」按钮
+  // 3) 采购员在「采购 → 供应商月度对账」核对并完成对账，但无「确认月度对账」按钮
   const buyerPage = await session(buyerUser, userPass)
   await buyerPage.goto('/erp/purchases?section=monthly')
   const mPanel = buyerPage.getByRole('region', { name: '供应商月度对账', exact: true })
@@ -220,5 +220,12 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   await expect(mPanel).toContainText('600.00')
   await expect(mPanel.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
   await expect(mPanel.getByRole('button', { name: '导出 Excel', exact: true })).toBeVisible()
+  await mPanel.getByRole('button', { name: '对账', exact: true }).click()
+  await expect(buyerPage.getByRole('dialog')).toContainText('600.00 元已收货未收票')
+  await buyerPage.getByRole('dialog').getByLabel('发票未齐的原因', { exact: true }).fill('供应商次月开票')
+  await submitDialog(buyerPage, 'business/reconciliations/supplier-monthly/check/')
+  await expect(mPanel).toContainText('已对账')
+  await expect(mPanel).toContainText('采购说明：供应商次月开票')
+  await expect(mPanel.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
   await buyerPage.screenshot({ path: info.outputPath('purchases-supplier-monthly-buyer.png'), fullPage: true, animations: 'disabled' })
 })

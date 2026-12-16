@@ -158,6 +158,7 @@
   "due_date",
   "id",
   "kind",
+  "monthly_settled",
   "paid_amount",
   "partner_name",
   "payment_schedule",

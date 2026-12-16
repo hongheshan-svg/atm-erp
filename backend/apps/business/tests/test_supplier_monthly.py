@@ -42,9 +42,15 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         rows = {row['supplier']: row for row in self.overview(role)['rows']}
         return rows.get((supplier or self.supplier).pk)
 
-    def check(self, row=None, status=200, role='finance', **extra):
+    def check(self, row=None, status=200, role='purchaser', **extra):
         row = row or self.row()
-        data = {'supplier': row['supplier'], 'month': self.month, 'expected_snapshot': row['check_hash'], **extra}
+        data = {
+            'supplier': row['supplier'],
+            'month': self.month,
+            'expected_snapshot': row['check_hash'],
+            'reason': '供应商次月开票',
+            **extra,
+        }
         return self.post(role, PATH + 'check/', data, status=status)
 
     def test_all_suppliers_are_listed_with_the_same_totals_as_the_single_report(self):
@@ -106,20 +112,151 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.assertEqual(SupplierStatement.objects.filter(void_reason='').count(), 1)
         self.assertEqual(SupplierStatement.objects.count(), 2)
 
-    def test_uncheck_needs_a_reason_and_only_finance_may_mark(self):
+    def test_only_purchasing_checks_and_unchecks_with_a_reason(self):
         self.received()
         row = self.row()
-        for role in ('purchaser', 'manager', 'warehouse'):
+        for role in ('finance', 'manager', 'warehouse'):
             self.check(row, status=403, role=role)
         self.check(row)
         data = {'supplier': self.supplier.pk, 'month': self.month}
-        self.post('finance', PATH + 'uncheck/', data, status=400)
-        self.post('purchaser', PATH + 'uncheck/', {**data, 'reason': '点错'}, status=403)
-        self.post('finance', PATH + 'uncheck/', {**data, 'reason': '点错'})
+        self.post('purchaser', PATH + 'uncheck/', data, status=400)
+        self.post('finance', PATH + 'uncheck/', {**data, 'reason': '点错'}, status=403)
+        self.post('purchaser', PATH + 'uncheck/', {**data, 'reason': '点错'})
         self.assertEqual(self.row()['status'], 'pending')
-        self.post('finance', PATH + 'uncheck/', {**data, 'reason': '再撤'}, status=409)
+        self.post('purchaser', PATH + 'uncheck/', {**data, 'reason': '再撤'}, status=409)
 
-    def confirm(self):
+    def invoice(self, purchase, amount, number='INV-1'):
+        return self.post(
+            'finance',
+            'invoices/',
+            {
+                'direction': 'input',
+                'invoice_number': number,
+                'invoice_date': str(timezone.localdate()),
+                'amount': amount,
+                'purchase': purchase.pk,
+            },
+            status=201,
+        )
+
+    def test_missing_invoices_need_an_explanation(self):
+        purchase = self.received()
+        row = self.row()
+        self.assertEqual((row['invoiced'], row['uninvoiced']), ('0.00', '200.00'))
+        self.assertIn('reason', self.check(row, status=400, reason=''))
+        self.invoice(purchase, '120.00')
+        # 发票登记后页面上的数据已过期，须刷新再对账。
+        self.check(row, status=409)
+        self.check(status=400, reason='')
+        self.check(reason='余款次月开票')
+        row = self.row('finance')
+        self.assertEqual((row['status'], row['check_reason']), ('confirmed', '余款次月开票'))
+        self.assertEqual((row['uninvoiced'], row['checked_uninvoiced']), ('80.00', '80.00'))
+        # 补齐发票不算变动；发票齐全时不必写说明。
+        self.invoice(purchase, '80.00', 'INV-2')
+        self.assertEqual(self.row()['status'], 'confirmed')
+        self.check(reason='')
+        self.assertEqual(self.row()['uninvoiced'], '0.00')
+
+    def test_voided_invoice_after_check_blocks_confirmation(self):
+        purchase = self.received()
+        invoice = self.invoice(purchase, '200.00')
+        self.check(reason='')
+        self.post('finance', f'invoices/{invoice["id"]}/void/', {'reason': '供应商重开'})
+        self.assertEqual(self.row()['status'], 'changed')
+        self.confirm(status=409)
+        self.invoice(purchase, '200.00', 'INV-3')
+        self.assertEqual(self.row()['status'], 'confirmed')
+        self.confirm()
+
+    def test_goods_received_after_the_month_do_not_count_as_uninvoiced(self):
+        self.received()
+        last_month = str(timezone.localdate().replace(day=1) - timedelta(days=1))[:7]
+        with connection.cursor() as cursor:
+            cursor.execute(f'UPDATE {StockMove._meta.db_table} SET received_date = %s', [f'{last_month}-15'])
+        self.received(quantity='1')
+        report = self.get('finance', PATH, {'supplier': self.supplier.pk, 'month': last_month})
+        self.assertEqual(report['totals']['uninvoiced'], '200.00')
+        self.assertEqual(self.get('finance', PATH, {'month': last_month})['rows'][0]['uninvoiced'], '200.00')
+        self.assertEqual(self.row()['uninvoiced'], '300.00')
+
+    def test_finance_confirms_only_after_purchasing_has_checked(self):
+        purchase = self.received()
+        self.confirm(status=409)
+        single = {
+            'entry': purchase.entry.pk,
+            'kind': 'settlement',
+            'settlement_month': self.month,
+            'counterparty_balance': '200.00',
+            'approved_amount': '200.00',
+        }
+        self.post('finance', 'reconciliations/', single, status=409)
+        self.assertFalse(Reconciliation.objects.exists())
+        self.check()
+        self.receive(purchase, '1')
+        self.confirm(status=409)
+        self.check()
+        statement = self.confirm()['reconciliations'][0]
+        # 财务已生成付款依据后，须先作废才能撤销对账。
+        undo = {'supplier': self.supplier.pk, 'month': self.month, 'reason': '供应商账单有误'}
+        self.post('purchaser', PATH + 'uncheck/', undo, status=409)
+        self.post('finance', f'reconciliations/{statement}/void/', {'reason': '供应商账单有误'})
+        self.post('purchaser', PATH + 'uncheck/', undo)
+        self.confirm(status=409)
+
+    def single(self, purchase, **extra):
+        return {
+            'entry': purchase.entry.pk,
+            'kind': 'settlement',
+            'counterparty_balance': str(purchase.entry.amount),
+            'approved_amount': '200.00',
+            **extra,
+        }
+
+    def test_monthly_terms_cannot_be_settled_one_by_one_around_purchasing(self):
+        purchase = self.received()
+        # 升级前留下的单张草稿也不能再确认。
+        draft = self.post('finance', 'reconciliations/', self.single(purchase), status=201)
+        type(purchase).objects.filter(pk=purchase.pk).update(payment_term='month30')
+        self.post('finance', f'reconciliations/{draft["id"]}/confirm/', {}, status=409)
+        self.check()
+        rejected = self.post('finance', 'reconciliations/', self.single(purchase), status=409)
+        self.assertIn('供应商月度对账', str(rejected))
+        self.assertTrue(self.get('finance', f'entries/{purchase.entry.pk}/')['monthly_settled'])
+        # 预付款核准不受影响；财务仍可按采购完成的对账确认并付款。
+        self.post('finance', 'reconciliations/', self.single(purchase, kind='prepayment', basis='合同预付'), status=201)
+        statement = self.confirm()['reconciliations'][0]
+        pay = {'amount': '200.00', 'date': str(timezone.localdate()), 'reason': '月结付款', 'reconciliation': statement}
+        self.post('finance', f'entries/{purchase.entry.pk}/pay/', pay)
+
+    def test_cash_and_fixed_date_purchases_are_still_settled_one_by_one(self):
+        for term in ('cash', 'manual'):
+            purchase = self.received()
+            type(purchase).objects.filter(pk=purchase.pk).update(payment_term=term)
+            self.assertFalse(self.get('finance', f'entries/{purchase.entry.pk}/')['monthly_settled'])
+            draft = self.post('finance', 'reconciliations/', self.single(purchase), status=201)
+            self.post('finance', f'reconciliations/{draft["id"]}/confirm/', {})
+
+    def test_draft_for_the_month_needs_the_check_to_still_stand(self):
+        purchase = self.received()
+        self.check()
+        data = self.single(purchase, settlement_month=self.month, counterparty_balance='200.00')
+        draft = self.post('finance', 'reconciliations/', data, status=201)
+        undo = {'supplier': self.supplier.pk, 'month': self.month, 'reason': '供应商账单有误'}
+        self.post('purchaser', PATH + 'uncheck/', undo)
+        self.post('finance', f'reconciliations/{draft["id"]}/confirm/', {}, status=409)
+        self.check()
+        self.post('finance', f'reconciliations/{draft["id"]}/confirm/', {})
+
+    def test_marks_from_earlier_versions_stay_valid(self):
+        self.received()
+        self.check()
+        SupplierStatement._base_manager.update(uninvoiced=None)
+        row = self.row()
+        self.assertEqual((row['status'], row['checked_uninvoiced']), ('confirmed', None))
+        self.confirm()
+
+    def confirm(self, status=200):
         report = self.get('finance', PATH, {'supplier': self.supplier.pk, 'month': self.month})
         return self.post(
             'finance',
@@ -130,10 +267,12 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
                 'expected_snapshot': report['snapshot_hash'],
                 'counterparty_balance': report['totals']['closing'],
             },
+            status=status,
         )
 
-    def test_confirm_marks_too_and_paying_on_it_is_not_a_change(self):
+    def test_paying_on_the_confirmed_statement_is_not_a_change(self):
         purchase = self.received()
+        self.check()
         statement = self.confirm()['reconciliations'][0]
         self.assertEqual(self.row()['status'], 'confirmed')
         self.post(
@@ -169,6 +308,7 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
 
     def test_upgrade_marks_months_confirmed_before_this_version(self):
         self.received()
+        self.check()
         self.confirm()
         SupplierStatement._base_manager.all()._raw_delete('default')
         self.assertEqual(self.row()['status'], 'pending')

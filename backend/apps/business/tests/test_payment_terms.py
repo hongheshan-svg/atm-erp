@@ -91,7 +91,21 @@ class PaymentTermsTests(BusinessFixtures, TestCase):
             self.assertEqual(detail['due_amount'], '200.00')
             result = reports.summary({})
             self.assertEqual(result['summary']['overdue_payable'], '200.00')
-        statement = self.reconciliation_data(entry)
+        # 月结采购：采购完成对账后，财务按月确认生成付款依据。
+        path, month = 'reconciliations/supplier-monthly/', str(TODAY)[:7]
+        self.check_month(month)
+        report = self.get('finance', path, {'supplier': self.supplier.pk, 'month': month})
+        confirmed = self.post(
+            'finance',
+            path,
+            {
+                'supplier': self.supplier.pk,
+                'month': month,
+                'expected_snapshot': report['snapshot_hash'],
+                'counterparty_balance': report['totals']['closing'],
+            },
+        )
+        statement = {'reconciliation': confirmed['reconciliations'][0]}
         payment = self.post(
             'finance',
             f'entries/{entry.pk}/pay/',

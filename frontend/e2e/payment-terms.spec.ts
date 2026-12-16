@@ -100,6 +100,11 @@ test('供应商月结默认值带入采购，跨月收货显示各自到期金�
   } else await month.fill('2026-08')
   await page.getByRole('button', { name: '查询月度对账', exact: true }).click()
   await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('期初 200.00')
+  // 采购先完成对账（发票未齐须写原因），财务才有「确认月度对账」。
+  await expect(page.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '对账', exact: true }).click()
+  await dialog(page).getByLabel('发票未齐的原因', { exact: true }).fill('隔离验收次月开票')
+  await submitDialog(page, 'business/reconciliations/supplier-monthly/check/')
   await page.getByRole('button', { name: '确认月度对账', exact: true }).click()
   await dialog(page).getByLabel('供应商确认的期末余额', { exact: true }).fill('500.00')
   await dialog(page).getByLabel('核对依据与说明', { exact: true }).fill('隔离验收供应商八月账单')
