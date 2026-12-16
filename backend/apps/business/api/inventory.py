@@ -76,6 +76,11 @@ class StockView(ImportableMixin, ReadView):
         return Response(inventory.opening(request.user, key(request), request.data))
 
     @action(detail=False, methods=['post'])
+    def register(self, request):
+        """从 BOM 行登记库房已有、系统未录的实物库存。"""
+        return Response(inventory.register(request.user, key(request), request.data))
+
+    @action(detail=False, methods=['post'])
     def issue(self, request):
         return Response(inventory.issue(request.user, key(request), request.data))
 

@@ -83,6 +83,8 @@ class PurchaseOrder(StatusFlow, BaseModel):
     # 供应商质保月数，按每批合格收货日起算；默认一年，与采购合同质保条款同一来源。
     warranty_months = models.PositiveSmallIntegerField(default=12)
     note = models.CharField(max_length=500, blank=True)
+    # 本单合同上的项目号与甲方信息（键见 services/purchase_contract.py 的 CONTRACT_FIELDS）；没写的项沿用项目和公司资料。
+    contract_info = models.JSONField(default=dict, blank=True)
     # 金额达到二级审批线时，第一位审批人先批，经理终审后才转为待收货；重新提交时清空。
     first_approved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+'

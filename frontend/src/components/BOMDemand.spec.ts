@@ -788,3 +788,35 @@ it('展示装配单元齐套卡脖子看板并支持一键筛出未齐套行与�
   expect(wrapper.get('[aria-label="BOM导出范围"]').text()).toContain('当前筛选 2 项')
   wrapper.unmount()
 })
+
+it('仓管、采购经理可在缺料行登记现有库存，采购员不可；库存够的行标「库存满足」', async () => {
+  const lines = [
+    { bom_line: 1, item: 11, item_code: 'S1', item_name: '气缸', unit: '件', quantity: '5', shortage: '3.000', available: '2', kitting_status: 'shortage' },
+    { bom_line: 2, item: 12, item_code: 'S2', item_name: '接头', unit: '件', quantity: '4', shortage: '0', available: '4', kitting_status: 'ready' },
+  ]
+  const open = async (role: string) => {
+    user.value = { roles: [role] }
+    vi.mocked(read).mockImplementation(async path => (path.includes('/locations/') ? ['主仓'] : { lines }) as any)
+    const wrapper = mount(BOMDemand, { props: { projectId: 1, status: 'active', initialView: 'purchase' }, global: { plugins: [ElementPlus], stubs: { RouterLink: true, ActionDialog: true } } })
+    await flushPromises()
+    return wrapper
+  }
+  for (const role of ['warehouse', 'purchase_manager']) {
+    const wrapper = await open(role)
+    const buttons = wrapper.findAll('button').filter(button => button.text() === '登记库存')
+    expect(buttons).toHaveLength(1)
+    await buttons[0]!.trigger('click')
+    await flushPromises()
+    const command = wrapper.findComponent({ name: 'ActionDialog' }).props('command') as any
+    expect(command).toMatchObject({ title: '登记现有库存', path: '/business/stocks/register/', initial: { quantity: '3', location: '主仓' } })
+    expect(command.prepare({ quantity: '3' })).toEqual({ quantity: '3', bom_line: 1 })
+    expect(command.successNote({ shortage: '0.000' })).toContain('无需下单')
+    expect(command.successNote({ shortage: '1.000' })).toContain('仍缺 1')
+    await wrapper.get('.shortage-toggle input').setValue(false)
+    expect(wrapper.text()).toContain('库存满足')
+    wrapper.unmount()
+  }
+  const purchaser = await open('purchaser')
+  expect(purchaser.findAll('button').some(button => button.text() === '登记库存')).toBe(false)
+  purchaser.unmount()
+})

@@ -134,3 +134,29 @@ it('换版或取消余量后合同打印页按现行有效含税合计与有效�
   expect(wrapper.findAll('tbody tr')[0]!.text()).toContain('原 40.00')
   wrapper.unmount()
 })
+
+it('合同显示项目号和甲方联系人，采购可按单修改；带出本人上次填写的联系方式，财务只读', async () => {
+  user.value = { id: 1, roles: ['purchaser'] }
+  const current = { ...complete, project_code: 'ATM26001', buyer: { name: '采购方', address: '公司地址', contact: '', phone: '123' }, contact_default: { contact: '上次联系人', phone: '139' } }
+  vi.mocked(read).mockResolvedValue(current)
+  const { wrapper } = await mountContract()
+  expect(wrapper.get('article').text()).toContain('项目号：ATM26001')
+  expect(wrapper.get('.contract-parties').text()).not.toContain('上次联系人')
+  await wrapper.findAll('button').find(button => button.text() === '修改项目号 / 甲方信息')!.trigger('click')
+  await flushPromises()
+  const dialog = wrapper.findComponent(ActionDialog), command = dialog.props('command')!
+  expect(command.path).toBe('/business/purchases/1/contract-info/')
+  expect(command.initial).toEqual({ project_code: 'ATM26001', buyer_name: '采购方', buyer_address: '公司地址', buyer_contact: '上次联系人', buyer_phone: '139' })
+  // 清空的项提交空串，服务端据此恢复默认。
+  expect(command.prepare!({ project_code: 'X' })).toEqual({ project_code: 'X', buyer_name: '', buyer_address: '', buyer_contact: '', buyer_phone: '' })
+  vi.mocked(read).mockResolvedValue({ ...current, project_code: 'X', buyer: { ...current.buyer, contact: '张工', phone: '139' } })
+  dialog.vm.$emit('saved', {})
+  await flushPromises()
+  expect(read).toHaveBeenLastCalledWith('/business/purchases/1/contract-preview/', { version: 'current' })
+  expect(wrapper.get('.contract-parties').text()).toContain('联系人：张工；电话：139')
+  wrapper.unmount()
+  user.value = { id: 2, roles: ['finance'] }
+  const readonly = await mountContract()
+  expect(readonly.wrapper.text()).not.toContain('修改项目号 / 甲方信息')
+  readonly.wrapper.unmount()
+})
