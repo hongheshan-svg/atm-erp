@@ -37,6 +37,69 @@ class PurchaseContractTests(BusinessFixtures, TestCase):
             sha256='a' * 64,
         )
 
+    def test_contract_project_code_and_buyer_are_editable_per_order(self):
+        current = self.preview()
+        self.assertEqual(current['project_code'], self.project.code)
+        self.assertEqual((current['buyer']['contact'], current['buyer']['phone']), ('', '123'))
+        data = {
+            'project_code': 'HT-外部-01',
+            'buyer_name': '采购方',
+            'buyer_address': '分公司地址',
+            'buyer_contact': '采购联系人',
+            'buyer_phone': '13800000000',
+        }
+        self.post('purchaser', self.url + 'contract-info/', data)
+        changed = self.preview()
+        self.assertEqual(changed['project_code'], 'HT-外部-01')
+        self.assertEqual(changed['buyer']['address'], '分公司地址')
+        self.assertEqual((changed['buyer']['contact'], changed['buyer']['phone']), ('采购联系人', '13800000000'))
+        self.assertEqual(changed['contact_default'], {'contact': '采购联系人', 'phone': '13800000000'})
+        self.assertNotEqual(changed['snapshot_hash'], current['snapshot_hash'])
+        # 与公司资料相同的项不另存，公司资料更新后合同跟随；项目和公司资料本身不变。
+        self.purchase_order.refresh_from_db()
+        self.assertNotIn('buyer_name', self.purchase_order.contract_info)
+        self.project.refresh_from_db()
+        self.assertNotEqual(self.project.code, 'HT-外部-01')
+        self.assertEqual(Company.objects.get(pk=1).phone, '123')
+        log = AuditLog.objects.get(operation='purchase.contract_info')
+        self.assertEqual(log.detail['after']['buyer_phone'], '13800000000')
+        # 留空恢复默认。
+        self.post('purchaser', self.url + 'contract-info/', dict.fromkeys(data, ''))
+        restored = self.preview()
+        self.assertEqual((restored['project_code'], restored['buyer']['phone']), (self.project.code, '123'))
+
+    def test_contract_info_rejects_other_roles_unknown_fields_and_cancelled_orders(self):
+        url = self.url + 'contract-info/'
+        for role in ('warehouse', 'finance', 'member'):
+            response = self.clients[role].post('/api/business/' + url, {}, format='json', HTTP_IDEMPOTENCY_KEY=role)
+            self.assertIn(response.status_code, (403, 404), role)
+        self.post('purchaser', url, {'supplier_name': '改乙方'}, status=400)
+        self.post('purchaser', url, {'buyer_phone': '1' * 51}, status=400)
+        self.post('purchaser', self.url + 'cancel-remainder/', {'reason': '整单取消'})
+        self.purchase_order.refresh_from_db()
+        self.assertEqual(self.purchase_order.status, 'cancelled')
+        self.post('purchaser', url, {'buyer_phone': '1'}, status=409)
+
+    def test_archived_contract_keeps_old_buyer_and_reports_changed_buyer_name(self):
+        self.post(
+            'purchaser',
+            self.url + 'archive-contract/',
+            {
+                'expected_snapshot': self.preview()['snapshot_hash'],
+                'document': self.document().pk,
+                'delivery_address': '收货地点',
+                'confirmed': True,
+            },
+            status=201,
+        )
+        self.post('purchaser', self.url + 'contract-info/', {'buyer_phone': '999'})
+        self.assertEqual(self.preview()['changes_since_archive'], [])
+        self.post('purchaser', self.url + 'contract-info/', {'buyer_name': '采购方分公司'})
+        self.assertEqual(self.preview()['changes_since_archive'], ['甲方名称 采购方 → 采购方分公司'])
+        # 只提交一项时其余已填的项保留；已归档版本不变。
+        self.assertEqual(self.preview()['buyer']['phone'], '999')
+        self.assertEqual(self.preview('1')['buyer']['name'], '采购方')
+
     def test_current_template_contains_automation_terms_and_order_warranty(self):
         self.purchase_order.warranty_months = 24
         self.purchase_order.save()

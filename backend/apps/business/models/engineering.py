@@ -19,6 +19,8 @@ class BOMLine(BaseModel):
     item = models.ForeignKey('Item', models.PROTECT)
     quantity = quantity(validators=[MinValueValidator(Decimal('0.001'))])
     change_note = models.CharField(max_length=500, blank=True)
+    # 行备注：采购、仓管、工程师随时可写，与每次修订都要重填的变更说明分开，不影响数量、缺料和 BOM 版本。
+    remark = models.CharField(max_length=500, blank=True, default='')
     assembly_unit = models.CharField(max_length=100, blank=True)
 
     class Meta(BaseModel.Meta):

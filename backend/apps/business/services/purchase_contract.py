@@ -13,10 +13,19 @@ from apps.core.api import Conflict
 from apps.core.models import Company
 from apps.core.permissions import MONEY_READERS, PURCHASERS, require_project, require_role
 
-from ..models import Document, PurchaseContractVersion, PurchaseLine
+from ..models import Document, PurchaseContractVersion, PurchaseLine, PurchaseOrder
 from .common import ZERO, audit, fields, lookup, rounded, save, state, text
 from .contract_clauses import TEMPLATE_VERSION, clauses
-from .supply import purchase_action, total
+from .supply import purchase_action, require_draft_owner, total
+
+# 采购可按单改写的合同信息及长度上限；留空即恢复默认（项目编号、公司资料），不回写项目和公司资料。
+CONTRACT_FIELDS = {
+    'project_code': 100,
+    'buyer_name': 150,
+    'buyer_address': 250,
+    'buyer_contact': 80,
+    'buyer_phone': 50,
+}
 
 
 def preview(actor, purchase):
@@ -24,6 +33,7 @@ def preview(actor, purchase):
     require_project(actor, purchase.project, MONEY_READERS | PURCHASERS)
     company = Company.objects.first()
     supplier = purchase.supplier
+    custom = purchase.contract_info or {}
     lines = list(purchase.lines.all())
     cancelled = sum(
         (
@@ -49,10 +59,12 @@ def preview(actor, purchase):
         'date': timezone.localdate(purchase.created_at),
         'updated_at': purchase.updated_at,
         'project': purchase.project.name,
+        'project_code': custom.get('project_code') or purchase.project.code,
         'buyer': {
-            'name': company.name if company else '',
-            'address': company.address if company else '',
-            'phone': company.phone if company else '',
+            'name': custom.get('buyer_name') or (company.name if company else ''),
+            'address': custom.get('buyer_address') or (company.address if company else ''),
+            'contact': custom.get('buyer_contact', ''),
+            'phone': custom.get('buyer_phone') or (company.phone if company else ''),
             'tax_id': company.tax_id if company else '',
             'bank_name': company.bank_name if company else '',
             'bank_account': company.bank_account if company else '',
@@ -129,7 +141,7 @@ def by_item(snapshot):
 
 def contract_changes(archived, current):
     """归档版本到当前采购资料的合同实质变化：各物料（含图档版本）的有效数量（扣除取消）、单价、交期，
-    以及整单交期与付款条件。收货进度、状态和双方联系方式不算合同变化。返回逐条中文说明，空列表表示一致。
+    以及整单交期、付款条件和甲方名称。收货进度、状态和双方联系方式不算合同变化。返回逐条中文说明，空列表表示一致。
     """
     changes = []
     old, new = by_item(archived), by_item(current)
@@ -161,6 +173,9 @@ def contract_changes(archived, current):
     terms = ('payment_term', 'payment_days', 'payment_due_date')
     if any(str(archived.get(field) or '') != str(current.get(field) or '') for field in terms):
         changes.append('付款条件已变化')
+    buyer_before, buyer_after = ((data.get('buyer') or {}).get('name') or '' for data in (archived, current))
+    if buyer_before != buyer_after:
+        changes.append(f'甲方名称 {buyer_before or "—"} → {buyer_after or "—"}')
     return changes
 
 
@@ -190,6 +205,49 @@ def fingerprint(data):
     return hashlib.sha256(
         json.dumps(data, cls=DjangoJSONEncoder, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()
+
+
+def contact_default(actor):
+    """本人最近一次在合同上填写的甲方联系人和电话：下一张合同打开修改时带出，免得每单重填。"""
+    latest = (
+        PurchaseOrder.objects.filter(created_by=actor)
+        .exclude(contract_info={})
+        .order_by('-updated_at')
+        .values_list('contract_info', flat=True)
+        .first()
+        or {}
+    )
+    return {'contact': latest.get('buyer_contact', ''), 'phone': latest.get('buyer_phone', '')}
+
+
+def update_info(actor, key, purchase_id, data):
+    """改写本单合同上的项目号与甲方信息；只影响当前合同，已归档版本不变。"""
+
+    def execute(user, purchase):
+        fields(data, set(CONTRACT_FIELDS))
+        state(purchase, {'draft', 'submitted', 'approved', 'partial', 'received'})
+        if purchase.status in {'draft', 'submitted'}:
+            require_draft_owner(user, purchase)
+        before = purchase.contract_info or {}
+        values = {
+            name: text(data, name, default=before.get(name, ''), maximum=maximum)
+            for name, maximum in CONTRACT_FIELDS.items()
+        }
+        company = Company.objects.first()
+        defaults = {
+            'project_code': purchase.project.code,
+            'buyer_name': company.name if company else '',
+            'buyer_address': company.address if company else '',
+            'buyer_phone': company.phone if company else '',
+        }
+        # 与默认值相同的不另存，公司资料以后更新时合同照常跟随。
+        purchase.contract_info = {
+            name: value for name, value in values.items() if value and value != defaults.get(name)
+        }
+        save(purchase, user)
+        return audit(user, 'purchase.contract_info', purchase, before=before, after=purchase.contract_info)
+
+    return purchase_action(actor, key, 'purchase.contract_info', purchase_id, data, PURCHASERS, execute)
 
 
 def archive(actor, key, purchase_id, data):

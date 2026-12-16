@@ -27,11 +27,22 @@ export const columns: Record<string, Column[]> = {
     C('required_date', '需求日期'), C('application_date', '申请日期'), C('applicant', '申请人'),
     C('unit', '单位'),
     C('change_note', '变更说明'),
+    C('remark', '备注'),
   ],
 }
 // 本项目已用的单元名做输入候选：同一工位只差一个空格也会被当成新单元，新增一行、需求虚增。
 export const unitNames = (lines: Row[]) => [...new Set<string>(lines.map(line => String(line.assembly_unit || '')).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
 const unitField = (lines: Row[], optional = true): Field => ({ ...t('assembly_unit', '单元', optional), suggestions: unitNames(lines), placeholder: '可下拉选择现有单元' })
+// 行备注：采购、仓管、工程师都能随时改，不算 BOM 修订、不用写变更说明。
+export const remarkCommand = (line: Row): Command => ({
+  title: '修改备注',
+  subject: [line.item_code, line.item_name, line.assembly_unit].filter(Boolean).join(' · '),
+  path: `/business/bom/${line.bom_line}/remark/`,
+  submitLabel: '保存备注',
+  fields: [{ key: 'remark', label: '备注', type: 'textarea', optional: true, hint: '最多 500 字，清空即删除。备注只作说明，不会扣减缺料；库房有实物请用「登记库存」。' }],
+  initial: { remark: line.remark || '' },
+  prepare: data => ({ remark: data.remark ?? '' }),
+})
 export function createLabel(resource: string) {
   return ({} as Record<string, string | boolean>)[resource] || ''
 }

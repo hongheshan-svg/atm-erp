@@ -85,7 +85,7 @@ class PurchaseView(ImportableMixin, ReadView):
 
     @action(detail=True, methods=['get'], url_path='contract-preview')
     def contract_preview(self, request, pk=None):
-        from ..services.purchase_contract import contract_changes, fingerprint, preview
+        from ..services.purchase_contract import contact_default, contract_changes, fingerprint, preview
 
         purchase = self.get_object()
         current = preview(request.user, purchase)
@@ -110,8 +110,15 @@ class PurchaseView(ImportableMixin, ReadView):
                 # 最近一次归档之后合同实质内容的变化（如换版改单、改价、取消余量），提醒与供应商确认后归档新版本。
                 'latest_archived_version': versions[0].version if versions else None,
                 'changes_since_archive': contract_changes(versions[0].snapshot, current) if versions else [],
+                'contact_default': contact_default(request.user),
             }
         )
+
+    @action(detail=True, methods=['post'], url_path='contract-info')
+    def contract_info(self, request, pk=None):
+        from ..services.purchase_contract import update_info
+
+        return Response(update_info(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['post'], url_path='archive-contract')
     def archive_contract(self, request, pk=None):

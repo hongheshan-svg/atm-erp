@@ -50,6 +50,10 @@ class BOMView(ReadView):
         return Response(corrections.remove_bom(request.user, key(request), pk, request.data))
 
     @action(detail=True, methods=['post'])
+    def remark(self, request, pk=None):
+        return Response(bom.set_remark(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'])
     def replace(self, request, pk=None):
         return Response(corrections.replace_bom(request.user, key(request), pk, request.data))
 

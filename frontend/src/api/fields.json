@@ -103,6 +103,7 @@
   "project",
   "purchase_url",
   "quantity",
+  "remark",
   "required_date",
   "specification",
   "unit",

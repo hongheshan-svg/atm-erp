@@ -319,7 +319,7 @@ def output(row, state):
         'required_date': earliest_required.isoformat() if earliest_required else None,
         'application_date': min(applied).isoformat() if applied else None,
         'applicants': joined(line.applicant for line in lines),
-        'notes': joined((line.change_note for line in lines), '；'),
+        'notes': joined((value for line in lines for value in (line.remark, line.change_note)), '；'),
         'status': state,
         'status_label': STATUSES[state],
         'shortage': quantity_text(row['shortage_value']),

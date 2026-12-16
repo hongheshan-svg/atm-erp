@@ -65,6 +65,28 @@ export const columns: Record<string, Column[]> = {
     { key: 'created_at', label: '领料时间', format: row => dateTimeText(row.created_at) },
   ],
 }
+// BOM 缺料行「登记现有库存」：实物在库房、系统里没有时由仓管或采购经理补录，登记后缺料自动扣减。
+export const stockRegistrar = () => can(['admin', 'warehouse', 'purchase_manager'])
+export async function registerStockCommand(line: Row): Promise<Command> {
+  const locations: string[] = await read('/business/stocks/locations/')
+  return {
+    title: '登记现有库存',
+    subject: [line.item_code, line.item_name, line.specification].filter(Boolean).join(' · '),
+    path: '/business/stocks/register/',
+    submitLabel: '登记入库',
+    fields: [
+      { ...positiveQuantity, label: `库房实有数量${line.unit ? `（${line.unit}）` : ''}`, hint: '只填系统里还没有的数量，按实物填写，可以多于本行缺料。' },
+      { key: 'location', label: '库位', initial: '主仓', suggestions: locations },
+      { key: 'new_location', label: '新建库位', type: 'boolean', initial: false, optional: true, hint: '仅首次使用某个库位时勾选，避免同一库位录成多种写法。' },
+      { key: 'unit_cost', label: '单位成本（元）', numeric: { scale: 2, min: 0 }, hint: '按原采购单价填写，领料时计入项目材料成本；查不到时与采购核对估价，确无成本填 0。' },
+      { ...reason, label: '说明', type: 'textarea', placeholder: '如：上个项目余料，已清点' },
+    ],
+    initial: { quantity: quantityText(line.shortage, ''), location: '主仓' },
+    prepare: data => ({ ...data, bom_line: line.bom_line }),
+    notice: { type: 'info', text: '用于库房已有、系统里没有的实物。登记后进入全公司共享库存，不为本项目预留，其他项目也能领；确定归本项目用的请尽早领料。采购到货请在采购单「收货」，不要在这里重复登记。' },
+    successNote: result => (Number(result.shortage) > 0 ? `库存已登记，本行仍缺 ${quantityText(result.shortage)}，请继续采购。` : '库存已登记，本行不再缺料，无需下单。') + (Number(result.other_projects) > 0 ? `注意：另有 ${result.other_projects} 个项目也待领这种物料，库存不预留，请核对「其他项目待领」，归本项目用的尽早领料。` : ''),
+  }
+}
 export function createLabel(resource: string) {
   return (
     ({ stocks: can(['admin']) && '期初入库' } as Record<string, string | boolean>)[resource] || ''

@@ -320,6 +320,7 @@ class BOMSerializer(serializers.ModelSerializer):
             'purchase_url',
             'quantity',
             'change_note',
+            'remark',
             'updated_at',
         ]
 

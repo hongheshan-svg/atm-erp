@@ -22,7 +22,15 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, Entry, IssueSlip, Item, Project, PurchaseLine, PurchaseOrder, Stock, StockMove, Task
-from .bom import claimed_by_others, claimed_by_others_by_item, issued, issued_by_item
+from .bom import (
+    BOM_STATES,
+    claimed_by_others,
+    claimed_by_others_by_item,
+    competing_demand,
+    issued,
+    issued_by_item,
+    line_shortage,
+)
 from .common import (
     ZERO,
     audit,
@@ -76,6 +84,49 @@ def opening(actor, key, data):
         payload=data,
         authorize=lambda user: require_role(user, ADMIN),
         execute=execute,
+    )
+
+
+def register(actor, key, data):
+    """从 BOM 行登记库房已有、但系统里没有的实物：进入共享库存，缺料随之扣减，之后照常领料。
+
+    库位没有历史时记期初，已有历史时记盘点增加；不归属项目，也不算项目采购到货。
+    """
+    bom_line = lookup(BOMLine, data.get('bom_line') if isinstance(data, dict) else None, 'bom_line')
+
+    def execute(user, project):
+        fields(data, {'bom_line', 'location', 'new_location', 'quantity', 'unit_cost', 'reason'})
+        state(project, BOM_STATES | {'warranty'})
+        line = lookup(BOMLine, bom_line.pk, 'bom_line', project=project)
+        if not line.item.is_active:
+            raise Conflict('物料已停用，请先在 BOM 里替换为在用物料。')
+        qty = number(data.get('quantity'), 'quantity', 3, positive=True)
+        value = number(rounded(qty * number(data.get('unit_cost'), 'unit_cost')), 'value')
+        reason = text(data, 'reason')
+        location = location_value(data)
+        stock = lock_stocks([line.item_id], location, user)[line.item_id]
+        kind = 'count' if stock.moves.exists() else 'opening'
+        stock.quantity += qty
+        stock.value += value
+        save(stock, user)
+        move = save(StockMove(stock=stock, kind=kind, quantity=qty, value=value, reason=reason), user)
+        result = audit(
+            user,
+            'stock.register',
+            move,
+            project=project.pk,
+            bom_line=line.pk,
+            item=line.item_id,
+            location=location,
+            quantity=str(qty),
+            reason=reason,
+        )
+        # 共享库存不为本项目预留：同时返回还有几个项目待领同一物料，提醒尽早领料。
+        others = competing_demand(project, [line.item_id]).get(line.item_id, {}).get('projects', 0)
+        return {**result, 'shortage': str(line_shortage(line)), 'other_projects': others}
+
+    return project_action(
+        actor, key, 'stock.register', bom_line.project_id, data, WAREHOUSE | {'purchase_manager'}, execute
     )
 
 

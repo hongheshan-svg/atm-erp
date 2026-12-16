@@ -55,6 +55,103 @@ class InventoryTests(BusinessFixtures, TestCase):
         )
         return Stock.objects.get(item=self.item)
 
+    def demand_row(self):
+        return self.get('purchaser', f'projects/{self.project.pk}/demand/')['lines'][0]
+
+    def register_data(self, **changes):
+        return {
+            'bom_line': BOMLine.objects.get(project=self.project).pk,
+            'quantity': '3',
+            'unit_cost': '20',
+            'reason': '上个项目余料，已清点',
+            **changes,
+        }
+
+    def test_register_existing_stock_from_bom_line_removes_shortage_and_can_be_issued(self):
+        self.assertEqual(Decimal(self.demand_row()['shortage']), 5)
+        key = str(uuid.uuid4())
+        first = self.post('warehouse', 'stocks/register/', self.register_data(), key=key)
+        self.assertEqual((Decimal(first['shortage']), first['other_projects']), (2, 0))
+        # 重复提交只登记一次。
+        self.post('warehouse', 'stocks/register/', self.register_data(), key=key)
+        stock = Stock.objects.get(item=self.item)
+        self.assertEqual((stock.quantity, stock.value), (Decimal('3'), Decimal('60')))
+        # 已有历史的库位继续登记记为盘点增加。
+        second = self.post('purchase_manager', 'stocks/register/', self.register_data(quantity='2', unit_cost='30'))
+        self.assertEqual(Decimal(second['shortage']), 0)
+        stock.refresh_from_db()
+        self.assertEqual((stock.quantity, stock.value), (Decimal('5'), Decimal('120')))
+        self.assertEqual(
+            list(StockMove.objects.order_by('pk').values_list('kind', 'project')),
+            [
+                ('opening', None),
+                ('count', None),
+            ],
+        )
+        row = self.demand_row()
+        self.assertEqual((Decimal(row['shortage']), row['kitting_status']), (0, 'ready'))
+        self.assertEqual(AuditLog.objects.filter(operation='stock.register').count(), 2)
+        self.issue(stock, '5')
+
+    def test_bom_remark_is_editable_without_touching_revision_or_shortage(self):
+        line = BOMLine.objects.get(project=self.project)
+        version, url = self.bom_version(self.project.pk), f'bom/{line.pk}/remark/'
+        for role in ('purchaser', 'warehouse', 'manager'):
+            self.post(role, url, {'remark': f'{role} 库房有 2 件'})
+            self.assertEqual(self.demand_row()['remark'], f'{role} 库房有 2 件')
+        self.assertEqual(self.bom_version(self.project.pk), version)
+        self.assertEqual(Decimal(self.demand_row()['shortage']), 5)
+        self.assertEqual(AuditLog.objects.filter(operation='bom.remark').count(), 3)
+        for role in ('finance', 'member', 'mechanical_engineer'):
+            response = self.clients[role].post('/api/business/' + url, {}, format='json', HTTP_IDEMPOTENCY_KEY=role)
+            self.assertIn(response.status_code, (403, 404), role)
+        self.post('purchaser', url, {'remark': 'x' * 501}, status=400)
+        self.post('purchaser', url, {'quantity': '1'}, status=400)
+        # 后续修订数量不会清掉备注；清空即删除。
+        self.post(
+            'manager',
+            f'projects/{self.project.pk}/revise-bom/',
+            {
+                'expected_revision': version,
+                'lines': [{'id': line.pk, 'item': self.item.pk, 'quantity': '6', 'change_note': '增加'}],
+            },
+        )
+        self.assertEqual(self.demand_row()['remark'], 'manager 库房有 2 件')
+        self.post('purchaser', url, {'remark': ''})
+        self.assertEqual(self.demand_row()['remark'], '')
+
+    def test_registered_stock_is_shared_and_reports_other_projects_waiting(self):
+        other = self.active_project()
+        self.post(
+            'manager',
+            f'projects/{other.pk}/revise-bom/',
+            {'expected_revision': self.bom_version(other.pk), 'lines': [{'item': self.item.pk, 'quantity': '5'}]},
+        )
+        result = self.post('warehouse', 'stocks/register/', self.register_data(quantity='5'))
+        self.assertEqual((Decimal(result['shortage']), result['other_projects']), (0, 1))
+        for project in (self.project, other):
+            row = self.get('purchaser', f'projects/{project.pk}/demand/')['lines'][0]
+            self.assertEqual((Decimal(row['shortage']), row['other_projects']), (0, 1))
+        # 一个项目领走后，另一个项目重新显示缺料。
+        self.issue(Stock.objects.get(item=self.item), '5')
+        row = self.get('purchaser', f'projects/{other.pk}/demand/')['lines'][0]
+        self.assertEqual(Decimal(row['shortage']), 5)
+
+    def test_register_existing_stock_rejects_roles_bad_input_and_closed_project(self):
+        for role in ('purchaser', 'member', 'finance', 'manager'):
+            self.post(role, 'stocks/register/', self.register_data(), status=403)
+        for changes in ({'quantity': '0'}, {'unit_cost': '-1'}, {'reason': ''}, {'location': '没用过的库位'}):
+            self.post('warehouse', 'stocks/register/', self.register_data(**changes), status=400)
+        self.post('warehouse', 'stocks/register/', self.register_data(location='B-01', new_location=True))
+        self.item.is_active = False
+        self.item.save()
+        self.post('warehouse', 'stocks/register/', self.register_data(), status=409)
+        self.item.is_active = True
+        self.item.save()
+        force_status(self.project, 'closed')
+        self.post('warehouse', 'stocks/register/', self.register_data(), status=409)
+        self.assertEqual(StockMove.objects.count(), 1)
+
     def issue(self, stock, quantity, status=200):
         return self.post(
             'warehouse',
