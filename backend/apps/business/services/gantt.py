@@ -47,7 +47,9 @@ def timeline(user, params):
     project_rows = []
     for p in projects:
         p_tasks = by_project.get(p.pk, [])
-        start = p.kickoff_date or min([p.created_at.date()] + [t.started_date for t in p_tasks if t.started_date])
+        start = p.kickoff_date or min(
+            [timezone.localdate(p.created_at)] + [t.started_date for t in p_tasks if t.started_date]
+        )
         due = p.due_date
         if not due:
             task_dues = [t.due_date for t in p_tasks if t.due_date]
@@ -64,7 +66,7 @@ def timeline(user, params):
             phase_tasks = [t for t in p_tasks if t.kind in kinds]
             if not phase_tasks:
                 continue
-            starts = [t.started_date or t.created_at.date() for t in phase_tasks]
+            starts = [t.started_date or timezone.localdate(t.created_at) for t in phase_tasks]
             ends = [t.completed_date or t.due_date or due for t in phase_tasks]
             p_start, p_end = min(starts), max(ends)
             if p_end < p_start:

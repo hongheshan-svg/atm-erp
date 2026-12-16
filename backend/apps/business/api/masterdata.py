@@ -1,3 +1,4 @@
+from django.utils import timezone
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -123,7 +124,7 @@ class ItemView(MasterView):
                         'id': line.pk,
                         'purchase': line.purchase_id,
                         'po_code': line.purchase.code,
-                        'date': line.purchase.created_at.date().isoformat(),
+                        'date': timezone.localdate(line.purchase.created_at).isoformat(),
                         'supplier': line.purchase.supplier_id,
                         'supplier_name': line.purchase.supplier.name,
                         'project': line.purchase.project_id,

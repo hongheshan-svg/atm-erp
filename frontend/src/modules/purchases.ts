@@ -456,7 +456,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const tierLine = check.second_approval_amount ? Number(check.second_approval_amount) : null
     // 二级审批：已过一级的显示一级审批人；达到金额线但尚未一级审批的，提示批准后还需经理终审。
     const tierText = r.first_approved_by_name
-      ? `一级审批：${r.first_approved_by_name}（${String(r.first_approved_at || '').slice(0, 16).replace('T', ' ')}）。本单达到二级审批线，本次为经理终审。`
+      ? `一级审批：${r.first_approved_by_name}（${dateTimeText(r.first_approved_at, '')}）。本单达到二级审批线，本次为经理终审。`
       : tierLine !== null && amount >= tierLine ? `本单金额达到二级审批线 ¥${formatMoney(tierLine)}：你批准后为一级审批，还需另一位经理终审。` : ''
     const overAgreement = Boolean(check.agreement_overruns?.length)
     const summary = check.scope === 'purchasing'

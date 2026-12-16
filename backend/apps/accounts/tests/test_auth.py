@@ -764,8 +764,13 @@ class AuthenticationTests(TestCase):
         default_tokens = self.login('member')
         default_refresh = RefreshToken(default_tokens['refresh'])
         default_access = AccessToken(default_tokens['access'])
-        self.assertEqual(default_refresh['exp'] - default_refresh['iat'], int(timedelta(hours=12).total_seconds()))
-        self.assertEqual(default_access['exp'] - default_access['iat'], int(timedelta(minutes=15).total_seconds()))
+        # 签发与到期分两次取当前时间，恰好跨秒时相差 1 秒。
+        self.assertAlmostEqual(
+            default_refresh['exp'] - default_refresh['iat'], int(timedelta(hours=12).total_seconds()), delta=1
+        )
+        self.assertAlmostEqual(
+            default_access['exp'] - default_access['iat'], int(timedelta(minutes=15).total_seconds()), delta=1
+        )
 
         remember_response = self.client.post(
             '/api/auth/login/',
@@ -775,8 +780,12 @@ class AuthenticationTests(TestCase):
         self.assertEqual(remember_response.status_code, 200, remember_response.data)
         remember_refresh = RefreshToken(remember_response.data['refresh'])
         remember_access = AccessToken(remember_response.data['access'])
-        self.assertEqual(remember_refresh['exp'] - remember_refresh['iat'], int(timedelta(days=30).total_seconds()))
-        self.assertEqual(remember_access['exp'] - remember_access['iat'], int(timedelta(minutes=15).total_seconds()))
+        self.assertAlmostEqual(
+            remember_refresh['exp'] - remember_refresh['iat'], int(timedelta(days=30).total_seconds()), delta=1
+        )
+        self.assertAlmostEqual(
+            remember_access['exp'] - remember_access['iat'], int(timedelta(minutes=15).total_seconds()), delta=1
+        )
 
         # 长期刷新令牌可正常续期，且退出后立即吊销。
         self.assertEqual(
