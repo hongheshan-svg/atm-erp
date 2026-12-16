@@ -815,7 +815,7 @@ it('仓管、采购经理可在缺料行登记现有库存，采购员不可；�
     expect(command.successNote({ shortage: '1.000' })).toContain('仍缺 1')
     await wrapper.get('.shortage-toggle input').setValue(false)
     const tags = wrapper.findAll('.bom-inactive-tag').map(tag => tag.text()).filter(text => text.startsWith('库存满足'))
-    expect(new Set(tags)).toEqual(new Set(['库存满足', '库存满足 · 另 2 个项目待领']))
+    expect(new Set(tags)).toEqual(new Set(['库存满足', '库存满足 · 待核对']))
     expect(command.successNote({ shortage: '0', other_projects: 2 })).toContain('尽早领料')
     wrapper.unmount()
   }
