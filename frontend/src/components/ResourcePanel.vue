@@ -362,7 +362,7 @@ function columnWidth(col: { key: string; format?: unknown }) {
   if (key === 'payment_term') return 130
   // 银行流水的账户列显示「中国工商银行 基本户 ****0379」，按开户行全称留足宽度。
   if (props.resource === 'bank-records' && key === 'account') return 200
-  if (props.resource === 'bank-records' && key === 'suggestion') return 280
+  if (['bank-records', 'acceptance-bills'].includes(props.resource) && key === 'suggestion') return 280
   if (key === 'is_active') return 80
   if (key === 'status') return 100
   if (key === 'unit') return 64

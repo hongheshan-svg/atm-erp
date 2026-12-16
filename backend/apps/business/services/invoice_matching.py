@@ -16,7 +16,7 @@ OPEN_PURCHASE = ('draft', 'submitted', 'cancelled')
 REFERENCE = re.compile(r'(?:P\.?O|合同|订单)(?:编?号)?[^A-Za-z0-9]{0,4}[A-Za-z0-9][A-Za-z0-9-]{4,}', re.I)
 
 
-def _mentions(note, name):
+def mentions(note, name):
     return re.search(rf'(?<![A-Za-z0-9-]){re.escape(name)}(?![A-Za-z0-9-])', note, re.I)
 
 
@@ -103,7 +103,7 @@ class Matcher:
 
     @staticmethod
     def _choose(direction, candidates, note, amount):
-        named = [c for c in candidates if any(name and len(name) >= 4 and _mentions(note, name) for name in c['names'])]
+        named = [c for c in candidates if any(name and len(name) >= 4 and mentions(note, name) for name in c['names'])]
         if len(named) == 1:
             return named[0], '备注中写有单号'
         same = [

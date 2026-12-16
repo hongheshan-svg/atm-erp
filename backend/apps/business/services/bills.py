@@ -73,7 +73,7 @@ def _optional_date(data, field):
     return day(data, field)
 
 
-def insert_bill(user, data, *, import_evidence=None):
+def insert_bill(user, data, *, import_evidence=None, suggest_ctx=None):
     fields(
         data,
         {
@@ -156,6 +156,9 @@ def insert_bill(user, data, *, import_evidence=None):
         sub_range=bill.sub_range,
         amount=str(bill.amount),
     )
+    from .bill_suggest import tag_project
+
+    tag_project(user, bill, suggest_ctx)
     return bill
 
 

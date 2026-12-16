@@ -27,6 +27,33 @@ function guessNonOperatingKind(r: Row): string {
   if (/借款|还款|社保补缴/.test(hint)) return 'staff_advance'
   return 'other_misc'
 }
+// 银行流水、承兑汇票共用：匹配建议列、列表加载后补取本页建议、多选确认入账。
+type SuggestResource = 'bank-records' | 'acceptance-bills'
+export const suggestionColumn: Column = { key: 'suggestion', label: '匹配建议', format: r => r.suggestion ? `${r.suggestion.exact ? '✓ ' : ''}${r.suggestion.label}` : '', tip: r => r.suggestion?.basis }
+export async function enrichSuggestions(resource: SuggestResource, rows: Row[]): Promise<Row[]> {
+  if (!finance()) return rows
+  const open = rows.filter(r => !r.void_reason && !r.needs_review && Number(r.remaining_amount) > 0).map(r => r.id)
+  if (!open.length) return rows
+  const found = await read(`/business/${resource}/suggestions/`, { ids: open.join(',') })
+  return rows.map(r => (found[String(r.id)] ? { ...r, suggestion: found[String(r.id)] } : r))
+}
+export async function confirmSuggestionsCommand(resource: SuggestResource, r: Row): Promise<Command> {
+  const path = `/business/${resource}/`, label = resource === 'bank-records' ? '流水' : '票据'
+  const dated = (row: Row) => String(row.date || row.trade_date || '')
+  // 列出本次可确认的全部建议，默认只勾当前这条；服务端按最新数据重算建议后逐条入账。
+  const suggested = (await all(path, { state: 'suggested' })).slice(0, 100) as Row[]
+  const found = suggested.length ? await read(`${path}suggestions/`, { ids: suggested.map(row => row.id).join(',') }) : {}
+  const of = (row: Row) => (row.id === r.id ? r.suggestion : found[String(row.id)])
+  const rows = [r, ...suggested.filter(row => row.id !== r.id)].filter(row => of(row)?.action)
+  return {
+    title: '确认匹配建议', subject: `${dated(r)} · ${money(r.amount)} · ${r.counterparty}`, path: `${path}confirm-suggestions/`, submitLabel: '确认入账',
+    notice: { type: 'info', text: '按系统建议登记收款、匹配已登记收付款或核销已确认对账单；确认时按最新数据重新核对，金额或款项已变化的会跳过并说明原因。可多选一次确认。' },
+    fields: [{ key: 'ids', label: `确认的${label}与建议`, type: 'multi', searchableMulti: true, options: rows.map(row => ({ value: row.id, label: `${dated(row)} ${money(row.amount)} ${row.counterparty} → ${of(row).label}` })) }, optionalReason(undefined, '选填；不填按「确认系统匹配建议」记录')],
+    initial: { ids: [r.id] },
+    successNote: result => result.failed?.length ? `已确认 ${result.count} 条；${result.failed.length} 条未处理：${result.failed.map((item: Row) => item.reason).join('；')}` : `已确认 ${result.count} 条。`,
+  }
+}
+export const enrichRows = async (resource: string, rows: Row[]) => resource === 'bank-records' ? enrichSuggestions(resource, rows) : rows
 export const columns: Record<string, Column[]> = {
   reconciliations: [C('code', '对账单号'), C('project_name', '项目'), C('entry_title', '款项'),
     { key: 'kind', label: '类型', format: r => kinds[String(r.kind)] || String(r.kind) },
@@ -36,7 +63,7 @@ export const columns: Record<string, Column[]> = {
   'bank-accounts': [C('account', '银行账号'), C('bank_label', '开户银行'), C('alias', '简称 / 用途'), { key: 'opening_balance', label: '期初余额', format: r => r.opening_balance == null ? '未填' : `${money(r.opening_balance, { currency: true })}（${r.opening_date}）` }, C('is_active', '启用')],
   'bank-records': [C('date', '银行日期'), { key: 'account', label: '账户', format: r => String(r.account_label || r.account || '') }, C('reference', '流水号 / 导入标识'), C('counterparty', '对方户名'), C('project_name', '项目'), C('amount', '收入 / 支出'), { key: 'remaining_amount', label: '未匹配金额', format: r => money(r.remaining_amount) },
     { key: 'void_reason', label: '状态', format: r => r.void_reason ? '已作废' : r.needs_review ? '待核实户名' : Number(r.remaining_amount) === 0 ? '已核对' : '待认领 / 匹配' },
-    { key: 'suggestion', label: '匹配建议', format: r => r.suggestion ? `${r.suggestion.exact ? '✓ ' : ''}${r.suggestion.label}` : '', tip: r => r.suggestion?.basis }],
+    suggestionColumn],
 }
 export const createLabel = (resource: string) => !finance() ? '' : resource === 'bank-records' ? '登记银行到账 / 出账' : resource === 'bank-accounts' ? '新增银行账户' : ''
 async function bankOptions() {
@@ -82,14 +109,6 @@ export async function reconciliationCommand(entry: Row, prepayment = false): Pro
     initial: { counterparty_balance: String(entry.balance), approved_amount: String(entry.balance).replace(/^-/, '') },
     prepare: data => ({ ...data, entry: entry.id, kind }), notice: { type: 'info', text: prepayment ? '预付款必须填写合同依据，由项目经理或管理员核准。未收货部分不能通过普通对账付款。' : '保存原业务快照供核对。普通采购付款额度受已收货净额约束；差异须回到原业务纠正。生成后仍需财务确认。' } }
 }
-// 银行流水列表加载后补取本页待认领流水的匹配建议（户名对往来单位、金额对款项），由财务确认后才入账。
-export async function enrichRows(resource: string, rows: Row[]): Promise<Row[]> {
-  if (resource !== 'bank-records' || !finance()) return rows
-  const open = rows.filter(r => !r.void_reason && !r.needs_review && Number(r.remaining_amount) > 0).map(r => r.id)
-  if (!open.length) return rows
-  const found = await read('/business/bank-records/suggestions/', { ids: open.join(',') })
-  return rows.map(r => (found[String(r.id)] ? { ...r, suggestion: found[String(r.id)] } : r))
-}
 // 未被认领、匹配、退回占用的流水才能调整归属项目（与作废误录同一口径）。
 const untouched = (r: Row) => !r.void_reason && Number(r.remaining_amount) === Math.abs(Number(r.amount))
 export function actionNames(resource: string, r: Row): string[] {
@@ -117,19 +136,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     fields: [...bankAccountFields(await bankOptions(), true), { key: 'is_active', label: '启用', type: 'boolean' }],
     initial: { bank: r.bank || '', alias: r.alias || '', is_active: r.is_active !== false, opening_balance: r.opening_balance ?? '', opening_date: r.opening_date ?? '' },
   }
-  if (name === '确认匹配建议') {
-    // 列出本次可确认的全部建议，默认只勾当前这条；服务端按最新数据重算建议后逐条入账。
-    const suggested = (await all('/business/bank-records/', { state: 'suggested' })).slice(0, 100) as Row[]
-    const found = suggested.length ? await read('/business/bank-records/suggestions/', { ids: suggested.map(row => row.id).join(',') }) : {}
-    const rows = [r, ...suggested.filter(row => row.id !== r.id)].filter(row => (row.id === r.id ? r.suggestion : found[String(row.id)])?.action)
-    return {
-      title: name, subject: `${r.date} · ${money(r.amount)} · ${r.counterparty}`, path: '/business/bank-records/confirm-suggestions/', submitLabel: '确认入账',
-      notice: { type: 'info', text: '按系统建议登记收款、匹配已登记收付款或核销已确认对账单；确认时按最新数据重新核对，金额或款项已变化的会跳过并说明原因。可多选一次确认。' },
-      fields: [{ key: 'ids', label: '确认的流水与建议', type: 'multi', searchableMulti: true, options: rows.map(row => ({ value: row.id, label: `${row.date} ${money(row.amount)} ${row.counterparty} → ${(row.id === r.id ? r.suggestion : found[String(row.id)]).label}` })) }, optionalReason(undefined, '选填；不填按「确认系统匹配建议」记录')],
-      initial: { ids: [r.id] },
-      successNote: result => result.failed?.length ? `已确认 ${result.count} 条；${result.failed.length} 条未处理：${result.failed.map((item: Row) => item.reason).join('；')}` : `已确认 ${result.count} 条。`,
-    }
-  }
+  if (name === '确认匹配建议') return confirmSuggestionsCommand('bank-records', r)
   if (name === '调整归属项目') return {
     title: name, subject: `${r.date} · ${money(r.amount)} · ${r.counterparty}`, path: `/business/bank-records/${r.id}/set-project/`,
     notice: { type: 'info', text: '系统按户名自动标的项目或登记时选错的项目可在这里改掉；清空后回到全局待认领。已认领或匹配的流水请先撤销匹配。' },

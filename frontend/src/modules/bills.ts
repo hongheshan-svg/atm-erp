@@ -3,6 +3,7 @@ import type { Column, Command, Field, Row } from '../types'
 import { C, date, finance, optionalReason, projectLink, reason, remote, t } from './shared'
 import { money } from '../utils/money'
 import { today } from '../forms'
+import { confirmSuggestionsCommand, enrichSuggestions, suggestionColumn } from './settlement'
 
 const billTypeOptions = [
   { value: 'bank_acceptance', label: '银行承兑' },
@@ -39,8 +40,12 @@ export const columns: Record<string, Column[]> = {
       label: '状态',
       format: r => r.void_reason ? '已作废' : Number(r.remaining_amount) === 0 ? '已核销' : r.direction === 'in' ? '待认领' : '待核销',
     },
+    suggestionColumn,
   ],
 }
+
+// 收票对客户合同、付票对供应商采购单的建议，由财务确认后才入账。
+export const enrichRows = (_resource: string, rows: Row[]) => enrichSuggestions('acceptance-bills', rows)
 
 export const createLabel = (resource: string) => (resource === 'acceptance-bills' && finance() ? '登记承兑汇票' : '')
 
@@ -90,6 +95,7 @@ export function actionNames(_resource: string, r: Row): string[] {
   if (!finance()) return []
   return [
     '查看票据明细',
+    ...(r.suggestion?.action ? ['确认匹配建议'] : []),
     ...(untouched(r) ? ['调整归属项目'] : []),
     ...(!r.void_reason ? [
       ...(Number(r.remaining_amount) > 0 ? [
@@ -162,6 +168,8 @@ export async function actionCommand(_resource: string, r: Row, name: string): Pr
     }
     return { title: name, subject: `${billLabel} · ${r.bill_no}`, path: '', readonly: true, initial, fields }
   }
+
+  if (name === '确认匹配建议') return confirmSuggestionsCommand('acceptance-bills', r)
 
   if (name === '调整归属项目') {
     return {

@@ -8,6 +8,7 @@
 4. 支出：对方户名或摘要含社保、公积金、个税关键词（采购与付款管控里可改），金额正好等于唯一一张已发工资表
    该部分（单位加个人）待核销合计 → 建议「核销代缴」；
 5. 只对上唯一一个进行中的项目时，只标项目，不给入账建议。
+第 2、3、5 条先看摘要：写有该单位的合同号、销售单号、采购单号或项目号时，只在对应单据的款项里找。
 """
 
 import hashlib
@@ -21,6 +22,7 @@ from ..models import BankMatch, BankRecord, Entry, HRPayrollPeriod, Partner, Pro
 from . import bank_identity
 from .banking import remaining
 from .common import audit, identity, text
+from .invoice_matching import mentions
 
 OPEN_PROJECTS = {'active', 'delivering', 'warranty'}
 SUFFIXES = ('股份有限公司', '有限责任公司', '有限公司', '分公司', '公司')
@@ -105,16 +107,19 @@ class Context:
 
     def partner(self, bank):
         account = str((bank.source or {}).get('counterparty_account') or '').strip()
+        return self.partner_for(bank.counterparty, bank.amount > 0, account)
+
+    def partner_for(self, counterparty, incoming, account=''):
         learned = self.accounts().get(account) if account else None
         if learned:
             partner = Partner.objects.filter(pk=learned).first()
             if partner:
                 return partner, f'对方账号曾认领到「{partner.name}」'
-        found = self.names().get(normalize(bank.counterparty)) or []
-        wanted = {'customer', 'both'} if bank.amount > 0 else {'supplier', 'both'}
+        found = self.names().get(normalize(counterparty)) or []
+        wanted = {'customer', 'both'} if incoming else {'supplier', 'both'}
         found = [partner for partner in found if partner.kind in wanted]
         if len(found) == 1:
-            return found[0], f'对方户名对应{"客户" if bank.amount > 0 else "供应商"}「{found[0].name}」'
+            return found[0], f'对方户名对应{"客户" if incoming else "供应商"}「{found[0].name}」'
         return None, ''
 
 
@@ -130,7 +135,40 @@ def _entries(partner, incoming):
         queryset = queryset.filter(kind='receivable', project__customer=partner)
     else:
         queryset = queryset.filter(kind='payable', purchase__supplier=partner)
-    return queryset.exclude(amount=F('credit_amount') + F('net_paid')).select_related('project')
+    return queryset.exclude(amount=F('credit_amount') + F('net_paid')).select_related('project__sale', 'purchase')
+
+
+def _sale(entry):
+    return getattr(entry.project, 'sale', None)
+
+
+def _order(entry):
+    """款项对应的单据：应收为销售单，应付为采购单。"""
+    if entry.purchase_id:
+        return f' · 采购单 {entry.purchase.code}'
+    sale = _sale(entry)
+    return f' · 销售单 {sale.code}' if sale else ''
+
+
+def _named(entries, memo):
+    """摘要、备注里写了单号时只看被点名的款项；应付先认采购单号，再认项目号。"""
+
+    def codes(entry):
+        if entry.purchase_id:
+            return [entry.purchase.code], [entry.project.code]
+        sale = _sale(entry)
+        return [sale.contract_number, sale.code, entry.project.code] if sale else [entry.project.code], []
+
+    for level in (0, 1):
+        found, hits = [], set()
+        for entry in entries:
+            hit = next((code for code in codes(entry)[level] if code and len(code) >= 4 and mentions(memo, code)), '')
+            if hit:
+                found.append(entry)
+                hits.add(hit)
+        if found:
+            return found, f'，摘要写有单号 {"、".join(sorted(hits))}'
+    return entries, ''
 
 
 def suggest(bank, ctx=None, *, registered=True):
@@ -172,9 +210,20 @@ def suggest(bank, ctx=None, *, registered=True):
     partner, basis = ctx.partner(bank)
     if partner is None:
         return None
+    # 导入流水的说明以「银行导入：文件名第N行；」开头，文件名里的字样不能当成摘要里的单号。
+    memo = re.sub(r'^银行导入：.*?第\d+行；', '', bank.reason)
+    return by_partner(ctx, partner, basis, incoming, left, bank.project_id, memo)
+
+
+def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
+    """已知往来单位后找款项：单号 → 金额 → 唯一项目；银行流水和承兑汇票共用。"""
     entries = ctx.entries(partner, incoming)
-    if bank.project_id:
-        entries = [entry for entry in entries if entry.project_id == bank.project_id]
+    if project_id:
+        entries = [entry for entry in entries if entry.project_id == project_id]
+    entries, named = _named(entries, memo)
+    basis += named
+    projects = {entry.project_id: entry.project for entry in entries}
+    sole = len(projects) == 1
 
     if incoming:
         exact = [entry for entry in entries if entry.amount - entry.credit_amount - entry.net_paid == left]
@@ -185,9 +234,10 @@ def suggest(bank, ctx=None, *, registered=True):
                 'project': entry.project_id,
                 'project_label': _label(entry.project),
                 'target': entry.pk,
-                'label': f'认领到 {_label(entry.project)} · {entry.title} · 待结 {left:.2f}',
+                'label': f'认领到 {_label(entry.project)}{_order(entry)} · {entry.title} · 待结 {left:.2f}',
                 'basis': f'{basis}，金额与待结金额一致',
                 'exact': True,
+                'sole_project': sole,
             }
     else:
         statements = [
@@ -196,7 +246,7 @@ def suggest(bank, ctx=None, *, registered=True):
                 status='confirmed',
                 kind__in=['settlement', 'prepayment'],
                 entry__in=[entry.pk for entry in entries],
-            ).select_related('entry__project')
+            ).select_related('entry__project__sale', 'entry__purchase')
             if statement.approved_amount - _used(statement) == left
         ]
         if len(statements) == 1:
@@ -206,13 +256,13 @@ def suggest(bank, ctx=None, *, registered=True):
                 'project': statement.entry.project_id,
                 'project_label': _label(statement.entry.project),
                 'target': statement.pk,
-                'label': f'核销 {_label(statement.entry.project)} · {statement.entry.title}（对账单 {statement.code}）',
+                'label': f'核销 {_label(statement.entry.project)}{_order(statement.entry)} · {statement.entry.title}（对账单 {statement.code}）',
                 'basis': f'{basis}，金额与对账单剩余额度一致',
                 'exact': True,
+                'sole_project': sole,
             }
 
-    projects = {entry.project_id: entry.project for entry in entries}
-    if len(projects) == 1:
+    if sole:
         project = next(iter(projects.values()))
         return {
             'action': '',
@@ -222,6 +272,7 @@ def suggest(bank, ctx=None, *, registered=True):
             'label': f'归属 {_label(project)}（金额未对上具体款项，请人工认领）',
             'basis': basis,
             'exact': False,
+            'sole_project': sole,
         }
     return None
 
