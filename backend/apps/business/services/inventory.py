@@ -22,7 +22,15 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, Entry, IssueSlip, Item, Project, PurchaseLine, PurchaseOrder, Stock, StockMove, Task
-from .bom import BOM_STATES, claimed_by_others, claimed_by_others_by_item, issued, issued_by_item, line_shortage
+from .bom import (
+    BOM_STATES,
+    claimed_by_others,
+    claimed_by_others_by_item,
+    competing_demand,
+    issued,
+    issued_by_item,
+    line_shortage,
+)
 from .common import (
     ZERO,
     audit,
@@ -113,7 +121,9 @@ def register(actor, key, data):
             quantity=str(qty),
             reason=reason,
         )
-        return {**result, 'shortage': str(line_shortage(line))}
+        # 共享库存不为本项目预留：同时返回还有几个项目待领同一物料，提醒尽早领料。
+        others = competing_demand(project, [line.item_id]).get(line.item_id, {}).get('projects', 0)
+        return {**result, 'shortage': str(line_shortage(line)), 'other_projects': others}
 
     return project_action(
         actor, key, 'stock.register', bom_line.project_id, data, WAREHOUSE | {'purchase_manager'}, execute

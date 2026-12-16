@@ -11,7 +11,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
-from apps.core.permissions import BOM_WRITERS, require_project
+from apps.core.permissions import BOM_WRITERS, PURCHASERS, WAREHOUSE, require_project
 
 from ..models import BOMLine, Item, PurchaseLine, PurchaseOrder, Stock, StockMove
 from .common import (
@@ -22,6 +22,7 @@ from .common import (
     identity,
     live_receipts,
     lock_items,
+    lookup,
     number,
     project_action,
     rows,
@@ -855,6 +856,7 @@ def demand(project):
                 'is_active': line.item.is_active,
                 'quantity': str(line.quantity),
                 'change_note': line.change_note,
+                'remark': line.remark,
                 'issued': str(used),
                 'incoming': str(ordered),
                 # 在途里仍是草稿或待批准的部分：缺料照常扣除，界面单独标出，免得草稿被遗忘后没人再提醒。
@@ -1324,6 +1326,29 @@ def revise_bom(actor, key, project_id, data):
         return {'id': project.pk, 'revision': revision(project)}
 
     return project_action(actor, key, 'bom.revise', project_id, data, BOM_WRITERS, execute)
+
+
+def set_remark(actor, key, line_id, data):
+    """改写 BOM 行备注。只更新这一列：不动更新时间，别人正在编辑的 BOM 修订不会因一条备注失效。"""
+    line = lookup(BOMLine, line_id)
+
+    def execute(user, project):
+        fields(data, {'remark'})
+        state(project, BOM_STATES | {'warranty'})
+        current = lookup(BOMLine, line.pk, project=project)
+        value = text(data, 'remark', default='')
+        BOMLine.objects.filter(pk=current.pk).update(remark=value)
+        return audit(user, 'bom.remark', current, before=current.remark, after=value)
+
+    return project_action(
+        actor,
+        key,
+        'bom.remark',
+        line.project_id,
+        {'line': line.pk, 'data': data},
+        BOM_WRITERS | PURCHASERS | WAREHOUSE,
+        execute,
+    )
 
 
 CHANGE_OPERATIONS = ('bom.revise', 'bom.remove')

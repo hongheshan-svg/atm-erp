@@ -27,6 +27,7 @@ HEADERS = [
     '申请人',
     '变更说明',
     '购买链接',
+    '备注',
 ]
 # 采购缺料视图导出：在「需求数量」后追加与页面同一口径的占用和缺口，拿去询价或汇报不必再手工对数。
 DEMAND_COLUMNS = [
@@ -93,6 +94,7 @@ def document(lines, file_format, layout='standard'):
                 line.applicant,
                 line.change_note,
                 item.purchase_url,
+                line.remark,
             ]
         )
     headers = list(HEADERS)

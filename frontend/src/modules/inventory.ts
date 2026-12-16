@@ -83,8 +83,8 @@ export async function registerStockCommand(line: Row): Promise<Command> {
     ],
     initial: { quantity: quantityText(line.shortage, ''), location: '主仓' },
     prepare: data => ({ ...data, bom_line: line.bom_line }),
-    notice: { type: 'info', text: '用于库房已有、系统里没有的实物。登记后进入共享库存，本行缺料自动扣减，仓管照常领料。采购到货请在采购单「收货」，不要在这里重复登记。' },
-    successNote: result => (Number(result.shortage) > 0 ? `库存已登记，本行仍缺 ${quantityText(result.shortage)}，请继续采购。` : '库存已登记，本行不再缺料，无需下单。'),
+    notice: { type: 'info', text: '用于库房已有、系统里没有的实物。登记后进入全公司共享库存，不为本项目预留，其他项目也能领；确定归本项目用的请尽早领料。采购到货请在采购单「收货」，不要在这里重复登记。' },
+    successNote: result => (Number(result.shortage) > 0 ? `库存已登记，本行仍缺 ${quantityText(result.shortage)}，请继续采购。` : '库存已登记，本行不再缺料，无需下单。') + (Number(result.other_projects) > 0 ? `注意：另有 ${result.other_projects} 个项目也待领这种物料，库存不预留，请核对「其他项目待领」，归本项目用的尽早领料。` : ''),
   }
 }
 export function createLabel(resource: string) {

@@ -793,6 +793,7 @@ it('仓管、采购经理可在缺料行登记现有库存，采购员不可；�
   const lines = [
     { bom_line: 1, item: 11, item_code: 'S1', item_name: '气缸', unit: '件', quantity: '5', shortage: '3.000', available: '2', kitting_status: 'shortage' },
     { bom_line: 2, item: 12, item_code: 'S2', item_name: '接头', unit: '件', quantity: '4', shortage: '0', available: '4', kitting_status: 'ready' },
+    { bom_line: 3, item: 13, item_code: 'S3', item_name: '导轨', unit: '件', quantity: '4', shortage: '0', available: '4', kitting_status: 'ready', other_demand: '5', other_projects: 2 },
   ]
   const open = async (role: string) => {
     user.value = { roles: [role] }
@@ -813,10 +814,19 @@ it('仓管、采购经理可在缺料行登记现有库存，采购员不可；�
     expect(command.successNote({ shortage: '0.000' })).toContain('无需下单')
     expect(command.successNote({ shortage: '1.000' })).toContain('仍缺 1')
     await wrapper.get('.shortage-toggle input').setValue(false)
-    expect(wrapper.text()).toContain('库存满足')
+    const tags = wrapper.findAll('.bom-inactive-tag').map(tag => tag.text()).filter(text => text.startsWith('库存满足'))
+    expect(new Set(tags)).toEqual(new Set(['库存满足', '库存满足 · 另 2 个项目待领']))
+    expect(command.successNote({ shortage: '0', other_projects: 2 })).toContain('尽早领料')
     wrapper.unmount()
   }
   const purchaser = await open('purchaser')
+  // 采购员不能登记库存，但可以写备注；备注是采购视图的最后一列。
+  const headers = purchaser.findAll('.bom-details-table thead th').map(th => th.text()).filter(Boolean)
+  expect(headers.at(-1)).toBe('备注')
+  await purchaser.get('[aria-label^="修改备注 S1"]').trigger('click')
+  const remark = purchaser.findComponent({ name: 'ActionDialog' }).props('command') as any
+  expect(remark).toMatchObject({ path: '/business/bom/1/remark/', initial: { remark: '' } })
+  expect(remark.prepare({ remark: undefined })).toEqual({ remark: '' })
   expect(purchaser.findAll('button').some(button => button.text() === '登记库存')).toBe(false)
   purchaser.unmount()
 })
