@@ -254,6 +254,56 @@ class ReceiptReversalTests(ReversalFixtures, TestCase):
         self.post('finance', f'reconciliations/{statement["reconciliation"]}/void/', {'reason': '收货有误'})
         self.reverse(receipt)
 
+    def test_warehouse_requests_cross_month_red_reversal_for_manager(self):
+        m1, m2 = self.receive('2'), self.receive('3')
+        request = {'kind': 'receipt', 'receipts': [m1.pk], 'reason': '实际到货数量录错'}
+        role = 'purchase_manager'
+        with self.next_month():
+            self.post('purchaser', self.url + 'request-reversal/', request, status=403)
+            self.post('warehouse', self.url + 'request-reversal/', request, key='request-one')
+            self.post('warehouse', self.url + 'request-reversal/', request, key='request-one')
+            self.post('warehouse', self.url + 'request-reversal/', request, status=409)
+            self.assertEqual(self.stock()[0], 5)
+            pending = self.get(role, 'workbench/', {'bucket': 'approvals'})['approvals']
+            self.assertEqual(pending['count'], 1)
+            review = pending['results'][0]['reversal_request']
+            self.assertTrue(review['can_review'])
+            self.assertEqual(review['receipts'], [m1.pk])
+            self.assertFalse(self.get('warehouse', self.url)['reversal_request']['can_review'])
+            self.assertEqual(self.get(role, 'purchases/', {'pending_reversal': 'true'})['count'], 1)
+            self.reverse(m2, role=role, mode='red', status=409)
+            data = {'request_id': review['id'], 'reason': '已核实', 'receipts': [{'id': m2.pk, 'mode': 'red'}]}
+            self.post(role, self.url + 'reverse-receipts/', data, status=409)
+            data['receipts'][0]['id'] = m1.pk
+            self.post('warehouse', self.url + 'reverse-receipts/', data, status=403)
+            self.post(role, self.url + 'reverse-receipts/', data, key='review-one')
+            self.post(role, self.url + 'reverse-receipts/', data, key='review-one')
+            self.assertEqual(self.stock()[0], 3)
+            self.assertEqual(StockReversal.objects.get(receipt=m1).mode, 'red')
+            self.assertEqual(self.get(role, 'workbench/', {'bucket': 'approvals'})['approvals']['count'], 0)
+            self.assertEqual(self.get(role, 'purchases/', {'pending_reversal': 'true'})['count'], 0)
+            self.assertIsNone(self.get(role, self.url)['reversal_request'])
+
+    def test_whole_order_request_reject_stale_and_independent_review(self):
+        self.receive('5')
+        request = {'kind': 'order', 'reason': '采购数量有误'}
+        self.post('warehouse', self.url + 'request-reversal/', request)
+        pending = self.get('manager', self.url)['reversal_request']
+        decision = {'reason': '核对数量', 'request_id': pending['id']}
+        self.post('manager', self.url + 'reject-reversal/', decision)
+        self.assertEqual(self.stock()[0], 5)
+        self.post('warehouse', self.url + 'request-reversal/', request)
+        self.post('purchase_manager', self.url + 'unapprove/', decision, status=409)
+        decision['request_id'] = self.get('manager', self.url)['reversal_request']['id']
+        user = self.users['warehouse']
+        user.additional_roles = ['purchase_manager']
+        user.save()
+        self.post('warehouse', self.url + 'unapprove/', decision, status=403)
+        self.post('purchase_manager', self.url + 'unapprove/', decision)
+        self.assertEqual(self.stock()[0], 0)
+        self.assertTrue(Entry.objects.get(purchase=self.order).cancelled)
+        self.assertIsNone(self.get('manager', self.url)['reversal_request'])
+
     def test_cross_month_receipt_and_foreign_receipts_are_controlled(self):
         receipt = self.receive('5')
         with self.next_month():

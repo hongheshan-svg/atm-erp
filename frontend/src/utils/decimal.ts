@@ -1,7 +1,8 @@
-// 定点小数运算的唯一实现。金额（两位）、数量（三位）都以十进制字符串从后端传来，换算成以最小单位计的 BigInt
+// 定点小数运算的唯一实现。金额（两位）、数量（三位）、采购单价（最多六位）都以十进制字符串从后端传来，换算成以最小单位计的 BigInt
 // 再加减、比较，不经过 Number，免得浮点误差和大数丢位。显示用的千分位、去尾零仍分别交给 money / quantityText。
 export const MONEY_SCALE = 2
 export const QUANTITY_SCALE = 3
+export const UNIT_PRICE_SCALE = 6
 
 export type ScaledOptions = {
   // 是否接受负号；数量、单价等非负输入传 false，带负号视为格式不符。

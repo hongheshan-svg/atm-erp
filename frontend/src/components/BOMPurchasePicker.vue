@@ -13,7 +13,7 @@ import { quantityText as qty } from '../utils/quantity'
 import { message, recoveryActions, requestKey } from '../utils/request'
 import { pageSize } from '../pagination'
 import { partTypeLabel, productCategories } from '../product-categories'
-import { fromScaled, QUANTITY_SCALE } from '../utils/decimal'
+import { fromScaled, QUANTITY_SCALE, UNIT_PRICE_SCALE } from '../utils/decimal'
 import type { Row } from '../types'
 import { cancelledText, confirmReorder } from '../cancelled-order'
 import RemoteSelect from './RemoteSelect.vue'
@@ -254,7 +254,7 @@ async function save(submit = false) {
     const data = { ...form.value, project: project.value, lines: chosen.value }
     for (const row of chosen.value) {
       if (quantityValue(row.quantity) === 0n) throw new Error(`${row.item_name}：采购数量必须大于零。`)
-      if (purchaseLineCents(row.quantity, row.unit_price) == null) throw new Error(`${row.item_name}：数量须为正数、最多3位小数；含税单价须为非负数字、最多2位小数，不含单位或科学计数法。`)
+      if (purchaseLineCents(row.quantity, row.unit_price) == null) throw new Error(`${row.item_name}：数量须为正数、最多3位小数；含税单价须为非负数字、最多${UNIT_PRICE_SCALE}位小数，不含单位或科学计数法。`)
       const issue = selectedIssue(row)
       if (issue) throw new Error(`${row.item_name}：${issue}`)
     }
@@ -356,7 +356,7 @@ async function save(submit = false) {
                   <template v-else><strong>{{ row.item_name }}</strong><small>{{ row.item_code }} · {{ row.assembly_unit || '未分单元' }}</small><small v-if="row.specification || row.required_date"><span v-if="row.specification" class="draft-spec" :title="row.specification">{{ row.specification }}</span><span v-if="row.required_date" :class="{ 'overdue-date': overdue(row) }">{{ row.specification ? ' · ' : '' }}需求 {{ row.required_date }}</span></small><small v-if="staleWarningText(row)" class="stale-stock-warn" role="status">{{ staleWarningText(row) }}</small><small v-if="historySummary(row.item)" class="price-history-hint">{{ historySummary(row.item) }} <button v-if="priceHistory[row.item]?.last_price" type="button" class="link-fill" :disabled="saving" @click="setRowPrice(row, String(priceHistory[row.item]?.last_price || ''))">填入最近价</button></small></template>
                 </div><el-button text :icon="Close" :aria-label="`移除 ${row.item_code} ${row.assembly_unit || ''}`" :disabled="saving" @click="remove(row.bom_line)" /></div>
                 <div class="draft-price-row" :class="{ 'draft-price-row-grouped': group.multi }"><label>数量<span><input v-model="row.quantity" inputmode="decimal" aria-label="采购数量" required :disabled="saving" /><small>{{ row.unit }}</small></span></label>
-                  <label v-if="!group.multi">含税单价（元）<input :value="row.unit_price" inputmode="decimal" aria-label="含税单价（元）" placeholder="请填写" required :disabled="saving" @input="setRowPrice(row, ($event.target as HTMLInputElement).value)" /></label>
+                  <label v-if="!group.multi">含税单价（元）<input :value="row.unit_price" inputmode="decimal" aria-label="含税单价（元）" :placeholder="`最多${UNIT_PRICE_SCALE}位小数`" required :disabled="saving" @input="setRowPrice(row, ($event.target as HTMLInputElement).value)" /></label>
                   <div v-else class="draft-line-price"><small>单价 {{ row.unit_price === '' ? '待填' : row.unit_price }}<em v-if="row.own_price"> · 单独定价</em></small></div>
                   <div><small>小计（元）</small><output>{{ formatPurchaseAmount(purchaseLineCents(row.quantity, row.unit_price)) }}</output></div></div>
                 <details v-if="group.multi" class="draft-own-price" :open="row.own_price"><summary>单独定价</summary><label>含税单价（元）<input :value="row.unit_price" inputmode="decimal" aria-label="含税单价（元）" required :disabled="saving" @input="setRowPrice(row, ($event.target as HTMLInputElement).value)" /></label><el-button v-if="row.own_price" text size="small" :disabled="saving" @click="useGroupPrice(row)">恢复组价</el-button></details>

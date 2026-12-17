@@ -615,6 +615,34 @@ class PurchaseUnapproveTests(PurchaseChangeFixtures, TestCase):
 
 
 class PurchaseUnapproveConcurrencyTests(ConcurrencyHelpers, PurchaseChangeFixtures, TransactionTestCase):
+    def test_reversal_request_racing_review_resolves_once(self):
+        order = self.purchase(self.project)
+        path = f'purchases/{order.pk}/'
+        self.post('warehouse', path + 'receive/', {'lines': [{'line': order.lines.get().pk, 'quantity': '5'}]})
+        receipt = StockMove.objects.get(kind='receipt')
+        payload = {'kind': 'receipt', 'receipts': [receipt.pk], 'reason': '收错货'}
+        results = self.together([('warehouse', path + 'request-reversal/', payload)] * 2)
+        self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
+        request_id = self.get('purchase_manager', path)['reversal_request']['id']
+        review = {'request_id': request_id, 'reason': '已核实'}
+        results = self.together(
+            [
+                ('manager', path + 'reject-reversal/', review),
+                (
+                    'purchase_manager',
+                    path + 'reverse-receipts/',
+                    {
+                        **review,
+                        'receipts': [{'id': receipt.pk, 'mode': 'reverse'}],
+                    },
+                ),
+            ]
+        )
+        self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
+        self.assertIsNone(self.get('purchase_manager', path)['reversal_request'])
+        reversed_count = StockMove.objects.filter(kind='receipt_reversal').count()
+        self.assertEqual(reversed_count, int(results[1][0] == 200))
+
     def test_unapprove_racing_purchase_return_has_one_winner(self):
         order = self.purchase(self.project)
         self.post(

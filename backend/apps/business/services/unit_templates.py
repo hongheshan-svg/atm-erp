@@ -23,7 +23,21 @@ from apps.core.permissions import (
 
 from ..models import BOMLine, Item, Project, PurchaseLine, SalesOrder, Stock, UnitTemplate, UnitTemplateLine
 from .bom import BOM_STATES, revision
-from .common import ZERO, audit, fields, identity, number, project_action, rounded, save, state, text
+from .common import (
+    ZERO,
+    audit,
+    average_price,
+    fields,
+    identity,
+    number,
+    price_text,
+    project_action,
+    purchase_price,
+    rounded,
+    save,
+    state,
+    text,
+)
 from .procurement_rules import active_agreements
 
 TEMPLATE_READERS = OPERATION_ROLES | {'sales_manager'}
@@ -384,7 +398,7 @@ def item_cost_lookup(item_ids):
         ):
             if row['qty'] and row['qty'] > ZERO:
                 resolved[row['item_id']] = {
-                    'unit_price': rounded(row['val'] / row['qty']),
+                    'unit_price': average_price(row['val'] / row['qty']),
                     'price_source': 'stock_avg',
                 }
 
@@ -463,7 +477,7 @@ def rollup_cost(user, data):
         k = (item_id, unit_name)
         merged[k] = merged.get(k, ZERO) + qty
         if row.get('unit_price') not in (None, ''):
-            manual_prices[k] = number(row.get('unit_price'), 'unit_price')
+            manual_prices[k] = purchase_price(row.get('unit_price'))
 
     if not merged:
         raise ValidationError('请至少选择一个标准单元、参考项目或物料明细进行成本卷算。')
@@ -501,7 +515,7 @@ def rollup_cost(user, data):
                 'unit': item.unit,
                 'assembly_unit': unit_name,
                 'quantity': str(qty),
-                'unit_price': f'{unit_price:.2f}' if unit_price is not None else None,
+                'unit_price': price_text(unit_price) if unit_price is not None else None,
                 'line_cost': f'{line_cost:.2f}',
                 'price_source': src,
                 'price_source_label': PRICE_SOURCE_LABELS[src],
@@ -560,7 +574,7 @@ def save_estimate_bom(actor, key, sale_id, data):
             qty = number(row.get('quantity'), 'quantity', 3, positive=True)
             unit_name = text(row, 'assembly_unit', default='', maximum=100)
             raw_price = row.get('unit_price')
-            unit_price = number(raw_price, 'unit_price') if raw_price not in (None, '') else None
+            unit_price = purchase_price(raw_price) if raw_price not in (None, '') else None
             src = str(row.get('price_source') or ('manual' if unit_price is not None else 'unpriced'))
             if src not in PRICE_SOURCE_LABELS:
                 src = 'manual'
@@ -585,7 +599,7 @@ def save_estimate_bom(actor, key, sale_id, data):
                     'unit': item.unit,
                     'assembly_unit': unit_name,
                     'quantity': str(qty),
-                    'unit_price': f'{unit_price:.2f}' if unit_price is not None else None,
+                    'unit_price': price_text(unit_price) if unit_price is not None else None,
                     'line_cost': f'{line_cost:.2f}',
                     'price_source': src,
                 }

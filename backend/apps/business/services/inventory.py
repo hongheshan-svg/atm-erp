@@ -34,6 +34,7 @@ from .bom import (
 from .common import (
     ZERO,
     audit,
+    average_price,
     fields,
     identity,
     location_value,
@@ -42,7 +43,9 @@ from .common import (
     lookup,
     move_date,
     number,
+    price_text,
     project_action,
+    purchase_price,
     rounded,
     rows,
     save,
@@ -70,7 +73,7 @@ def opening(actor, key, data):
         if stock.quantity or stock.value or stock.moves.exists():
             raise Conflict('此物料库位已有库存历史，请使用盘点。')
         qty = number(data.get('quantity'), 'quantity', 3, positive=True)
-        unit_cost = number(data.get('unit_cost'), 'unit_cost')
+        unit_cost = purchase_price(data.get('unit_cost'), 'unit_cost')
         value = number(rounded(qty * unit_cost), 'value')
         reason = text(data, 'reason', default='') or '期初库存'
         stock.quantity, stock.value = qty, value
@@ -107,7 +110,7 @@ def register(actor, key, data):
         if not line.item.is_active:
             raise Conflict('物料已停用，请先在 BOM 里替换为在用物料。')
         qty = number(data.get('quantity'), 'quantity', 3, positive=True)
-        value = number(rounded(qty * number(data.get('unit_cost'), 'unit_cost')), 'value')
+        value = number(rounded(qty * purchase_price(data.get('unit_cost'), 'unit_cost')), 'value')
         reason = text(data, 'reason')
         location = location_value(data)
         stock = lock_stocks([line.item_id], location, user)[line.item_id]
@@ -158,7 +161,7 @@ def count(actor, key, stock_id, data):
                 require_role(user, ADMIN)
             except PermissionDenied as exc:
                 raise PermissionDenied('零库存盘盈需管理员填写单位成本，请联系管理员在库存页面完成盘点。') from exc
-            value = rounded(qty * number(data.get('unit_cost'), 'unit_cost'))
+            value = rounded(qty * purchase_price(data.get('unit_cost'), 'unit_cost'))
         else:
             if 'unit_cost' in data:
                 raise ValidationError({'unit_cost': '只有零库存盘盈可由管理员指定成本。'})
@@ -925,9 +928,9 @@ def stale_stocks(user, params):
             'active_bom_projects': active_projects,
         }
         if show_value:
-            unit_cost = rounded(stock.value / stock.quantity) if stock.quantity > ZERO else Decimal('0.00')
+            unit_cost = average_price(stock.value / stock.quantity) if stock.quantity > ZERO else Decimal('0.00')
             entry['value'] = f'{stock.value:.2f}'
-            entry['unit_cost'] = f'{unit_cost:.2f}'
+            entry['unit_cost'] = price_text(unit_cost)
         rows_out.append(entry)
 
     rows_out.sort(key=lambda r: (-r['idle_days'], r['item_code'], r['location']))

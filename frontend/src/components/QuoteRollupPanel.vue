@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { read, write } from '../api'
+import { purchaseLineCents } from '../bom-purchase'
+import { fromScaled, MONEY_SCALE } from '../utils/decimal'
 import { money } from '../utils/money'
 import { quantityText as qty } from '../utils/quantity'
 import { message, requestKey } from '../utils/request'
@@ -52,15 +54,17 @@ function removeProjectRef(index: number) {
   pickedProjects.value.splice(index, 1)
 }
 
-const liveMaterialsTotal = computed(() =>
-  editableLines.value.reduce((sum, row) => {
-    const p = Number(row.unit_price)
-    const q = Number(row.quantity)
-    return sum + (Number.isFinite(p) && p >= 0 && Number.isFinite(q) ? p * q : 0)
-  }, 0),
-)
+function lineAmount(row: Row) {
+  const cents = purchaseLineCents(row.quantity, row.unit_price)
+  return cents == null ? '—' : money(fromScaled(cents, MONEY_SCALE), { currency: true })
+}
 
-const liveTotalCost = computed(() => liveMaterialsTotal.value + Number(laborCost.value || 0) + Number(expenseCost.value || 0))
+const liveMaterialsTotal = computed(() => fromScaled(
+  editableLines.value.reduce((sum, row) => sum + (purchaseLineCents(row.quantity, row.unit_price) ?? 0n), 0n),
+  MONEY_SCALE,
+))
+
+const liveTotalCost = computed(() => Number(liveMaterialsTotal.value) + Number(laborCost.value || 0) + Number(expenseCost.value || 0))
 
 const liveSuggestedQuote = computed(() => {
   const m = Number(targetMargin.value || 0)
@@ -183,7 +187,7 @@ const sourceTagType = (src: string) =>
 
     <template v-if="result">
       <div class="rollup-kpis" role="group" aria-label="卷算汇总">
-        <div class="panel r-kpi"><span>参考材料成本</span><strong>{{ money(liveMaterialsTotal.toFixed(2), { currency: true }) }}</strong><small>共 {{ editableLines.length }} 行 · 待询价 {{ liveUnpriced }} 行</small></div>
+        <div class="panel r-kpi"><span>参考材料成本</span><strong>{{ money(liveMaterialsTotal, { currency: true }) }}</strong><small>共 {{ editableLines.length }} 行 · 待询价 {{ liveUnpriced }} 行</small></div>
         <div class="panel r-kpi"><span>预估总成本</span><strong>{{ money(liveTotalCost.toFixed(2), { currency: true }) }}</strong><small>含人工 {{ money(laborCost, { currency: true }) }} + 费用 {{ money(expenseCost, { currency: true }) }}</small></div>
         <div class="panel r-kpi is-highlight"><span>建议含税报价（目标毛利 {{ targetMargin }}%）</span><strong>{{ money(liveSuggestedQuote.toFixed(2), { currency: true }) }}</strong><small>仅供参考，可结合商务策略调整</small></div>
       </div>
@@ -215,7 +219,7 @@ const sourceTagType = (src: string) =>
           </el-table-column>
           <el-table-column label="小计（元）" width="115" align="right">
             <template #default="{ row }">
-              <strong>{{ row.unit_price !== '' && Number.isFinite(Number(row.unit_price)) ? money((Number(row.quantity) * Number(row.unit_price)).toFixed(2), { currency: true }) : '—' }}</strong>
+              <strong>{{ lineAmount(row) }}</strong>
             </template>
           </el-table-column>
         </BusinessTable>

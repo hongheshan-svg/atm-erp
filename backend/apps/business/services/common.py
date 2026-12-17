@@ -12,6 +12,7 @@ from apps.core.models import AuditLog
 from apps.core.permissions import require_project, require_role
 
 from ..models import Entry, Item, Project, Stock, StockMove
+from ..models.fields import UNIT_PRICE_DIGITS, UNIT_PRICE_PLACES
 
 ZERO = Decimal('0')
 # 计入项目材料成本的库存流水：领料、退料，以及换版后旧版的报废和送修出库。
@@ -62,12 +63,12 @@ def integer(data, key, default, minimum=0, maximum=1000000):
     return int(value)
 
 
-def number(value, key, places=2, *, positive=False):
+def number(value, key, places=2, *, positive=False, max_digits=18):
     try:
         if isinstance(value, bool) or len(str(value)) > 64:
             raise ValueError
         result = Decimal(str(value))
-        if not result.is_finite() or result < 0 or result >= Decimal(10) ** (18 - places):
+        if not result.is_finite() or result < 0 or result >= Decimal(10) ** (max_digits - places):
             raise ValueError
         rounded = result.quantize(Decimal(10) ** -places)
         if result != rounded or (positive and result == 0):
@@ -78,6 +79,20 @@ def number(value, key, places=2, *, positive=False):
         raise ValidationError(
             {key: f'请输入{"大于 0 的" if positive else "不小于 0 的"}数字，最多 {places} 位小数，不要带单位或千分位。'}
         )
+
+
+def purchase_price(value, key='unit_price'):
+    return number(value, key, UNIT_PRICE_PLACES, max_digits=UNIT_PRICE_DIGITS)
+
+
+def price_text(value):
+    # 保留有效小数，兼容既有两位单价的合同和对账快照。
+    whole, _, fraction = format(value, 'f').partition('.')
+    return f'{whole}.{fraction.rstrip("0").ljust(2, "0")}'
+
+
+def average_price(value):
+    return value.quantize(Decimal(10) ** -UNIT_PRICE_PLACES, rounding=ROUND_HALF_UP)
 
 
 def rounded(value):

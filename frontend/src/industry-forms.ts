@@ -1,3 +1,4 @@
+import { UNIT_PRICE_SCALE } from './utils/decimal'
 import type { Command, Field } from './types'
 
 // Presentation only: keep original field keys, permissions, defaults and payload preparation.
@@ -67,7 +68,11 @@ export function industryCommand(command: Command): Command {
       if (purchase && path.includes('/receive/')) extra.hint = key === 'quantity' ? '本次合格入库数量；不合格品填写到隔离数量，两者合计为本次到货量。' : '本次不合格 / 待检隔离数量，不进入可用库存；全合格填 0。'
       if (path.includes('/count/')) extra.hint = '填写现场实点总数量，不填盘盈盘亏差额；实盘为零时填 0。'
     }
-    if (field.type !== 'rows' && ['amount', 'unit_price', 'unit_cost', 'fee', 'approved_amount', 'counterparty_balance', 'materials', 'labor', 'expenses', 'remaining_materials', 'remaining_labor', 'remaining_expenses'].includes(key)) {
+    if (field.type !== 'rows' && ['unit_price', 'concession_price', 'unit_cost'].includes(key)) {
+      extra.numeric = { scale: UNIT_PRICE_SCALE, min: 0 }
+      extra.hint = `人民币含税，最多 ${UNIT_PRICE_SCALE} 位小数，按原单价计算后将每行金额四舍五入到分。`
+    }
+    if (field.type !== 'rows' && ['amount', 'fee', 'approved_amount', 'counterparty_balance', 'materials', 'labor', 'expenses', 'remaining_materials', 'remaining_labor', 'remaining_expenses'].includes(key)) {
       const signed = key === 'counterparty_balance' || (key === 'amount' && path === '/business/bank-records/')
       extra.numeric = { scale: 2, ...(signed ? { signed: true } : { min: 0 }) }
       if (!extra.hint) extra.hint = '人民币 CNY 含税金额，最多 2 位小数；按实际业务填写。'

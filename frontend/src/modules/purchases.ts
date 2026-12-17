@@ -1,5 +1,5 @@
 import { codeField } from './shared'
-import { documentReverser, reverseReceiptsCommand } from './document-reversal'
+import { documentReverser, requestReversalCommand, reverseReceiptsCommand, reviewCommand } from './document-reversal'
 import { flowCommand } from './doc-flow'
 import { materialDetails, warehouseLines } from './warehouse-lines'
 import { item } from './shared'
@@ -39,7 +39,7 @@ import { money as formatMoney } from '../utils/money'
 import { quantityText } from '../utils/quantity'
 import { dateTimeText } from '../utils/datetime'
 import { decimalDifference } from '../forms'
-import { fromScaled, QUANTITY_SCALE, toScaled } from '../utils/decimal'
+import { fromScaled, QUANTITY_SCALE, toScaled, UNIT_PRICE_SCALE } from '../utils/decimal'
 import { formatPurchaseAmount, purchaseLineCents } from '../bom-purchase'
 import type { Command } from '../types'
 import type { Field } from '../types'
@@ -61,6 +61,7 @@ import { display } from './shared'
 // 审批人退回、同意修改申请或反审后回到草稿的单子：状态直接写明，免得采购在一堆草稿里找不到被退回的那张。
 const returnedLabels: Record<string, string> = { 反审: '已反审，待修改', 同意修改申请: '已同意修改，待修改', 退回修改: '已退回，待修改' }
 export function receiptStatus(row: Row): string {
+  if (row.reversal_request) return row.reversal_request.kind === 'order' ? '待反审 · 整单' : '待反审 · 入库'
   if (row.change_request) return '修改申请待处理'
   if (row.status === 'draft' && row.returned_action) return returnedLabels[row.returned_action] || '已退回，待修改'
   // 两级审批：一级已批、等经理终审时写明一审人，工作台和列表不再只显示「待批准」。
@@ -104,7 +105,7 @@ export const columns: Record<string, Column[]> = {
     {
       key: 'status', label: '状态 / 到货待检', format: receiptStatus,
       // 状态下面写退回原因（采购照着改）；谁、何时、哪种退回连同完整原因悬停可看。
-      flag: row => (row.status === 'draft' && row.returned_action ? { text: shortNote(String(row.returned_reason || row.returned_action)), risk: true, wrap: true } : undefined),
+      flag: row => row.reversal_request ? { text: display(row.status), wrap: true } : (row.status === 'draft' && row.returned_action ? { text: shortNote(String(row.returned_reason || row.returned_action)), risk: true, wrap: true } : undefined),
       tip: row => (row.status === 'draft' && row.returned_note ? String(row.returned_note) : undefined),
     },
     C('order_date', '下单日期'), C('next_delivery_date', '最近待到货日'), C('payment_due_date', '付款到期日'),
@@ -155,7 +156,13 @@ export function actionNames(resource: string, r: Row): string[] {
     }
     if (warehouse() && ['approved', 'partial'].includes(r.status)) a.push('收货')
     // 收货数量、库位或采购单选错：只冲回那几次收货，采购单不退回草稿、应付不变。
-    if (documentReverser() && ['approved', 'partial', 'received'].includes(r.status) && r.lines?.some((l: Row) => Number(l.received_quantity) > 0)) a.push('反审入库')
+    if (r.reversal_request) {
+      a.push(r.reversal_request.can_review ? '处理反审申请' : '查看反审申请')
+    } else if (warehouse() && ['approved', 'partial', 'received'].includes(r.status)) {
+      if (r.lines?.some((l: Row) => Number(l.received_quantity) > 0)) a.push('申请反审入库')
+      a.push('申请整单反审')
+    }
+    if (!r.reversal_request && documentReverser() && ['approved', 'partial', 'received'].includes(r.status) && r.lines?.some((l: Row) => Number(l.received_quantity) > 0)) a.push('反审入库')
     if (editable && ['approved', 'partial'].includes(r.status)) a.push('更新到货计划')
     // 已批准采购改单价（只限尚未收货的明细）和补充说明不用反审：前者同步应付、调高由审批人办理，后者不影响金额。
     if (editable && readableMoney && ['approved', 'partial'].includes(r.status)) a.push('变更单价')
@@ -164,7 +171,7 @@ export function actionNames(resource: string, r: Row): string[] {
     if (canEditDraft(r) && r.status === 'draft') a.push('作废采购')
     if (editable && ['approved', 'partial'].includes(r.status)) a.push('取消未收余量', '整单取消未收余量')
     // 反审：批准后发现单价、数量等填错，审批人把单子退回草稿（收货一并冲回、应付作废），采购改完重新走审批和收货。
-    if (purchaseApprover(r) && ['approved', 'partial', 'received'].includes(r.status)) a.push('反审')
+    if (!r.reversal_request && purchaseApprover(r) && ['approved', 'partial', 'received'].includes(r.status)) a.push('反审')
     // BOM 换版后已批准采购里转成新版的明细：向供应商确认新图（维持原价或降价可直接确认，调高单价须采购审批人确认）或取消，确认前仓库不能收货。
     if (editable && ['approved', 'partial'].includes(r.status) && r.lines?.some(revisionPending)) a.unshift('确认换版改单')
   }
@@ -244,6 +251,18 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       submitLabel: '确认处理申请',
       notice: { type: 'info', text: '审批人同意后，采购员在本单「操作 → 修改采购」中更换供应商，再重新提交审批。驳回修改申请后，原单继续待审批。处理记录会保留；管理员处理本人申请须在意见中说明例外原因。' },
     }
+  }
+  if (name === '申请反审入库' || name === '申请整单反审') return requestReversalCommand(r.id, name === '申请整单反审')
+  if (name === '处理反审申请' || name === '查看反审申请') {
+    const current = await read(`${endpoint(resource)}${r.id}/`)
+    const pending = current.reversal_request
+    if (!pending || pending.id !== r.reversal_request?.id) throw new Error('反审申请已变化，请刷新后重试。')
+    if (!pending.can_review || name === '查看反审申请') return {
+      title: name, subject: current.code, path: '', readonly: true, fields: [],
+      notice: { type: 'info', text: `${pending.requested_by} 于 ${dateTimeText(pending.requested_at)} 申请${pending.kind === 'order' ? '整单反审' : `冲回 ${pending.receipts.length} 条入库`}：${pending.reason}。等待审批人处理。` },
+    }
+    const command = pending.kind === 'order' ? await actionCommand(resource, current, '反审') : await reverseReceiptsCommand(r.id, undefined, pending)
+    return reviewCommand(r.id, pending, command)
   }
   if (name === '反审入库') return reverseReceiptsCommand(r.id)
   if (name === '反审') {
@@ -382,7 +401,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         ].filter(Boolean).join(''),
       },
       fields: [
-        { ...rows('lines', '可改价明细', [{ key: 'id', label: '明细ID', hidden: true }, { ...t('item', '物料'), readonly: true }, { ...t('quantity_text', '数量'), readonly: true, displayOnly: true }, { ...t('old_price', '原含税单价'), readonly: true, displayOnly: true }, { key: 'unit_price', label: '新含税单价（元）', numeric: { scale: 2, min: 0 } }]), readonly: true },
+        { ...rows('lines', '可改价明细', [{ key: 'id', label: '明细ID', hidden: true }, { ...t('item', '物料'), readonly: true }, { ...t('quantity_text', '数量'), readonly: true, displayOnly: true }, { ...t('old_price', '原含税单价'), readonly: true, displayOnly: true }, { key: 'unit_price', label: '新含税单价（元）', numeric: { scale: UNIT_PRICE_SCALE, min: 0 } }]), readonly: true },
         { ...reason, label: '变更原因', type: 'textarea', hint: '如：供应商 3 月起调价，报价单号 Q2026-031。' },
       ],
       initial: { lines: editableLines.map(line => ({ id: line.id, item: line.item, quantity_text: quantityText(line.quantity), old_price: formatMoney(line.unit_price), unit_price: line.unit_price })) },
@@ -424,7 +443,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       const text = (l.lines || []).map((row: Row) => `明细${row.line || row.id}：数量 ${row.quantity || '0'}${l.operation === 'purchase.cancel_remainder' ? '' : `，隔离 ${row.pending_quantity || '0'}`}${row.remark ? `，备注：${row.remark}` : ''}`).join('；')
       return (l.operation === 'purchase.cancel_remainder' && l.credit ? `${text}${text ? '；' : ''}冲减 ¥${formatMoney(l.credit)}` : text) + concessionText
     }
-    return { title: name, path: '', readonly: true, initial: { lines: (await all(`/business/purchases/${r.id}/handling-history/`)).map(l => ({ ...l, date: dateTimeText(l.date), quantity_summary: summary(l), operation: ({ 'purchase.reverse_receipts': '反审入库（冲回收货）', 'purchase.request_change': '申请修改', 'purchase.review_change': l.decision === 'approve' ? '同意修改申请' : '驳回修改申请', 'purchase.reject': '退回修改', 'purchase.edit': '修改采购', 'purchase.receive': '到货登记', 'purchase.quality_accept': '隔离品合格入库', 'purchase.quality_return': '隔离品退回供应商', 'purchase.delivery_plan': '更新到货计划', 'purchase.cancel_remainder': '取消未收余量', 'purchase.revision_convert': '换版按新图改单', 'purchase.revision_confirm': '确认换版改单', 'purchase.revision_cancel': '取消换版余量', 'purchase.unapprove': '反审（退回草稿）', 'purchase.amend': '变更单价', 'purchase.note': '补充说明' } as Record<string, string>)[l.operation] || l.operation })) }, fields: [rows('lines', '处理记录', [t('date', '时间'), t('actor', '操作人'), t('operation', '操作'), t('reason', '原因 / 处理意见'), t('quantity_summary', '明细与数量'), t('next_step', '后续处理')])] }
+    return { title: name, path: '', readonly: true, initial: { lines: (await all(`/business/purchases/${r.id}/handling-history/`)).map(l => ({ ...l, date: dateTimeText(l.date), quantity_summary: summary(l), operation: ({ 'purchase.request_reversal': '提交反审申请', 'purchase.reject_reversal': '驳回反审申请', 'purchase.reverse_receipts': '反审入库（冲回收货）', 'purchase.request_change': '申请修改', 'purchase.review_change': l.decision === 'approve' ? '同意修改申请' : '驳回修改申请', 'purchase.reject': '退回修改', 'purchase.edit': '修改采购', 'purchase.receive': '到货登记', 'purchase.quality_accept': '隔离品合格入库', 'purchase.quality_return': '隔离品退回供应商', 'purchase.delivery_plan': '更新到货计划', 'purchase.cancel_remainder': '取消未收余量', 'purchase.revision_convert': '换版按新图改单', 'purchase.revision_confirm': '确认换版改单', 'purchase.revision_cancel': '取消换版余量', 'purchase.unapprove': '反审（退回草稿）', 'purchase.amend': '变更单价', 'purchase.note': '补充说明' } as Record<string, string>)[l.operation] || l.operation })) }, fields: [rows('lines', '处理记录', [t('date', '时间'), t('actor', '操作人'), t('operation', '操作'), t('reason', '原因 / 处理意见'), t('quantity_summary', '明细与数量'), t('next_step', '后续处理')])] }
   }
   if (name === '修改采购') {
     const detail = await read(`${endpoint(resource)}${r.id}/`)
@@ -691,7 +710,7 @@ export function approvalContent(r: Row, check: Row, priceHistoryMap: Record<numb
     return [
       `${i + 1}. ${[line.item_code, line.item_name, line.specification].filter(Boolean).join(' · ')}`,
       ...(line.assembly_unit ? [line.assembly_unit] : []),
-      `${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${purchaseTotal([{ quantity: '1', unit_price: line.unit_price }])} = ${purchaseTotal([line])}`,
+      `${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${formatMoney(line.unit_price)} = ${purchaseTotal([line])}`,
       line.bom_line ? '按 BOM 下单' : notes[String(line.id)] || '未关联 BOM 行',
       ...(histNote ? [histNote] : []),
     ].join('｜')

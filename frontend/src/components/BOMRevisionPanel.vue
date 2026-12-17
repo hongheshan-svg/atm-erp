@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 换版后的「旧版待处理」：旧版已领用、已到货中超出现 BOM 需求的数量，由仓管报废或留作备件、
 // 工程师登记已装机报废、采购开返修单改制成新版；另列本项目的换版记录。
+import { UNIT_PRICE_SCALE } from '../utils/decimal'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { read } from '../api'
 import { bomEditor, purchasing, can } from '../session'
@@ -107,7 +108,7 @@ function rework(row: Row): Command {
         remoteFilter: p => p.kind !== 'customer',
         remoteLabel: p => `${p.code} · ${p.name} · ${termLabel(p)}`,
       }),
-      { ...t('unit_price', '返修单价（元，含税）'), numeric: { scale: 2, min: 0 } },
+      { ...t('unit_price', '返修单价（元，含税）'), numeric: { scale: UNIT_PRICE_SCALE, min: 0 } },
       date('due_date', '交期'),
       { ...t('note', '说明', true), hint: '如改哪些孔位、是否需要重新表面处理。' },
     ],

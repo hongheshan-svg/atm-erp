@@ -23,7 +23,22 @@ from apps.core.permissions import (
 from ..models import Partner, Project, PurchaseLine, PurchaseOrder
 from ..serializers import ambiguous_people, person_name
 from . import bom, supply
-from .common import ZERO, audit, day, fields, identity, integer, lookup, number, rounded, save, state, text
+from .common import (
+    ZERO,
+    audit,
+    day,
+    fields,
+    identity,
+    integer,
+    lookup,
+    number,
+    price_text,
+    purchase_price,
+    rounded,
+    save,
+    state,
+    text,
+)
 from .payment_terms import terms
 from .procurement_rules import active_agreements
 
@@ -260,7 +275,7 @@ def _latest_prices(item_ids):
         .values_list('item_id', 'unit_price', 'purchase__supplier__name')
     ):
         if item_id not in prices:
-            prices[item_id] = {'price': f'{unit_price:.2f}', 'supplier_name': sup_name}
+            prices[item_id] = {'price': price_text(unit_price), 'supplier_name': sup_name}
     return prices
 
 
@@ -357,7 +372,7 @@ def consolidated_demand(user, params):
             {
                 'supplier': agr.supplier_id,
                 'supplier_name': agr.supplier.name,
-                'unit_price': f'{agr.unit_price:.2f}',
+                'unit_price': price_text(agr.unit_price),
             }
             for (_sup, agr_item), agr in agreements.items()
             if agr_item == item_id
@@ -437,14 +452,14 @@ def batch_create(actor, key, data):
                 raise ValidationError({'lines': {idx: '同一 BOM 行不能重复提交。'}})
             seen_bom.add(bom_id)
             qty = number(row.get('quantity'), 'quantity', 3, positive=True)
-            price = number(row.get('unit_price'), 'unit_price')
+            price = purchase_price(row.get('unit_price'))
             line_due = day(row, 'due_date') if row.get('due_date') else None
             grouped.setdefault(proj_id, []).append(
                 {
                     'item': item_id,
                     'bom_line': bom_id,
                     'quantity': str(qty),
-                    'unit_price': str(price),
+                    'unit_price': price_text(price),
                     **({'due_date': line_due.isoformat()} if line_due else {}),
                 }
             )
@@ -497,7 +512,7 @@ def batch_create(actor, key, data):
                 }
             )
             for line in po.lines.all():
-                ckey = (line.item_id, f'{line.unit_price:.2f}')
+                ckey = (line.item_id, price_text(line.unit_price))
                 bucket = consolidated.setdefault(
                     ckey,
                     {
@@ -507,7 +522,7 @@ def batch_create(actor, key, data):
                         'specification': line.item.specification,
                         'brand': line.item.brand,
                         'unit': line.item.unit,
-                        'unit_price': f'{line.unit_price:.2f}',
+                        'unit_price': price_text(line.unit_price),
                         'total_quantity': ZERO,
                         'subtotal': ZERO,
                         'projects': [],

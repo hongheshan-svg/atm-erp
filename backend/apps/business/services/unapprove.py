@@ -157,10 +157,13 @@ def check(user, purchase):
 
 def unapprove(actor, key, purchase_id, data):
     def execute(user, purchase):
-        fields(data, {'reason'})
+        from .purchase_reversals import validate_review
+
+        fields(data, {'reason', 'request_id'})
         state(purchase.project, PROJECT_STATES)
         state(purchase, STATUSES)
         reason = text(data, 'reason')
+        review = validate_review(user, purchase, data, reason, 'order')
         self_approval = independent_approval(user, purchase_applicants(purchase), reason)
         lines = locked_lines(purchase)
         moves = receipts(purchase)
@@ -229,6 +232,7 @@ def unapprove(actor, key, purchase_id, data):
             previous_status=before,
             receipts=reversed_rows,
             payable=str(voided),
+            **review,
         )
 
     return purchase_action(actor, key, 'purchase.unapprove', purchase_id, data, PURCHASE_APPROVERS, execute)

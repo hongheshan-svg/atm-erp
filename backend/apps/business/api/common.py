@@ -61,6 +61,7 @@ EXPORT_EXCLUDED = {
     # 收款起算事件只导出中文名称（trigger_label）。
     'trigger',
     'has_sale',
+    'reversal_request',
     'change_request',
     'newer_revision',
     'snapshot',

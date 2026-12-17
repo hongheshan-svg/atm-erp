@@ -110,6 +110,7 @@ MODULE_FILES = {
         'PurchaseExpeditePanel',
         'ConsolidatedPurchasePanel',
         'unapprove',
+        'purchase_reversals',
         'document_reversal',
         'document-reversal',
         'contract_clauses',
@@ -123,6 +124,7 @@ MODULE_FILES = {
     ),
     'inventory': (
         'inventory',
+        'purchase_reversals',
         'document_reversal',
         'document-reversal',
         'outsourcing',
@@ -704,7 +706,7 @@ def plan(paths, modules=(), full=False, version_only=(), release=False):
             checks_frontend = True
             companion = Path(path).with_suffix('.spec.ts')
             if path.endswith(('.ts', '.vue')) and (ROOT / companion).is_file():
-                frontend.add(str(companion).removeprefix('frontend/'))
+                frontend.add(companion.as_posix().removeprefix('frontend/'))
             if path.endswith('.spec.ts') and not (ROOT / path).exists():
                 # 已删除（或改名前）的用例文件无法再运行；替代用例与被测代码按各自路径照常选择。
                 reasons.append('已删除用例，不再运行：' + path)
@@ -760,7 +762,7 @@ def plan(paths, modules=(), full=False, version_only=(), release=False):
         browser.update(f'e2e/{name}.spec.ts' for name in BROWSERS[module])
         names = [words(name) for name in MODULE_FILES[module]]
         frontend.update(
-            str(p.relative_to(ROOT / 'frontend'))
+            p.relative_to(ROOT / 'frontend').as_posix()
             for p in (ROOT / 'frontend/src').rglob('*.spec.ts')
             if any(contains(words(p.name.removesuffix('.spec.ts')), name) for name in names)
         )
@@ -770,15 +772,15 @@ def plan(paths, modules=(), full=False, version_only=(), release=False):
         checks_backend = checks_frontend = True
     if checks_frontend and not frontend:
         # Shared frontend behavior has broad unit-level consumers, not an implicit E2E full chain.
-        frontend.update(str(p.relative_to(ROOT / 'frontend')) for p in (ROOT / 'frontend/src').rglob('*.spec.ts'))
+        frontend.update(p.relative_to(ROOT / 'frontend').as_posix() for p in (ROOT / 'frontend/src').rglob('*.spec.ts'))
     if full:
         backend = {target for group in TARGETS.values() for target in group}
-        frontend = {str(p.relative_to(ROOT / 'frontend')) for p in (ROOT / 'frontend/src').rglob('*.spec.ts')}
-        browser = {str(p.relative_to(ROOT / 'frontend')) for p in (ROOT / 'frontend/e2e').glob('*.spec.ts')}
+        frontend = {p.relative_to(ROOT / 'frontend').as_posix() for p in (ROOT / 'frontend/src').rglob('*.spec.ts')}
+        browser = {p.relative_to(ROOT / 'frontend').as_posix() for p in (ROOT / 'frontend/e2e').glob('*.spec.ts')}
         checks_backend = checks_frontend = ops = installers = True
     if release and not full:
         backend = {target for group in TARGETS.values() for target in group}
-        frontend = {str(p.relative_to(ROOT / 'frontend')) for p in (ROOT / 'frontend/src').rglob('*.spec.ts')}
+        frontend = {p.relative_to(ROOT / 'frontend').as_posix() for p in (ROOT / 'frontend/src').rglob('*.spec.ts')}
         browser -= {f'e2e/{name}.spec.ts' for name in FULL_ONLY_BROWSERS}
         # OTA 与安装器只在相关改动时运行（升级代码、迁移、Docker/部署、安装与打包脚本、运行时依赖）。
         checks_backend = checks_frontend = ops = True

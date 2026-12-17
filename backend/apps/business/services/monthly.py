@@ -33,7 +33,7 @@ from ..models import (
     SupplierStatement,
 )
 from . import tabular
-from .common import ZERO, audit, fields, identity, save, text
+from .common import ZERO, audit, fields, identity, price_text, save, text
 from .purchase_contract import fingerprint
 
 
@@ -458,7 +458,7 @@ def detail_rows(user, supplier, month):
                 'specification': item.specification,
                 'unit': item.unit,
                 'quantity': str(move.quantity),
-                'unit_price': f'{line.unit_price:.2f}',
+                'unit_price': price_text(line.unit_price),
                 'amount': f'{amount:.2f}',
                 'remark': move.remark or move.reason,
             }

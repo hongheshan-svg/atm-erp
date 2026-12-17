@@ -9,6 +9,7 @@
 from decimal import Decimal, InvalidOperation
 
 from django.db.models import F, Sum
+from django.db.models.functions import Round
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
@@ -55,7 +56,7 @@ def report(user, project):
         PurchaseLine.objects.filter(bom_line__in=line_unit)
         .exclude(purchase__status='cancelled')
         .values('bom_line_id', 'purchase__status')
-        .annotate(value=Sum(net * F('unit_price')))
+        .annotate(value=Sum(Round(net * F('unit_price'), 2)))
     ):
         key = 'pending' if row['purchase__status'] in ('draft', 'submitted') else 'purchased'
         totals[line_unit[row['bom_line_id']]][key] += row['value'] or ZERO
@@ -69,7 +70,7 @@ def report(user, project):
         if price is None:
             totals[unit]['unpriced'] += 1
         else:
-            totals[unit]['estimate'] += Decimal(row['shortage']) * price
+            totals[unit]['estimate'] += rounded(Decimal(row['shortage']) * price)
     budgets = project.unit_budgets or {}
     rows, warnings = [], []
     for unit in sorted(units, key=lambda name: (name == UNASSIGNED, name)):

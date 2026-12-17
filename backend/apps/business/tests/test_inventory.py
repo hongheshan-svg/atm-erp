@@ -221,6 +221,10 @@ class InventoryTests(BusinessFixtures, TestCase):
         stock.refresh_from_db()
         self.assertEqual((stock.quantity, stock.value), (Decimal('5'), Decimal('100')))
 
+    def test_opening_rounds_after_multiplying_original_unit_cost(self):
+        stock = self.open_stock(quantity='5', unit_cost='3.524')
+        self.assertEqual(stock.value, Decimal('17.62'))
+
     def test_opening_is_admin_only_and_cannot_be_repeated(self):
         self.post(
             'warehouse',

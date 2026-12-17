@@ -129,6 +129,7 @@ function due(key: string, row: Row): string {
   return row.next_delivery_date || row.due_date || ''
 }
 function urgency(key: string, row: Row) {
+  if (key === 'approvals' && row.reversal_request) return { text: '待反审', tone: 'warning', rank: 1 }
   if (key === 'approvals' && row.change_request) return { text: '修改申请待处理', tone: 'warning', rank: 2 }
   // 审批人退回或反审的本人采购：排进今天要处理的，免得混在草稿里没人发现。
   if (key === 'drafts' && row.returned_action) return { text: row.returned_action === '反审' ? '已反审' : '已退回', tone: 'danger', rank: 1 }
@@ -191,6 +192,7 @@ function amount(key: string, row: Row) {
   if (key === 'hr_attendance_pending') return `共 ${row.record_count} 人 · 待核销 ${row.pending_count} 条`
   if (key === 'hr_payroll_tasks') return `共 ${row.employee_count} 人`
   if (key === 'hr_approvals') return [row.category === 'overtime' ? `${row.effective_hours} 小时` : `${row.effective_days} 天`, `${row.start_date} 至 ${row.effective_end_date}`, row.destination || '', row.self_requested ? '本人申请，需填写例外原因' : ''].filter(Boolean).join(' · ')
+  if (key === 'approvals' && row.reversal_request) return `${row.reversal_request.requested_by}申请${row.reversal_request.kind === 'order' ? '整单反审' : '冲回入库'}：${row.reversal_request.reason}`
   if (key === 'approvals' && row.change_request) return row.self_requested ? '本人修改申请，需填写例外原因' : '先处理修改申请，再继续采购审批'
   if (key === 'bank_records') return `${Number(row.amount) >= 0 ? '收入' : '支出'} · 待匹配 ${money(String(row.remaining_amount).replace(/^-/, ''), { currency: true })}`
   if (key === 'acceptance_bills') return `${row.bill_type_label || '承兑'} · ${row.direction === 'in' ? '收票' : '付票'} · 待核销 ${money(row.remaining_amount, { currency: true })}`
@@ -228,6 +230,7 @@ function quick(key: string, row: Row) {
   const config = quickActions[key]
   if (!config) return null
   // 带修改申请的采购先处理申请，草稿只有被退回且说明了原因时也照常可提交；系统同步的验收节点不能直接完成。
+  if (key === 'approvals' && row.reversal_request) return { resource: 'purchases', action: '处理反审申请', label: '处理反审' }
   if (key === 'approvals' && row.change_request) return null
   if (config.resource === 'tasks' && (row.kind === 'acceptance' || row.system_managed || (row.status && row.status !== 'open'))) return null
   return config

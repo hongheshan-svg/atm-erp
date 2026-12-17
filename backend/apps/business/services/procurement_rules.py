@@ -25,7 +25,7 @@ from apps.core.models import AuditLog, Company
 from apps.core.permissions import ADMIN, MANAGERS, MONEY_READERS, PURCHASE_APPROVERS, PURCHASERS, has_role, require_role
 
 from ..models import Invoice, Item, PriceAgreement, ReservationRelease, Stock
-from .common import ZERO, audit, fields, number, project_action, save, text
+from .common import ZERO, audit, fields, number, price_text, project_action, save, text
 
 DEFAULTS = {
     'second_approval_amount': None,
@@ -326,8 +326,8 @@ def agreement_overruns(purchase):
                 {
                     'item': line.item.code,
                     'item_name': line.item.name,
-                    'unit_price': f'{line.unit_price:.2f}',
-                    'agreement_price': f'{agreement.unit_price:.2f}',
+                    'unit_price': price_text(line.unit_price),
+                    'agreement_price': price_text(agreement.unit_price),
                 }
             )
     return overruns

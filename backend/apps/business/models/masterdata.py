@@ -10,7 +10,7 @@ from django.db.models.functions import Lower
 
 from apps.core.models import BaseModel
 
-from .fields import PaymentTerm, comparison_expression, money, quantity
+from .fields import PaymentTerm, comparison_expression, purchase_price, quantity
 
 
 class Item(BaseModel):
@@ -95,7 +95,7 @@ class PriceAgreement(BaseModel):
 
     supplier = models.ForeignKey(Partner, models.PROTECT, related_name='price_agreements')
     item = models.ForeignKey(Item, models.PROTECT, related_name='price_agreements')
-    unit_price = money(validators=[MinValueValidator(0)])
+    unit_price = purchase_price(validators=[MinValueValidator(0)])
     valid_from = models.DateField()
     valid_to = models.DateField(null=True, blank=True)
     note = models.CharField(max_length=500, blank=True, default='')

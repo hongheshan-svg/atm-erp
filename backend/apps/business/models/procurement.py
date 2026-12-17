@@ -11,7 +11,7 @@ from django.utils import timezone
 from apps.core.models import BaseModel, ImmutableLedger
 from apps.core.workflow import StatusFlow
 
-from .fields import PaymentTerm, money, quantity
+from .fields import PaymentTerm, purchase_price, quantity
 
 
 def today():
@@ -122,7 +122,7 @@ class PurchaseLine(BaseModel):
     item = models.ForeignKey('Item', models.PROTECT)
     bom_line = models.ForeignKey('BOMLine', models.PROTECT, null=True, blank=True)
     quantity = quantity(validators=[MinValueValidator(Decimal('0.001'))])
-    unit_price = money(validators=[MinValueValidator(0)])
+    unit_price = purchase_price(validators=[MinValueValidator(0)])
     received_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
     cancelled_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
     returned_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
@@ -221,7 +221,7 @@ class InquiryQuote(BaseModel):
     inquiry = models.ForeignKey(Inquiry, models.PROTECT, related_name='quotes')
     line = models.ForeignKey(InquiryLine, models.PROTECT, related_name='quotes')
     supplier = models.ForeignKey('Partner', models.PROTECT, related_name='+')
-    unit_price = money(validators=[MinValueValidator(0)])
+    unit_price = purchase_price(validators=[MinValueValidator(0)])
     lead_days = models.PositiveSmallIntegerField(null=True, blank=True)
     note = models.CharField(max_length=500, blank=True, default='')
 

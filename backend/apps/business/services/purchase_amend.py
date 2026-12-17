@@ -18,7 +18,21 @@ from apps.core.permissions import PURCHASE_APPROVERS, PURCHASERS, has_role, requ
 
 from ..models import Entry, PurchaseOrder
 from .approval import independent_approval
-from .common import ZERO, audit, fields, identity, lookup, number, rounded, rows, save, state, text
+from .common import (
+    ZERO,
+    audit,
+    fields,
+    identity,
+    lookup,
+    number,
+    price_text,
+    purchase_price,
+    rounded,
+    rows,
+    save,
+    state,
+    text,
+)
 
 OPERATION = 'purchase.amend'
 ROLES = PURCHASERS
@@ -65,7 +79,7 @@ def form(actor, purchase_id):
                 'id': line.pk,
                 'item': f'{line.item.code} · {line.item.name}',
                 'quantity': str(line.quantity),
-                'unit_price': str(line.unit_price),
+                'unit_price': price_text(line.unit_price),
                 'amount': str(rounded(line.quantity * line.unit_price)),
                 'blocked': blocked(line),
             }
@@ -110,7 +124,7 @@ def amend(actor, key, purchase_id, data):
             seen.add(pk)
             line = lines[pk]
             try:
-                price = number(row.get('unit_price'), 'unit_price')
+                price = purchase_price(row.get('unit_price'))
             except ValidationError as exc:
                 raise ValidationError({'lines': {index: exc.detail}}) from exc
             if price == line.unit_price:
@@ -150,8 +164,8 @@ def amend(actor, key, purchase_id, data):
                     'line': line.pk,
                     'item': f'{line.item.code} · {line.item.name}',
                     'quantity': str(line.quantity),
-                    'before_price': str(line.unit_price),
-                    'after_price': str(price),
+                    'before_price': price_text(line.unit_price),
+                    'after_price': price_text(price),
                 }
             )
             line.unit_price = price

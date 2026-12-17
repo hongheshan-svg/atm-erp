@@ -13,7 +13,7 @@ from apps.core.models import AuditLog, CodeRule, Company
 from apps.core.permissions import MONEY_READERS, PURCHASERS, require_project, require_role
 
 from ..models import Document, Entry, PurchaseContractVersion, PurchaseLine, PurchaseOrder
-from .common import ZERO, audit, event_date, fields, lookup, rounded, save, state, text
+from .common import ZERO, audit, event_date, fields, lookup, price_text, rounded, save, state, text
 from .contract_clauses import TEMPLATE_VERSION, clauses
 from .supply import purchase_action, require_draft_owner, total
 
@@ -102,7 +102,7 @@ def preview(actor, purchase):
                 'unit': line.item.unit,
                 'quantity': str(line.quantity),
                 'effective_quantity': str(line.quantity - line.cancelled_quantity),
-                'unit_price': str(line.unit_price),
+                'unit_price': price_text(line.unit_price),
                 'amount': str(rounded(line.quantity * line.unit_price)),
                 'effective_amount': str(rounded((line.quantity - line.cancelled_quantity) * line.unit_price)),
                 'due_date': line.due_date or purchase.due_date,
@@ -133,7 +133,7 @@ def by_item(snapshot):
             {**line, 'effective': Decimal('0'), 'prices': [], 'due_dates': []},
         )
         row['effective'] += amount(line['quantity']) - amount(line.get('cancelled_quantity'))
-        price = format(amount(line['unit_price']).quantize(Decimal('0.01')), 'f')
+        price = price_text(amount(line['unit_price']))
         for key, value in (('prices', price), ('due_dates', str(line.get('due_date') or '—'))):
             if value not in row[key]:
                 row[key].append(value)

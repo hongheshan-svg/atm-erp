@@ -13,7 +13,7 @@ from apps.core.permissions import FINANCE, MANAGERS, require_role
 
 from ..models import Document, Entry, Reconciliation
 from .approval import independent_approval
-from .common import ZERO, audit, fields, lookup, number, project_action, rounded, save, text
+from .common import ZERO, audit, fields, lookup, number, price_text, project_action, rounded, save, text
 from .procurement_rules import invoice_match
 
 
@@ -97,6 +97,8 @@ def snapshot(statement):
             'cancelled_quantity',
             'pending_quantity',
         )
+        for line in data['lines']:
+            line['unit_price'] = price_text(line['unit_price'])
         moves = values(
             [move for line in purchase.lines.all() for move in line.stockmove_set.all()],
             'id',

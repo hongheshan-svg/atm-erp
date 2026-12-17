@@ -35,7 +35,7 @@ from .models import (
     TimeEntry,
 )
 from .services import payment_terms
-from .services.common import ZERO, live_receipts, move_day, rounded
+from .services.common import ZERO, live_receipts, move_day, price_text, rounded
 from .services.execution import stage_cancel_block
 from .services.finance import balance, paid
 from .services.task_supervision import can_confirm_task, supervisor_id
@@ -327,6 +327,7 @@ class BOMSerializer(serializers.ModelSerializer):
 
 class PurchaseLineSerializer(MoneyFilter, serializers.ModelSerializer):
     assembly_unit = serializers.CharField(source='bom_line.assembly_unit', read_only=True, default='')
+    unit_price = serializers.SerializerMethodField()
     sensitive_fields = ('unit_price',)
     money_roles = MONEY_READERS | PURCHASERS
     item_code = serializers.CharField(source='item.code', read_only=True)
@@ -346,6 +347,9 @@ class PurchaseLineSerializer(MoneyFilter, serializers.ModelSerializer):
     # 换版产生的明细：由哪个旧版物料转来或返修改制而来。
     revision_from = serializers.CharField(source='revision.old_item.code', read_only=True, default='')
     revision_from_name = serializers.CharField(source='revision.old_item.name', read_only=True, default='')
+
+    def get_unit_price(self, obj):
+        return price_text(obj.unit_price)
 
     class Meta:
         model = PurchaseLine
@@ -421,6 +425,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
     can_edit_draft = serializers.SerializerMethodField()
     can_read_contract = serializers.SerializerMethodField()
     can_read_money = serializers.SerializerMethodField()
+    reversal_request = serializers.SerializerMethodField()
     change_request = serializers.SerializerMethodField()
     can_review_change = serializers.SerializerMethodField()
     created_at = serializers.DateTimeField(read_only=True)
@@ -471,6 +476,14 @@ class PurchaseSerializer(serializers.ModelSerializer):
         when = timezone.localtime(returned['at']).strftime('%m-%d %H:%M')
         note = f'{self._person(returned["actor"])} {when} {returned["action"]}'
         return f'{note}：{returned["reason"]}' if returned['reason'] else note
+
+    def get_reversal_request(self, obj):
+        from .services.purchase_reversals import pending_by_order
+
+        if not hasattr(self, '_pending_reversals'):
+            page = self.parent.instance if isinstance(self.parent, serializers.ListSerializer) else [obj]
+            self._pending_reversals = pending_by_order(page, self.context['request'].user)
+        return self._pending_reversals.get(obj.pk)
 
     def get_change_request(self, obj):
         from .services.purchase_changes import pending_requests
@@ -548,6 +561,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
             'can_edit_draft',
             'can_read_contract',
             'can_read_money',
+            'reversal_request',
             'change_request',
             'can_review_change',
             'id',

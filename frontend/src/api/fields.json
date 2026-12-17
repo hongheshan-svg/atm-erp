@@ -419,6 +419,7 @@
   "returned_action",
   "returned_note",
   "returned_reason",
+  "reversal_request",
   "status",
   "submitted_by_name",
   "supplier",

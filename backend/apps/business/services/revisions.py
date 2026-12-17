@@ -43,7 +43,22 @@ from ..models import (
 )
 from .approval import independent_approval
 from .bom import ARRIVAL_KINDS, BOM_STATES, incoming_by_item, issued_by_item, received_unissued_by_item
-from .common import ZERO, audit, day, fields, identity, lock_items, number, project_action, rounded, save, state, text
+from .common import (
+    ZERO,
+    audit,
+    day,
+    fields,
+    identity,
+    lock_items,
+    number,
+    price_text,
+    project_action,
+    purchase_price,
+    rounded,
+    save,
+    state,
+    text,
+)
 
 REWORK_ROLES = {'rework_stock': 'stock', 'rework_issued': 'issued'}
 SOURCE_LABELS = dict(RevisionDisposition.Source.choices)
@@ -898,7 +913,7 @@ def review(actor, key, purchase_id, data):
                 user, 'purchase.revision_cancel', purchase, line=line.pk, quantity=str(remaining), reason=reason
             )
         before = line.unit_price
-        price = number(data['unit_price'], 'unit_price') if 'unit_price' in data else before
+        price = purchase_price(data['unit_price']) if 'unit_price' in data else before
         delta = ZERO
         audit_extra = {}
         if price != before:
@@ -972,8 +987,8 @@ def review(actor, key, purchase_id, data):
             purchase,
             line=line.pk,
             item=line.item.code,
-            before_price=str(before),
-            after_price=str(price),
+            before_price=price_text(before),
+            after_price=price_text(price),
             reason=reason,
             **audit_extra,
         )

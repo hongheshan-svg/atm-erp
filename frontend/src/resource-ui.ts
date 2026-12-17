@@ -9,7 +9,7 @@ export const resourceFilters: Record<string, ResourceFilter> = {
   stocks: { key: 'item__part_type', label: '物料类别', options: partTypes },
   sales: { key: 'status', label: '销售状态', options: { draft: '草稿', quoted: '已报价', signed: '已签约', cancelled: '已取消' } },
   projects: { key: 'status', label: '项目状态', options: { active: '执行中', delivering: '交付中', warranty: '已验收', closed: '已结项', cancelled: '已取消' } },
-  purchases: { key: 'status', label: '采购状态', options: { draft: '草稿', submitted: '待批准', approved: '待收货', partial: '部分收货', received: '已收货', cancelled: '已取消' } },
+  purchases: { key: 'status', label: '采购状态', params: { pending_reversal: { pending_reversal: 'true' } }, options: { pending_reversal: '待反审', draft: '草稿', submitted: '待批准', approved: '待收货', partial: '部分收货', received: '已收货', cancelled: '已取消' } },
   tasks: { key: 'status', label: '任务状态', options: { open: '待完成', started: '进行中', done: '已完成', cancelled: '已取消' }, params: { started: { status: 'open', started: 'true' } }, allParams: { hide_cancelled: 'true' } },
   items: { key: 'part_type', label: '物料类别', options: partTypes },
   partners: { key: 'kind', label: '往来类型', options: { customer: '客户', supplier: '供应商', both: '客户及供应商' } },

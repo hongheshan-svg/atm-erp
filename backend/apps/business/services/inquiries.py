@@ -37,7 +37,9 @@ from .common import (
     integer,
     lookup,
     number,
+    price_text,
     project_action,
+    purchase_price,
     rounded,
     save,
     state,
@@ -180,7 +182,7 @@ def quote(actor, key, inquiry_id, data):
                 raise ValidationError({'lines': {index: '询价明细不存在。'}})
             if row.get('unit_price') in (None, ''):
                 continue
-            prices[line_id] = number(row.get('unit_price'), 'unit_price')
+            prices[line_id] = purchase_price(row.get('unit_price'))
         previous = list(InquiryQuote.objects.filter(inquiry=inquiry, supplier=supplier))
         for old in previous:
             old.soft_delete(user)
@@ -202,7 +204,7 @@ def quote(actor, key, inquiry_id, data):
             inquiry,
             supplier=supplier.pk,
             supplier_name=supplier.name,
-            lines={str(key): str(value) for key, value in prices.items()},
+            lines={str(key): price_text(value) for key, value in prices.items()},
             replaced=bool(previous),
         )
 
@@ -233,11 +235,11 @@ def comparison(inquiry):
     result_suppliers = []
     for supplier_id, row in suppliers.items():
         complete = len(row['prices']) == len(lines)
-        total = sum((row['prices'][pk] * quantities[pk] for pk in row['prices']), ZERO)
+        total = sum((rounded(row['prices'][pk] * quantities[pk]) for pk in row['prices']), ZERO)
         result_suppliers.append(
             {
                 **{key: value for key, value in row.items() if key != 'prices'},
-                'prices': {str(pk): f'{price:.2f}' for pk, price in row['prices'].items()},
+                'prices': {str(pk): price_text(price) for pk, price in row['prices'].items()},
                 'complete': complete,
                 'total': str(rounded(total)),
                 'rating': grades.get(supplier_id),
@@ -262,7 +264,7 @@ def comparison(inquiry):
                 'assembly_unit': line.bom_line.assembly_unit if line.bom_line_id else '',
                 'lowest_supplier': min(offered, key=offered.get) if offered else None,
                 'agreements': [
-                    {'supplier': sid, 'unit_price': f'{row.unit_price:.2f}'}
+                    {'supplier': sid, 'unit_price': price_text(row.unit_price)}
                     for (sid, item_id), row in agreements.items()
                     if item_id == line.item_id
                 ],
@@ -378,7 +380,7 @@ def agreement_row(row, today):
         'item_name': row.item.name,
         'specification': row.item.specification,
         'unit': row.item.unit,
-        'unit_price': f'{row.unit_price:.2f}',
+        'unit_price': price_text(row.unit_price),
         'valid_from': row.valid_from.isoformat(),
         'valid_to': row.valid_to.isoformat() if row.valid_to else None,
         'note': row.note,
@@ -426,14 +428,21 @@ def save_agreement(actor, key, data):
             PriceAgreement(
                 supplier=supplier,
                 item=item,
-                unit_price=number(data.get('unit_price'), 'unit_price'),
+                unit_price=purchase_price(data.get('unit_price')),
                 valid_from=start,
                 valid_to=end,
                 note=text(data, 'note', default='', maximum=500),
             ),
             user,
         )
-        audit(user, 'price_agreement.create', row, supplier=supplier.pk, item=item.pk, unit_price=str(row.unit_price))
+        audit(
+            user,
+            'price_agreement.create',
+            row,
+            supplier=supplier.pk,
+            item=item.pk,
+            unit_price=price_text(row.unit_price),
+        )
         return {'id': row.pk}
 
     return perform(
@@ -452,7 +461,7 @@ def remove_agreement(actor, key, agreement_id, data):
         row = get_object_or_404(PriceAgreement.objects.select_for_update(), pk=identity(agreement_id, 'agreement'))
         reason = text(data, 'reason')
         row.soft_delete(user)
-        audit(user, 'price_agreement.remove', row, reason=reason, unit_price=str(row.unit_price))
+        audit(user, 'price_agreement.remove', row, reason=reason, unit_price=price_text(row.unit_price))
         return {'id': row.pk}
 
     return perform(

@@ -448,6 +448,7 @@ const joined = (...parts: unknown[]) => parts.filter(part => part != null && par
 const onlyMine = (row: Row) => row.assignee === user.value?.id && (!Array.isArray(row.assignees) || row.assignees.length <= 1)
 function mobileSummary(row: Row): string[] {
   const lines = (...rows: string[]) => rows.filter(Boolean)
+  if (props.resource === 'purchases' && row.reversal_request) return [`待反审 · ${row.reversal_request.requested_by}`]
   if (props.resource === 'purchases' && row.change_request) return ['修改申请待处理']
   if (props.resource === 'entries') return lines(`待结算 ${cell(row, 'balance')}`, mobileTasks.value ? joined(row.partner_name, props.projectId ? '' : row.project_name, row.due_date ? `到期 ${row.due_date}` : '') : '')
   if (props.resource === 'payments' && !mobileTasks.value) return [`${cell(row, 'amount')} 元 · ${row.date}`]
@@ -681,7 +682,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', listKeydown))
 // 行首色条：逾期标红，待批准、有修改申请标黄。
 function rowTone(row: Row) {
   if (summaryOverdue(row) || (props.resource === 'entries' && isOverdueCell('entries', 'due_date', row, day))) return 'row-tone-risk'
-  if (row.change_request || (props.resource === 'purchases' && row.status === 'submitted')) return 'row-tone-warn'
+  if (row.reversal_request || row.change_request || (props.resource === 'purchases' && row.status === 'submitted')) return 'row-tone-warn'
   return ''
 }
 const flashId = ref<number | null>(null)
@@ -897,7 +898,7 @@ async function inspect(row: Row) {
           ><router-link v-else-if="resource === 'sales' && col.key === 'project_code' && row.project && operations()" :to="`/projects/${row.project}`">{{ row.project_code }}</router-link
           ><router-link v-else-if="col.link?.(row)" :to="col.link!(row)!">{{ col.format ? col.format(row) : cell(row, col.key) }}</router-link
           ><a v-else-if="col.href?.(row)" :href="col.href!(row)" target="_blank" rel="noopener noreferrer" :title="col.href!(row)">{{ col.format ? col.format(row) : cell(row, col.key) }}</a
-          ><StatusBadge v-else-if="['status', 'is_active', 'kind'].includes(col.key)" :value="row[col.key]" :text="col.format?.(row)" :title="col.format?.(row)" :class="{ 'status-wrap': col.format }" />
+          ><StatusBadge v-else-if="['status', 'is_active', 'kind'].includes(col.key)" :value="col.key === 'status' && row.reversal_request ? 'pending' : row[col.key]" :text="col.format?.(row)" :title="col.format?.(row)" :class="{ 'status-wrap': col.format }" />
           <el-button v-else-if="resource === 'tasks' && col.key === 'logged_hours'" link type="primary" :title="row.time_entry_count ? '查看工时明细' : '还没有登记工时，点击查看'" @click="action(row, '查看工时')">{{ row.time_entry_count ? `${row.logged_hours} 小时` : '未登记' }}</el-button>
           <span v-else-if="col.key === 'roles'" class="role-tags"><StatusBadge v-for="role in row.roles || [row.role]" :key="role" :value="role" :text="labels[role] || role" /></span>
           <span v-else-if="col.key === 'management_reports' && !reportRelevant(row)" class="muted" title="只有项目经理需要单独授权经营报表，管理员和总经理默认可看">—</span>

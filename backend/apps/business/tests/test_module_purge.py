@@ -549,6 +549,19 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
 
     def test_partial_and_full_purges_cascade_cleanly_and_preserve_system_state(self):
         seeded = self.seed_full_dataset()
+        receipt = models.StockMove.objects.filter(kind='receipt').first()
+        models.StockReversal.objects.create(project=receipt.project, receipt=receipt, mode='red', reason='测试冲回')
+        payment = models.Payment.objects.filter(amount__gt=0).first()
+        bill = models.AcceptanceBill.objects.create(
+            project=receipt.project,
+            bill_type='bank_acceptance',
+            direction='in',
+            bill_no='TEST-01',
+            trade_date=TODAY,
+            amount=payment.amount,
+            counterparty='测试',
+        )
+        models.BillMatch.objects.create(bill=bill, payment=payment, amount=payment.amount, reason='测试核销')
         self.assertTrue(seeded['sale_doc_path'].exists())
         self.assertTrue(seeded['po_doc_path'].exists())
         self.assertTrue(seeded['proj_doc_path'].exists())
@@ -646,6 +659,9 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
         )
         self.assertEqual(inv_res['unlinked'].get('revision_disposition_moves'), 1)
         self.assertEqual(models.Stock.all_objects.count(), 0)
+        self.assertFalse(models.StockReversal.all_objects.exists())
+        self.assertFalse(models.BillMatch.all_objects.exists())
+        self.assertFalse(models.AcceptanceBill.all_objects.exists())
         self.assertEqual(models.StockMove.all_objects.count(), 0)
         self.assertEqual(models.PurchaseWarranty.all_objects.count(), 0)
         self.assertIsNone(models.RevisionDisposition.objects.get().move_id)
