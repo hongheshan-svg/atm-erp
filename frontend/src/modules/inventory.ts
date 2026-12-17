@@ -1,3 +1,4 @@
+import { UNIT_PRICE_SCALE } from '../utils/decimal'
 import { materialDetails, warehouseLines } from './warehouse-lines'
 import { all, read } from '../api'
 import { can } from '../session'
@@ -87,7 +88,7 @@ export async function registerStockCommand(line: Row): Promise<Command> {
       { ...positiveQuantity, label: `库房实有数量${line.unit ? `（${line.unit}）` : ''}`, hint: '只填系统里还没有的数量，按实物填写，可以多于本行缺料。' },
       { key: 'location', label: '库位', initial: '主仓', suggestions: locations },
       { key: 'new_location', label: '新建库位', type: 'boolean', initial: false, optional: true, hint: '仅首次使用某个库位时勾选，避免同一库位录成多种写法。' },
-      { key: 'unit_cost', label: '单位成本（元）', numeric: { scale: 2, min: 0 }, hint: '按原采购单价填写，领料时计入项目材料成本；查不到时与采购核对估价，确无成本填 0。' },
+      { key: 'unit_cost', label: '单位成本（元）', numeric: { scale: UNIT_PRICE_SCALE, min: 0 }, hint: '按原采购单价填写，领料时计入项目材料成本；查不到时与采购核对估价，确无成本填 0。' },
       moveDate('入库日期'),
       { ...reason, label: '说明', type: 'textarea', placeholder: '如：上个项目余料，已清点' },
     ],

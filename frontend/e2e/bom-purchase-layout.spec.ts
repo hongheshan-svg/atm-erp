@@ -25,7 +25,7 @@ test('BOM 同屏采购桌面左右与移动上下布局，键盘纠错后仅保�
     requirements: `隔离 BOM 界面验收 ${suffix}，非企业实际订单。`, due_date: '2026-09-30',
   })
   const samples = [
-    { name: '伺服电机', specification: '750W', brand: '台达', product_category: '21', part_type: 'standard', assembly_unit: '输送单元', quantity: '4' },
+    { name: '伺服电机', specification: '750W', brand: '台达', product_category: '21', part_type: 'standard', assembly_unit: '输送单元', quantity: '5' },
     // 网购件：粘贴淘宝 App 的整段分享文字，只存其中的链接，选料时可直接点开。
     { name: '直线导轨', specification: 'HGR20 / 500mm', brand: 'HIWIN', product_category: '21', part_type: 'standard', assembly_unit: '输送单元', quantity: '8', purchase_url: '【淘宝】https://m.tb.cn/h.E2eLink?tk=Ab12 「HGR20直线导轨」点击链接直接打开' },
     { name: '光电传感器', specification: '对射型 24V', brand: 'OMRON', product_category: '21', part_type: 'standard', assembly_unit: '检测单元', quantity: '6' },
@@ -88,7 +88,7 @@ test('BOM 同屏采购桌面左右与移动上下布局，键盘纠错后仅保�
   await quantities.first().focus()
   await quantities.first().press('Tab')
   await expect(prices.first()).toBeFocused()
-  for (const [index, price] of ['1500', '260', '180'].entries()) await prices.nth(index).fill(price)
+  for (const [index, price] of ['3.524', '260', '180'].entries()) await prices.nth(index).fill(price)
   let purchaseRequests = 0
   page.on('request', request => {
     if (new URL(request.url()).pathname === '/api/business/purchases/' && request.method() === 'POST') purchaseRequests++
@@ -98,11 +98,12 @@ test('BOM 同屏采购桌面左右与移动上下布局，键盘纠错后仅保�
   await expect(workspace.getByRole('alert')).toContainText('采购数量必须大于零')
   expect(purchaseRequests).toBe(0)
   expect((await api(page, `business/purchases/?project=${project.id}`)).count).toBe(0)
-  await quantities.first().fill('4')
+  await quantities.first().fill('5')
   await workspace.getByRole('button', { name: '刷新缺料', exact: true }).click()
   await expect(workspace.getByRole('alert')).toHaveCount(0)
-  await expect(prices.first()).toHaveValue('1500')
-  await expect(draft.getByLabel('含税合计', { exact: true })).toHaveText('¥ 8,440.00')
+  await expect(prices.first()).toHaveValue('3.524')
+  await expect(draft.getByText('17.62', { exact: true })).toBeVisible()
+  await expect(draft.getByLabel('含税合计', { exact: true })).toHaveText('¥ 2,457.62')
 
   await expect(workspace.getByRole('button', { name: /(?:折叠|展开)采购草稿/ })).toHaveCount(0)
   await expect(draft).toBeVisible()
@@ -150,7 +151,7 @@ test('BOM 同屏采购桌面左右与移动上下布局，键盘纠错后仅保�
   for (const [offset, index] of [0, 1, 5].entries()) {
     const bom = demand.lines.find((line: { item: number }) => line.item === items[index]!.id)
     expect(purchase.lines.find((line: { item: number }) => line.item === items[index]!.id)).toMatchObject({
-      bom_line: bom.bom_line, quantity: `${samples[index]!.quantity}.000`, unit_price: ['1500.00', '260.00', '180.00'][offset],
+      bom_line: bom.bom_line, quantity: `${samples[index]!.quantity}.000`, unit_price: ['3.524', '260.00', '180.00'][offset],
     })
   }
   await page.goto(`/erp/projects/${project.id}?tab=bom`)

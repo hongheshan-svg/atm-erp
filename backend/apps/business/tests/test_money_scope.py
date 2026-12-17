@@ -202,7 +202,12 @@ class MoneyScopeFixtures(BusinessFixtures):
 
     def fetch(self, path, params=None, role='manager'):
         """返回原始响应、不断言状态：越界检查要汇总各入口的状态码后一并报告。"""
-        return self.clients[role].get('/api/business/' + path, params or {})
+        response = self.clients[role].get('/api/business/' + path, params or {})
+        if response.streaming:
+            # 消费流让测试客户端按自身的信号顺序关闭文件，避免 Windows 残留文件锁。
+            for _chunk in response.streaming_content:
+                pass
+        return response
 
     def act_as(self, *extras):
         self.manager.additional_roles = list(extras)

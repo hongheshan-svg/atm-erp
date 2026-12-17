@@ -20,7 +20,7 @@ from apps.core.permissions import MONEY_READERS, PURCHASE_READERS, PURCHASERS, p
 from ..models import BOMLine, Item, Project, PurchaseLine, PurchaseOrder, StockMove
 from . import tabular
 from .bom import UNAPPROVED, allocations, shortage
-from .common import ZERO, identity, live_receipts
+from .common import ZERO, identity, live_receipts, price_text, rounded
 
 OPEN_PROJECTS = ('draft', 'quoted', 'active', 'delivering')
 STATUSES = {
@@ -213,12 +213,12 @@ def tracked(user, params):
             )
         row['received_value'] += purchase_line.received_quantity - purchase_line.returned_quantity
         row['pending_value'] += purchase_line.pending_quantity or ZERO
-        row['amount_value'] += net * purchase_line.unit_price
+        row['amount_value'] += rounded(net * purchase_line.unit_price)
         row['purchases'][purchase.code] = (purchase.pk, PURCHASE_STATUS.get(purchase.status, purchase.status))
         row['supplier_ids'].add(purchase.supplier_id)
         row['suppliers'].append(purchase.supplier.name)
         row['buyers'].append(person_name(purchase.created_by, ambiguous) if purchase.created_by_id else '')
-        row['prices'].append(f'{purchase_line.unit_price:.2f}')
+        row['prices'].append(price_text(purchase_line.unit_price))
         effective_due = purchase_line.due_date or purchase.due_date
         row['due_dates'].append(effective_due.isoformat())
         open_qty = (

@@ -17,7 +17,7 @@ from apps.core.permissions import (
 )
 
 from ..models import Item, Project, PurchaseOrder, Stock, StockMove
-from .common import ZERO, rounded
+from .common import ZERO, average_price, price_text, rounded
 
 SCAN_READERS = PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS
 STALE_DAYS = 90
@@ -85,8 +85,8 @@ def _serialize_stocks(stocks, *, show_value):
             'is_stale': bool(s.quantity > ZERO and last_day and last_day <= cutoff),
         }
         if show_value:
-            unit_cost = rounded(s.value / s.quantity) if s.quantity > ZERO else ZERO
-            row['unit_cost'] = f'{unit_cost:.2f}'
+            unit_cost = average_price(s.value / s.quantity) if s.quantity > ZERO else ZERO
+            row['unit_cost'] = price_text(unit_cost)
             row['stock_value'] = f'{rounded(s.value):.2f}'
         rows.append(row)
     return rows

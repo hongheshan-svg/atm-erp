@@ -31,6 +31,7 @@ from .common import (
     lookup,
     move_date,
     number,
+    purchase_price,
     rounded,
     save,
     text,
@@ -305,7 +306,7 @@ def approve_stocktake(actor, key, batch_id, data):
                 raw_cost = unit_costs.get(str(line.pk))
                 if raw_cost in (None, ''):
                     raise ValidationError({'unit_costs': f'请为零库存盘盈物料 {stock.item.code} 提供单位成本。'})
-                new_value = rounded(qty * number(raw_cost, 'unit_cost'))
+                new_value = rounded(qty * purchase_price(raw_cost, 'unit_cost'))
             else:
                 new_value = rounded(stock.value * qty / stock.quantity) if stock.quantity else ZERO
             delta_val = new_value - stock.value

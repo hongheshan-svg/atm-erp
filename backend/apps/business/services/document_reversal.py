@@ -336,7 +336,9 @@ def reverse_receipts(actor, key, purchase_id, data):
     from .supply import locked_lines, purchase_action, receiving_status
 
     def execute(user, purchase):
-        fields(data, {'receipts', 'reason'})
+        from .purchase_reversals import validate_review
+
+        fields(data, {'receipts', 'reason', 'request_id'})
         reason = text(data, 'reason', maximum=400)
         chosen = data.get('receipts')
         if not isinstance(chosen, list) or not 1 <= len(chosen) <= 1000:
@@ -349,6 +351,7 @@ def reverse_receipts(actor, key, purchase_id, data):
         if len(picked) != len(chosen):
             raise ValidationError({'receipts': '同一次收货不能重复勾选。'})
         lines = locked_lines(purchase)
+        review = validate_review(user, purchase, data, reason, 'receipt', picked)
         moves = [move for move in receipts(purchase) if move.pk in picked]
         if len(moves) != len(picked):
             raise Conflict('所选收货已被冲回或不属于本单，请刷新后重试。')
@@ -403,7 +406,7 @@ def reverse_receipts(actor, key, purchase_id, data):
         purchase.status = receiving_status(purchase.lines.all())
         save(purchase, user)
         result = audit(
-            user, 'purchase.reverse_receipts', purchase, reason=reason, previous_status=before, receipts=rows
+            user, 'purchase.reverse_receipts', purchase, reason=reason, previous_status=before, receipts=rows, **review
         )
         return {**result, 'count': len(rows)}
 

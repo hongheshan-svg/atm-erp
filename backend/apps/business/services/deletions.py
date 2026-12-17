@@ -134,7 +134,12 @@ def visible_rows(queryset):
     """Only list/export call this; business services keep the original fact queries."""
     if queryset.model not in {definition[0] for definition in RESOURCES.values()}:
         return queryset
-    return queryset.alias(_admin_removed=removed(queryset.model)).filter(_admin_removed=False)
+    queryset = queryset.alias(_admin_removed=removed(queryset.model))
+    if queryset.model is models.PurchaseOrder:
+        # 老版本允许归档已收货单。仍在办的项目需要追溯入库，即使之后冲回或退回草稿也应能查到。
+        active = ~Q(project__status__in=ENDED_PROJECT) & ~Q(status='cancelled')
+        return queryset.filter(Q(_admin_removed=False) | active)
+    return queryset.filter(_admin_removed=False)
 
 
 def listing(names, limit=3):
@@ -383,6 +388,10 @@ def mode_for(obj, actor):
             raise Conflict(
                 '采购单仍有收货业务，不能删除。不再到货的部分请「取消未收余量」；单价填错了，未收货的明细可「变更单价」，'
                 '其他内容请「反审」退回草稿修改后重新提交。'
+            )
+        if obj.status == 'received' and obj.project.status not in ENDED_PROJECT:
+            raise Conflict(
+                '在办项目的已收货采购单须保留供库存与应付核对。收错货请用「反审入库」，整单填错请用「反审」。'
             )
         if obj.status in ENDED_PURCHASE:
             return 'archive'

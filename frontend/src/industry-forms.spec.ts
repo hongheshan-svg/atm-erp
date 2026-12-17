@@ -16,6 +16,13 @@ describe('自动化设备表单', () => {
     expect(() => validateFields(c.fields, { equipment_quantity: '1.5' })).toThrow('整数')
     expect(() => validateFields(c.fields, { equipment_quantity: '0' })).toThrow('不能小于 1')
   })
+  it.each(['unit_price', 'concession_price', 'unit_cost'])('%s 保留六位精度，结算金额仍限两位', key => {
+    const c = form('/business/purchases/', [{ key, label: '单价' }, { key: 'amount', label: '金额' }])
+    const data = { [key]: '3.524001', amount: '17.62' }
+    expect(() => validateFields(c.fields, data)).not.toThrow()
+    expect(() => validateFields(c.fields, { ...data, [key]: '3.5240001' })).toThrow('6 位小数')
+    expect(() => validateFields(c.fields, { ...data, amount: '17.621' })).toThrow('2 位小数')
+  })
   it('采购材料允许小数，收货允许全隔离，发货台数单独限制整数', () => {
     const c = form('/business/purchases/1/receive/', [{ key: 'quantity', label: '数量' }, { key: 'pending_quantity', label: '隔离数量' }])
     expect(() => validateFields(c.fields, { quantity: '0', pending_quantity: '12.125' })).not.toThrow()

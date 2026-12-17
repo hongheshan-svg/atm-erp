@@ -912,11 +912,25 @@ class DeletionTests(BusinessFixtures, TestCase):
         )
         payable = Entry.objects.get(purchase=purchase)
         before = balance(payable)
-        self.remove('purchases', [purchase.pk])
+        self.assert_batch_rejected('purchases', [purchase.pk], '在办项目')
+        # 老版本将已收货单移出列表，但收货和应付仍在。按原单号和项目号都应能找到。
+        AuditLog.objects.create(
+            actor=self.users['admin'],
+            resource=f'purchaseorder:{purchase.pk}',
+            operation='record.delete',
+            detail={'resource': 'purchases', 'mode': 'archive', 'reason': '历史归档'},
+        )
+        for query in (purchase.code, self.project.code):
+            response = self.clients['warehouse'].get(
+                '/api/business/purchases/', {'status': 'received', 'search': query}
+            )
+            self.assertEqual(response.data['count'], 1)
+            self.assertEqual(response.data['results'][0]['id'], purchase.pk)
+            self.assertNotIn('unit_price', response.data['results'][0]['lines'][0])
         self.assertTrue(PurchaseOrder.objects.filter(pk=purchase.pk).exists())
         self.assertTrue(PurchaseLine.objects.filter(pk=line.pk).exists())
         self.assertEqual(balance(payable), before)
-        self.assertNotIn(purchase.pk, self.listed('purchases'))
+        self.assertIn(purchase.pk, self.listed('purchases'))
 
     def test_bom_batch_rolls_back_when_later_line_has_incoming_purchase(self):
         unused = BOMLine.objects.create(project=self.project, item=self.item, assembly_unit='A', quantity=2)

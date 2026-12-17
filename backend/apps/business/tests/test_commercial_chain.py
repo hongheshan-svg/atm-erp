@@ -302,6 +302,40 @@ class CommercialChainTests(BusinessFixtures, TestCase):
         self.assertEqual(response.data['status'], 'cancelled')
         self.assertEqual(response.data['cancelled_amount'], '500.00')
 
+    def test_fractional_purchase_price_through_contract_receipts_and_settlement(self):
+        project = self.active_project()
+        payload = {
+            'project': project.pk,
+            'supplier': self.supplier.pk,
+            'due_date': TODAY,
+            'lines': [{'item': self.item.pk, 'quantity': '5', 'unit_price': '3.5240001'}],
+        }
+        self.post('purchaser', 'purchases/', payload, status=400)
+        self.assertFalse(PurchaseOrder.objects.exists())
+        order = self.purchase(project, qty='5', price='3.524')
+        line = order.lines.get()
+        self.assertEqual(line.unit_price, Decimal('3.524'))
+        path = f'/api/business/purchases/{order.pk}/'
+        self.assertEqual(self.clients['purchaser'].get(path).data['lines'][0]['unit_price'], '3.524')
+        contract = self.clients['purchaser'].get(path + 'contract-preview/').data
+        self.assertEqual(contract['lines'][0]['unit_price'], '3.524')
+        self.assertEqual(contract['total'], '17.62')
+        entry = Entry.objects.get(purchase=order)
+        self.assertEqual(entry.amount, Decimal('17.62'))
+        for qty in ('1', '1', '3'):
+            self.post(
+                'warehouse',
+                f'purchases/{order.pk}/receive/',
+                {'lines': [{'line': line.pk, 'quantity': qty}], 'reason': '分批到货'},
+            )
+        self.assertEqual(Stock.objects.get(item=self.item).value, entry.amount)
+        self.post(
+            'finance',
+            f'entries/{entry.pk}/pay/',
+            {'amount': '17.62', 'date': TODAY, 'reason': '已核对', **self.reconciliation_data(entry)},
+        )
+        self.assertEqual(Decimal(self.clients['finance'].get(f'/api/business/entries/{entry.pk}/').data['balance']), 0)
+
     def test_quote_contract_bom_purchase_receipt_and_settlement(self):
         project = self.active_project()
         self.assertEqual(project.contract_amount, Decimal('10000.00'))
@@ -425,7 +459,7 @@ class CommercialChainTests(BusinessFixtures, TestCase):
 
     def test_numeric_inputs_reject_nan_precision_negative_and_overflow(self):
         project = self.active_project()
-        for value in ['NaN', 'Infinity', '-1', '1.001', '10000000000000000', True]:
+        for value in ['NaN', 'Infinity', '-1', '1.0000001', '10000000000000000', True]:
             with self.subTest(value=value):
                 self.post(
                     'purchaser',

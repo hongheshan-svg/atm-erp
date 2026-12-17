@@ -1,6 +1,7 @@
 import csv
 import io
 import zipfile
+from decimal import Decimal
 from unittest.mock import patch
 from xml.etree import ElementTree
 
@@ -775,7 +776,7 @@ class TransferTests(BusinessFixtures, TestCase):
         }
         other = Item.objects.create(code='SECOND', name='第二物料')
         preview = self.downloaded_preview(
-            'purchases', [row, {**row, '物料编码': other.code, '数量': '3', '含税单价': '20'}]
+            'purchases', [row, {**row, '物料编码': other.code, '数量': '3', '含税单价': '20.123456'}]
         )
         self.assertEqual((preview.data['count'], preview.data['row_count']), (1, 2))
         self.assertEqual([r['row'] for r in preview.data['rows']], [2, 3])
@@ -784,7 +785,10 @@ class TransferTests(BusinessFixtures, TestCase):
         self.commit('purchases', preview)
         purchase = PurchaseOrder.objects.get()
         self.assertEqual(purchase.status, 'draft')
-        self.assertEqual(list(purchase.lines.order_by('id').values_list('quantity', 'unit_price')), [(2, 10), (3, 20)])
+        self.assertEqual(
+            list(purchase.lines.order_by('id').values_list('quantity', 'unit_price')),
+            [(2, 10), (3, Decimal('20.123456'))],
+        )
 
     def test_purchase_import_over_bom_reason_from_any_group_row_and_keeps_previous_template(self):
         project = self.active_project()

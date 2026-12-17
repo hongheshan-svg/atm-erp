@@ -442,6 +442,8 @@ def purge(actor, key, data):
                 deleted_documents += docs
                 record_delete('finance', '报销单附件', docs)
                 for label, model in (
+                    ('承兑汇票核销', models.BillMatch),
+                    ('承兑汇票', models.AcceptanceBill),
                     ('银行匹配', models.BankMatch),
                     ('银行退回登记', models.BankOffset),
                     ('银行流水', models.BankRecord),
@@ -478,6 +480,7 @@ def purge(actor, key, data):
                     ('长周期件挪用批准', models.ReservationRelease),
                     ('盘点明细', models.StocktakeLine),
                     ('批量盘点单', models.StocktakeBatch),
+                    ('单据冲回登记', models.StockReversal),
                     ('库存流水', models.StockMove),
                     ('领料单', models.IssueSlip),
                     ('库存余额', models.Stock),

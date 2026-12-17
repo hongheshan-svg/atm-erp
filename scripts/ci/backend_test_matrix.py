@@ -364,7 +364,7 @@ def module_targets(modules):
 
 def validate_coverage():
     actual = {
-        str(path.relative_to(ROOT / 'backend')).replace('/', '.')[:-3]
+        '.'.join(path.relative_to(ROOT / 'backend').with_suffix('').parts)
         for path in (ROOT / 'backend' / 'apps').rglob('test_*.py')
     }
     registered = [target for targets in TARGETS.values() for target in targets]

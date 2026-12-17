@@ -118,3 +118,20 @@ it('采购列表写出提交人；退回草稿的单子状态写明退回方式�
   expect(status.tip?.(draft)).toBe(draft.returned_note)
   expect(status.flag?.({ ...draft, status: 'submitted' })).toBeUndefined()
 })
+
+it('待反审直达申请批次，禁止混入其他批次，保留驳回入口', async () => {
+  user.value = { id: 7, roles: ['purchase_manager'] }
+  const current = { ...submitted, status: 'received', reversal_request: { ...pending, kind: 'receipt', receipts: [2], can_review: true } }
+  const receipt = { id: 2, mode: 'red', quantity: '5', mode_reasons: ['单据不在本月'], problems: [] }
+  vi.mocked(read).mockResolvedValueOnce(current).mockResolvedValueOnce({ receipts: [receipt, { ...receipt, id: 3 }] })
+  expect(receiptStatus(current)).toContain('待反审')
+  expect(actionNames('purchases', current)).toContain('处理反审申请')
+  expect(actionNames('purchases', current)).not.toContain('反审')
+  const review = await actionCommand('purchases', current, '处理反审申请')
+  expect(review.fields[0]?.readonly).toBe(true)
+  expect(review.fields[0]?.options).toHaveLength(1)
+  expect(review.submitLabel).toBe('确认红冲入库')
+  expect(review.prepare!({ receipts: [3], reason: '核实' })).toEqual({ request_id: 25, receipts: [{ id: 2, mode: 'red' }], reason: '核实' })
+  const reject = await review.alternatives![0]!.open()
+  expect(reject.prepare!({ reason: '原数量正确' })).toEqual({ request_id: 25, reason: '原数量正确' })
+})

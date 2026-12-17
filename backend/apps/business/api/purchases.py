@@ -27,8 +27,16 @@ from ..serializers import (
     ambiguous_people,
     person_name,
 )
-from ..services import budgets, document_reversal, purchase_amend, purchase_changes, supply, unapprove
-from ..services.common import live_receipts
+from ..services import (
+    budgets,
+    document_reversal,
+    purchase_amend,
+    purchase_changes,
+    purchase_reversals,
+    supply,
+    unapprove,
+)
+from ..services.common import live_receipts, price_text, rounded
 from .common import ImportableMixin, ReadView, key
 
 
@@ -45,6 +53,7 @@ class PurchaseView(ImportableMixin, ReadView):
         'code',
         'supplier__name',
         'project__name',
+        'project__code',
         'lines__item__name',
         'lines__item__code',
         'lines__item__drawing_number',
@@ -71,6 +80,8 @@ class PurchaseView(ImportableMixin, ReadView):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if self.action in {'list', 'export'} and self.request.query_params.get('pending_reversal') == 'true':
+            queryset = purchase_reversals.pending_orders(queryset)
         if self.action in {'retrieve', 'receipt_print'}:
             # 详情及采购入库单打印逐行列出合格入库批次（入库日期、数量、库位），一次预取，不按行查询。
             receipts = live_receipts().select_related('stock', 'created_by')
@@ -225,6 +236,8 @@ class PurchaseView(ImportableMixin, ReadView):
                 'purchase.delivery_plan',
                 'purchase.request_change',
                 'purchase.review_change',
+                purchase_reversals.REQUEST,
+                purchase_reversals.REJECT,
                 'purchase.unapprove',
                 'purchase.reverse_receipts',
                 'purchase.cancel_remainder',
@@ -345,6 +358,18 @@ class PurchaseView(ImportableMixin, ReadView):
 
         return Response(doc_flow.purchase_flow(request.user, self.get_object()))
 
+    @action(detail=True, methods=['post'], url_path='request-reversal')
+    def request_reversal(self, request, pk=None):
+        return Response(
+            purchase_reversals.request_reversal(request.user, key(request), self.get_object().pk, request.data)
+        )
+
+    @action(detail=True, methods=['post'], url_path='reject-reversal')
+    def reject_reversal(self, request, pk=None):
+        return Response(
+            purchase_reversals.reject_reversal(request.user, key(request), self.get_object().pk, request.data)
+        )
+
     @action(detail=True, methods=['get'], url_path='unapprove-check')
     def unapprove_check(self, request, pk=None):
         return Response(unapprove.check(request.user, self.get_object()))
@@ -395,8 +420,8 @@ class PurchaseView(ImportableMixin, ReadView):
                 'pending_quantity': str(line.pending_quantity),
             }
             if money_visible:
-                row['unit_price'] = str(line.unit_price)
-                row['amount'] = f'{line.quantity * line.unit_price:.2f}'
+                row['unit_price'] = price_text(line.unit_price)
+                row['amount'] = str(rounded(line.quantity * line.unit_price))
             lines_out.append(row)
             for move in getattr(line, 'receipt_moves', ()):
                 r_row = {

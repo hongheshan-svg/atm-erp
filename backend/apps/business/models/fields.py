@@ -34,6 +34,14 @@ def money(**kwargs):
     return models.DecimalField(max_digits=18, decimal_places=2, default=0, **kwargs)
 
 
+UNIT_PRICE_PLACES = 6
+UNIT_PRICE_DIGITS = 16 + UNIT_PRICE_PLACES
+
+
+def purchase_price(**kwargs):
+    return models.DecimalField(max_digits=UNIT_PRICE_DIGITS, decimal_places=UNIT_PRICE_PLACES, default=0, **kwargs)
+
+
 def quantity(**kwargs):
     return models.DecimalField(max_digits=18, decimal_places=3, default=0, **kwargs)
 

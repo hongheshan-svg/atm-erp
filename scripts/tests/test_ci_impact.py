@@ -1,6 +1,5 @@
 """Selection reductions and their guards: a suite is skipped only for paths it neither runs nor imports."""
 
-import glob
 import re
 import subprocess
 import unittest
@@ -67,7 +66,7 @@ def workflow_entries(name):
     parse_only = set()
     for line in re.findall(r'for script in ([^;]+); do bash -n', text):
         for pattern in line.split():
-            parse_only.update(glob.glob(pattern, root_dir=ROOT))
+            parse_only.update(p.relative_to(ROOT).as_posix() for p in ROOT.glob(pattern))
     text = re.sub(r'for script in [^;]+; do bash -n[^\n]*', '', text)
     executed = {f'scripts/tests/{name}' for name in re.findall(r"-p\s+'?(test_\w+\.py)", text)}
     executed.update(token.removeprefix('./') for token in FILE.findall(text) if (ROOT / token).is_file())
@@ -79,12 +78,12 @@ def unit_spec_matches(module, old):
     specs = (ROOT / 'frontend/src').rglob('*.spec.ts')
     if old:
         return {
-            str(p.relative_to(ROOT / 'frontend'))
+            p.relative_to(ROOT / 'frontend').as_posix()
             for p in specs
             if any(n.casefold() in p.name.casefold() for n in names)
         }
     return {
-        str(p.relative_to(ROOT / 'frontend'))
+        p.relative_to(ROOT / 'frontend').as_posix()
         for p in specs
         if any(contains(words(p.name.removesuffix('.spec.ts')), words(n)) for n in names)
     }
@@ -179,6 +178,13 @@ class OtaSuiteSelectionTests(unittest.TestCase):
         for module in MODULE_FILES:
             dropped = unit_spec_matches(module, True) - unit_spec_matches(module, False)
             self.assertEqual({(module, spec) for spec in dropped} - reviewed, set(), module)
+
+
+class PurchaseReversalSelectionTests(unittest.TestCase):
+    def test_reversal_service_covers_purchases_and_inventory(self):
+        scope = plan(['backend/apps/business/services/purchase_reversals.py'])
+        self.assertEqual(scope['modules'], ['inventory', 'purchases'])
+        self.assertIn('e2e/purchase-changes.spec.ts', scope['browser_specs'])
 
 
 class InstallerSelectionTests(unittest.TestCase):

@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 # 项目约束
 
-遵循根目录 [AGENTS.md](AGENTS.md)，按任务需要读取其中引用的文档。当前系统只维护 Lean ERP，旧架构文档不作为现行要求。
+遵循根目录 [AGENTS.md](AGENTS.md) 的项目约束和协作约定。当前系统只维护 Lean ERP，旧架构文档不作为现行要求。使用当前客户端已有工具，直接读取[仓库技能](skills/lean-erp-validation/SKILL.md)中与本次业务相关的检查。纯说明和静态样式沿用根目录的验证边界。
+
+按用户目标选用[任务提示词示例](skills/lean-erp-validation/references/task-prompts.md)。排查时说明复现条件和能排除的原因。实施时保存原始业务关联，并以实际读回结果验证。接续其他客户端的工作时，先检查本地差异和已有证据，区分已完成的改动与未执行的部署。
 
 ## 常用命令速查
 
@@ -13,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 # 在 backend/ 下运行单个测试模块、类或用例（Django 测试标签）
 python manage.py test apps.business.tests.test_inventory --noinput --settings=config.test_settings
-python manage.py test apps.business.tests.test_inventory.SomeTestCase.test_method --noinput --settings=config.test_settings
+python manage.py test apps.business.tests.test_document_reversal.ReceiptReversalTests.test_one_receipt_is_reversed_and_received_again --noinput --settings=config.test_settings
 
 # 在仓库根目录运行静态检查（矩阵登记校验、Ruff check/format、manage.py check、迁移检查）
 # 需设 DJANGO_SETTINGS_MODULE=config.test_settings 和 PG_TEST_*（与 CI 一致）；否则 manage.py 默认用 config.settings，会要求至少 32 字符的 SECRET_KEY

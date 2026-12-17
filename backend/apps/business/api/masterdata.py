@@ -77,7 +77,7 @@ class ItemView(MasterView):
 
         from ..models import PurchaseLine
         from ..services.bom import stale_stock_by_item
-        from ..services.common import ZERO, rounded
+        from ..services.common import ZERO, average_price, price_text
         from ..services.procurement_rules import active_agreements
 
         require_role(request.user, PURCHASE_MONEY_READERS)
@@ -104,16 +104,16 @@ class ItemView(MasterView):
                 'item_code': item.code,
                 'item_name': item.name,
                 'count': len(lines),
-                'last_price': f'{prices[0]:.2f}' if prices else None,
-                'min_price': f'{min(prices):.2f}' if prices else None,
-                'max_price': f'{max(prices):.2f}' if prices else None,
-                'avg_price': f'{rounded(sum(prices, ZERO) / Decimal(len(prices))):.2f}' if prices else None,
+                'last_price': price_text(prices[0]) if prices else None,
+                'min_price': price_text(min(prices)) if prices else None,
+                'max_price': price_text(max(prices)) if prices else None,
+                'avg_price': price_text(average_price(sum(prices, ZERO) / Decimal(len(prices)))) if prices else None,
                 'stale_stock': stale_stock,
                 'agreements': [
                     {
                         'supplier': row.supplier_id,
                         'supplier_name': row.supplier.name,
-                        'unit_price': f'{row.unit_price:.2f}',
+                        'unit_price': price_text(row.unit_price),
                         'valid_to': row.valid_to.isoformat() if row.valid_to else None,
                     }
                     for row in active_agreements([item.pk]).values()
@@ -130,7 +130,7 @@ class ItemView(MasterView):
                         'project_code': line.purchase.project.code,
                         'project_name': line.purchase.project.name,
                         'quantity': str(line.quantity),
-                        'unit_price': f'{line.unit_price:.2f}',
+                        'unit_price': price_text(line.unit_price),
                         'status': line.purchase.status,
                     }
                     for line in lines

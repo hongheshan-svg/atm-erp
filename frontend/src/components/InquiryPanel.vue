@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UNIT_PRICE_SCALE } from '../utils/decimal'
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import BusinessTable from './BusinessTable.vue'
@@ -56,7 +57,7 @@ function quote(supplier?: Row) {
       supplier ? { ...t('supplier_name', '供应商'), readonly: true, displayOnly: true } : supplierField(),
       { key: 'lead_days', label: '交货周期（天）', optional: true, numeric: { scale: 0, min: 0, max: 365 } },
       { ...t('note', '报价说明'), optional: true },
-      { ...rows('lines', '报价明细', [{ key: 'line', label: '行', hidden: true }, { ...t('label', '物料'), readonly: true, displayOnly: true }, { ...t('unit_price', '含税单价（元）'), optional: true, numeric: { scale: 2, min: 0 } }]), readonly: true },
+      { ...rows('lines', '报价明细', [{ key: 'line', label: '行', hidden: true }, { ...t('label', '物料'), readonly: true, displayOnly: true }, { ...t('unit_price', '含税单价（元）'), optional: true, numeric: { scale: UNIT_PRICE_SCALE, min: 0 } }]), readonly: true },
     ],
     initial: {
       supplier: supplier?.supplier, supplier_name: supplier?.name, lead_days: supplier?.lead_days ?? '', note: supplier?.note || '',

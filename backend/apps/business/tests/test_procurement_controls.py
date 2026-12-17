@@ -351,18 +351,20 @@ class InquiryTests(ControlFixtures, TestCase):
             {'supplier': self.supplier.pk, 'lead_days': 10, 'lines': [{'line': line, 'unit_price': '90'}]},
         )
         self.post(
-            'purchaser', f'inquiries/{pk}/quote/', {'supplier': other.pk, 'lines': [{'line': line, 'unit_price': '95'}]}
+            'purchaser',
+            f'inquiries/{pk}/quote/',
+            {'supplier': other.pk, 'lines': [{'line': line, 'unit_price': '95.001'}]},
         )
         detail = self.get('purchaser', f'inquiries/{pk}/')
         self.assertEqual(detail['lowest'], self.supplier.pk)
-        self.assertEqual({row['total'] for row in detail['suppliers']}, {'450.00', '475.00'})
+        self.assertEqual({row['total'] for row in detail['suppliers']}, {'450.00', '475.01'})
         self.post('purchaser', f'inquiries/{pk}/award/', {'supplier': other.pk}, status=400)
         result = self.post('purchaser', f'inquiries/{pk}/award/', {'supplier': other.pk, 'reason': '交期更短'})
         purchase = PurchaseOrder.objects.get(pk=result['purchase'])
         line_row = purchase.lines.get()
         self.assertEqual(
             (purchase.status, purchase.supplier, line_row.unit_price, line_row.bom_line),
-            ('draft', other, Decimal('95.00'), bom),
+            ('draft', other, Decimal('95.001'), bom),
         )
         inquiry = Inquiry.objects.get(pk=pk)
         self.assertEqual((inquiry.status, inquiry.award_reason), ('awarded', '交期更短'))

@@ -28,7 +28,7 @@ from ..models import (
     TimeEntry,
 )
 from . import bom, finance
-from .common import ZERO, identity, move_day, rounded
+from .common import ZERO, average_price, identity, move_day, price_text, rounded
 from .procurement_rules import active_agreements
 
 BORROW_READERS = BOM_WRITERS | PURCHASERS | WAREHOUSE | PRODUCTION_MANAGERS
@@ -131,7 +131,7 @@ def project_variance(user, project):
             .annotate(avg_price=Avg('unit_price'))
         ):
             if row['avg_price'] is not None:
-                hist_avg[row['item_id']] = rounded(Decimal(str(row['avg_price'])))
+                hist_avg[row['item_id']] = average_price(row['avg_price'])
 
     net_price_var = ZERO
     price_overrun = ZERO
@@ -165,9 +165,9 @@ def project_variance(user, project):
                     'item_name': line.item.name,
                     'quantity': str(net_qty),
                     'unit': line.item.unit,
-                    'baseline_price': _fmt(baseline),
+                    'baseline_price': price_text(baseline),
                     'basis': basis,
-                    'actual_price': _fmt(line.unit_price),
+                    'actual_price': price_text(line.unit_price),
                     'variance': _fmt(diff),
                 }
             )

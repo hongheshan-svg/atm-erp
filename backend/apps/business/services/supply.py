@@ -39,7 +39,9 @@ from .common import (
     lock_stocks,
     lookup,
     number,
+    price_text,
     project_action,
+    purchase_price,
     rounded,
     rows,
     save,
@@ -420,7 +422,7 @@ def build_purchase(user, project, data, *, replenish=False):
             raise ValidationError('已停用物料不能新建采购。')
         try:
             qty = number(row.get('quantity'), 'quantity', 3, positive=True)
-            price = number(row.get('unit_price'), 'unit_price')
+            price = purchase_price(row.get('unit_price'))
         except ValidationError as exc:
             raise ValidationError({'lines': {index: exc.detail}}) from exc
         bom = None
@@ -729,7 +731,7 @@ def receive(actor, key, purchase_id, data, *, from_quarantine=False):
                 raw_cp = row.get('concession_price')
                 if raw_cp not in (None, ''):
                     try:
-                        c_price = number(raw_cp, 'concession_price')
+                        c_price = purchase_price(raw_cp, 'concession_price')
                         c_reason = text(row, 'concession_reason')
                     except ValidationError as exc:
                         raise ValidationError({'lines': {index: exc.detail}}) from exc
@@ -801,15 +803,15 @@ def receive(actor, key, purchase_id, data, *, from_quarantine=False):
                 value = rounded(qty * c_price)
                 discount = max(ZERO, full_value - value)
                 credit_delta += discount
-                tag = f'让步接收（原价 ¥{line.unit_price:.2f} 折价 ¥{c_price:.2f}，扣款 ¥{discount:.2f}：{c_reason}）'
+                tag = f'让步接收（原价 ¥{price_text(line.unit_price)} 折价 ¥{price_text(c_price)}，扣款 ¥{discount:.2f}：{c_reason}）'
                 line_remark = f'{line_remark}；{tag}' if line_remark else tag
                 concession_details.append(
                     {
                         'line': line_id,
                         'item': line.item.name,
                         'quantity': str(qty),
-                        'before_price': f'{line.unit_price:.2f}',
-                        'concession_price': f'{c_price:.2f}',
+                        'before_price': price_text(line.unit_price),
+                        'concession_price': price_text(c_price),
                         'discount': f'{discount:.2f}',
                         'reason': c_reason,
                     }
@@ -1128,7 +1130,7 @@ def edit(actor, key, purchase_id, data):
                 'id': pk,
                 'item': line.item_id,
                 'quantity': str(line.quantity),
-                'unit_price': str(line.unit_price),
+                'unit_price': price_text(line.unit_price),
                 'due_date': str(line.due_date),
             }
             for pk, line in sorted(lines.items())
@@ -1152,7 +1154,7 @@ def edit(actor, key, purchase_id, data):
             line = active_lines[pk]
             try:
                 qty = number(row.get('quantity'), 'quantity', 3, positive=True)
-                price = number(row.get('unit_price'), 'unit_price')
+                price = purchase_price(row.get('unit_price'))
             except ValidationError as exc:
                 raise ValidationError({'lines': {index: exc.detail}}) from exc
             others = [(purchase.status, other) for other in active_lines.values() if other.pk != pk]
@@ -1195,7 +1197,7 @@ def edit(actor, key, purchase_id, data):
                 raise ValidationError('已停用物料不能新增采购明细。')
             try:
                 qty = number(row.get('quantity'), 'quantity', 3, positive=True)
-                price = number(row.get('unit_price'), 'unit_price')
+                price = purchase_price(row.get('unit_price'))
             except ValidationError as exc:
                 raise ValidationError({'lines': {index: exc.detail}}) from exc
             others = [(purchase.status, other) for other in active_lines.values()]

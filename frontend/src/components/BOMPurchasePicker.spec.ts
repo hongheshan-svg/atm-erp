@@ -201,7 +201,7 @@ describe('BOM 并排选料与采购草稿', () => {
     await supplier(wrapper)
     for (const [quantity, price] of [
       ['0', '1'], ['-1', '1'], ['1.0001', '1'], ['1e0', '1'],
-      ['1', '-0.01'], ['1', '1.001'], ['1', '1e2'], ['1', '含税10元'],
+      ['1', '-0.01'], ['1', '1.0000001'], ['1', '1e2'], ['1', '含税10元'],
     ]) {
       await draft(wrapper).get('input[aria-label="采购数量"]').setValue(quantity)
       await draft(wrapper).get('input[aria-label="含税单价（元）"]').setValue(price)
@@ -211,14 +211,15 @@ describe('BOM 并排选料与采购草稿', () => {
       expect(write).not.toHaveBeenCalled()
       expect(wrapper.get('[role="alert"]').text()).toContain('伺服电机：')
     }
-    await draft(wrapper).get('input[aria-label="采购数量"]').setValue('1.005')
-    await draft(wrapper).get('input[aria-label="含税单价（元）"]').setValue('1.00')
-    expect(wrapper.get('[aria-label="含税合计"]').text()).toBe('¥ 1.01')
+    await draft(wrapper).get('input[aria-label="采购数量"]').setValue('5')
+    await draft(wrapper).get('input[aria-label="含税单价（元）"]').setValue('3.524')
+    expect(draft(wrapper).get('output').text()).toBe('17.62')
+    expect(wrapper.get('[aria-label="含税合计"]').text()).toBe('¥ 17.62')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(saves()).toHaveLength(1)
     expect(saves()[0]![1]).toEqual(expect.objectContaining({
-      lines: [{ item: 1, bom_line: 101, quantity: '1.005', unit_price: '1.00' }],
+      lines: [{ item: 1, bom_line: 101, quantity: '5', unit_price: '3.524' }],
     }))
   })
 

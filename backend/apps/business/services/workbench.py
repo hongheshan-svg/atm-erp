@@ -33,6 +33,7 @@ from .bom import allocations, line_supply, shortage
 from .common import ZERO
 from .execution import with_task_flags
 from .payment_terms import AWAITING_TRIGGER, due_entries, with_sources
+from .purchase_reversals import pending_by_order, pending_orders
 from .revisions import PARTS_READERS, open_parts, pending_reviews
 from .supply import applicants_by_purchase
 from .task_supervision import supervised_tasks
@@ -499,6 +500,16 @@ def summary(request):
         admin = has_role(user, ADMIN)
         if not admin:
             approvals = approvals.exclude(pk__in=mine)
+        # 整单反审和按次冲回的避嫌范围不同，均按服务端实际办理权限筛选，先筛再分页。
+        candidates = pending_orders(purchases).filter(
+            project__in=projects_for(user, Project.objects.all(), PURCHASE_APPROVERS)
+        )
+        requests = pending_by_order(
+            candidates.select_related('project').prefetch_related(None).prefetch_related('project__members'), user
+        )
+        reviewable = [pk for pk, pending in requests.items() if pending['can_review']]
+        if reviewable:
+            approvals = approvals | purchases.filter(pk__in=reviewable)
         result['approvals'] = bucket(approvals, PurchaseSerializer, 'approvals')
         if admin and result['approvals'] is not None:
             for row in result['approvals']['results']:
