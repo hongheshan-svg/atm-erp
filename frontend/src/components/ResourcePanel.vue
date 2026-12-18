@@ -30,7 +30,7 @@ import DeliveryPunchDialog from './DeliveryPunchDialog.vue'
 import { pageSize as globalPageSize } from '../pagination'
 import { Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
-import { user, operations, hasRoles } from '../session'
+import { user, operations, hasRoles, customerReader, supplierWriter } from '../session'
 import StatusBadge from './StatusBadge.vue'
 import RecordContext from './RecordContext.vue'
 import RemoteSelect from './RemoteSelect.vue'
@@ -141,7 +141,14 @@ watch(() => props.resource, async () => {
   try { directory.value = await all('/auth/directory/') } catch { directory.value = [] }
 }, { immediate: true })
 const personOptions = (roles: string[] = []) => directory.value.filter(u => !roles.length || hasRoles(u, roles)).map(u => ({ value: u.id, label: String(u.display_name || u.username) }))
-const filterConfig = computed(() => resourceFilters[props.resource])
+const filterConfig = computed(() => {
+  const config = resourceFilters[props.resource]
+  if (props.resource !== 'partners' || !config) return config
+  const options = { ...config.options }
+  if (!customerReader()) delete options.customer
+  if (!operations() && !supplierWriter()) delete options.supplier
+  return { ...config, options }
+})
 const ordering = ref('')
 const filterParams = computed(() => ({
   ...filterQuery(filterConfig.value, filterValue.value),

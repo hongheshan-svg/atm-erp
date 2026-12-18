@@ -16,12 +16,23 @@ describe('固定岗位与权限并集', () => {
     purchaser: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'settings'],
     warehouse: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'settings'],
     finance: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'settings'],
-    hr_admin: ['workbench', 'hr', 'settings'],
+    hr_admin: ['workbench', 'hr', 'masterdata', 'settings'],
     member: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'settings'],
   }
   for (const [role, pages] of Object.entries(oldNavigation)) it(`岗位 ${role} 菜单保持准确`, () => {
     user.value = { roles: [role] }
     expect(navigation().map(page => page.key)).toEqual(pages)
+  })
+
+  it.each(['finance', 'hr_admin'])('%s 可维护供应商，不可编辑客户、双用途单位或物料', role => {
+    user.value = { roles: [role] }
+    expect(createLabel('partners')).toBe('新增往来单位')
+    expect(canImportResource('partners')).toBe(true)
+    expect(actionNames('partners', { kind: 'supplier' })).toContain('编辑')
+    for (const kind of ['customer', 'both']) expect(actionNames('partners', { kind })).not.toContain('编辑')
+    expect(materialEditor()).toBe(false)
+    expect(purchasing()).toBe(false)
+    expect(purchaseApprover({ can_approve: true })).toBe(false)
   })
 
   it('用户创建、筛选与标签共用十三个固定岗位', () => {

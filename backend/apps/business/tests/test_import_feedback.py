@@ -350,6 +350,27 @@ class ImportFeedbackTests(BusinessFixtures, TestCase):
         stock.refresh_from_db()
         self.assertEqual(str(stock.quantity), '1.000')
 
+    def test_finance_and_hr_partner_import_checks_each_row_before_commit(self):
+        from apps.business.models import Partner
+
+        for role in ('finance', 'hr_admin'):
+            columns = transfers.layout(self.users[role], 'partners')['columns']
+            kind = next(column for column in columns if column['key'] == 'kind')
+            self.assertEqual(kind['options'], ['供应商'])
+            self.assertEqual(kind['example'], '供应商')
+            headers = [column['label'] for column in columns]
+            name = '服务机构' + role
+            valid = [{'name': name, 'kind': '供应商'}.get(column['key'], '') for column in columns]
+            invalid = [{'name': '越权机构', 'kind': '客户'}.get(column['key'], '') for column in columns]
+            result = self.upload('partners/import-file/', headers, [valid, invalid], role=role)
+            self.assertFalse(result.data['can_import'], result.data)
+            self.assertFalse(Partner.objects.filter(name__in=[name, '越权机构']).exists())
+            preview = self.upload('partners/import-file/', headers, [valid], role=role, xlsx=True)
+            self.assertTrue(preview.data['can_import'], preview.data)
+            self.assertFalse(Partner.objects.filter(name=name).exists())
+            self.post(role, 'partners/import-confirm/', {'token': preview.data['token']})
+            self.assertEqual(Partner.objects.get(name=name).kind, 'supplier')
+
     def test_purchase_and_partner_guide_examples_are_valid_as_whole_rows(self):
         before = ActionReceipt.objects.count()
         for resource, overrides in [

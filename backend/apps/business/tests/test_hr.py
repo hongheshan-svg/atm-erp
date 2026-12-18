@@ -156,7 +156,10 @@ class HRAdminTests(BusinessFixtures, TestCase):
         self.assertEqual(summary['totals']['leave_days'], '0.0')
 
     def test_permissions_isolation_and_no_self_approval(self):
-        # 纯人事行政不能访问销售、项目、BOM、采购、库存、收付款、基础资料与经营报表
+        # 人事行政可在基础资料中维护供应商，仍不可读取纯客户、物料及其他业务单据。
+        rows = self.get('hr_admin', 'partners/')['results']
+        self.assertEqual([row['id'] for row in rows], [self.supplier.pk])
+        self.get('hr_admin', f'partners/{self.customer.pk}/', status=404)
         for path in (
             'sales/',
             'projects/',
@@ -165,7 +168,6 @@ class HRAdminTests(BusinessFixtures, TestCase):
             'stocks/',
             'entries/',
             'items/',
-            'partners/',
             'reports/',
         ):
             response = self.clients['hr_admin'].get(f'/api/business/{path}')

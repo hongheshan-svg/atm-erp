@@ -24,12 +24,14 @@ from apps.core.permissions import (
     FINANCE,
     ITEM_WRITERS,
     MANAGERS,
+    PARTNER_WRITERS,
     PRODUCTION_MANAGERS,
     PURCHASERS,
     SALES,
     SALES_ADMINS,
     WAREHOUSE,
     has_role,
+    partner_write_kinds,
     project_allowed,
     require_project,
     require_role,
@@ -101,7 +103,7 @@ LEGACY_SCHEMAS = {
         ],
     ),
     'partners': (
-        PURCHASERS | {'sales_manager'},
+        PARTNER_WRITERS,
         [
             ('名称', 'name'),
             ('类型', 'kind'),
@@ -398,6 +400,24 @@ def schema(actor, resource):
 
 def layout(actor, resource):
     result = guide(resource, schema(actor, resource))
+    if resource == 'partners':
+        kinds = partner_write_kinds(actor)
+        labels = [label for kind, label in Partner.Kind.choices if kind in kinds]
+        if len(labels) < len(Partner.Kind.choices):
+            options = '、'.join(labels)
+            kind_column = next(column for column in result['columns'] if column['key'] == 'kind')
+            kind_column.update(
+                options=labels, example=labels[0], hint=f'可导入类型为{options}。', source='按实际用途从下拉列表选择。'
+            )
+            result['note'] = f'当前岗位可导入{options}。编号可手填或留空自动生成。'
+            result['quick_start'] = {
+                'prepare': '按合同或发票核对单位全称，先搜索已有档案，避免重复建档。',
+                'minimum': f'填写往来单位和类型，可选{options}。',
+                'example': f'例如新增{labels[0]}，填写单位全称，类型选择“{labels[0]}”。',
+            }
+            if kinds == {'supplier'}:
+                result['entry'] = '基础资料 → 供应商资料或客户与供应商 → 导入导出 → 导入'
+                result['quick_start']['example'] = '审计机构、培训机构、出租方均选“供应商”，有约定账期时按合同填写。'
     if resource == 'tasks' and not has_role(actor, MANAGERS):
         result['quick_start']['prepare'] = '生产经理仅可导入本人参与项目的装配、调试任务；执行人员须已加入该项目。'
         result['quick_start']['example'] = (

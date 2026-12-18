@@ -30,6 +30,43 @@ async function rejectedLogin(page: Page, username: string, password: string) {
   expect(await page.evaluate(() => localStorage.getItem('access_token'))).toBeNull()
 }
 
+for (const role of ['hr_admin', 'finance']) {
+  test(`${role} 建立和维护服务供应商，不能切到客户或新建物料`, async ({ page }, info) => {
+    await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+    const admin = await api(page)
+    const username = 'service_' + role + Date.now()
+    const password = 'Supplier-e2e-only-2026'
+    await admin.post('auth/users/', { username, display_name: username, roles: [role], password })
+    await login(page, username, password)
+    await page.goto('/erp/masterdata?section=partners')
+    const title = role === 'finance' ? '客户与供应商' : '供应商资料'
+    const panel = page.getByRole('region', { name: title, exact: true })
+    await expect(panel).toBeVisible()
+    if (role === 'hr_admin') await expect(page.getByRole('tab', { name: '物料', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '新增物料' })).toHaveCount(0)
+    await page.getByRole('button', { name: '新增往来单位', exact: true }).click()
+    const kind = dialog(page).getByLabel('类型', { exact: true })
+    await expect(kind).toHaveValue('supplier')
+    await expect(kind.locator('option:not([value=""])')).toHaveCount(1)
+    const name = (role === 'finance' ? '审计机构' : '培训机构') + Date.now()
+    await dialog(page).getByLabel('单位名称', { exact: true }).fill(name)
+    await page.screenshot({ path: info.outputPath(role + '-supplier.png'), animations: 'disabled' })
+    const created = await submitDialog(page, '/api/business/partners/', 201)
+    await searchList(page, title, name)
+    await edit(page, row(page, name))
+    await dialog(page).getByLabel('联系人', { exact: true }).fill('机构对接人')
+    await submitDialog(page, `/api/business/partners/${created.id}/`, 200)
+    const client = await api(page)
+    expect(await client.get(`business/partners/${created.id}/`)).toMatchObject({ kind: 'supplier', contact: '机构对接人' })
+    const schema = await client.get('business/partners/import-schema/')
+    expect(schema.columns.find((column: { key: string }) => column.key === 'kind').options).toEqual(['供应商'])
+    const search = await client.get('business/search/?q=' + encodeURIComponent(name))
+    expect(search.groups).toContainEqual(expect.objectContaining({
+      key: 'partners', items: [expect.objectContaining({ id: created.id, title: name })],
+    }))
+  })
+}
+
 test('往来单位账期随客户和供应商类型切换并正确保存', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const admin = await api(page), suffix = `${Date.now()}-${info.project.name}`

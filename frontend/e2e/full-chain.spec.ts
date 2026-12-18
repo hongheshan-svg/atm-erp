@@ -248,7 +248,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await fill(manager, '调整原因', '确认追加材料预算并保留修改依据')
   await submitDialog(manager)
   await manager.goto('/erp/purchases')
-  await finance.goto('/erp/finance')
+  await finance.goto(`/erp/finance?project=${id}`)
   await confirmSettlement(finance, manager, row(finance, po.code, '应收应付与费用'), true)
   await action(finance, row(finance, po.code, '应收应付与费用'), '登记收付款')
   await reason(finance)
@@ -461,10 +461,10 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   const entries = (await read(finance, `business/entries/?project=${id}`)).results
   for (const entry of entries.filter((e: { balance: string }) => Number(e.balance) > 0)) {
     await finance.reload()
+    await expect(finance.getByRole('combobox', { name: '项目筛选', exact: true })).toHaveValue(new RegExp(names.project))
     const target = finance
       .getByRole('region', { name: '应收应付与费用' })
       .locator('.el-table__body tr:visible')
-      .filter({ hasText: names.project })
       .filter({ hasText: entry.title })
       .first()
     if (entry.purchase) await confirmSettlement(finance, finance, target)

@@ -190,6 +190,55 @@ class SalesTests(BusinessFixtures, TestCase):
             self.assertEqual(client.get(f'/api/business/{resource}/import-template/').status_code, 200)
         self.assertEqual(client.get('/api/business/projects/import-template/').status_code, 403)
 
+    def test_service_supplier_writers_are_not_purchasers_or_customer_editors(self):
+        from apps.business.models import Partner
+
+        both = Partner.objects.create(code='B1', name='双用途单位', kind='both')
+        for role, name in [('finance', '财务审计机构'), ('hr_admin', '培训及场地出租方')]:
+            client = self.clients[role]
+
+            def edit(pk, data):
+                return client.patch(
+                    f'/api/business/partners/{pk}/', data, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())
+                ).status_code
+
+            data = {'name': name, 'kind': 'supplier'}
+            key = str(uuid.uuid4())
+            created = self.post(role, 'partners/', data, key=key, status=201)
+            self.assertEqual(self.post(role, 'partners/', data, key=key, status=201), created)
+            supplier = Partner.objects.get(name=name)
+            self.assertEqual(edit(supplier.pk, {'contact': '机构联系人'}), 200)
+            self.assertEqual(self.get(role, 'partners/', {'search': name})['results'][0]['contact'], '机构联系人')
+            self.get(role, f'partners/{both.pk}/')
+            self.assertEqual(client.get('/api/business/partners/import-template/').status_code, 200)
+            self.get(role, f'partners/{self.customer.pk}/', status=200 if role == 'finance' else 404)
+            self.assertEqual(edit(self.customer.pk, {'kind': 'supplier'}), 403 if role == 'finance' else 404)
+            self.assertEqual(edit(both.pk, {'kind': 'supplier'}), 403)
+            for kind in ('customer', 'both'):
+                self.post(role, 'partners/', {'name': '越权单位', 'kind': kind}, status=403)
+                self.assertEqual(edit(supplier.pk, {'kind': kind}), 403)
+            self.post(role, 'items/', {'name': '越权物料'}, status=403)
+            self.post(role, 'purchases/', {}, status=403)
+            supplier.refresh_from_db()
+            self.assertEqual(supplier.kind, 'supplier')
+        self.get('hr_admin', 'items/', status=403)
+        self.assertFalse(Partner.objects.filter(name='越权单位').exists())
+
+    def test_hr_and_sales_roles_maintain_separate_partner_types(self):
+        actor = self.users['hr_admin']
+        actor.additional_roles = ['sales_manager']
+        actor.save()
+        for kind in ('customer', 'supplier'):
+            self.post('hr_admin', 'partners/', {'name': f'兼岗{kind}', 'kind': kind}, status=201)
+        self.post('hr_admin', 'partners/', {'name': '双用途', 'kind': 'both'}, status=403)
+        response = self.clients['hr_admin'].patch(
+            f'/api/business/partners/{self.supplier.pk}/',
+            {'kind': 'customer'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(response.status_code, 403)
+
     def test_customer_records_hidden_from_purchasing_and_operation_roles(self):
         from apps.business.models import Partner
 
