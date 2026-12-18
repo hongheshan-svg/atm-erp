@@ -65,22 +65,38 @@ export function sumQuantities(values: string[]): string {
 
 // 按名称、编码、图号、型号搜索明细，忽略大小写。空格、逗号、顿号隔开的多个词任一命中即列出（与 WPS 筛选一致）；
 // 某个词与图号等完全相同时只取完全相同的行，粘贴 A-1 不会带出 A-10。rows 为空表示没有搜索。
-export function searchLines(items: Row[], keyword: string): { rows: Set<number> | null; missing: string[] } {
+export function searchLines(items: Row[], keyword: string, receipt = false) {
+  const candidates = new Map<number, string>()
   const text = keyword.trim().toLowerCase()
-  if (!text) return { rows: null, missing: [] }
+  if (!text) return { rows: null, missing: [] as string[], candidates }
   const values = items.map(item => ['item_code', 'item_name', 'drawing_number', 'specification'].map(key => String(item[key] ?? '').trim().toLowerCase()).filter(Boolean))
   const match = (word: string) => {
     const exact = values.flatMap((list, i) => list.includes(word) ? [i] : [])
-    return exact.length ? exact : values.flatMap((list, i) => list.some(value => value.includes(word)) ? [i] : [])
+    if (exact.length) return exact
+    // 仅收货图号允许 A / A0 候选。不能把物料编码、型号、A1 或其他版本当作同版。
+    if (receipt && /\da0?$/.test(word)) {
+      const alternate = word.endsWith('0') ? word.slice(0, -1) : word + '0'
+      const hits: number[] = []
+      items.forEach((item, i) => {
+        const drawing = String(item.drawing_number || '').trim().toLowerCase()
+        const revision = String(item.drawing_revision || '').trim().toLowerCase()
+        if (drawing === alternate && ['a', 'a0'].includes(revision)) {
+          candidates.set(i, word.toUpperCase())
+          hits.push(i)
+        }
+      })
+      return hits
+    }
+    return values.flatMap((list, i) => list.some(value => value.includes(word)) ? [i] : [])
   }
   // 名称或规格本身带空格时，先按整句找。
   const whole = match(text)
-  if (whole.length) return { rows: new Set(whole), missing: [] }
+  if (whole.length) return { rows: new Set(whole), missing: [] as string[], candidates }
   const rows = new Set<number>(), missing: string[] = []
   for (const word of new Set(keyword.trim().split(/[\s,，、;；]+/).filter(Boolean))) {
     const hits = match(word.toLowerCase())
     if (hits.length) hits.forEach(i => rows.add(i))
     else missing.push(word)
   }
-  return { rows, missing }
+  return { rows, missing, candidates }
 }

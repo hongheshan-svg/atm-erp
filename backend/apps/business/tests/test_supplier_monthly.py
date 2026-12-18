@@ -270,6 +270,106 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
             status=status,
         )
 
+    def test_review_suffix_then_one_invoice_and_one_transfer_for_two_projects(self):
+        from apps.business.models import BankMatch, Invoice, InvoiceAllocation
+
+        first, second = self.received(), self.received(self.active_project(), '3')
+        second.code = first.code + '-1'
+        second.save(update_fields=['code'])
+        path = 'purchases/original-po/'
+        self.get('warehouse', path, status=403)
+        self.assertEqual(self.get('purchaser', path)['rows'][0]['code'], second.code)
+        item = {'id': second.pk, 'original_po': first.code, 'supplier': self.supplier.pk}
+        payload = {'items': [item], 'reason': '已核对原始合同'}
+        self.post('purchaser', path, {**payload, 'items': [item, item]}, status=409)
+        first.refresh_from_db()
+        self.assertEqual(first.source_po, '')
+        self.post('purchaser', path, payload)
+        self.assertFalse(self.get('purchaser', path)['rows'])
+        self.assertEqual(StockMove.objects.filter(kind='receipt').count(), 2)
+        params = {'supplier': self.supplier.pk, 'month': self.month}
+        report = self.get('finance', PATH, params)
+        self.assertEqual(report['po_totals'][0]['received'], '500.00')
+        self.post('purchaser', f'purchases/{first.pk}/contract-info/', {'code': 'RENAMED'}, status=400)
+        from apps.business.services.invoice_matching import Matcher
+
+        self.assertIsNone(Matcher().find('input', self.supplier, first.code, Decimal('500')))
+        self.post(
+            'finance',
+            'invoices/',
+            {
+                'purchase': first.pk,
+                'amount': '500',
+                'direction': 'input',
+                'invoice_number': 'MISDIRECTED',
+                'invoice_date': str(timezone.localdate()),
+            },
+            status=409,
+        )
+        today = str(timezone.localdate())
+        bill = {
+            'direction': 'input',
+            'invoice_date': today,
+            'invoice_number': 'INV-PO',
+            'amount': '500.00',
+            'partner': self.supplier.pk,
+            'original_po': first.code,
+            'allocations': [{'entry': first.entry.pk, 'amount': '200'}, {'entry': second.entry.pk, 'amount': '300'}],
+        }
+        self.post('finance', 'invoices/', {**bill, 'amount': '400'}, status=400)
+        self.post('finance', 'invoices/', {**bill, 'original_po': 'WRONG'}, status=409)
+        self.assertFalse(Invoice.objects.exists())
+        inv = self.post('finance', 'invoices/', bill, status=201)
+        self.assertEqual(len(inv['allocations']), 2)
+        from apps.business.services.four_flow import project_four_flow
+
+        # 两个项目均可见时能按任一项目查到同一张票，移出其中一个项目后只能看本项目分摊。
+        for project in (first.project, second.project):
+            self.assertEqual(self.get('manager', 'invoices/', {'project': project.pk})['count'], 1)
+        second.project.manager = self.users['general_manager']
+        second.project.save(update_fields=['manager'])
+        self.assertEqual(self.get('manager', 'invoices/', {'search': first.code})['count'], 0)
+        self.assertEqual(self.get('purchaser', 'invoices/', {'project': second.project_id})['count'], 1)
+        self.assertEqual(
+            project_four_flow(self.users['manager'], first.project)['purchase']['invoiced_amount'], '200.00'
+        )
+        self.assertEqual(InvoiceAllocation.objects.count(), 2)
+        for order, expected in [(first, '200.00'), (second, '300.00')]:
+            facts = project_four_flow(self.users['finance'], order.project)['purchase']
+            self.assertEqual(facts['invoiced_amount'], expected)
+            self.assertEqual(StockMove.objects.get(project=order.project, kind='receipt').value, Decimal(expected))
+        self.assertEqual(self.get('finance', 'invoices/', {'search': first.code})['count'], 1)
+        self.post('finance', 'invoices/', {**bill, 'invoice_number': 'MORE'}, status=409)
+        self.assertEqual(self.row()['uninvoiced'], '0.00')
+        self.post('finance', f'invoices/{inv["id"]}/void/', {'reason': '供应商重开'})
+        self.assertEqual(self.row()['uninvoiced'], '500.00')
+        self.post('finance', 'invoices/', bill, status=201)
+        self.check()
+        ids = self.confirm()['reconciliations']
+        self.assertEqual(len(ids), 2)
+        bank = self.post(
+            'finance',
+            'bank-records/',
+            {
+                'amount': '-500',
+                'date': today,
+                'account': '基本户',
+                'reference': 'PAY-01',
+                'counterparty': self.supplier.name,
+                'reason': '按原 PO 付款',
+            },
+            status=201,
+        )
+        payment = {'original_po': first.code, 'items': [{'reconciliation': pk} for pk in ids]}
+        url = f'bank-records/{bank["id"]}/batch-match/'
+        self.post('finance', url, {**payment, 'original_po': 'WRONG'}, status=409)
+        self.assertFalse(Payment.objects.exists())
+        self.post('finance', url, payment)
+        self.assertEqual(BankMatch.objects.filter(bank_id=bank['id']).count(), 2)
+        self.assertEqual(self.get('finance', PATH, params)['po_totals'][0]['closing'], '0.00')
+        self.assertEqual(Payment.objects.get(entry=first.entry).amount, Decimal('200'))
+        self.assertEqual(Payment.objects.get(entry=second.entry).amount, Decimal('300'))
+
     def test_paying_on_the_confirmed_statement_is_not_a_change(self):
         purchase = self.received()
         self.check()

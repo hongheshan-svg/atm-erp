@@ -211,6 +211,13 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
     quote_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
     contract_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
     contract_date = serializers.DateField(read_only=True)
+    contract_due_date = serializers.SerializerMethodField()
+
+    def get_contract_due_date(self, obj):
+        if obj.contract_date and self.get_can_manage(obj) and obj.sale.due_date:
+            return obj.sale.due_date.isoformat()
+        return None
+
     sensitive_fields = ('quote_amount', 'contract_amount')
     customer_name = serializers.CharField(read_only=True)
     manager_name = PersonNameField(source='manager')
@@ -232,6 +239,12 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
     member_names = serializers.SerializerMethodField()
     # 区分「没有销售合同」与「有销售单但尚未签约」，页头不再把两者都显示成合同 ¥ 0.00。
     has_sale = serializers.SerializerMethodField()
+    pending_sale_code = serializers.SerializerMethodField()
+
+    def get_pending_sale_code(self, obj):
+        if obj.pending_sale_id and self.get_can_manage(obj):
+            return obj.pending_sale.code
+        return None
 
     def get_member_names(self, obj):
         root = self.root
@@ -261,6 +274,7 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
             'members',
             'member_names',
             'has_sale',
+            'pending_sale_code',
             'project_type',
             'requires_delivery',
             'task_supervisors',
@@ -272,6 +286,7 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
             'quote_amount',
             'contract_amount',
             'contract_date',
+            'contract_due_date',
             'equipment_quantity',
             'warranty_months',
             'task_total',
@@ -422,6 +437,7 @@ class PurchaseLineDetailSerializer(PurchaseLineSerializer):
 
 
 class PurchaseSerializer(serializers.ModelSerializer):
+    original_po = serializers.CharField(read_only=True)
     can_manage = serializers.SerializerMethodField()
     can_approve = serializers.SerializerMethodField()
     can_edit_purchase = serializers.SerializerMethodField()
@@ -570,6 +586,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
             'can_review_change',
             'id',
             'code',
+            'original_po',
             'project',
             'project_name',
             'project_code',

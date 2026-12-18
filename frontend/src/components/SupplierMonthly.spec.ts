@@ -70,6 +70,26 @@ it('发票未收齐时，对账必须写明原因', async () => {
   wrapper.unmount()
 })
 
+it('按原 PO 汇总并登记一张发票，分配到原应付并排除同供应商的其他单', async () => {
+  user.value = { id: 3, roles: ['finance'] }
+  const po = { ...amounts, original_po: 'X-01', projects: ['P1', 'P2'], uninvoiced: '500.00' }
+  const detail = { supplier: 1, totals: amounts, po_totals: [po],
+    rows: ['200.00', '300.00', '50.00'].map((uninvoiced, i) => ({
+      entry: i + 1, original_po: i === 2 ? 'X-02' : 'X-01', project_code: 'P' + (i + 1), code: 'C' + i, uninvoiced,
+    })) }
+  vi.mocked(read).mockImplementation(async (path, params) => path === PATH ? (params as { supplier?: number }).supplier ? detail : overview : { name: '甲供应商' })
+  const wrapper = mountPanel()
+  await flushPromises()
+  await button(wrapper, '查看明细')[0]!.trigger('click')
+  await flushPromises()
+  await button(wrapper, '合并收票')[0]!.trigger('click')
+  const cmd = wrapper.getComponent(ActionDialog).props('command') as Command
+  expect(cmd.path).toBe('/business/invoices/')
+  expect(cmd.prepare!(cmd.initial!)).toMatchObject({ direction: 'input', partner: 1, original_po: 'X-01',
+    amount: '500.00', allocations: [{ entry: 1, amount: '200.00' }, { entry: 2, amount: '300.00' }] })
+  wrapper.unmount()
+})
+
 it('财务不能代替采购对账，采购完成对账后才能确认付款', async () => {
   user.value = { id: 3, roles: ['finance'] }
   const detail = (status: string, extra = {}) => ({ supplier: 1, month: '2026-12', through: '2026-12-16', totals: amounts, snapshot_hash: 's',

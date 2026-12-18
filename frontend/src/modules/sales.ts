@@ -28,7 +28,7 @@ export const salesColumns: Column[] = [
   { key: 'status', label: '状态', format: row => row.status === 'signed' && row.project_status === 'cancelled' ? '已签约 · 项目已取消' : display(row.status) },
   // 报价后、签约前合同金额为 0，直接显示 0.00 像没报价：未签约时改显示报价金额并带「报价」标记。
   { key: 'contract_amount', label: '报价 / 合同金额', format: contractAmountText },
-  { key: 'project_code', label: '执行项目' },
+  { key: 'project_code', label: '执行项目', format: row => row.pending_project_code ? `待签 · ${row.pending_project_code}` : row.project_code || '—' },
 ]
 export function salesActions(row: Row): string[] {
   const actions = salesBusinessActions(row)
@@ -246,16 +246,16 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     return {
       title: action,
       path: `${path}${row.id}/delay/`,
-      subject: `${row.code} · ${row.name} · 当前交期 ${info.due_date || '未设'}`,
+      subject: `${row.code} · ${row.name} · 当前合同交期 ${info.due_date || '未设'}`,
       notice: { type: 'info', text: `累计延误：客户原因 ${info.totals.customer} 天，我方原因 ${info.totals.internal} 天。调整后通知项目经理和销售负责人，每次调整都记入「工期调整记录」。按发货、验收起算的收款节点随实际日期自动计算，不受影响。` },
       fields: [
         { key: 'cause', label: '延误原因', type: 'select', options: causes },
-        { key: 'due_date', label: '新的项目交期', type: 'date', hint: '按与客户确认或内部调整后的交期填写；与原交期相差的天数用于顺延任务和收款。' },
+        { key: 'due_date', label: '新的合同交期', type: 'date', hint: '按合同约定填写，项目计划交期保持不变。勾选的任务或收款节点按两次合同交期的差额调整。' },
         { key: 'shift_tasks', label: '未完成任务的计划日期按同样天数顺延', type: 'boolean' },
         { key: 'shift_receivables', label: '未收清的固定日期收款节点一起顺延（避免显示逾期）', type: 'boolean', hint: '客户原因默认顺延；我方原因默认不动合同收款日，确与客户谈妥时再勾选。' },
         { ...reason, label: '延误说明', placeholder: '必填；如：客户厂房改造推迟一个月进场' },
       ],
-      initial: { cause: 'customer', due_date: info.due_date || '', shift_tasks: true, shift_receivables: true },
+      initial: { cause: 'customer', due_date: info.due_date || '', shift_tasks: false, shift_receivables: true },
       onChange: { keys: ['cause'], run: async data => ({ shift_receivables: data.cause === 'customer' }) },
     }
   }
@@ -294,7 +294,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     const info = await read(`${path}${row.id}/delay/`)
     return {
       title: action, path: '', readonly: true, subject: `${row.code} · ${row.name}`,
-      notice: { type: 'info', text: `当前交期 ${info.due_date || '未设'}；累计延误：客户原因 ${info.totals.customer} 天，我方原因 ${info.totals.internal} 天。` },
+      notice: { type: 'info', text: `当前合同交期 ${info.due_date || '未设'}；累计延误：客户原因 ${info.totals.customer} 天，我方原因 ${info.totals.internal} 天。` },
       initial: { lines: info.results.map((item: Row) => ({ ...item, created_at: dateTimeText(item.created_at).slice(0, 10), change: `${item.before || '未设'} → ${item.after}（${item.days > 0 ? '+' : ''}${item.days} 天）`, moved: `任务 ${item.shifted} 项，收款节点 ${item.receivables} 个` })) },
       fields: [{ key: 'lines', label: '调整记录', type: 'rows', fields: [{ key: 'created_at', label: '日期' }, { key: 'cause_label', label: '原因归属' }, { key: 'change', label: '交期变化' }, { key: 'moved', label: '一并顺延' }, { key: 'reason', label: '说明' }, { key: 'actor', label: '调整人' }] }],
     }
@@ -309,7 +309,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
       notice: { type: 'warning', text: '只在整份合同作废、需要重新报价签约时使用；金额、节点、合同号填错请用「更正合同」原地修改（已收款保留）。撤销后签约生成的应收作废，项目暂停为「已报价」，沿用原项目编号、成员、BOM 与采购。已收款、已开票、已对账、已发货或已签补充协议的合同不能撤销。' },
     }
   if (action !== '签约') throw new Error('不支持的销售操作。')
-  const users = row.project ? [] : await all('/auth/directory/')
+  const users = row.project || row.pending_project ? [] : await all('/auth/directory/')
   const projectManagers = users.filter(u => hasRoles(u, ['admin', 'general_manager', 'manager']))
   return {
     title: '签约',
@@ -317,7 +317,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     fields: [
       { key: 'date', label: '签约日期', type: 'date', initial: today(), hint: '填写实际签约日期，不能晚于今天。项目前期设计可按签约前的实际日期登记。' },
       { key: 'contract_number', label: '合同编号（按签署合同填写）', optional: true },
-      ...(!row.project
+      ...(!row.project && !row.pending_project
         ? [
             { ...select('project_mode', '执行项目安排', [
               { value: 'new', label: '新建销售项目' },
@@ -325,7 +325,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
             ]), initial: 'new' },
             remote('presale_project', '原售前项目', `${path}${row.id}/presale-projects/`, {
               visibleWhen: data => data.project_mode === 'presale',
-              hint: '搜索项目编号或名称。只显示执行中且客户相同或未填的售前项目，销售经理须在原项目中。保留编号、负责人、成员、预算和业务记录，按合同更新名称、客户、设备数量、质保及已填写的交期和需求。',
+              hint: '搜索项目编号或名称。只显示执行中且客户相同或未填的售前项目，销售经理须在原项目中。保留编号、负责人、成员、预算和业务记录，保留已有排期，按合同更新名称、客户、设备数量、质保及已填写的需求。',
             }),
             { ...codeField('项目编号', 'project_code'), visibleWhen: (data: Row) => data.project_mode !== 'presale' },
             {
@@ -368,10 +368,16 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     prepare: data => {
       const quote = cents(row.quote_amount), sum = milestoneCents(data.milestones)
       if (row.quote_amount != null && sum !== quote) throw new Error(`收款节点合计 ${centsText(sum)} 元，报价金额 ${centsText(quote)} 元，差额 ${centsText(sum - quote)} 元，请调整后再签约。`)
+      if (row.pending_project) {
+        return {
+          date: data.date, contract_number: data.contract_number || '', milestones: milestoneRows(data.milestones),
+          expected_pending_project: row.pending_project,
+        }
+      }
       const { project_mode: mode, ...values } = data
       if (mode === 'presale' && !values.presale_project) throw new Error('请选择原售前项目。')
       return { ...values, milestones: milestoneRows(values.milestones) }
     },
-    notice: { type: 'info', text: `${[row.customer_name, row.name].filter(Boolean).join(' · ')}${row.quote_amount ? ` · 报价 ${money(row.quote_amount)} 元` : ''}${row.equipment_quantity ? ` · 设备 ${row.equipment_quantity} 台` : ''}。按签署合同拆分预付款、发货款、验收款及质保尾款，节点合计须等于报价金额。约定「发货后 / 验收后 / 质保期满后 N 天」付款的节点选起算方式并填预计日期，发货、验收登记后自动算出到期日；已有售前项目时请选择转正式，避免重复建项${row.estimate_total != null ? '，报价测算带入项目首版预算' : ''}。` },
+    notice: { type: 'info', text: `${[row.customer_name, row.name].filter(Boolean).join(' · ')}${row.quote_amount ? ` · 报价 ${money(row.quote_amount)} 元` : ''}${row.equipment_quantity ? ` · 设备 ${row.equipment_quantity} 台` : ''}。按签署合同拆分预付款、发货款、验收款及质保尾款，节点合计须等于报价金额。约定「发货后 / 验收后 / 质保期满后 N 天」付款的节点选起算方式并填预计日期，发货、验收登记后自动算出到期日；${row.pending_project ? `签约将沿用已关联售前项目 ${row.pending_project_code}，保留项目编号、成员、已有排期、BOM、采购、库存和成本。若关联有误，请先联系项目经理解除关联` : '已有售前项目时请选择转正式，避免重复建项'}${row.estimate_total != null ? '，报价测算带入项目首版预算' : ''}。` },
   }
 }

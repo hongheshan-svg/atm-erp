@@ -5,6 +5,61 @@ import { test, expect, login, openRowAction, observePage, api, submitDialog, typ
 const row = (page: Page, code: string) => page.locator('.el-table__body tr:visible').filter({ hasText: code }).first()
 const save = (page: Page, title: string, path: string) => submitDialog(page, 'business/' + path, 200, page.getByRole('dialog', { name: title, exact: true }))
 
+test('跨项目后缀单关联、收货图号候选与合并收票', async ({ page, session }, info) => {
+  const suffix = String(Date.now()), password = 'Sample-Buyer-only-2026'
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  const me = await api(page, 'auth/me/')
+  const buyer = await api(page, 'auth/users/', { username: `buyer${suffix}`, display_name: '分单采购', roles: ['purchaser'], password }, 201)
+  const buyerPage = await session(buyer.username, password)
+  const partner = await api(page, 'business/partners/', { name: `示例五金${suffix}`, kind: 'both' }, 201)
+  const item = await api(page, 'business/items/', { name: `定位板${suffix}`, unit: '件', drawing_number: `D-${suffix}01A`, drawing_revision: 'A' }, 201)
+  const other = await api(page, 'business/items/', { name: `调节座${suffix}`, unit: '件' }, 201)
+  const original = 'P' + suffix
+  for (const part of ['', '-1']) {
+    const project = await api(page, 'business/projects/', { name: `测试项目${suffix}${part}`, customer: partner.id, manager: me.id }, 201)
+    const code = original + part
+    const purchase = await api(buyerPage, 'business/purchases/', { code, project: project.id, supplier: partner.id, due_date: businessDate(),
+      lines: [item, other].map(m => ({ item: m.id, quantity: '2', unit_price: '3.524' })) }, 201)
+    const path = `business/purchases/${purchase.id}/`
+    await api(buyerPage, path + 'submit/', {})
+    await api(page, path + 'approve/', {})
+    const detail = await api(page, path)
+    if (!part) {
+      await page.goto(`/erp/projects/${project.id}?tab=purchases`)
+      await openRowAction(page, row(page, code), '收货')
+      const form = page.getByRole('dialog')
+      await form.getByLabel('搜索明细').fill(`D-${suffix}01A0`)
+      await expect(form).toContainText('搜索结果外还有 1 行')
+      await form.locator('button[type=submit]').click()
+      await expect(form.locator('.field-issues')).toContainText('搜索结果外')
+      await form.locator('.warehouse-search input[type=checkbox]').check()
+      await form.getByRole('button', { name: '只收这 1 行' }).click()
+      await page.screenshot({ path: info.outputPath('drawing-review.png'), animations: 'disabled' })
+      await submitDialog(page, path + 'receive/', 200, form)
+      expect((await api(page, path)).status).toBe('partial')
+    } else {
+      await api(page, path + 'receive/', { lines: [{ line: detail.lines[0].id, quantity: '2' }] })
+    }
+  }
+  await page.goto('/erp/purchases?section=orders')
+  await page.getByText('核对历史后缀单', { exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('.el-select').click()
+  await page.getByRole('option').filter({ hasText: original + '-1' }).click()
+  await page.getByText('完成选择', { exact: true }).click()
+  await dialog.getByLabel('核对依据').fill('已核对原始采购合同')
+  await submitDialog(page, 'business/purchases/original-po/', 200, dialog)
+  await page.goto('/erp/purchases?section=monthly')
+  await page.locator('.monthly-cards > li, .el-table__body tr').filter({ hasText: `示例五金${suffix}` }).getByText('查看明细', { exact: true }).first().click()
+  await expect(page.getByLabel('跨项目 PO 汇总')).toContainText(original)
+  await page.getByText('合并收票', { exact: true }).click()
+  await dialog.getByLabel('发票号码', { exact: true }).fill('I' + suffix)
+  await page.screenshot({ path: info.outputPath('cross-invoice.png'), animations: 'disabled' })
+  const result = await submitDialog(page, 'business/invoices/', 201, dialog)
+  expect(result.allocations).toHaveLength(2)
+  expect(result.amount).toBe('14.10')
+})
+
 test('采购主动申请修改：独立审批人驳回或退回，修改后重新审批', async ({ page, browser }, info) => {
   const suffix = String(Date.now()), password = 'PurchaseChange-QA-2026-only'
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -145,7 +200,7 @@ test('采购反审：已收货采购退回草稿，采购在列表看到谁、�
   expect(final.lines[0].unit_price).toBe('72.00')
 })
 
-test('仓库提交跨月入库反审，采购经理在待反审直接处理红冲', async ({ page }, info) => {
+async function receivedLastMonth(page: Page) {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const suffix = String(Date.now()), password = 'Reversal-QA-2026-only'
   const switchTo = async (username: string) => {
@@ -163,7 +218,7 @@ test('仓库提交跨月入库反审，采购经理在待反审直接处理红�
   const warehouse = await createUser('warehouse'), reviewer = await createUser('purchase_manager')
   const me = await api(page, 'auth/me/')
   const partner = await api(page, 'business/partners/', { name: `反审测试供方${suffix}`, kind: 'both' }, 201)
-  const project = await api(page, 'business/projects/', { name: `跨月反审${suffix}`, customer: partner.id, manager: me.id }, 201)
+  const project = await api(page, 'business/projects/', { code: `REV-${suffix}`, name: `跨月反审${suffix}`, customer: partner.id, manager: me.id }, 201)
   const item = await api(page, 'business/items/', { name: `测试螺丝${suffix}`, unit: '件' }, 201)
   const purchase = await api(page, 'business/purchases/', {
     project: project.id, supplier: partner.id, due_date: businessDate(), lines: [{ item: item.id, quantity: '5', unit_price: '3.524' }],
@@ -176,6 +231,68 @@ test('仓库提交跨月入库反审，采购经理在待反审直接处理红�
   await switchTo(warehouse.username)
   await api(page, path + 'receive/', { received_date: businessDate(-40), lines: [{ line: detail.lines[0].id, quantity: '5' }], backfill_reason: '补录跨月到货' })
   await page.goto('/erp/purchases')
+  return { detail, reviewer, switchTo, path, purchase }
+}
+
+test('仓库申请整单反审，采购经理从工作台核对后退回草稿', async ({ page }, info) => {
+  if (info.project.name === 'desktop') await page.setViewportSize({ width: 1858, height: 800 })
+  const { detail, reviewer, switchTo, path, purchase } = await receivedLastMonth(page)
+  const order = row(page, detail.code)
+  await openRowAction(page, order, '申请整单反审')
+  const form = page.getByRole('dialog', { name: '申请整单反审', exact: true })
+  await expect(form.getByRole('button', { name: '提交反审申请' })).toBeVisible()
+  // 模拟浏览器插件阻断表单的 submit 事件，点击仍须按校验结果只提交一次。
+  await form.locator('form').evaluate(el => el.addEventListener('submit', event => {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }, true))
+  let requests = 0
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith(`/${path}request-reversal/`)) requests++
+  })
+  const send = form.getByRole('button', { name: '提交反审申请' })
+  await send.click()
+  await expect(form.locator('.field-issues')).toContainText('请填写申请原因')
+  await form.getByLabel('申请原因', { exact: true }).fill('采购数量填错，需退回草稿')
+  await page.screenshot({ path: info.outputPath('order-request.png') })
+  await save(page, '申请整单反审', `purchases/${purchase.id}/request-reversal/`)
+  await expect(order).toContainText('待反审')
+  expect(requests).toBe(1)
+  expect(await api(page, path)).toMatchObject({ status: 'received', reversal_request: { kind: 'order', can_review: false } })
+  await switchTo(reviewer.username)
+  await expect(page.getByText(/待反审 [1-9]\d* 单/)).toBeVisible()
+  const button = page.getByRole('button', { name: `处理反审${detail.code}`, exact: true })
+  await expect(button).toHaveCount(1)
+  await page.screenshot({ path: info.outputPath('review-queue.png'), animations: 'disabled' })
+  await button.click()
+  const review = page.getByRole('dialog', { name: '处理反审申请', exact: true })
+  await expect(review).toContainText('采购数量填错，需退回草稿')
+  await review.getByLabel('反审原因', { exact: true }).fill('核实数量后重新采购')
+  await save(page, '处理反审申请', `purchases/${purchase.id}/unapprove/`)
+  expect(await api(page, path)).toMatchObject({ status: 'draft', reversal_request: null })
+})
+
+test('仓库用快捷键提交整单反审，经理在工作台驳回后收货保留', async ({ page }) => {
+  const { detail, reviewer, switchTo, path, purchase } = await receivedLastMonth(page)
+  await openRowAction(page, row(page, detail.code), '申请整单反审')
+  const reason = page.getByLabel('申请原因', { exact: true })
+  await reason.fill('请核对采购数量')
+  const response = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith(`/${path}request-reversal/`))
+  await reason.press('Control+Enter')
+  expect((await response).status()).toBe(200)
+  await expect(row(page, detail.code)).toContainText('待反审')
+  await switchTo(reviewer.username)
+  const button = page.getByRole('button', { name: `处理反审${detail.code}`, exact: true })
+  await button.click()
+  await page.getByRole('button', { name: '驳回申请', exact: true }).click()
+  await page.getByLabel('驳回原因', { exact: true }).fill('已核实数量正确')
+  await save(page, '驳回反审申请', `purchases/${purchase.id}/reject-reversal/`)
+  await expect(button).toHaveCount(0)
+  expect(await api(page, path)).toMatchObject({ status: 'received', reversal_request: null, lines: [{ received_quantity: '5.000' }] })
+})
+
+test('仓库提交跨月入库反审，采购经理在待反审直接处理红冲', async ({ page }, info) => {
+  const { detail, reviewer, switchTo, path, purchase } = await receivedLastMonth(page)
   await openRowAction(page, row(page, detail.code), '反审入库')
   const blocked = page.getByRole('dialog', { name: '反审入库', exact: true })
   await expect(blocked).toContainText('红冲')

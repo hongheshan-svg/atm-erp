@@ -108,6 +108,41 @@ class ImportDedupTests(BusinessFixtures, TestCase):
         )
         self.assertIsNone(task['duplicate_import'])
 
+    def test_original_po_across_files_and_projects_preserves_prior_receipt(self):
+        from apps.business.models import PurchaseOrder, StockMove
+
+        row = {
+            'group': 'G1',
+            'code': 'EXT-101',
+            'project': self.project.code,
+            'supplier': self.supplier.code,
+            'item': self.item.code,
+            'quantity': '2',
+            'unit_price': '3.524',
+            'due_date': TODAY,
+        }
+        self.confirm(self.preview('purchases', [row]), resource='purchases')
+        root = PurchaseOrder.objects.get(code=row['code'])
+        self.post('admin', f'purchases/{root.pk}/submit/')
+        self.post('manager', f'purchases/{root.pk}/approve/')
+        self.post(
+            'warehouse', f'purchases/{root.pk}/receive/', {'lines': [{'line': root.lines.get().pk, 'quantity': 2}]}
+        )
+        before = StockMove.objects.get(purchase_line__purchase=root)
+        other, third = self.active_project(), self.active_project()
+        batch = [{**row, 'project': p.code} for p in (other, third)]
+        preview = self.preview('purchases', batch, xlsx=True)
+        root.refresh_from_db()
+        self.assertEqual(root.source_po, '')
+        self.confirm(preview, resource='purchases')
+        orders = PurchaseOrder.objects.filter(source_po=row['code'])
+        self.assertEqual(set(orders.values_list('project_id', flat=True)), {self.project.pk, other.pk, third.pk})
+        self.assertEqual(orders.filter(status='draft').count(), 2)
+        self.assertEqual(StockMove.objects.get(purchase_line__purchase__in=orders).pk, before.pk)
+        self.assertEqual(self.get('warehouse', 'purchases/', {'search': row['code']})['count'], 3)
+        self.assertFalse(self.preview('purchases', [{**batch[0], 'quantity': '1'}])['can_import'])
+        self.assertEqual(orders.count(), 3)
+
     def test_purchase_group_labels_enum_aliases_and_numeric_cells_are_normalized(self):
         row = {
             'project': self.project.code,

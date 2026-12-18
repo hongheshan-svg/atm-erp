@@ -1,4 +1,4 @@
-import { api, cancelEditing, choose, searchList } from './fixtures'
+import { api, cancelEditing, choose, choosePeople, openRowAction, searchList } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
 import { test, expect, login, authenticate, businessDate, submitDialog } from './fixtures'
 
@@ -92,6 +92,99 @@ test('设备需求提示、整数校验和多行输入适应桌面与移动端',
   await page.screenshot({ path: info.outputPath('industry-project-validation.png'), fullPage: true, animations: 'disabled' })
   await cancelEditing(dialog)
   expect(writes).toBe(0)
+})
+
+test('项目经理预关联报价，销售沿用原项目签约，项目提前启动和延期独立于合同', async ({ page, session }, info) => {
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  const id = String(Date.now()), password = process.env.E2E_ADMIN_PASSWORD!
+  const manager = await api(page, 'auth/users/', {
+    username: 'pm' + id, display_name: '测试项目经理' + id, roles: ['manager'], password,
+  }, 201)
+  const owner = await api(page, 'auth/users/', {
+    username: 'seller' + id, display_name: '测试销售' + id, roles: ['sales_manager'], password,
+  }, 201)
+  const customer = await api(page, 'business/partners/', { name: '测试客户' + id, kind: 'customer' }, 201)
+  const pm = await session(manager.username, password)
+  const seller = await session(owner.username, password)
+  const name = '前期装配样机' + id
+  const project = await api(page, 'business/projects/', {
+    name, project_type: 'presale', manager: manager.id, members: [owner.id], kickoff_date: '2025-01-01', due_date: '2030-03-10',
+  }, 201)
+  const path = `business/projects/${project.id}/`
+  const original = await api(page, path)
+  const sale = await api(page, 'business/sales/', {
+    name: '签约装配线' + id, customer: customer.id, manager: owner.id, quote_amount: '800', due_date: '2030-03-20',
+  }, 201)
+  const salePath = `business/sales/${sale.id}/`
+  const quote = await api(page, salePath)
+  await pm.goto('/erp/projects?section=projects')
+  const row = pm.locator('.el-table__body tr:visible').filter({ hasText: name }).first()
+  await openRowAction(pm, row, '关联待签销售单')
+  const link = pm.getByRole('dialog', { name: '关联待签销售单', exact: true })
+  await link.getByLabel('待签销售单号', { exact: true }).fill(quote.code)
+  await link.getByLabel('原因 / 说明', { exact: true }).fill('已核对前期设计与报价')
+  await pm.screenshot({ path: info.outputPath('link-sale.png'), animations: 'disabled' })
+  await submitDialog(pm, path + 'pending-sale/', 200, link)
+  expect(await api(page, salePath)).toMatchObject({ status: 'quoted', pending_project: project.id, updated_at: quote.updated_at })
+  await seller.goto('/erp/sales')
+  const panel = await searchList(seller, '销售订单', id)
+  await panel.getByRole('button', { name: '签约', exact: true }).click()
+  const sign = seller.getByRole('dialog', { name: '签约', exact: true })
+  await expect(sign).toContainText(original.code)
+  await expect(sign.getByLabel('执行项目安排')).toHaveCount(0)
+  await sign.getByLabel('收款到期日', { exact: true }).fill(businessDate())
+  await sign.getByText(/签约将沿用已关联售前项目/).first().scrollIntoViewIfNeeded()
+  await seller.screenshot({ path: info.outputPath('sign-linked.png'), animations: 'disabled' })
+  expect((await submitDialog(seller, salePath + 'sign/', 200, sign)).project).toBe(project.id)
+  await pm.reload()
+  await openRowAction(pm, pm.locator('.el-table__body tr:visible').filter({ hasText: '签约装配线' + id }).first(), '编辑项目')
+  const edit = pm.getByRole('dialog', { name: '编辑项目', exact: true })
+  await expect(edit).toContainText('2030-03-20')
+  const plan = edit.getByLabel('计划交期', { exact: true })
+  await expect(plan).toHaveValue('2030-03-10')
+  await plan.fill('2030-04-01')
+  await edit.getByLabel('原因 / 说明', { exact: true }).fill('现场调整')
+  await pm.screenshot({ path: info.outputPath('plan.png'), animations: 'disabled' })
+  await submitDialog(pm, path + 'edit/', 200, edit)
+  expect(await api(pm, path)).toMatchObject({ code: original.code, kickoff_date: '2025-01-01', due_date: '2030-04-01', contract_due_date: '2030-03-20', project_type: 'sales' })
+  expect(await api(seller, salePath)).toMatchObject({ due_date: '2030-03-20', status: 'signed', project: project.id })
+})
+
+test('签约后项目经理仅增补安装人员，不提交合同字段', async ({ page, session }, info) => {
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  const me = await api(page, 'auth/me/')
+  const suffix = String(Date.now()), password = 'Demo-Members-Only-2026'
+  const manager = await api(page, 'auth/users/', {
+    username: 'mgr' + suffix, display_name: '负责人' + suffix, roles: ['manager', 'purchase_manager'], password,
+  }, 201)
+  const person = '安装员' + suffix
+  const installer = await api(page, 'auth/users/', {
+    username: 'prod' + suffix, display_name: person, roles: ['production_manager'], password,
+  }, 201)
+  const customer = await api(page, 'business/partners/', { name: '测试客户' + suffix, kind: 'customer' }, 201)
+  const name = '自动装配设备' + suffix
+  const sale = await api(page, 'business/sales/', { name, customer: customer.id, manager: me.id }, 201)
+  await api(page, `business/sales/${sale.id}/quote/`, { amount: '100' })
+  const { project } = await api(page, `business/sales/${sale.id}/sign/`, {
+    date: businessDate(), manager: manager.id, members: [me.id],
+    milestones: [{ title: '合同款', amount: '100', due_date: businessDate() }],
+  })
+  const pm = await session(manager.username, password)
+  await pm.goto('/erp/projects?section=projects')
+  await openRowAction(pm, pm.locator('.el-table__body tr:visible').filter({ hasText: name }).first(), '编辑项目')
+  const dialog = pm.getByRole('dialog', { name: '编辑项目', exact: true })
+  await choosePeople(pm, dialog.getByLabel('项目成员', { exact: true }), [me.display_name, person])
+  await dialog.getByLabel('原因 / 说明', { exact: true }).fill('安排安装')
+  await pm.screenshot({ path: info.outputPath('project-members.png'), animations: 'disabled' })
+  const path = `business/projects/${project}/edit/`
+  const outgoing = pm.waitForRequest(r => r.method() === 'POST' && r.url().endsWith(path))
+  await submitDialog(pm, path, 200, dialog)
+  const body = (await outgoing).postDataJSON()
+  expect(body).toEqual({ members: [me.id, installer.id], reason: '安排安装' })
+  const updated = await api(pm, `business/projects/${project}/`)
+  expect(updated.members).toEqual(expect.arrayContaining([me.id, installer.id]))
+  expect(updated.name).toBe(name)
+  expect(updated.due_date).toBeNull()
 })
 
 test('销售签单后项目经理可在原项目补填签约前的启动日期', async ({ page }, info) => {

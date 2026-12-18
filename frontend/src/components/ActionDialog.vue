@@ -316,7 +316,14 @@ watch(
   },
   { immediate: true },
 )
-// 远程下拉核对预选值期间点保存，不该让人看到一条「请稍候」再手动重试：等核对结束后继续提交。
+const reversalRequest = computed(() => command.value?.path.endsWith('/request-reversal/'))
+// 反审按钮直接走与快捷键相同的提交流程，取消默认行为以免重复触发。
+function submitReversal(event: MouseEvent) {
+  if (!reversalRequest.value) return
+  event.preventDefault()
+  void submit()
+}
+// 远程下拉核对预选值期间点保存，等核对结束后继续提交。
 let settling = false
 async function settleSelections() {
   const pending = () => Array.from(fieldsContainer.value?.querySelectorAll<HTMLInputElement>('input') || []).some(input => input.validationMessage.startsWith('正在核对'))
@@ -340,6 +347,7 @@ async function submit() {
       // 分步填写时跳回第一处有问题的步骤。
       const first = [...fieldIssues(c.fields, data.value), ...serverIssues.value][0]
       if (steps.value.length && first) step.value = stepOf(first.path)
+      if (reversalRequest.value && first) ElMessage.warning(first.message)
       await nextTick(); if (fieldsContainer.value) fieldsContainer.value.scrollTop = 0
       return
     }
@@ -364,6 +372,7 @@ async function submit() {
     if (note) ElMessage({ type: 'warning', message: note, duration: 10000, showClose: true, grouping: true })
   } catch (e) {
     error.value = mapServerIssues(e) ? '' : message(e)
+    if (reversalRequest.value) ElMessage.error(`未确认提交成功，请核对「待反审」。${message(e)}`)
     if (steps.value.length && serverIssues.value[0]) step.value = stepOf(serverIssues.value[0].path)
     const conflicts = (e as { response?: { data?: Row } })?.response?.data?.shared_conflicts
     sharedConflicts.value = Array.isArray(conflicts) ? conflicts : []
@@ -451,8 +460,8 @@ async function submit() {
         <el-button v-if="dirty && currentDraftKey" :disabled="locked" title="已填内容只保留在本机浏览器，重新打开此操作可继续填写；不会提交，也不会生成草稿单据" @click="keepAndClose">稍后再填</el-button>
         <el-button :disabled="locked" @click="requestClose">{{ command.readonly ? '关闭' : '取消' }}</el-button
         ><el-button v-if="steps.length && step > 0" :disabled="locked" @click="step--">上一步</el-button
-        ><el-button v-if="!command.readonly && !command.blocked" type="primary" native-type="submit" :loading="locked" :title="lastStep ? '⌘Enter / Ctrl+Enter 提交' : undefined"
-          >{{ lastStep ? submitText : `下一步：${steps[step + 1]?.title}` }}</el-button
+        ><el-button v-if="!command.readonly && !command.blocked" type="primary" native-type="submit" :loading="locked" @click="submitReversal" :title="lastStep ? '⌘Enter / Ctrl+Enter 提交' : undefined"
+          >{{ reversalRequest && busy ? '正在提交申请…' : lastStep ? submitText : `下一步：${steps[step + 1]?.title}` }}</el-button
         >
       </div>
     </form>

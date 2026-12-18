@@ -7,7 +7,7 @@ from django.db.models.functions import Coalesce
 
 from apps.core.permissions import MONEY_READERS, projects_for, require_project, require_role
 
-from ..models import Delivery, Entry, Invoice, Payment, Project, PurchaseLine
+from ..models import Delivery, Entry, Invoice, InvoiceAllocation, Payment, Project, PurchaseLine
 from .common import ZERO, identity, rounded
 
 HUNDRED = Decimal('100')
@@ -97,6 +97,11 @@ def _build_project_rows(projects):
             output_inv_by_project[target_pid] += amount
         else:
             input_inv_by_project[target_pid] += amount
+
+    for project_id, amount in InvoiceAllocation.objects.filter(
+        entry__project_id__in=project_ids, invoice__void_reason=''
+    ).values_list('entry__project_id', 'amount'):
+        input_inv_by_project[project_id] += amount
 
     # 4. 应收/采购应付已收付金额（净额，含冲销与退款）
     sales_paid_by_project = {pk: ZERO for pk in project_ids}

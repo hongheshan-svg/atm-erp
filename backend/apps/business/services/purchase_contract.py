@@ -54,6 +54,7 @@ def preview(actor, purchase):
         'warranty_months': purchase.warranty_months,
         'id': purchase.pk,
         'code': purchase.code,
+        **({'original_po': purchase.source_po} if purchase.source_po else {}),
         'status': purchase.status,
         'status_label': purchase.get_status_display(),
         'draft': purchase.status in {'draft', 'submitted'},
@@ -232,6 +233,8 @@ def change_code(user, purchase, value):
     value = value.strip()
     if value == purchase.code:
         return
+    if purchase.source_po:
+        raise ValidationError({'code': '本单已关联跨项目原 PO，须保留原号及项目分单编号。'})
     code = CodeRule.generate_code('purchase', custom=value)
     if (
         AuditLog.objects.filter(operation='purchase.contract_info', detail__before__code=code)

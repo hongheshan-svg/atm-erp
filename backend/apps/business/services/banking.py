@@ -666,7 +666,8 @@ def batch_match(actor, key, bank_id, data):
     """一笔汇总银行流水一次原子批量核销多笔已确认应付对账授权（自动生成付款并匹配）或多笔既有未匹配收付款。"""
 
     def execute(user):
-        fields(data, {'items', 'reason'})
+        fields(data, {'items', 'reason', 'original_po'})
+        original_po = text(data, 'original_po', maximum=30) if 'original_po' in data else ''
         raw_items = data.get('items')
         if not isinstance(raw_items, list) or not raw_items:
             raise ValidationError({'items': '请至少选择一条待核销的应付对账单或收付款流水。'})
@@ -676,6 +677,8 @@ def batch_match(actor, key, bank_id, data):
 
         has_rec = any(isinstance(row, dict) and row.get('reconciliation') is not None for row in raw_items)
         has_pay = any(isinstance(row, dict) and row.get('payment') is not None for row in raw_items)
+        if original_po and not has_rec:
+            raise ValidationError({'original_po': '按原 PO 付款请选择应付对账单。'})
         if has_rec and has_pay:
             raise ValidationError({'items': '批量核销每次仅支持同一种模式（全部按已确认对账单，或全部按既有收付款）。'})
         if not has_rec and not has_pay:
@@ -726,6 +729,8 @@ def batch_match(actor, key, bank_id, data):
                 rec = rec_map[rec_id]
                 if rec.status != 'confirmed':
                     raise Conflict(f'对账单 {rec.code} 尚未确认，不能用于批量付款核销。')
+                if original_po and (not rec.entry.purchase_id or rec.entry.purchase.original_po != original_po):
+                    raise Conflict('对账单不属于所选原 PO，请重新核对。')
                 if rec.entry.kind != 'payable':
                     raise Conflict(f'对账单 {rec.code} 不是应付类对账单。')
                 if bank.project_id and bank.project_id != rec.entry.project_id:

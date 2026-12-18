@@ -124,8 +124,10 @@ def history(sale, *, money):
         elif log.operation == 'sale.info':
             changes = [{'field': '需求说明', 'before': detail.get('before'), 'after': detail.get('after')}]
         elif log.operation == 'project.edit':
-            before = {key: value for key, value in (detail.get('before') or {}).items() if key in PROJECT_SHARED}
-            after = {key: value for key, value in (detail.get('after') or {}).items() if key in PROJECT_SHARED}
+            # 新记录只列实际回写的合同字段。保留老版本曾经同步的交期变更。
+            shared = set(PROJECT_SHARED).intersection(detail.get('sale_synced', PROJECT_SHARED))
+            before = {key: value for key, value in (detail.get('before') or {}).items() if key in shared}
+            after = {key: value for key, value in (detail.get('after') or {}).items() if key in shared}
             for side in (before, after):
                 if 'customer' in side:
                     side['customer'] = customers.get(side['customer'], side['customer'])

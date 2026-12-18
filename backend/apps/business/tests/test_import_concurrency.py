@@ -324,6 +324,53 @@ class ImportConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, TransactionTe
         self.assertEqual(Partner.objects.filter(name=row['name']).count(), 1)
         self.assertEqual(ActionReceipt.objects.filter(operation='import.partners').count(), 1)
 
+    def test_same_po_two_batches_cannot_create_two_orders_for_one_project(self):
+        from apps.business.models import PurchaseOrder
+
+        root = self.purchase(self.first)
+        columns = transfers.SCHEMAS['purchases'][1]
+
+        def token(quantity):
+            stream = io.StringIO()
+            row = {
+                'group': 'G1',
+                'project': self.second.code,
+                'code': root.code,
+                'supplier': self.supplier.code,
+                'due_date': TODAY,
+                'item': self.item.code,
+                'quantity': quantity,
+                'unit_price': '9.99',
+            }
+            writer = csv.writer(stream)
+            writer.writerow([label for label, _ in columns])
+            writer.writerow([row.get(key, '') for _, key in columns])
+            result = transfers.preview(
+                self.users['purchaser'], 'purchases', SimpleUploadedFile('orders.csv', stream.getvalue().encode())
+            )
+            self.assertTrue(result['can_import'], result)
+            return result['token']
+
+        start = Barrier(2)
+
+        def confirm(preview):
+            close_old_connections()
+            try:
+                actor = User.objects.get(pk=self.users['purchaser'].pk)
+                start.wait(timeout=5)
+                transfers.confirm(actor, 'purchases', preview)
+                return 'created'
+            except APIException as exc:
+                return exc.status_code
+            finally:
+                connections.close_all()
+
+        previews = [token('1'), token('2')]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(confirm, previews, timeout=15))
+        self.assertCountEqual(results, ['created', 400])
+        self.assertEqual(PurchaseOrder.objects.filter(project=self.second, source_po=root.code).count(), 1)
+
     def test_same_token_concurrent_requests_with_different_keys_return_one_batch(self):
         token = self.token([self.first, self.second], '同凭据并发重试')
         start = Barrier(2)

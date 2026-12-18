@@ -82,7 +82,7 @@ def finance_summary(project):
 
 
 class ProjectView(ImportableMixin, ReadView):
-    queryset = Project.objects.select_related('customer', 'manager', 'sale').prefetch_related('members')
+    queryset = Project.objects.select_related('customer', 'manager', 'sale', 'pending_sale').prefetch_related('members')
     serializer_class = ProjectSerializer
     write_roles = MANAGERS
     search_fields = ['code', 'name']
@@ -420,6 +420,10 @@ class ProjectView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'])
     def edit(self, request, pk=None):
         return Response(corrections.edit_project(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path='pending-sale')
+    def pending_sale(self, request, pk=None):
+        return Response(corrections.pending_sale(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['post'], url_path='change-code')
     def change_code(self, request, pk=None):

@@ -1,5 +1,12 @@
 # 精简版接口契约
 
+## 跨项目采购与人员调整
+
+- 采购导入显式填写同一个原 PO 时，允许同一供应商跨项目分批建草稿。首单保留唯一 `code`，后续分单自动编号。跨项目单共享 `source_po`，每个原号和项目组合唯一。接口返回 `original_po`，未关联时取本单编号。预览记录原单身份，提交时锁内复核。普通新建沿用编号排重。
+- `GET /api/business/purchases/original-po/` 提供历史后缀单候选，POST 接受 `items`（每项含 `id`、`original_po`、`supplier`）和 `reason`，每批 1 至 200 张。沿用供应商核对权限。只关联相同供应商、不同项目、原号加正整数后缀的有效分单，保留采购明细、原编号和历史账务，逐单审计。
+- 供应商月结 `po_totals` 只汇总当前可见分单。合并收票在发票登记中同时传 `original_po` 与 `allocations`，一张进项票对应 2 至 200 笔同供应商同原号的应付分配。锁内核验每笔可收票余额和票面合计，作废保留分配记录并释放额度。银行支出核销传原号时逐项核验已确认的结算归属。收货、库存与成本仍按分单所属项目归集。
+- 关联销售单的项目仅同步本次实际变动的合同字段。项目经理只调整成员时提交 `members` 和 `reason`，不回写历史合同差异。实际修改合同字段仍需原有权限。
+
 ## 手工编号与自动编号并行（2026-11-07）
 
 - 七类 CodeRule（item/partner/sale/project/purchase/delivery/reconciliation）的新增服务统一接受可选字符串 code；最多30字符，去首尾空白、拒绝不可见字符。非空按原文保存，不消耗计数；留空沿用自动规则，跳过包括软删除在内的已用编号。锁内检查全局唯一性，不自动改号，不支持通过普通编辑改号。
@@ -81,7 +88,7 @@ BOM写入/读取新增 required_date、application_date（可空日期）、appl
 - 预览返回 count/rows/errors/can_import/token/note，在事务内调用现有服务校验后回滚；错误按文件行号展示。确认凭据绑定用户/模块、30分钟有效，签名凭据保存预览解析的人员ID；确认重新解析并比对，拒绝人员对应关系变化，再按原服务重新授权和校验，任一行失败则全部回滚。同一token的重试或并发确认使用同一ActionReceipt，返回同一结果；新文件应重新预览。
 - 通用导入按资源、业务归属和规范化内容计算摘要，忽略文件名、CSV/XLSX格式、行序和等价数字写法。预览可返回 duplicate_import 提醒，确认在事务内加锁重查；确需新增相同内容时显式提交 allow_duplicate=true。成功回执是唯一防重依据，失败批次不留成功记录；不向其他操作者展示原回执、人员或结果详情。确认可携带 Idempotency-Key，与预览 token 双重防重。多项目导入在逐行操作前按稳定顺序锁定全部关联项目、物料和人员；工时人员锁与单笔登记、更正保持一致，等待结束后重验权限和费率，每日24小时限制继续互斥校验。确认错误回填文件行与字段，可下载标注文件后重新预览。BOM维持原版本校验，银行流水使用下述独立交易防重规则。
 - 导入反馈仅增加展示数据：错模板可返回 template_hint（code/title/entry）；errors 可带 fields 字段定位，rows.matches 展示已授权且通过校验的姓名与账号；有错时 error_file 返回带批注的 XLSX（name/content，content 为 Base64）。错误文件保留原表头、空行及文本，不含可执行公式；重传仍走原预览和确认校验，不根据批注放行。BOM 两种模板也使用同一反馈规则。损坏或加密的 XLSX 返回中文400；人员引用错误定位到对应人员列；物料同一行互相独立的字段错误一次报全（类别无效时只报类别）。期初库存的单笔登记与批量导入入口位于设置 → 管理员初始化，原管理员权限不变。
-- 物料/往来单位与采购由采购权限新增；销售/项目/交付由对应经理权限新增；任务按阶段授权，生产经理仅导入参与项目的装配、调试，项目经理可导入六阶段任务；期初仅管理员；领料由仓库权限；费用、收付款和业务对账草稿由财务权限；工时仅对应专业主管或有权限的项目经理/管理员按人员代录，员工不能自录，与单笔登记同一权限。期初库存原因、收付款/工时/领料说明及对账核对说明可空，留空沿用原服务的默认说明；收付款导入的结算方式留空按银行转账（bank）保存。采购同一分组号合为一张草稿，组内单据信息必须一致。销售/采购不自动审批签约；应收应付由原合同采购产生；退款、冲销、盘点、更正仍从原记录操作。预览不产生持久业务记录、审计或编号计数变更。
+- 物料/往来单位与采购由采购权限新增；销售/项目/交付由对应经理权限新增；任务按阶段授权，生产经理仅导入参与项目的装配、调试，项目经理可导入六阶段任务；期初仅管理员；领料由仓库权限；费用、收付款和业务对账草稿由财务权限；工时仅对应专业主管或有权限的项目经理/管理员按人员代录，员工不能自录，与单笔登记同一权限。期初库存原因、收付款/工时/领料说明及对账核对说明可空，留空沿用原服务的默认说明；收付款导入的结算方式留空按银行转账（bank）保存。采购填写原 PO 时同分组按项目分别建草稿，未填原 PO 时同一分组号合为一张草稿，每张草稿内单据信息必须一致。销售/采购不自动审批签约；应收应付由原合同采购产生；退款、冲销、盘点、更正仍从原记录操作。预览不产生持久业务记录、审计或编号计数变更。
 
 ## 平台接口
 
@@ -132,19 +139,20 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - `sales/{id}/progress/` GET 复用关联项目状态、交付批次和 receivable 应收的原金额/抵减/净回款/余额（负数表示待退款）。只读且沿用销售范围，不返回项目成本、应付、银行账号或附件内容。补充协议仍由管理员/项目经理处理。
 - 仅具备销售维护权限时，可读取共享客户及双用途往来单位，只能新增/编辑/导入纯 customer；兼任采购维护岗位可维护供应商。人员目录返回 roles 供销售负责人和项目负责人分别筛选，不返回工时成本。
 
-- `sales/` GET/POST：name/customer/manager/requirements/due_date/equipment_quantity/warranty_months。项目经理、管理员或销售经理创建；管理员、项目经理、财务及按本人范围的销售经理可读，其他角色禁止。
-- 已签约销售单的金额可见性：未签约销售单对所有经理开放金额；已签约且关联项目的销售单，仅对本人负责（销售负责人）或对该项目有金额读取权的人员显示合同额、报价/原合同额、回款（交付与回款中的应收明细整体不返回）、补充协议金额与销售合同附件；其他人返回 `amounts_visible=false`，页面显示“无权查看”，合同附件 404。
+- `sales/` GET/POST：name/customer/manager/requirements/due_date/equipment_quantity/warranty_months。总经理、管理员或销售经理创建。总经理、管理员和财务可读全部，销售经理可读本人单据，项目经理只读负责或参与项目正式关联的销售单。
+- 已签约销售单的金额可见性：未签约销售单仅向具备该销售单读取权限的人员展示金额；已签约且关联项目的销售单，仅对本人负责（销售负责人）或对该项目有金额读取权的人员显示合同额、报价/原合同额、回款（交付与回款中的应收明细整体不返回）、补充协议金额与销售合同附件；其他人返回 `amounts_visible=false`，页面显示“无权查看”，合同附件 404。
 - `sales/{id}/quote/` POST amount/reason/estimate_materials?/estimate_labor?/estimate_expenses?；需求中或已报价可报价。报价测算三项（非负，CNY 含税经营口径）要么都填、要么都不填（只填部分返回 400）；不填时保留上次测算，填写时记录测算人 `estimated_by`。销售单返回 estimate_materials/estimate_labor/estimate_expenses/estimate_total/estimated_margin（测算毛利率%，签约前按报价、签约后按现行合同额）/estimated_by_name，与报价金额同一可见性规则（无权时不返回）。
 - `sales/{id}/edit/` POST reason、expected_updated_at 与待修改的销售基础字段；仅未签约单可改。expected_updated_at 必须等于打开表单时的版本，过时返回 409；无实际修改返回 400。修改后清除当前报价并回到需求状态，必须重新报价，原报价及修改前后内容保留在审计中。
-- `sales/{id}/presale-projects/` GET 支持按项目名称、编号搜索及分页，单条读取追加项目 ID。限可签约的本人销售单或销售管理范围，只返回 id/code/name。项目须执行中、售前、无销售单、非备库且客户为空或与销售单一致。普通销售经理还须负责或参与该项目。
-- `sales/{id}/sign/` POST date、contract_number?、presale_project?、manager?、members?、milestones[{title,amount,due_date,trigger?,trigger_days?}]；trigger 为收款起算事件 signed/first_shipment/all_shipped/all_accepted/warranty_end（留空为固定日期），trigger_days 为事件后天数 0–365（未选事件时不得填写非零天数）。选了起算事件时 due_date 是预计日期（存入 planned_date），事件发生后到期日改为「事件日期 + 天数」并记录 triggered_on、审计 `entry.trigger`；全部发货指已发货数量达到设备数量，全部终验收与质保期满取最后一批的验收日与质保到期日。起算后不再随交付记录变化，之后由财务调整到期日。签约销售单有报价测算、且项目尚未设置预算时，测算三项带入项目首版预算（budget_revision=1，预算调整人记为测算人，审计 `project.budget` 原因「签约带入报价测算」），已有预算的历史项目不覆盖。合同编号按实际签署合同填写，去首尾空格、最多 80 字符、全局唯一（含软删除），留空为 null；签约后不可直接覆盖，历史记录不自动补造编号。节点合计必须等于最终报价。未关联项目时默认新建。传 presale_project 时按项目、销售单顺序加锁，重验候选范围，禁止同时传 project_code、manager、members 或改绑。沿用原项目 ID、编号、人员和执行记录，转为销售项目，更新名称、客户、设备数量和质保，交期及需求仅在销售单已填写时同步。审计 project.convert_presale 记录前后值。签约和应收在同一事务内完成，返回 id（销售）与 project。重复请求只回放，其他键再次签约拒绝。历史迁移的未签约项目保留原人员及编号。销售列表可按合同编号搜索。
+- `sales/{id}/presale-projects/` GET 支持按项目名称、编号搜索及分页，单条读取追加项目 ID。限可签约的本人销售单或销售管理范围，只返回 id/code/name。项目须执行中、售前、无销售单、非备库且客户为空或与销售单一致。普通销售经理还须负责或参与该项目。已预关联的项目仅供对应销售单签约。
+- `projects/{id}/pending-sale/` POST 提交完整 `sale_code` 与 `reason`，解除时另传 `unlink=true` 并核对原单号。项目管理范围内仅执行中、未交付的售前项目可关联已报价、未签约、未被占用的销售单。客户须匹配或项目客户为空，销售负责人须参与项目。预关联保存在项目上，不改销售单或产生应收，项目管理者可查看 `pending_sale_code`，销售单提供 `pending_project` 和 `pending_project_code`。签约前解除关联后才可终止项目、取消销售单或更换客户。
+- `sales/{id}/sign/` POST date、contract_number?、presale_project?、expected_pending_project?、manager?、members?、milestones[{title,amount,due_date,trigger?,trigger_days?}]；trigger 为收款起算事件 signed/first_shipment/all_shipped/all_accepted/warranty_end（留空为固定日期），trigger_days 为事件后天数 0–365（未选事件时不得填写非零天数）。选了起算事件时 due_date 是预计日期（存入 planned_date），事件发生后到期日改为「事件日期 + 天数」并记录 triggered_on、审计 `entry.trigger`；全部发货指已发货数量达到设备数量，全部终验收与质保期满取最后一批的验收日与质保到期日。起算后不再随交付记录变化，之后由财务调整到期日。签约销售单有报价测算、且项目尚未设置预算时，测算三项带入项目首版预算（budget_revision=1，预算调整人记为测算人，审计 `project.budget` 原因「签约带入报价测算」），已有预算的历史项目不覆盖。合同编号按实际签署合同填写，去首尾空格、最多 80 字符、全局唯一（含软删除），留空为 null；签约后不可直接覆盖，历史记录不自动补造编号。节点合计必须等于最终报价。已预关联时自动沿用项目，签约页提交 expected_pending_project 复核原关联，关联失效或尝试更换项目均返回 409。未关联项目时默认新建。传 presale_project 时按项目、销售单顺序加锁，重验候选范围，禁止同时传 project_code、manager、members 或改绑。沿用原项目 ID、编号、人员和执行记录，转为销售项目，更新名称、客户、设备数量和质保，需求仅在销售单已填写时同步。保留启动日期与已有计划交期，计划交期为空时用销售交期初始化。审计 project.convert_presale 记录前后值。签约和应收在同一事务内完成，返回 id（销售）与 project。重复请求只回放，其他键再次签约拒绝。历史迁移的未签约项目保留原人员及编号。销售列表可按合同编号搜索。
 - 签约及补充协议日期为已发生事实，不得晚于今天。合同收款节点可早于签约日（如已约定定金），页面提醒后保留真实日期，逾期计算仍按实际到期日执行。补充协议缺少或无法解析 expected_updated_at 返回字段级400，已有版本过时仍返回409。
 - `sales/{id}/cancel/` POST reason；仅未签约单可取消。已签约合同保持历史，执行中止由项目处理，收款纠错由收付款处理。
-- `sales/{id}/unsign/` POST `{reason}`（必填，最多500字，操作名 `sale.unsign`，需 Idempotency-Key）：MANAGERS 且为管理员或项目范围经理，先锁项目再锁销售单；销售单 signed、项目 active。锁内逐条拦截（409 列出全部原因）：项目已有发货、已有补充协议、任一未作废应收已收款（净额≠0）或有未作废对账单、销售单或这些应收挂有未作废发票。通过后未作废应收 `credit_amount=amount, cancelled=true`，项目回 quoted，销售单回 quoted 且 contract_amount=0、original_contract_amount/contract_date 置空（合同编号保留，重新签约时同号不算重复）；审计写原因、原合同额/日期/编号与作废应收，通知销售负责人。重新签约走历史项目分支沿用原项目并重新生成应收。销售单序列化返回 `can_unsign`（signed、项目 active、项目范围 MANAGERS；收款等拦截在提交时判断）。
+- `sales/{id}/unsign/` POST `{reason}`（必填，最多500字，操作名 `sale.unsign`，需 Idempotency-Key）：限总经理或管理员，先锁项目再锁销售单；销售单 signed、项目 active。锁内逐条拦截（409 列出全部原因）：项目已有发货、已有补充协议、任一未作废应收已收款（净额≠0）或有未作废对账单、销售单或这些应收挂有未作废发票。通过后未作废应收 `credit_amount=amount, cancelled=true`，项目回 quoted，销售单回 quoted 且 contract_amount=0、original_contract_amount/contract_date 置空（合同编号保留，重新签约时同号不算重复）；审计写原因、原合同额/日期/编号与作废应收，通知销售负责人。重新签约走历史项目分支沿用原项目并重新生成应收。销售单序列化返回 `can_unsign`（signed、项目 active、项目范围 MANAGERS；收款等拦截在提交时判断）。
 - `hr-requests/{id}/send-back/` POST `{reason}`（必填，HR_ADMINS，操作名 `hrrequest.send_back`）：approved → draft，decided_by/decided_at 记退回人，decision_note=“退回修改：原因”，清除销假结果（returned_early/actual_*/return_*）；申请起止（含销假结束）覆盖的月份考勤已锁定或薪资期间非 draft 时 409。序列化返回 `can_send_back`。
 - `expense-claims/{id}/edit/` POST category/project?/task?/expense_date/amount/title/detail?（操作名 `expenseclaim.edit`）：仅申请人本人、draft/rejected；与新建同一校验，审计写 before/after，状态不变需重新提交。已审核（approved）的报销由 FINANCE 经 `reject/` 退回为 rejected（前端称“退回修改”）；序列化返回 `can_edit`、`can_send_back`。
 - 报销审批范围（`services/expenses.py` 的 `visible_claims`/`can_approve_claim`）：挂项目的报销由负责或参与该项目的经理（或管理员）审批，经理列表只含本人与这些项目的报销；公司类（不挂项目）报销由人事行政、财务（或管理员）审批，经理身份看不到他人的公司类报销，审批返回 403。
-- `sales/{id}/transfer/` POST：`manager`（启用的销售经理，不同于当前负责人）、`reason`（必填，最多500字），需 Idempotency-Key；仅管理员或项目经理（manager）对已签约销售单操作。只改销售负责人并留审计，不改合同、金额、应收、项目及成员；原负责人随即失去本人范围访问。
+- `sales/{id}/transfer/` POST：`manager`（启用的销售经理，不同于当前负责人）、`reason`（必填，最多500字），需 Idempotency-Key；仅管理员或总经理对已签约销售单操作。只改销售负责人并留审计，不改合同、金额、应收、项目及成员；原负责人随即失去本人范围访问。
 - 销售独立存储报价、合同金额和签约日期；项目的同名字段为只读投影。项目执行数据在交接后独立维护。
 
 ## 项目与基础资料
@@ -172,7 +180,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 
 - 采购明细、询价、供应商协议价按最多 6 位小数保存，最多 16 位整数。改价、返修、让步接收及导入沿用同一精度。期初与现有库存登记的单位成本也可输入 6 位。明细用原单价乘数量后按 ROUND_HALF_UP 舍入到分，逐行汇总。分次收货用累计金额差，资金与库存金额仍为两位小数。
 - 仓管在已批准、部分收货或已收货的采购单上 POST `purchases/{id}/request-reversal/`，提交 `reason` 与 `kind`。`receipt` 须带非空的 `receipts` 原收货流水 ID 列表，`order` 指整单，不选流水。每单最多一条未决申请。只记录申请，不提前冲回。
-- 采购列表及详情返回 `reversal_request`，含申请编号、类型、收货范围、申请人、时间、原因及 `can_review`。`pending_reversal=true` 只列待反审单。工作台 `approvals` 在分页前按可办理范围筛选。审批人驳回调用 `reject-reversal/`，同意时按申请类型走原 `reverse-receipts/` 或 `unapprove/`。均须带 `request_id` 及原因，锁内核对申请编号、人员分离、收货范围及原业务条件。以审计时间线追踪申请与结论，保留采购原状态流转。
+- 采购列表及详情返回 `reversal_request`，含申请编号、类型、收货范围、申请人、时间、原因及 `can_review`。`pending_reversal=true` 只列待反审单。工作台 `approvals` 在分页前按可办理范围筛选，将反审排在普通审批前。`reversal_count` 是当前账号可办理的反审总数，与分页无关。审批人驳回调用 `reject-reversal/`，同意时按申请类型走原 `reverse-receipts/` 或 `unapprove/`。均须带 `request_id` 及原因，锁内核对申请编号、人员分离、收货范围及原业务条件。以审计时间线追踪申请与结论，保留采购原状态流转。
 
 - `projects/{id}/demand/` GET：revision、lines[{bom_line,item,item_code,item_name,specification,brand,part_type,assembly_unit,unit,is_active,quantity,issued,incoming,available,shortage,last_received_date}]（缺料行另有 cancelled_order{quantity,reason,text}：本项目最近一次取消采购且之后没有再下单的说明，不含采购单号，否则 null；last_received_date 为本项目该物料最近一次未冲回采购收货的入库日期，无则 null；BOM 采购缺料导出同列“本项目最近入库”）。品牌/类别读取物料事实，单元读取项目 BOM 行，计算可用库存时扣除其他执行中、交付中项目已到货且仍需领用的数量。关联采购的已收数量（扣除退货）先计入原BOM行（已领部分计入已领，在库部分计入可用）；关联采购优先计入原BOM行在途，其余在途、已领和共享库存按行顺序分摊一次；单行采购上限为用量减本行关联在途，再减已归属本行的已收；展示分摊不代表单元实际领料归属或保证可领。
 - `revise-bom/`：必填 expected_revision、lines[{item,quantity,change_note,assembly_unit?}]，单元为100字符内的设备功能单元名称，显式空值可清空，省略保留旧值。版本取自 demand 或导入预览，缺失/格式错误返回 400，过时返回 409；数量不小于已领与在途，已有行修改需说明；同一物料在同一单元只有一条有效 BOM，同物料允许跨单元；不增加多层BOM或独立单元表。修订可带行id以更改单元，替换物料需新增行。总量不得低于物料已领与在途（与BOM导入预览共用同一总量校验，只核对本次数量变化或新增的物料；提示带物料编码、名称与最低可改数量），单行数量不得低于其关联未收采购。
@@ -346,7 +354,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - 月结＝每批实际合格收货日期的当月月底＋天数，不按下单日期、不按整单最后收货日，也不自动顺延工作日。cash＝合格收货日；隔离品合格入库才起算。receive/quality-accept 接受 received_date（缺省今天，不得晚于今天），存入不可变 StockMove；历史缺省日期仅在投影中回退为流水本地创建日。
 - 继续一单一应付，不新增可编辑应付分账。payment_schedule 从原收货金额、原批次退货 supplier_credit 和净 Payment 计算，退货冲原批次，净付款按先到期顺序抵扣。未收货部分没有自动到期日；指定日期（manual）账期同样只对已合格收货净额在原期限到期；API due_date 为最近未结到期日，due_amount 为今天及之前到期金额，报表逾期只计今天之前的未结分批金额。数据库原 Entry.due_date 仅作为旧手工期限事实保留。
 - manual 沿用独立 payment_due_date（留空兼容原交期）；自动账期不能同时填写指定付款日期。应付 API 的 agreed_payment_date 单独展示手工账期的约定日期，未合格收货时 due_date 为空、due_amount 为零，约定日期不产生付款额度。采购账期和 bank/cash/other 支付方式独立；到期投影不跳过对账或预付款核准，也不把未来到期付款一律禁止。
-- 采购模板15列（末列下单日期，可空，缺省导入当天）：分组号、项目编号、供应商编码、采购账期、自定义月结天数、交期、付款到期日、说明、物料编码、数量、含税单价、明细交期、采购单号、超 BOM 采购原因（兼容8/9/10/12/13/14列旧模板）；往来单位模板8列：往来单位、类型、联系人、电话、采购账期、自定义月结天数、地址、往来单位编码（兼容5/7列旧模板）。同一采购分组条款必须一致。列表、导出及对账快照保留条款，到期明细可在收付款页面查看。
+- 采购模板15列（末列下单日期，可空，缺省导入当天）：分组号、项目编号、供应商编码、采购账期、自定义月结天数、交期、付款到期日、说明、物料编码、数量、含税单价、明细交期、采购单号、超 BOM 采购原因（兼容8/9/10/12/13/14列旧模板）；往来单位模板8列：往来单位、类型、联系人、电话、采购账期、自定义月结天数、地址、往来单位编码（兼容5/7列旧模板）。同一采购分组的原号和供应商必须一致，各项目分单内条款必须一致。列表、导出及对账快照保留条款，到期明细可在收付款页面查看。
 - 采购应付返回 `prepaid_excess`（已付超过合格收货净额时大于0）；页面追加“视为预付”提示，仅作提示，不改变额度与对账方向。
 
 ## 模块页面布局
@@ -396,7 +404,8 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - 采购与 BOM：`purchases/` 新建及草稿 `edit/` 关联 `bom_line` 时，除物料总量外还按该 BOM 行校验：本次数量加上该行其他未完成在途不超过该行用量，不能借用同物料其他单元的数量。`demand/` 对历史数据中挂超单行的在途，把超出部分作为同物料共享在途分摊，不再丢弃。
 - 采购账期：manual 账期的 payment_schedule、due_amount、状态、报表逾期、工作台待结算和关注视图只计已合格收货净额；未收货部分仍计入待付款余额和在途承诺，但不到期。
 - 物料：已被 BOM、采购或库存引用（含历史）的物料，不能改写已有的 unit/specification/drawing_number/drawing_revision（大小写不同视为同值），原为空的可以补填；需要不同单位、规格或图档时新建编码。
-- 项目编辑：`projects/{id}/edit/` 审计记录所有可编辑字段的变更前后值（name/customer/manager/members/requirements/due_date/equipment_quantity/warranty_months），并把 name/customer/requirements/due_date/equipment_quantity/warranty_months 同步到关联销售单（审计 `sale_synced`）。
+- 项目编辑：`projects/{id}/edit/` 审计记录所有可编辑字段的变更前后值（name/customer/manager/members/requirements/due_date/equipment_quantity/warranty_months），仅把本次有权变更的 name/customer/requirements/equipment_quantity/warranty_months 同步到关联销售单（审计 `sale_synced`）。项目管理者可读合同交期 `contract_due_date`，独立编辑项目启动日期和计划交期，不进入销售合同变更记录，也不变更任务、收款日期。
+- `sales/{id}/delay/` 按销售单合同交期计算变化天数，不覆盖项目计划交期。仅明确传 `shift_tasks=true` 才移动未完成任务。收款节点按原合同调整规则办理。
 - 日期：`entries/{id}/pay/`、`refund/` 及 `bank-records/` 的 date 不得晚于今天；`payments/{id}/reverse/` 的 date 不得晚于今天，也不得早于原收付款日期。
 - 领料：`stocks/issue/` 增加可选 `confirm_shared`（布尔）。本次领料后全库存低于其他执行中/交付中项目“已到货、未领用、仍在其 BOM 需求内”的数量时返回 409 并列出项目；确认挪用后放行，审计记录 `shared_from`。库存仍不预留。
 - 售后：`projects/{id}/service/` 增加可选 `free_reason`，见上文售后条款。

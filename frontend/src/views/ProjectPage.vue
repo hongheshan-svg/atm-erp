@@ -175,7 +175,7 @@ onMounted(load)
       <p v-if="finished" class="project-finished"><strong>{{ display(project.status) }}</strong>{{ project.close_reason ? `：${project.close_reason}` : '' }}</p>
       <ProjectAttention v-else-if="tab !== 'progress'" :project="project" :revision="revision" />
     </section>
-    <p v-if="project.project_type === 'presale' && !finished" class="muted">成交后在销售单「签约」中选择「售前项目转正式」，搜索 {{ project.code }}。未成交可填写原因结项。</p>
+    <p v-if="project.project_type === 'presale' && !finished" class="muted"><template v-if="project.pending_sale_code">已关联待签销售单 {{ project.pending_sale_code }}，销售签约时将沿用本项目和已有排期。</template><template v-else>项目经理可在项目列表关联待签销售单，也可由销售签约时选择「售前项目转正式」，搜索 {{ project.code }}。</template></p>
     <div v-show="overview">
     <section class="project-summary">
       <div v-if="project.requires_delivery !== false">
@@ -186,6 +186,9 @@ onMounted(load)
       </div>
       <div>
         <small>计划交期</small><strong :class="{ 'project-late': dueFlag }">{{ project.due_date || '未设置' }}</strong><span v-if="dueFlag" class="project-late">{{ dueFlag }}</span>
+      </div>
+      <div v-if="project.contract_date && project.can_manage">
+        <small>合同交期</small><strong>{{ project.contract_due_date || '未设置' }}</strong>
       </div>
       <div v-if="project.requires_delivery !== false">
         <small>质保约定</small><strong>{{ project.warranty_months }} 个月</strong>

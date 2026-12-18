@@ -33,7 +33,7 @@ from .common import (
     state,
     text,
 )
-from .execution import assigned_people, stage_cancel_block, task_action
+from .execution import assigned_people, pending_sale_checks, stage_cancel_block, task_action
 from .finance import balance
 from .projects import project_customer, project_type
 from .rules import check, enforce
@@ -55,18 +55,21 @@ def project_snapshot(project):
     }
 
 
-SHARED_SALE_FIELDS = ('name', 'customer_id', 'requirements', 'due_date', 'equipment_quantity', 'warranty_months')
+# 项目启动日期和计划交期属于执行排期，不能从项目端回写销售合同。
+SHARED_SALE_FIELDS = ('name', 'customer_id', 'requirements', 'equipment_quantity', 'warranty_months')
 
 
-def sync_sale(user, project):
-    """签约时项目从销售单复制了这些字段；此后由项目维护，同步回销售单，避免两处显示不同的名称和交期。"""
+def sync_sale(user, project, project_changes):
+    """只有本次实际编辑的共享字段才可回写。增减成员不修正历史合同差异。"""
+    edited = [field for field in SHARED_SALE_FIELDS if field.removesuffix('_id') in project_changes]
+    if not edited:
+        return []
     sale = SalesOrder.objects.select_for_update().filter(project=project).first()
     if sale is None:
         return []
-    changed = [field for field in SHARED_SALE_FIELDS if getattr(sale, field) != getattr(project, field)]
-    if changed and not has_role(user, SALES_ADMINS):
-        # 项目经理不改销售单：关联销售单的名称、客户、需求、交期、数量、质保由总经理或管理员修改，交期延误走「调整工期」。
-        raise PermissionDenied('该项目关联销售单，名称、需求、交期等合同信息须由总经理或管理员修改。')
+    if not has_role(user, SALES_ADMINS):
+        raise PermissionDenied('该项目关联销售单，名称、需求等合同信息须由总经理或管理员修改。项目排期可单独调整。')
+    changed = [field for field in edited if getattr(sale, field) != getattr(project, field)]
     for field in changed:
         setattr(sale, field, getattr(project, field))
     if changed:
@@ -85,6 +88,54 @@ def sync_sale(user, project):
             )
         save(sale, user)
     return [field.removesuffix('_id') for field in changed]
+
+
+def pending_sale(actor, key, project_id, data):
+    """按准确单号预关联。仅更新售前项目，签约仍由销售执行。"""
+
+    def execute(user, project):
+        from .deletions import visible_rows
+
+        fields(data, {'sale_code', 'unlink', 'reason'})
+        reason = text(data, 'reason')
+        code = text(data, 'sale_code', maximum=30)
+        unlink = data.get('unlink', False)
+        if not isinstance(unlink, bool):
+            raise ValidationError({'unlink': '请确认是否解除关联。'})
+        if (
+            project.status != 'active'
+            or project.project_type != Project.Type.PRESALE
+            or project.is_stock_pool
+            or hasattr(project, 'sale')
+            or project.deliveries.exists()
+            or not visible_rows(Project.objects.filter(pk=project.pk)).exists()
+        ):
+            raise Conflict('仅可操作执行中、未签约且未交付的售前项目。')
+        if bool(project.pending_sale_id) != unlink:
+            raise Conflict('项目关联已变化，请刷新后核对。')
+        sales = SalesOrder.objects.select_for_update().filter(code=code, project__isnull=True)
+        if unlink:
+            sale = sales.filter(pk=project.pending_sale_id).first()
+            if not sale or sale.status == 'signed':
+                raise Conflict('关联已变化或已签约，不能解除。')
+            project.pending_sale = None
+        else:
+            sale = visible_rows(sales.filter(status='quoted')).first()
+            if (
+                not sale
+                or (project.customer_id and sale.customer_id != project.customer_id)
+                or (sale.manager_id != project.manager_id and not project.members.filter(pk=sale.manager_id).exists())
+                or Project.objects.filter(pending_sale=sale).exists()
+            ):
+                raise Conflict(
+                    '请核对销售单号、客户和项目成员。销售单须已报价、未关联其他项目，且销售负责人须参与本项目。'
+                )
+            project.pending_sale = sale
+        save(project, user)
+        operation = 'project.unlink_sale' if unlink else 'project.link_sale'
+        return audit(user, operation, project, sale=sale.pk, sale_code=code, reason=reason)
+
+    return project_action(actor, key, 'project.pending_sale', project_id, data, MANAGERS, execute)
 
 
 def edit_project(actor, key, project_id, data):
@@ -163,6 +214,16 @@ def edit_project(actor, key, project_id, data):
                             '请先重新分配，或把其保留为项目成员。'
                         )
                     raise Conflict('移除的成员还有未完成任务，请先重新分配或取消任务。')
+        if project.pending_sale_id:
+            sale = project.pending_sale
+            if project.project_type != Project.Type.PRESALE or (
+                project.customer_id and project.customer_id != sale.customer_id
+            ):
+                raise Conflict('请先解除待签销售单关联，再调整项目类型或更换客户。')
+            if (member_ids is not None or project.manager_id != old_manager_id) and sale.manager_id not in keep | {
+                project.manager_id
+            }:
+                raise Conflict('待签销售单负责人须参与项目，请保留该成员或先解除关联。')
         if members_to_set is not None:
             project.members.set(members_to_set)
         for field, maximum in [('name', 150), ('requirements', 20000)]:
@@ -189,9 +250,9 @@ def edit_project(actor, key, project_id, data):
                 .prefetch_related('co_assignees')
             ):
                 notify_task(user, task, '项目负责人已调整')
-        synced = sync_sale(user, project)
         after = project_snapshot(project)
         changed = sorted(field for field in before if before[field] != after[field])
+        synced = sync_sale(user, project, changed)
         return audit(
             user,
             'project.edit',
@@ -253,7 +314,8 @@ def cancel_checks(project, *, lock=False):
     unreturned = sum(row['total'] != ZERO for row in used)
     entries = project.entries.select_for_update() if lock else project.entries.all()
     unsettled = sum(balance(entry) != 0 for entry in entries if entry.kind in {'payable', 'expense'})
-    return [
+    checks = pending_sale_checks(project)
+    return checks + [
         check(
             'deliveries',
             not deliveries,

@@ -51,6 +51,7 @@ class PurchaseView(ImportableMixin, ReadView):
     # 也可按物料名称、编码、图号或规格找单：仓库凭送货单上的零件查是哪张采购单。
     search_fields = [
         'code',
+        'source_po',
         'supplier__name',
         'project__name',
         'project__code',
@@ -90,6 +91,12 @@ class PurchaseView(ImportableMixin, ReadView):
 
     def get_serializer_class(self):
         return PurchaseDetailSerializer if self.action == 'retrieve' else PurchaseSerializer
+
+    @action(detail=False, methods=['get', 'post'], url_path='original-po')
+    def original_po(self, request):
+        if request.method == 'POST':
+            return Response(supply.link_po(request.user, key(request), request.data))
+        return Response({'rows': supply.po_candidates(request.user)})
 
     def export_size(self, queryset):
         # 导出按明细展开：每行明细一行，没有明细的采购单占一行。

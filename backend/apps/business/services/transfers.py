@@ -578,7 +578,7 @@ def execute_row(actor, resource, raw, key, people=None):
     if resource == 'purchases':
         data.pop('group', None)
         data['lines'] = [payload(line) for line in raw['lines']]
-        return supply.create_purchase(actor, key, data)
+        return supply.create_purchase(actor, key, data, imported=True)
     if resource == 'payments':
         # 填写说明约定结算方式留空按银行转账；否则导入的流水之后无法与银行流水匹配或认领。
         data.setdefault('method', 'bank')
@@ -657,12 +657,17 @@ def executable_records(resource, records):
         if 'kind' in data:
             data['kind'] = kinds.get(data['kind'], data['kind'])
     if resource == 'purchases':
-        grouped, reasons = {}, {}
+        grouped, reasons, headers = {}, {}, {}
         for record in records:
             data = record['data']
             group = data['group']
             if not group:
                 raise ValidationError(f'第{record["row"]}行必须填写分组号。')
+            header = (data.get('code'), data['supplier'])
+            if headers.setdefault(group, header) != header:
+                raise ValidationError(f'分组号{group}的单据信息不一致。')
+            if data.get('code'):
+                group = (group, data['project'])
             line = {key: data.pop(key) for key in ['item', 'quantity', 'unit_price']}
             line['due_date'] = data.pop('line_due_date', '') or data['due_date']
             # 超 BOM 原因通常只写在超出的那一行：同组任一行填写即作为整单原因，不同原因去重后合并，留空行不算不一致。
@@ -688,6 +693,17 @@ def run(actor, resource, records, *, preview=False, locked=False):
         # Confirmation already took the whole batch's locks while authorizing, in this same transaction.
         if not locked:
             lock_batch(actor, resource, records)
+        if resource == 'purchases':
+            codes = {r['data']['code'] for r in records if r['data'].get('code')}
+            roots = dict(PurchaseOrder.objects.filter(code__in=codes).values_list('code', 'pk'))
+            for record in records:
+                code = record['data'].get('code')
+                if not code:
+                    continue
+                if preview:
+                    record['existing_po'] = roots.get(code)
+                elif 'existing_po' not in record or record['existing_po'] != roots.get(code):
+                    raise Conflict('原 PO 已发生变化，请重新预览并核对跨项目归属。')
         for record in records:
             try:
                 with transaction.atomic():
@@ -723,7 +739,9 @@ def run(actor, resource, records, *, preview=False, locked=False):
 def expand_errors(resource, errors, display_records):
     if resource != 'purchases':
         return errors
-    groups = {record['row']: record['data']['group'] for record in display_records}
+    groups = {
+        r['row']: (r['data']['group'], r['data']['project'] if r['data'].get('code') else '') for r in display_records
+    }
     return [
         {**error, 'row': record['row']}
         for error in errors
@@ -778,6 +796,15 @@ def preview(actor, resource, upload):
             field: '；'.join(names[pk] for pk in (value if isinstance(value, list) else [value]) if pk in names)
             for field, value in people_by_row.get(record['row'], {}).items()
         }
+    if resource == 'purchases':
+        existing = {r['data'].get('code') for r in records if r.get('existing_po')}
+        seen = {}
+        for record in display_records:
+            data = record['data']
+            code = data.get('code')
+            if code and record['row'] not in invalid_rows:
+                if code in existing or seen.setdefault(code, data['project']) != data['project']:
+                    record['matches']['code'] = f'原 PO {code} · 新增项目分单，不改原单'
     if tax is not None:
         for record, source in zip(display_records, tax['records'], strict=True):
             record['matches'] = {key: value for key, value in source['matches'].items() if value}

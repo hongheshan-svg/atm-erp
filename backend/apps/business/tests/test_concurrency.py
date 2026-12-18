@@ -29,6 +29,39 @@ from .test_commercial_chain import TODAY, BusinessFixtures, ConcurrencyHelpers, 
 
 
 class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, TransactionTestCase):
+    def test_two_presales_cannot_reserve_one_quote(self):
+        owner = self.users['sales_manager'].pk
+        sale = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                'name': '设备',
+                'customer': self.customer.pk,
+                'manager': owner,
+                'quote_amount': '800',
+            },
+            status=201,
+        )['id']
+        data = {'sale_code': SalesOrder.objects.get(pk=sale).code, 'reason': '按设计任务关联'}
+        projects = [
+            self.post(
+                'manager',
+                'projects/',
+                {
+                    'name': name,
+                    'manager': self.users['manager'].pk,
+                    'project_type': 'presale',
+                    'members': [owner],
+                },
+                status=201,
+            )['id']
+            for name in ('甲', '乙')
+        ]
+        results = self.together([('manager', f'projects/{pk}/pending-sale/', data) for pk in projects])
+        self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
+        self.assertEqual(Project.objects.filter(pending_sale_id=sale).count(), 1)
+        self.assertIsNone(SalesOrder.objects.get(pk=sale).project_id)
+
     def test_cross_project_bank_operations_wait_for_manual_payment_and_recheck_funds(self):
         """Hold the first real validation open, and observe the competing PG session waiting for a lock."""
         from apps.business.models import BankOffset, BankRecord

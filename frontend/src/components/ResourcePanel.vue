@@ -823,6 +823,7 @@ async function inspect(row: Row) {
         <el-button v-if="deletionAllowed" :type="batchMode ? 'primary' : undefined" :plain="batchMode" :aria-pressed="batchMode" :disabled="actionBusy" @click="setBatchMode(!batchMode)">{{ batchMode ? '退出批量管理' : '批量管理' }}</el-button>
       </div></Teleport>
     </header>
+    <slot name="listTools" />
     <form v-if="searchableResources.includes(resource)" class="resource-search" @submit.prevent="searchRecords">
       <input v-model="search" type="search" :aria-label="`搜索${title}`" :placeholder="resource === 'purchases' ? '单号、供应商、项目、零件名称或图号' : '输入名称、编号或关键词'" />
       <el-button v-if="collapsible" class="filter-toggle" :aria-expanded="filtersOpen" :aria-controls="`${filterId}-filters`" @click="filtersOpen = !filtersOpen">筛选{{ activeFilters ? ` · ${activeFilters}` : '' }} {{ filtersOpen ? '▴' : '▾' }}</el-button>

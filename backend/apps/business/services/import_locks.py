@@ -6,7 +6,7 @@ from rest_framework.exceptions import ValidationError
 from apps.accounts.models import User
 from apps.core.periods import mutation_lock
 
-from ..models import Entry, Item, Project, Stock, Task
+from ..models import Entry, Item, Project, PurchaseOrder, Stock, Task
 
 
 def ids(values):
@@ -37,6 +37,10 @@ def lock_batch(actor, resource, records):
         from .bank_identity import lock_accounts
 
         lock_accounts({str(row.get('account') or '').strip() for row in rows})
+    if resource == 'purchases':
+        # 收货和改单均先锁采购单再锁物料。多张原 PO 同批补录时始终按主键加锁。
+        codes = {r['code'] for r in rows if r.get('code')}
+        list(PurchaseOrder.objects.select_for_update().filter(code__in=codes).order_by('pk'))
     item_ids = set()
     if resource == 'moves':
         item_ids.update(

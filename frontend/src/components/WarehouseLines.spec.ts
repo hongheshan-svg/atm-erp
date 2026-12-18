@@ -292,6 +292,40 @@ it('库存勾选批量领料：逐行显示库位，数量默认留空，可一�
   wrapper.unmount()
 })
 
+it('收货粘贴 A0 图号时逐行核对 A 候选，拒绝隐藏勾选、其他版本和编码误匹配', async () => {
+  const model: Row[] = ['D-01A', 'D-02A', 'D-02A0', 'D-03A', 'D-04A1', 'D-05A0'].map((drawing_number, i) => ({
+    ...materialDetails({ item: i, item_code: 'C-06A', item_name: '底板', drawing_number,
+      drawing_revision: i === 3 ? 'B' : drawing_number.endsWith('A') ? 'A' : 'A0', unit: '件' }),
+    line: i + 1, selected: true, remaining: '1', quantity: '1', pending_quantity: '0',
+  }))
+  const field = warehouseLines('receipt', model.map(row => ({ ...row })))
+  const wrapper = mount(WarehouseLines, { props: { field, prefix: 'lines', modelValue: model, context: {} } })
+  const search = wrapper.get<HTMLInputElement>('input[aria-label="搜索明细"]')
+  await search.trigger('paste', { clipboardData: { getData: () => 'D-01A0\r\nD-02A0\tD-03A0 D-04A D-05A C-06A0' } })
+  expect(wrapper.findAll('tbody tr')).toHaveLength(3)
+  expect(wrapper.text()).toContain('没找到：D-03A0、D-04A、C-06A0')
+  expect(search.element.validationMessage).toContain('还有 3 行')
+  const pick = wrapper.get('.warehouse-search button')
+  expect(pick.attributes('disabled')).toBeDefined()
+  await wrapper.get('.warehouse-search input[type=checkbox]').setValue(true)
+  await pick.trigger('click')
+  expect(model.filter(r => r.selected).map(r => r.line)).toEqual([1, 3, 6])
+  expect(search.element.validationMessage).toBe('')
+  await search.setValue('D-01A0 D-02A0 D-05A')
+  expect(search.element.validationMessage).toContain('请核对')
+  const rows = wrapper.findAll('tbody tr')
+  for (const i of [0, 2]) await rows[i]!.get('input[type=checkbox]').setValue(false)
+  expect(model.filter(r => r.selected).map(r => r.line)).toEqual([3])
+  expect(search.element.validationMessage).toBe('')
+  await search.setValue('D-01A0')
+  expect(pick.attributes('disabled')).toBeDefined()
+  await search.setValue('NOT-FOUND')
+  expect(search.element.validity.customError).toBe(true)
+  await search.setValue('')
+  expect(search.element.validity.customError).toBe(false)
+  wrapper.unmount()
+})
+
 it('分批送货：粘贴送货单上的多个图号，只勾选这几行收货，完全相同的图号优先', async () => {
   const codes = ['P-1', 'P-10', 'P-2', 'P-3', 'P-4', 'P-5', 'P-6']
   const model: Row[] = codes.map((drawing_number, i) => ({

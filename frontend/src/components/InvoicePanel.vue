@@ -242,6 +242,7 @@ void load()
       </div>
     </div>
 
+    <p v-if="projectId" class="muted">按项目筛选时，发票汇总按整张票面计算。跨项目收票请核对关联单据下的项目分摊金额，只参与部分项目时可在项目关联单据中查看本项目金额。</p>
     <div v-if="summary" class="inv-kpis" aria-label="发票汇总">
       <div class="inv-kpi"><span>有效销项开票</span><strong>¥ {{ money(summary.output_amount) }}</strong><small>销项税额 ¥ {{ money(summary.output_tax) }}</small></div>
       <div class="inv-kpi"><span>有效进项收票</span><strong>¥ {{ money(summary.input_amount) }}</strong><small>专票税额（可抵扣估算）¥ {{ money(summary.input_special_tax) }}</small><small>普票及其他税额（不计抵扣）¥ {{ money(summary.input_other_tax) }}</small></div>
@@ -293,6 +294,7 @@ void load()
       <el-table-column label="关联单据 / 项目" min-width="180">
         <template #default="{ row }">
           <span>{{ row.sale_code || row.purchase_code || row.entry_title || '—' }}</span>
+          <small v-for="part in row.allocations" :key="part.entry" class="record-secondary">{{ part.project_code }} · {{ part.code }} · ¥{{ money(part.amount) }}</small>
           <small v-if="row.entry_title && (row.sale_code || row.purchase_code)" class="record-secondary">节点 {{ row.entry_title }}</small>
           <small v-if="row.project_code" class="record-secondary">{{ row.project_code }} · {{ row.project_name }}</small>
         </template>
@@ -312,7 +314,7 @@ void load()
         <template #default="{ row }">
           <template v-if="!row.voided">
             <el-button v-if="row.project" size="small" text @click="openAttach(row)">{{ row.document ? '更换附件' : '上传附件' }}</el-button>
-            <el-button size="small" text @click="openLink(row)">{{ linked(row) ? '更换关联' : '关联单据' }}</el-button>
+            <el-button v-if="!row.allocations?.length" size="small" text @click="openLink(row)">{{ linked(row) ? '更换关联' : '关联单据' }}</el-button>
             <el-button size="small" type="danger" text @click="openVoid(row)">作废</el-button>
           </template>
           <span v-else class="muted">已作废</span>
@@ -328,12 +330,13 @@ void load()
         </div>
         <p class="record-secondary">{{ row.partner_name }} · {{ row.invoice_date }} · {{ row.invoice_type_label }}</p>
         <p class="record-secondary">含税 ¥ {{ money(row.amount) }} · 税率 {{ row.tax_rate }}% · 税额 ¥ {{ money(row.tax_amount) }}</p>
+        <small v-for="part in row.allocations" :key="part.entry" class="record-secondary">{{ part.project_code }} · {{ part.code }} · ¥{{ money(part.amount) }}</small>
         <p v-if="row.sale_code || row.purchase_code || row.project_code || row.entry_title" class="record-secondary">{{ [row.sale_code, row.purchase_code, row.entry_title && `节点 ${row.entry_title}`, row.project_code].filter(Boolean).join(' · ') }}</p>
         <div class="inv-card-actions">
           <el-button v-if="row.document" size="small" plain @click="previewAttachment(row)">查看附件</el-button>
           <template v-if="canWrite && !row.voided">
             <el-button v-if="row.project" size="small" plain @click="openAttach(row)">{{ row.document ? '更换附件' : '上传附件' }}</el-button>
-            <el-button size="small" plain @click="openLink(row)">{{ linked(row) ? '更换关联' : '关联单据' }}</el-button>
+            <el-button v-if="!row.allocations?.length" size="small" plain @click="openLink(row)">{{ linked(row) ? '更换关联' : '关联单据' }}</el-button>
             <el-button size="small" type="danger" plain @click="openVoid(row)">作废发票</el-button>
           </template>
         </div>

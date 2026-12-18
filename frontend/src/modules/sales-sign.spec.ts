@@ -126,6 +126,7 @@ describe('销售列表与签约对话框', () => {
     vi.mocked(read).mockResolvedValueOnce({ due_date: '2026-12-31', totals: { customer: 0, internal: 0 }, can_internal: false, results: [] })
     const delay = await salesCommand(signed, '调整工期')
     expect(delay.fields.find(field => field.key === 'cause')!.options).toHaveLength(1)
+    expect(delay.initial?.shift_tasks).toBe(false)
     expect(await delay.onChange!.run({ cause: 'internal' }, 'cause')).toEqual({ shift_receivables: false })
   })
 })

@@ -95,6 +95,7 @@ const shortNote = (text: string) => (text.length > 36 ? `${text.slice(0, 36)}…
 export const columns: Record<string, Column[]> = {
   purchases: [
     C('code', '采购编号'),
+    { key: 'original_po', label: '原 PO', format: row => row.original_po || row.code },
     { key: 'submitted_by_name', label: '提交人', format: submitterText },
     { key: 'project_name', label: '项目', link: projectLink },
     C('supplier_name', '供应商'),
@@ -202,7 +203,7 @@ export async function contractInfoCommand(id: string | number): Promise<Command>
   return {
     title: '修改合同信息', subject: current.code, path: `/business/purchases/${id}/contract-info/`,
     fields: [
-      { key: 'code', label: '合同号（采购单号）', hint: '补录以前签的合同时改成原合同号，最多 30 个字符，不能与其他采购单重复；各处单据同步显示新号。' },
+      { key: 'code', label: '合同号（采购单号）', readonly: Boolean(current.original_po), hint: current.original_po ? `已关联原 PO ${current.original_po}，保留现有编号。` : '补录以前签的合同时改成原合同号，最多 30 个字符，不能与其他采购单重复；各处单据同步显示新号。' },
       { ...date('order_date', '下单日期'), hint: '按原合同日期填写，不能晚于今天；历史采购价按此日期排列。' },
       { key: 'project_code', label: '合同项目号', optional: true, hint: '留空恢复为系统项目号。' },
       { key: 'buyer_name', label: '甲方名称', optional: true, hint: '甲方各项留空即恢复为公司资料。' },

@@ -136,6 +136,102 @@ class ProjectTypeTests(ExecutionFixtures, TestCase):
         self.assertFalse(Delivery.objects.exists())
         self.assertFalse(Entry.objects.exists())
 
+    def test_manager_links_quoted_sale_without_amending_it_and_sales_signs_on_same_project(self):
+        owner = self.users['sales_manager'].pk
+        project = self.create('presale', members=[owner], kickoff_date='2025-01-01', due_date='2027-02-28')
+        other = self.create('presale', members=[owner])
+        sale_id = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                'name': '报价设备',
+                'customer': self.customer.pk,
+                'manager': owner,
+                'quote_amount': '800',
+                'due_date': '2027-03-15',
+            },
+            status=201,
+        )['id']
+        before = SalesOrder.objects.values().get(pk=sale_id)
+        path = f'projects/{project.pk}/'
+        url = path + 'pending-sale/'
+        data = {'sale_code': before['code'], 'reason': '对应前期设计'}
+        sales_url = f'sales/{sale_id}/'
+        self.post('member', url, data, status=403)
+        self.post('manager', url, {**data, 'quote_amount': '15'}, status=400)
+        self.post('manager', url, data, key='presale-link')
+        self.post('manager', url, data, key='presale-link')
+        self.assertEqual(SalesOrder.objects.values().get(pk=sale_id), before)
+        self.assertFalse(Entry.objects.exists())
+        self.assertEqual(self.get('manager', path)['pending_sale_code'], data['sale_code'])
+        self.assertFalse(self.get('manager', path)['has_sale'])
+        self.get('manager', sales_url, status=404)
+        self.assertEqual(self.get('sales_manager', sales_url)['pending_project'], project.pk)
+        self.post('manager', f'projects/{other.pk}/pending-sale/', data, status=409)
+        for action in ('close', 'cancel'):
+            self.post('manager', path + action + '/', {'reason': '不允许跳过关联'}, status=409)
+        self.post('manager', path + 'edit/', {'members': [], 'reason': '去掉销售'}, status=409)
+        self.post('sales_manager', sales_url + 'cancel/', {'reason': '尚未解除关联'}, status=409)
+        sign = {'date': TODAY, 'milestones': [{'title': '合同款', 'amount': '800', 'due_date': TODAY}]}
+        self.post('manager', sales_url + 'sign/', sign, status=403)
+        self.post('sales_manager', sales_url + 'sign/', {**sign, 'presale_project': other.pk}, status=409)
+        self.post('sales_manager', sales_url + 'sign/', {**sign, 'manager': project.manager_id}, status=409)
+        self.post('manager', url, {**data, 'unlink': True})
+        self.post('sales_manager', sales_url + 'sign/', {**sign, 'expected_pending_project': project.pk}, status=409)
+        self.assertFalse(Entry.objects.exists())
+        self.post('manager', url, data)
+        signed = self.post('sales_manager', sales_url + 'sign/', sign, key='presale-sign')
+        self.assertEqual(signed, self.post('sales_manager', sales_url + 'sign/', sign, key='presale-sign'))
+        self.assertEqual(signed['project'], project.pk)
+        project.refresh_from_db()
+        self.assertIsNone(project.pending_sale_id)
+        self.assertEqual(project.project_type, 'sales')
+        self.assertEqual(project.entries.get().amount, Decimal('800'))
+        self.assertEqual(project.kickoff_date, date(2025, 1, 1))
+        self.assertEqual(project.due_date, date(2027, 2, 28))
+        self.assertEqual(self.get('manager', path)['contract_due_date'], '2027-03-15')
+        self.post('manager', path + 'edit/', {'due_date': '2027-04-02', 'reason': '现场延期'})
+        project.refresh_from_db()
+        self.assertEqual(project.due_date, date(2027, 4, 2))
+        self.assertEqual(project.entries.get().due_date, date.fromisoformat(TODAY))
+        self.assertEqual(SalesOrder.objects.get(pk=sale_id).due_date, date(2027, 3, 15))
+        history = self.get('sales_manager', sales_url + 'change-history/')
+        self.assertNotIn('project.edit', {event['operation'] for event in history['events']})
+        self.post('manager', url, {**data, 'unlink': True}, status=409)
+        self.post('manager', f'projects/{other.pk}/pending-sale/', data, status=409)
+        self.post('manager', path + 'edit/', {'requirements': '改合同', 'reason': '越权'}, status=403)
+        self.assertEqual(SalesOrder.objects.get(pk=sale_id).requirements, before['requirements'])
+
+    def test_pending_sale_rejects_wrong_customer_missing_salesperson_draft_and_other_project(self):
+        from apps.business.models import Partner
+
+        owner = self.users['sales_manager'].pk
+        sale = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                'name': '测试',
+                'customer': self.customer.pk,
+                'manager': owner,
+            },
+            status=201,
+        )['id']
+        data = {'sale_code': SalesOrder.objects.get(pk=sale).code, 'reason': '核对'}
+        project = self.create('presale', members=[owner])
+        url = f'projects/{project.pk}/pending-sale/'
+        self.post('manager', url, data, status=409)
+        self.post('sales_manager', f'sales/{sale}/quote/', {'amount': '50'})
+        other = Partner.objects.create(code='OTHER', kind='customer', name='不同客户')
+        for item in [
+            self.create('presale'),
+            self.create('presale', members=[owner], customer=other.pk),
+            self.create('trial', members=[owner]),
+        ]:
+            self.post('manager', f'projects/{item.pk}/pending-sale/', data, status=409)
+        Project.objects.filter(pk=project.pk).update(manager=self.users['general_manager'])
+        self.post('manager', url, data, status=404)
+        self.assertFalse(Project.objects.filter(pending_sale_id=sale).exists())
+
     def test_delivery_nodes_are_not_scheduled_until_conversion(self):
         project = self.create('presale', members=[self.users['sales_manager'].pk])
         params = {'project': project.pk}

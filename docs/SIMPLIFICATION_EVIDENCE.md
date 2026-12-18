@@ -1,5 +1,30 @@
 # 精简实施与验收证据
 
+## 售前关联和独立排期
+
+在隔离库创建项目经理、销售经理两个测试账号，分别在桌面和手机浏览器完成同一流程。项目经理关联报价后，销售单仍为已报价，更新时间不变。销售签约时沿用原项目，项目启动日期保留为 2025 年 1 月 1 日。项目经理把计划交期从 2030 年 3 月 10 日调到 4 月 1 日，销售合同交期保持 3 月 20 日。
+
+| 操作 | 电脑 | 手机 |
+|---|---|---|
+| 项目经理关联待签销售单 | [查看](images/presale-link/desktop-link-sale.png) | [查看](images/presale-link/mobile-link-sale.png) |
+| 销售经理核对项目并签约 | [查看](images/presale-link/desktop-sign-linked.png) | [查看](images/presale-link/mobile-sign-linked.png) |
+| 项目经理独立调整排期 | [查看](images/presale-link/desktop-plan.png) | [查看](images/presale-link/mobile-plan.png) |
+
+## 跨项目采购、收货图号与项目成员
+
+隔离库使用模拟单据。后端回归覆盖同号跨项目分批导入、重复与并发提交、历史后缀关联、按项目分摊收票、银行核销和销售合同保护。桌面与移动端浏览器验证了以下场景。
+
+- 项目经理兼任采购经理，仅添加成员，核对请求只含成员和原因，保存后合同未变。[电脑](images/cross-project/desktop-project-members.png) · [手机](images/cross-project/mobile-project-members.png)
+- 收货筛选提示版本候选和筛选外勾选行，确认前阻止误收。[电脑](images/cross-project/desktop-drawing-review.png) · [手机](images/cross-project/mobile-drawing-review.png)
+- 关联历史后缀单后，两项目各 7.05 元合并登记一张 14.10 元进项票。[电脑](images/cross-project/desktop-cross-invoice.png) · [手机](images/cross-project/mobile-cross-invoice.png)
+
+## 2026-12-18 仓库反审提交与采购审批提醒（隔离回归）
+
+- 在生产只读检查中，目标单据有打开详情及收货预检的记录，未查到对应提交请求或反审申请。审批人预检通过。原版在隔离环境中可以提交，现场浏览器未发出请求的具体原因仍未确认。
+- 浏览器测试模拟阻断表单默认提交，先验证空原因提示，再验证按钮只发送一次且仓库提交后未改变已收货状态。快捷键提交后，经理可以在工作台驳回并保留收货。另验整单批准退回草稿、指定收货跨月红冲。
+- 工作台按可办理范围计数，在采购审批分页之前优先排反审。测试覆盖小分页、申请人兼岗、自审限制和切回窗口刷新。使用模拟数据核对[电脑申请](images/reversal-request/desktop-order-request.png)、[电脑待办](images/reversal-request/desktop-review-queue.png)、[手机申请](images/reversal-request/mobile-order-request.png)与[手机待办](images/reversal-request/mobile-review-queue.png)。
+- 后端 1,189 项、前端 497 项及电脑和手机流程 6 项通过，工作台界面微调后关联单测与流程复验通过。仓库 checks、前端 lint、类型检查和构建通过。未代为提交或反审生产单据，未发版。
+
 ## 2026-12-18 项目类型、内部结项与售前签约（隔离回归）
 
 - 项目名称旁显示项目类型，手机在名称下显示，按类型筛选后仍可直接识别。项目导入模板 B 列可选销售项目、内部研发、试制项目、自用项目、售前项目，旧表头或空类型沿用销售项目。导出显示中文。见[电脑表格](images/project-types/desktop-project-list.png)和[手机列表](images/project-types/mobile-project-list.png)。

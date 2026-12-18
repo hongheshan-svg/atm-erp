@@ -49,13 +49,13 @@ export async function requestReversalCommand(id: number | string, whole = false,
     initial: { receipts: moveId == null ? [] : [moveId] },
     blocked: !whole && !receipts.length ? '本单没有可冲回的收货。' : undefined,
     notice: { type: 'warning', text: whole
-      ? '用于采购单本身填错。批准后全部收货冲回、应付作废、采购单退回草稿。只改收货请选择「申请反审入库」。'
-      : '提交后由采购经理等审批人核对。仅冲回选中入库，保留采购单和应付。跨月按红冲办理。' },
+      ? '尚未提交。填写原因并提交后，经理才能看到待反审。批准后将冲回全部收货、作废应付，采购单退回草稿。只改收货请选「申请反审入库」。'
+      : '尚未提交。勾选入库明细并填写原因，提交后经理才能看到待反审。仅冲回选中入库，保留采购单和应付。跨月按红冲办理。' },
     prepare: data => {
       if (!whole && !data.receipts?.length) throw new Error('请勾选需要冲回的入库明细。')
       return { kind: whole ? 'order' : 'receipt', receipts: whole ? [] : data.receipts, reason: data.reason }
     },
-    successNote: () => '已提交，采购经理可在工作台或采购「待反审」中处理。库存尚未变动。',
+    successNote: () => `${check.code} 已提交，采购经理可在工作台或采购「待反审」中处理。库存尚未变动。`,
   }
 }
 
@@ -99,7 +99,8 @@ export async function reverseReceiptsCommand(purchaseId: number | string, moveId
   if (own?.problems?.length) return { ...command, blocked: numbered([...(own.mode_reasons || []), ...own.problems]) }
   if (!ready.length) {
     const reasons = stuck.flatMap(row => [...(row.mode_reasons || []), ...row.problems])
-    return { ...command, blocked: receipts.length ? numbered([...new Set<string>(reasons)]) : '本单没有可冲回的收货。' }
+    const guidance = command.alternatives ? '\n尚未发出申请。请点「申请反审入库」，勾选明细并提交。' : ''
+    return { ...command, blocked: receipts.length ? numbered([...new Set<string>(reasons)]) + guidance : '本单没有可冲回的收货。' }
   }
   const red = ready.filter(row => row.mode === 'red')
   return {

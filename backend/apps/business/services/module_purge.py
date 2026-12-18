@@ -146,6 +146,7 @@ MODULES = (
             ('bank_records', '银行流水', models.BankRecord),
             ('bank_accounts', '本公司银行账户', models.BankAccount),
             ('expense_claims', '员工报销单', models.ExpenseClaim),
+            ('invoice_allocations', '进项票分配', models.InvoiceAllocation),
             ('invoices', '发票台账', models.Invoice),
             ('company_expenses', '公司日常费用', models.CompanyExpense),
             ('payment_evidences', '补录收付凭证', models.PaymentEvidence),
@@ -242,6 +243,9 @@ def _preview_warnings(expanded, locked_through):
                 '但保留采购单原收货进度，建议同时清空「采购」与「收付款」以保持一致。'
             )
     if 'sales' in expanded_set and 'projects' not in expanded_set:
+        pending = models.Project.all_objects.filter(pending_sale_id__isnull=False).count()
+        if pending:
+            warnings.append(f'单独清空销售将解除 {pending} 个售前项目的待签销售单关联。')
         linked_sales = models.SalesOrder.all_objects.filter(project_id__isnull=False).count()
         if linked_sales:
             warnings.append(
@@ -449,6 +453,7 @@ def purge(actor, key, data):
                     ('银行流水', models.BankRecord),
                     ('本公司银行账户', models.BankAccount),
                     ('员工报销单', models.ExpenseClaim),
+                    ('进项票分配', models.InvoiceAllocation),
                     ('发票台账', models.Invoice),
                     ('公司日常费用', models.CompanyExpense),
                     ('补录收付凭证', models.PaymentEvidence),
@@ -529,6 +534,9 @@ def purge(actor, key, data):
                 docs = _delete_documents(cursor, 'sale_id')
                 deleted_documents += docs
                 record_delete('sales', '销售附件', docs)
+                released = models.Project.all_objects.filter(pending_sale_id__isnull=False).update(pending_sale=None)
+                if released:
+                    unlinked['pending_sales'] = released
                 record_delete('sales', '销售单', _delete_table(cursor, models.SalesOrder))
 
             if 'hr' in cleared:

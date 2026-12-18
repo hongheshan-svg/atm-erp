@@ -114,6 +114,24 @@ class SaleChangeHistoryTests(BusinessFixtures, TestCase):
 
     signed = SalesUnsignTests.signed
 
+    def test_project_schedule_stays_out_of_contract_history_but_historical_sync_remains(self):
+        sale, project = self.signed()
+        AuditLog.objects.create(
+            operation='project.edit',
+            resource=f'project:{project.pk}',
+            actor=self.users['general_manager'],
+            detail={'before': {'due_date': None}, 'after': {'due_date': '2027-01-15'}, 'sale_synced': ['due_date']},
+        )
+        self.post(
+            'manager',
+            f'projects/{project.pk}/edit/',
+            {'kickoff_date': '2025-02-01', 'due_date': '2027-01-28', 'reason': '内部计划变动'},
+        )
+        events = self.get('sales_manager', f'sales/{sale.pk}/change-history/')['events']
+        edits = [event for event in events if event['operation'] == 'project.edit']
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[0]['changes'], [{'field': '交期', 'before': None, 'after': '2027-01-15'}])
+
     def test_timeline_versions_and_requirement_edit(self):
         sale, project = self.signed()
         form = self.get('general_manager', f'sales/{sale.pk}/correct/')
