@@ -66,7 +66,9 @@ watch(projectId, loadProjects, { immediate: true })
       <h1>{{ title }}</h1>
       <p class="muted">{{ descriptions[title] }}</p>
     </div>
-    <div ref="toolbarTarget" class="module-toolbar-target" />
+    <div ref="toolbarTarget" class="module-toolbar-target">
+      <el-button v-if="requireProject && projectId" link type="primary" @click="chooseProject(undefined)">返回项目列表</el-button>
+    </div>
   </header>
   <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
   <label v-if="projectFilter" v-show="!focusedFlow" class="project-filter"

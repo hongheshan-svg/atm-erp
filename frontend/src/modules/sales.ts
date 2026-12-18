@@ -1,4 +1,4 @@
-import { codeField } from './shared'
+import { codeField, remote, select } from './shared'
 import { flowCommand } from './doc-flow'
 import { previewAction } from '../document-preview'
 import { all, read, download } from '../api'
@@ -319,10 +319,19 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
       { key: 'contract_number', label: '合同编号（按签署合同填写）', optional: true },
       ...(!row.project
         ? [
-            codeField('项目编号', 'project_code'),
+            { ...select('project_mode', '执行项目安排', [
+              { value: 'new', label: '新建销售项目' },
+              { value: 'presale', label: '售前项目转正式' },
+            ]), initial: 'new' },
+            remote('presale_project', '原售前项目', `${path}${row.id}/presale-projects/`, {
+              visibleWhen: data => data.project_mode === 'presale',
+              hint: '搜索项目编号或名称。只显示执行中且客户相同或未填的售前项目，销售经理须在原项目中。保留编号、负责人、成员、预算和业务记录，按合同更新名称、客户、设备数量、质保及已填写的交期和需求。',
+            }),
+            { ...codeField('项目编号', 'project_code'), visibleWhen: (data: Row) => data.project_mode !== 'presale' },
             {
               key: 'manager',
               label: '项目负责人',
+              visibleWhen: (data: Row) => data.project_mode !== 'presale',
               searchable: true,
               type: 'select' as const,
               options: options(projectManagers),
@@ -332,6 +341,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
             {
               key: 'members',
               label: '项目成员',
+              visibleWhen: (data: Row) => data.project_mode !== 'presale',
               type: 'multi' as const,
               searchableMulti: true,
               options: options(users),
@@ -358,8 +368,10 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
     prepare: data => {
       const quote = cents(row.quote_amount), sum = milestoneCents(data.milestones)
       if (row.quote_amount != null && sum !== quote) throw new Error(`收款节点合计 ${centsText(sum)} 元，报价金额 ${centsText(quote)} 元，差额 ${centsText(sum - quote)} 元，请调整后再签约。`)
-      return { ...data, milestones: milestoneRows(data.milestones) }
+      const { project_mode: mode, ...values } = data
+      if (mode === 'presale' && !values.presale_project) throw new Error('请选择原售前项目。')
+      return { ...values, milestones: milestoneRows(values.milestones) }
     },
-    notice: { type: 'info', text: `${[row.customer_name, row.name].filter(Boolean).join(' · ')}${row.quote_amount ? ` · 报价 ${money(row.quote_amount)} 元` : ''}${row.equipment_quantity ? ` · 设备 ${row.equipment_quantity} 台` : ''}。按签署合同拆分预付款、发货款、验收款及质保尾款，节点合计须等于报价金额。约定「发货后 / 验收后 / 质保期满后 N 天」付款的节点选起算方式并填预计日期，发货、验收登记后自动算出到期日；签约后自动建立执行项目${row.estimate_total != null ? '，报价测算带入项目首版预算' : ''}。` },
+    notice: { type: 'info', text: `${[row.customer_name, row.name].filter(Boolean).join(' · ')}${row.quote_amount ? ` · 报价 ${money(row.quote_amount)} 元` : ''}${row.equipment_quantity ? ` · 设备 ${row.equipment_quantity} 台` : ''}。按签署合同拆分预付款、发货款、验收款及质保尾款，节点合计须等于报价金额。约定「发货后 / 验收后 / 质保期满后 N 天」付款的节点选起算方式并填预计日期，发货、验收登记后自动算出到期日；已有售前项目时请选择转正式，避免重复建项${row.estimate_total != null ? '，报价测算带入项目首版预算' : ''}。` },
   }
 }

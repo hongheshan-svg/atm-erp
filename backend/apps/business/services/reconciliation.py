@@ -69,7 +69,7 @@ def snapshot(statement):
             'id': entry.project_id,
             'name': entry.project.name,
             'customer_id': entry.project.customer_id,
-            'customer': entry.project.customer.name,
+            'customer': entry.project.customer_name,
         },
     }
     eligible = abs(remaining)

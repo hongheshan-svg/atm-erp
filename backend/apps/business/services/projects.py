@@ -18,11 +18,26 @@ from .common import (
 )
 
 
+def project_type(value):
+    if value not in Project.Type.values:
+        raise ValidationError({'project_type': '请选择有效的项目类型。'})
+    return value
+
+
+def project_customer(kind, value):
+    if value in (None, ''):
+        if kind == Project.Type.SALES:
+            raise ValidationError({'customer': '销售项目必须选择客户。'})
+        return None
+    return lookup(Partner, value, 'customer', is_active=True, kind__in=['customer', 'both'])
+
+
 def create_record(user, data):
     fields(
         data,
         {
             'code',
+            'project_type',
             'name',
             'customer',
             'manager',
@@ -34,7 +49,8 @@ def create_record(user, data):
             'warranty_months',
         },
     )
-    customer = lookup(Partner, data.get('customer'), 'customer', is_active=True, kind__in=['customer', 'both'])
+    kind = project_type(data.get('project_type', Project.Type.SALES))
+    customer = project_customer(kind, data.get('customer'))
     manager = lookup(User, data.get('manager'), 'manager', is_active=True)
     if not has_role(manager, MANAGERS):
         raise ValidationError({'manager': '项目负责人必须是启用的管理员或项目经理。'})
@@ -49,6 +65,7 @@ def create_record(user, data):
         Project(
             code=CodeRule.generate_code('project', custom=text(data, 'code', default='', maximum=30)),
             status='active',
+            project_type=kind,
             name=text(data, 'name', maximum=150),
             customer=customer,
             manager=manager,
@@ -61,7 +78,7 @@ def create_record(user, data):
         user,
     )
     project.members.set(members)
-    audit(user, 'project.create', project)
+    audit(user, 'project.create', project, project_type=kind)
     return project
 
 

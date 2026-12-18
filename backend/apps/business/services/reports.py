@@ -43,7 +43,9 @@ def _margin_pct(contract, cost_val):
 def company_overview(today=None):
     """老板经营驾驶舱：全公司级只读汇总（在手订单积压、商机报价、库存与呆滞资金、全口径人工成本、公司费用与近 6 个月现金收支趋势）。"""
     today = today or timezone.localdate()
-    backlog_qs = Project.objects.filter(status__in=['active', 'delivering'], is_stock_pool=False).select_related('sale')
+    backlog_qs = Project.objects.filter(
+        status__in=['active', 'delivering'], is_stock_pool=False, project_type=Project.Type.SALES
+    ).select_related('sale')
     backlog_amount = ZERO
     backlog_count = 0
     for prj in backlog_qs:
@@ -267,6 +269,7 @@ def summary(params, *, export=False):
                 'manager': project.manager.display_name or project.manager.username,
                 'status': project.status,
                 'due_date': project.due_date,
+                'project_type': project.project_type,
                 'contract_number': sale.contract_number if sale else None,
                 'contract_amount': str(rounded(contract)),
                 'actual_cost': budget['actual_total'],
@@ -299,7 +302,8 @@ def summary(params, *, export=False):
         ]
     }
     total_contract = Decimal(totals['contract_amount'])
-    total_actual = Decimal(totals['actual_cost'])
+    # 项目成本合计保留内部投入，销售毛利率只使用已计入合同额的项目成本。
+    total_actual = total_contract - Decimal(totals['gross_profit'])
     totals.update(
         gross_margin_pct=_margin_pct(total_contract, total_actual),
         projects=len(rows),

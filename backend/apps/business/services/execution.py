@@ -412,7 +412,7 @@ def close_checks(project, *, lock=False):
     unsettled = sum(balance(entry) != 0 for entry in entries)
     # 结项后报销不能再核付入项目成本：待审核、待核付的报销须先办结，不让员工的钱卡在已结项目上。
     claims = project.expense_claims.filter(status__in=['submitted', 'approved']).count()
-    return [
+    checks = [
         check(
             'tasks',
             not open_tasks,
@@ -455,6 +455,10 @@ def close_checks(project, *, lock=False):
         ),
     ]
 
+    if not project.requires_delivery:
+        checks = [item for item in checks if item['key'] != 'deliveries']
+    return checks
+
 
 def readiness(user, project):
     """项目推进检查（只读）：发货、验收、结项、取消前还差什么。规则与各动作共用同一组检查函数。"""
@@ -464,13 +468,17 @@ def readiness(user, project):
         from .corrections import cancel_checks
 
         result['cancel'] = cancel_checks(project)
-    if project.status in {'active', 'delivering'} and shipped_quantity(project) < project.equipment_quantity:
+    if (
+        project.requires_delivery
+        and project.status in {'active', 'delivering'}
+        and shipped_quantity(project) < project.equipment_quantity
+    ):
         result['ship'] = ship_checks(project)
         if project_allowed(user, project, MONEY_READERS):
             result['ship'].append(receivable_check(project))
     if project.status == 'delivering':
         result['accept'] = acceptance_checks(project)
-    if project.status == 'warranty':
+    if project.status == ('warranty' if project.requires_delivery else 'active'):
         result['close'] = close_checks(project)
         from .banking import check_close
 
@@ -558,6 +566,8 @@ def task_values(project, data):
         raise ValidationError(
             {'kind': '请选择设计、采购、装配、调试、发货或客户终验收阶段。批次安装和验收仍随交付创建。'}
         )
+    if not project.requires_delivery and (kind in {'shipping', 'site'} or data.get('batch_no') not in (None, '')):
+        raise ValidationError({'kind': '当前项目无需交付，请选择设计、采购、装配或调试阶段并留空交付批次。'})
     milestone = text(data, 'milestone', default='', maximum=40)
     definition = DEFINITIONS.get(milestone)
     if milestone and (not definition or definition['kind'] != kind):
@@ -1017,6 +1027,8 @@ def ship(actor, key, project_id, data):
                 'logistics_info',
             },
         )
+        if not project.requires_delivery:
+            raise Conflict('当前项目不走发货流程。售前项目请先在销售单签约转正式。')
         state(project, {'active', 'delivering'})
         qty = integer(data, 'quantity', None, minimum=1)
         shipped = shipped_quantity(project)
@@ -1175,6 +1187,8 @@ def accept(actor, key, delivery_id, data):
 
 def service(actor, key, project_id, data):
     def authorize(user, project):
+        if not project.requires_delivery:
+            raise Conflict('非交付项目不能登记售后。')
         if not project_allowed(user, project, MANAGERS):
             if project.status == 'closed':
                 raise PermissionDenied('已结项项目的过保收费售后由项目经理或管理员确认费用后创建。')
@@ -1278,7 +1292,7 @@ def service(actor, key, project_id, data):
 def close(actor, key, project_id, data):
     def execute(user, project):
         fields(data, {'reason'})
-        state(project, {'warranty'})
+        state(project, {'warranty'} if project.requires_delivery else {'active'})
         enforce(close_checks(project, lock=True))
         from .banking import check_close
 

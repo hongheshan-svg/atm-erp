@@ -30,6 +30,8 @@ def normalized_record(actor, resource, raw, people):
         data.setdefault('equipment_quantity', '1')
         data.setdefault('warranty_months', '12')
     if resource == 'projects':
+        if data.get('project_type') == Project.Type.SALES:
+            data.pop('project_type')  # 与旧模板的默认类型保持相同指纹。
         data['members'] = sorted(set(data.get('members', [])))
     if resource == 'time':
         data.setdefault('user', actor.pk)

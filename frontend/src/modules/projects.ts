@@ -1,3 +1,4 @@
+import { projectTypes } from '../resource-ui'
 import { money } from '../utils/money'
 import { fromScaled, QUANTITY_SCALE, toScaled } from '../utils/decimal'
 import { disciplineField } from './milestones'
@@ -8,17 +9,25 @@ import type { Catalog } from '../catalog'
 import { customer } from './shared'
 import { participants } from './shared'
 import { project } from './shared'
-export const projectFields = (c: Catalog): Field[] => [
-  t('name', '项目名称'),
-  customer(),
+const salesProject = (data: Row) => !data.project_type || data.project_type === 'sales'
+export const projectFields = (c: Catalog, record?: Row): Field[] => [
+  ...(!record || (record.status === 'active' && !record.has_sale && !record.is_stock_pool) ? [{
+    ...select('project_type', '项目类型', Object.entries(projectTypes)
+      .filter(([value]) => record?.project_type !== 'presale' || value !== 'sales')
+      .map(([value, label]) => ({ value, label }))),
+    initial: 'sales', hint: '销售项目须交付验收。其他类型可直接内部结项，售前项目签约时可转正式。',
+  }] : []),
+  { ...t('name', '项目名称'), placeholder: '填写内部立项名称或合同设备名称', hint: '售前项目签约后按销售单更新项目名称，编号不变。' },
+  customer('customer', '客户', { visibleWhen: salesProject }),
+  customer('customer', '客户', { optional: true, visibleWhen: data => !salesProject(data) }),
   select('manager', '负责人', options(c.users.filter(u => hasRoles(u, ['admin', 'general_manager', 'manager'])))),
   // 成员决定谁能看到项目、被派工和当专业主管：用可搜索的多选，单击即可增减，不会误清空原有成员。
   { key: 'members', label: '项目成员', type: 'multi', searchableMulti: true, optional: true, options: options(c.users) },
   t('requirements', '需求说明', true),
   { ...date('kickoff_date', '项目启动日期', true), hint: '按项目排期填写，可早于销售签约日期。' },
   date('due_date', '计划交期', true),
-  { ...qty, key: 'equipment_quantity', label: '设备数量', initial: 1 },
-  { key: 'warranty_months', label: '质保月数', initial: 12 },
+  { ...qty, key: 'equipment_quantity', label: '设备数量', initial: 1, visibleWhen: salesProject },
+  { key: 'warranty_months', label: '质保月数', initial: 12, visibleWhen: salesProject },
 ]
 // 派工只能落在自己有生产管理权限、且仍在执行或交付中的项目上。
 const taskProject = (): Field =>
@@ -81,6 +90,7 @@ export const columns: Record<string, Column[]> = {
   projects: [
     C('code', '项目编号'),
     C('name', '项目名称'),
+    { key: 'project_type', label: '项目类型', format: row => projectTypes[row.project_type] || '销售项目' },
     C('customer_name', '客户'),
     C('manager_name', '负责人'),
     C('status', '状态'),
@@ -155,7 +165,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
     fields,
     initial: projectId ? { project: projectId } : {},
     // 已签约销售会自动生成执行项目：在表单顶部提醒，避免同一合同再手工建一个重复项目。
-    ...(resource === 'projects' ? { notice: { type: 'warning' as const, text: '已签约的销售单会自动生成执行项目，请先到「销售」页确认，避免重复建项目。这里只用于没有销售单的内部、试制或补录项目。' } } : {}),
+    ...(resource === 'projects' ? { notice: { type: 'warning' as const, text: '已签约的销售单会自动关联执行项目，请勿重复建项。签约前已开始设计或采购的，请选「售前项目」，并将经办销售经理加入成员。' } } : {}),
     ...(resource === 'tasks' && projectId ? { prepare: (data: Row) => ({ ...data, project: projectId }) } : {}),
   }
 }
@@ -170,11 +180,11 @@ export function actionNames(resource: string, r: Row): string[] {
       if (!['closed', 'cancelled'].includes(r.status)) a.push('编辑项目')
       if (r.status !== 'cancelled') a.push('修改项目号')
       if (['draft', 'quoted', 'active'].includes(r.status)) a.push('取消项目')
-      if (['active', 'delivering'].includes(r.status)) a.push('发货')
-      if (r.status === 'warranty') a.push('结项')
+      if (r.requires_delivery !== false && ['active', 'delivering'].includes(r.status)) a.push('发货')
+      if (r.status === (r.requires_delivery === false ? 'active' : 'warranty')) a.push('结项')
       if (['closed', 'cancelled'].includes(r.status)) a.push('重新打开')
     }
-    if ((serviceRegistrar(r) && ['delivering', 'warranty'].includes(r.status)) || (manager() && r.can_manage !== false && r.status === 'closed')) a.push('登记售后')
+    if (r.requires_delivery !== false && ((serviceRegistrar(r) && ['delivering', 'warranty'].includes(r.status)) || (manager() && r.can_manage !== false && r.status === 'closed'))) a.push('登记售后')
   }
   if (resource === 'tasks') {
     a.push('查看工时')
@@ -329,7 +339,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   if (routes[name]) path += routes[name] + '/'
   if (name === '编辑项目') {
     fields = [
-      ...projectFields(c).filter(
+      ...projectFields(c, r).filter(
         (f) =>
           !(r.contract_date || ['delivering', 'warranty'].includes(r.status)) ||
           !['customer', 'equipment_quantity', 'warranty_months'].includes(f.key),
@@ -348,6 +358,11 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   let gate: Partial<Command> = {}
   const gates: Record<string, 'ship' | 'close' | 'cancel'> = { 发货: 'ship', 结项: 'close', 取消项目: 'cancel' }
   if (gates[name]) gate = await readinessGate(r, gates[name], name)
+  if (name === '结项' && r.requires_delivery === false) {
+    const labels: Record<string, string> = { research: '研发评审结论', trial: '试制验证结果', self_use: '内部验收结论', presale: '售前终止原因' }
+    fields = [{ ...reason, label: labels[r.project_type] || '结项说明', hint: '结项后仍可查看项目记录。需要继续执行时，请先重新打开项目。' }]
+    if (r.project_type === 'presale') gate.notice = { type: 'warning', text: '已成交请到销售单签约并选择「售前项目转正式」。仅未成交或停止跟进时在此结项。' }
+  }
   if (name === '发货') {
     gate = { ...gate, successNote: shipReceivableNote }
     fields = [
@@ -493,7 +508,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     ...(['补录完成日期', '更正完成日期'].includes(name) ? { prepare: (data: Row) => ({ ...data, expected_completed_date: r.completed_date || null }) } : {}),
     // 选填项清空后也要提交空值，否则服务端按「未提交」保留原值：日期传 null，文本传空串，专业留空按阶段自动归属。
     ...(name === '重新分配' ? { prepare: (data: Row) => ({ ...data, discipline: data.discipline || '', due_date: data.due_date || null, ...(Object.prototype.hasOwnProperty.call(data, 'batch_no') ? { batch_no: data.batch_no === '' ? null : data.batch_no } : {}) }) } : {}),
-    ...(name === '编辑项目' ? { prepare: (data: Row) => ({ ...data, requirements: data.requirements ?? '', due_date: data.due_date || null }) } : {}),
+    ...(name === '编辑项目' ? { prepare: (data: Row) => ({ ...data, ...(!salesProject(data) ? { customer: data.customer || null } : {}), requirements: data.requirements ?? '', due_date: data.due_date || null }) } : {}),
     ...(name === '编辑任务' ? { prepare: (data: Row) => ({ ...data, description: data.description ?? '' }) } : {}),
     // 「连续多天」只是表单开关，不提交给服务端。
     ...(name === '登记工时' ? { prepare: ({ multi: _multi, ...data }: Row) => data } : {}),

@@ -315,6 +315,10 @@ PREVIOUS_CODE_COLUMNS = {resource: SCHEMAS[resource][1][:] for resource in MANUA
 for resource, label in MANUAL_CODE_LABELS.items():
     SCHEMAS[resource][1].append((label, 'code'))
 
+# 新模板紧邻项目名称选择类型，旧版含项目编号的表头仍按原列顺序解析。
+PREVIOUS_PROJECT_COLUMNS = SCHEMAS['projects'][1][:]
+SCHEMAS['projects'][1].insert(1, ('项目类型', 'project_type'))
+
 # 超 BOM 原因列加在最后；不含此列的上一版采购模板仍可导入，未超出缺口时无需填写。
 PREVIOUS_PURCHASE_COLUMNS = SCHEMAS['purchases'][1][:]
 SCHEMAS['purchases'][1].append(('超 BOM 采购原因', 'over_bom_reason'))
@@ -338,6 +342,7 @@ TABLE_KEYS = {
     'stock': ['item_name', 'location'],
 }
 ENUMS = {
+    'project_type': {label: value for value, label in Project.Type.choices},
     'product_category': {
         **{label: value for value, label in Item.ProductCategory.choices},
         '机加': '11',
@@ -593,6 +598,7 @@ def accepted_schemas(resource):
         PREVIOUS_SCHEMAS[resource],
         *([PREVIOUS_CODE_COLUMNS[resource]] if resource in PREVIOUS_CODE_COLUMNS else []),
         *([PREVIOUS_TASK_COLUMNS] if resource == 'tasks' else []),
+        *([PREVIOUS_PROJECT_COLUMNS] if resource == 'projects' else []),
         *([PREVIOUS_OVER_BOM_COLUMNS, PREVIOUS_PURCHASE_COLUMNS] if resource == 'purchases' else []),
         old,
         *[old[:size] for size in sizes.get(resource, [])],

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { projectTypes } from '../resource-ui'
 import { computed, nextTick, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import type { TabsInstance } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
@@ -42,7 +43,7 @@ async function revealTab() {
   await revealActiveTab(() => tabsRef.value)
 }
 const projectMoney = computed(() => project.value ? (project.value.can_read_money ?? money()) : money())
-const allowedTabs = computed(() => ['progress', 'tasks', 'bom', ...(purchaseReader() ? ['purchases'] : []), 'deliveries', ...(projectMoney.value ? ['finance', 'cost'] : []), 'documents'])
+const allowedTabs = computed(() => ['progress', 'tasks', 'bom', ...(purchaseReader() ? ['purchases'] : []), ...(project.value?.requires_delivery === false ? [] : ['deliveries']), ...(projectMoney.value ? ['finance', 'cost'] : []), 'documents'])
 const initialTab = String(route.query.tab || sessionStore.get(`project-tab-${id}`) || 'tasks')
 const tab = ref(allowedTabs.value.includes(initialTab) ? initialTab : 'tasks')
 // 概览默认收起，任务 / BOM / 成本紧跟页头；展开过的用户在本机沿用自己的选择（storage 已内置 try/catch）。
@@ -69,9 +70,9 @@ const dueFlag = computed(() => {
   return flag?.risk ? flag.text : ''
 })
 // 收起时的一行摘要，交期单独成段以便标红；合同金额与四宫格一样只在 money() 通过时才拼进来。
-const briefHead = computed(() => project.value ? `${project.value.equipment_quantity} 台 · ` : '')
+const briefHead = computed(() => project.value && project.value.requires_delivery !== false ? `${project.value.equipment_quantity} 台 · ` : '')
 const briefDue = computed(() => project.value ? `交期 ${project.value.due_date || '未设置'}${dueFlag.value ? ` ${dueFlag.value}` : ''}` : '')
-const briefTail = computed(() => project.value && projectMoney.value ? ` · ${project.value.has_sale === false ? contractText.value : `合同 ${contractText.value}`}` : '')
+const briefTail = computed(() => project.value && projectMoney.value && project.value.requires_delivery !== false ? ` · ${project.value.has_sale === false ? contractText.value : `合同 ${contractText.value}`}` : '')
 const memberNames = computed((): string[] | null => Array.isArray(project.value?.member_names) ? project.value!.member_names : null)
 const canEditProject = computed(() => Boolean(project.value && actionNames('projects', project.value).includes('编辑项目')))
 // 已结项、已取消的项目不再显示待办条，改为一行结项或取消说明。
@@ -141,7 +142,7 @@ onMounted(load)
       <div>
         <p class="project-crumb">
           <span class="project-back"><router-link to="/projects" class="muted">← 项目列表</router-link><span class="eyebrow">{{ project.code }}</span></span
-          ><span class="project-meta">{{ project.customer_name }} · {{ project.manager_name }}<template v-if="!overview"> · <span class="project-brief">{{ briefHead }}<span :class="{ 'project-late': dueFlag }">{{ briefDue }}</span>{{ briefTail }}</span></template></span>
+          ><span class="project-meta">{{ [projectTypes[project.project_type], project.customer_name, project.manager_name].filter(Boolean).join(' · ') }}<template v-if="!overview"> · <span class="project-brief">{{ briefHead }}<span :class="{ 'project-late': dueFlag }">{{ briefDue }}</span>{{ briefTail }}</span></template></span>
         </p>
         <div class="project-name"><h1>{{ project.name }}</h1><StatusBadge :value="project.status" :text="display(project.status)" /></div>
       </div>
@@ -174,9 +175,10 @@ onMounted(load)
       <p v-if="finished" class="project-finished"><strong>{{ display(project.status) }}</strong>{{ project.close_reason ? `：${project.close_reason}` : '' }}</p>
       <ProjectAttention v-else-if="tab !== 'progress'" :project="project" :revision="revision" />
     </section>
+    <p v-if="project.project_type === 'presale' && !finished" class="muted">成交后在销售单「签约」中选择「售前项目转正式」，搜索 {{ project.code }}。未成交可填写原因结项。</p>
     <div v-show="overview">
     <section class="project-summary">
-      <div>
+      <div v-if="project.requires_delivery !== false">
         <small>设备数量</small><strong>{{ project.equipment_quantity }} 台</strong>
       </div>
       <div>
@@ -185,10 +187,10 @@ onMounted(load)
       <div>
         <small>计划交期</small><strong :class="{ 'project-late': dueFlag }">{{ project.due_date || '未设置' }}</strong><span v-if="dueFlag" class="project-late">{{ dueFlag }}</span>
       </div>
-      <div>
+      <div v-if="project.requires_delivery !== false">
         <small>质保约定</small><strong>{{ project.warranty_months }} 个月</strong>
       </div>
-      <div v-if="projectMoney">
+      <div v-if="projectMoney && project.requires_delivery !== false">
         <small>合同金额</small><strong>{{ contractText }}</strong>
       </div>
     </section>
@@ -212,7 +214,7 @@ onMounted(load)
     <p v-if="taskAttention || purchaseAttention" class="attention-filter" role="status">当前项目 · {{ attentionLabel }}<el-button text @click="clearAttention">查看全部</el-button><router-link v-if="taskAttention && attention === 'acceptance' && manager() && project.can_manage !== false" :to="{ path: `/projects/${id}`, query: { tab: 'deliveries', section: 'deliveries' } }">前往交付批次登记验收</router-link></p>
     <el-tabs ref="tabsRef" class="scrollable-tabs project-tabs" :class="{ 'project-tabs-sticky': tab === 'bom' }" v-model="tab" :before-leave="confirmFormNavigation"
       ><el-tab-pane label="流程进度" name="progress" lazy><ProjectProgress v-if="tab === 'progress'" :project-id="id" :revision="revision" /></el-tab-pane><el-tab-pane label="任务与工时" name="tasks"
-        ><ModuleTabs :parent-tab="tab" v-if="tab === 'tasks'" :tabs="taskTabs" :storage-key="`project-${id}-tasks`"><template #tasks><ProjectMilestones :project-id="id" :revision="revision" :phase="phase" @phase="selectPhase" @changed="load" /><ResourcePanel
+        ><ModuleTabs :parent-tab="tab" v-if="tab === 'tasks'" :tabs="taskTabs" :storage-key="`project-${id}-tasks`"><template #tasks><ProjectMilestones :internal="project.requires_delivery === false" :project-id="id" :revision="revision" :phase="phase" @phase="selectPhase" @changed="load" /><ResourcePanel
           resource="tasks"
           :key="`tasks-${attention}`"
           :class="{ 'attention-list': taskAttention }"
@@ -251,7 +253,7 @@ onMounted(load)
           :project-id="id"
           :revision="revision"
           @changed="load" /></el-tab-pane
-      ><el-tab-pane label="交付与售后" name="deliveries" lazy
+      ><el-tab-pane v-if="project.requires_delivery !== false" label="交付与售后" name="deliveries" lazy
         ><ModuleTabs :parent-tab="tab" v-if="tab === 'deliveries'" :tabs="deliveryTabs" :storage-key="`project-${id}-deliveries`"><template #deliveries><div v-if="canShip" class="tab-actions"><el-button type="primary" @click="act('发货')">登记发货</el-button><span class="muted">每批发货自动生成本批安装和验收任务；安装完成后在下方批次上登记验收。</span></div><ResourcePanel
           resource="deliveries"
           title="交付批次"
@@ -277,7 +279,7 @@ onMounted(load)
           :revision="revision"
           @changed="load" /></template><template #reconciliations><ResourcePanel resource="reconciliations" title="项目对账" :params="{ entry__project: id }" :project-id="id" :revision="revision" @changed="load" /></template><template #payments><ResourcePanel resource="payments" title="项目收付流水" :allow-create="false" :params="{ entry__project: id }" :project-id="id" :revision="revision" @changed="load" /></template></ModuleTabs></el-tab-pane
       ><el-tab-pane v-if="projectMoney" label="成本与预算" name="cost" lazy>
-        <BudgetPanel v-if="tab === 'cost'" :project-id="id" :revision="revision" :status="project.status" :can-manage="project.can_manage" :contract="project.contract_amount" />
+        <BudgetPanel v-if="tab === 'cost'" :project-id="id" :revision="revision" :status="project.status" :can-manage="project.can_manage" :contract="project.requires_delivery === false ? undefined : project.contract_amount" />
       </el-tab-pane><el-tab-pane label="附件" name="documents" lazy
         ><ResourcePanel
           resource="documents"

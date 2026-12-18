@@ -89,7 +89,7 @@ def timeline(user, params):
                 'id': p.pk,
                 'code': p.code,
                 'name': p.name,
-                'customer_name': p.customer.name,
+                'customer_name': p.customer_name,
                 'manager_name': p.manager.display_name or p.manager.username,
                 'status': p.status,
                 'status_label': p.get_status_display(),

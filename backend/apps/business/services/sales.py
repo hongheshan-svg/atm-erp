@@ -98,16 +98,18 @@ def create(actor, key, data):
     )
 
 
-def action(actor, key, operation, sale_id, data, execute, *, project_first=False, roles=None, check=None):
+def action(
+    actor, key, operation, sale_id, data, execute, *, project_first=False, roles=None, check=None, presale_id=None
+):
     def locked():
         if project_first:
             # 历史项目签约会改写项目；与项目编辑、补充协议保持“先项目后销售单”的全局锁序，
             # 先无锁读出关联项目并加锁，再锁销售单并复核关联未变，避免与同项目操作形成死锁。
             initial = get_object_or_404(SalesOrder.objects, pk=identity(sale_id))
-            if initial.project_id:
-                get_object_or_404(Project.objects.select_for_update(), pk=initial.project_id)
+            if initial.project_id or presale_id:
+                get_object_or_404(Project.objects.select_for_update(), pk=initial.project_id or presale_id)
             sale = get_object_or_404(SalesOrder.objects.select_for_update(), pk=identity(sale_id))
-            if sale.project_id and sale.project_id != initial.project_id:
+            if sale.project_id != initial.project_id:
                 raise Conflict('销售单关联的项目已变化，请刷新后重试。')
             return sale
         return get_object_or_404(SalesOrder.objects.select_for_update(), pk=identity(sale_id))
@@ -232,9 +234,46 @@ def edit(actor, key, sale_id, data):
     return action(actor, key, 'sale.edit', sale_id, data, execute)
 
 
+def presale_candidates(user, sale):
+    """销售只可选择本人参与的售前项目，不开放项目详情或金额。"""
+    from .deletions import visible_rows
+
+    require_sale(user, sale)
+    queryset = visible_rows(
+        Project.objects.filter(
+            project_type=Project.Type.PRESALE,
+            status='active',
+            is_stock_pool=False,
+            sale__isnull=True,
+        )
+    ).filter(Q(customer_id=sale.customer_id) | Q(customer__isnull=True))
+    if not has_role(user, SALES_ADMINS):
+        queryset = queryset.filter(Q(manager=user) | Q(members=user)).distinct()
+    return queryset
+
+
+def convert_presale(user, sale, project_id):
+    # action 已按项目、销售单顺序持锁。再次按当前客户、项目状态、成员范围检查。
+    project = presale_candidates(user, sale).filter(pk=project_id).first()
+    if not project or project.deliveries.exists():
+        raise Conflict('售前项目不可用，请核对项目成员、客户和执行状态，确认没有重复签约。')
+    before = detail_snapshot(project)
+    project.project_type = Project.Type.SALES
+    for field in DETAIL_FIELDS - {'manager'}:
+        value = getattr(sale, field)
+        if field in {'requirements', 'due_date'} and not value:
+            continue
+        setattr(project, field, value)
+    save(project, user)
+    audit(user, 'project.convert_presale', project, sale=sale.pk, before=before, after=detail_snapshot(project))
+    return project
+
+
 def sign(actor, key, sale_id, data):
+    presale_id = identity(data['presale_project'], 'presale_project') if 'presale_project' in data else None
+
     def execute(user, sale):
-        fields(data, {'date', 'milestones', 'manager', 'members', 'contract_number', 'project_code'})
+        fields(data, {'date', 'milestones', 'manager', 'members', 'contract_number', 'project_code', 'presale_project'})
         state(sale, {'quoted'})
         # Serialize contract identifiers with the existing sales numbering lock.
         CodeRule.objects.select_for_update().get(key='sale')
@@ -248,7 +287,13 @@ def sign(actor, key, sale_id, data):
         if sum((row['amount'] for row in milestones), ZERO) != sale.quote_amount:
             raise ValidationError({'milestones': '收款节点合计必须等于最终报价。'})
         sale.contract_date = event_date(data, 'date')
-        if sale.project_id:
+        if presale_id:
+            if sale.project_id or {'manager', 'members', 'project_code'} & data.keys():
+                raise ValidationError(
+                    {'presale_project': '转正式须沿用原项目编号、负责人和成员，不能同时新建或改绑项目。'}
+                )
+            project = convert_presale(user, sale, presale_id)
+        elif sale.project_id:
             # Forward-migrated pre-contract records retain their original project identity and members.
             project = get_object_or_404(Project.objects.select_for_update(), pk=sale.project_id)
             state(project, {'draft', 'quoted'})
@@ -293,7 +338,7 @@ def sign(actor, key, sale_id, data):
         )
         return {**result, 'project': project.pk}
 
-    return action(actor, key, 'sale.sign', sale_id, data, execute, project_first=True)
+    return action(actor, key, 'sale.sign', sale_id, data, execute, project_first=True, presale_id=presale_id)
 
 
 def unsign_problems(sale, project, entries):

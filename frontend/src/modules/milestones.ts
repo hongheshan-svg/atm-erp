@@ -79,6 +79,7 @@ export function milestoneFields(c: Catalog, metadata: Row, scope?: Row | null, c
     executorField(c, scope),
     date('due_date', '计划完成日期', true),
     {
+      visibleWhen: () => scope?.requires_delivery !== false,
       key: 'batch_no',
       label: '计划交付批次（选填）',
       type: 'text',
@@ -86,7 +87,7 @@ export function milestoneFields(c: Catalog, metadata: Row, scope?: Row | null, c
       placeholder: '如 1、2；留空表示全项目通用',
       hint: '多台套分批交付项目可为后续批次的装配/调试任务标注 2、3…，不阻塞第 1 批发货。',
     },
-    { ...t('description', '完成要求', true), hint: '写明图档版本、交付物或验收标准。发货、现场安装接线、现场验收按实际业务记录同步。' },
+    { ...t('description', '完成要求', true), hint: scope?.requires_delivery === false ? '写明成果和内部验收标准。' : '写明图档版本、交付物或验收标准。发货、现场安装接线、现场验收按实际业务记录同步。' },
   ]
 }
 // 「按计划交期倒排」：从今天到项目计划交期，按各阶段常见工期占比累计排出每个阶段的完成日期。
@@ -112,13 +113,14 @@ export async function milestoneTemplateCommand(projectId: number): Promise<Comma
   }))
   const defaultAssignees = (row: Row) => (row.assignees || []).length === 1 && row.assignees[0] === metadata.assignee
   // 已有节点时这是「补充」：标题写明缺几个，避免看起来像重新生成整套模板。
+  const internal = scope.requires_delivery === false
   const supplement = metadata.existing.length > 0
   const dueDate = String(scope.due_date || '')
   const command: Command = {
-    title: supplement ? `补充里程碑节点（缺 ${nodes.length} 个）` : '生成六阶段里程碑',
+    title: supplement ? `补充里程碑节点（缺 ${nodes.length} 个）` : internal ? '生成内部项目里程碑' : '生成六阶段里程碑',
     submitLabel: supplement ? '确认补充节点' : '确认生成里程碑',
     path: '/business/tasks/apply-milestones/', draftScope: String(projectId),
-    notice: { type: 'info', text: '可移除不需要的行，或添加节点之外的任务；行内日期留空时用所属阶段日期。发货、现场安装接线、现场验收按实际业务同步。' },
+    notice: { type: 'info', text: internal ? '按需要保留设计、采购、装配和调试任务。行内日期留空时使用阶段日期。' : '可移除不需要的行，或添加节点之外的任务；行内日期留空时用所属阶段日期。发货、现场安装接线、现场验收按实际业务同步。' },
     blocked: !metadata.can_generate
       ? '仅项目经理或管理员可为执行中、交付中的项目生成模板。'
       : !nodes.length ? '六阶段节点已全部生成，新增其他任务请用「新建任务」。' : undefined,
@@ -152,7 +154,7 @@ export async function milestoneTemplateCommand(projectId: number): Promise<Comma
       open: async () => ({
         ...command,
         initial: { ...command.initial, ...backSchedule(dueDate, stages.map(stage => String(stage.value))) },
-        notice: { type: 'info', text: `已按计划交期 ${dueDate} 倒排各阶段完成日期（设计约占 25%、采购 25%、装配 20%、调试 15%、发货 7%、现场 8%），可逐项修改。` },
+        notice: { type: 'info', text: internal ? `已按计划交期 ${dueDate} 倒排各阶段，预留内部评审时间。` : `已按计划交期 ${dueDate} 倒排各阶段完成日期（设计约占 25%、采购 25%、装配 20%、调试 15%、发货 7%、现场 8%），可逐项修改。` },
       }),
     }]
   }

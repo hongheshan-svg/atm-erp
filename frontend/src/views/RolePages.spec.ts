@@ -28,7 +28,11 @@ async function render(component: Component, path: string) {
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear(); sessionStorage.clear()
   user.value = { id: 11, roles: ['warehouse'] }
-  vi.mocked(read).mockImplementation(async path => path.endsWith('/locations/') ? ['主仓'] : project)
+  vi.mocked(read).mockImplementation(async path => {
+    if (path.endsWith('/locations/')) return ['主仓']
+    if (path === '/business/projects/') return { results: [], count: 0 }
+    return project
+  })
 })
 it('库存从日常入口进入原采购收货，保留项目并覆盖部分收货状态', async () => {
   const { wrapper, router } = await render(InventoryPage, '/inventory?section=receipts&project=7')
@@ -127,19 +131,71 @@ it('非管理员不能进入期初初始化；设置仍提供再次查看岗位�
   expect(wrapper.findAll('a').some(link => link.attributes('href') === '/workbench?guide=show')).toBe(true)
   wrapper.unmount()
 })
-it('BOM 未选项目时列出在推进中的项目，点一下进入该项目 BOM', async () => {
+it('BOM 默认列出所有状态及第十个以后的项目，点击卡片进入相应 BOM', async () => {
   user.value = { id: 2, roles: ['mechanical_engineer'] }
-  vi.mocked(read).mockImplementation(async path => path === '/business/projects/' ? { results: [
-    { id: 7, code: 'PRJ-7', name: '装配线', status: 'active' },
+  const results = [
+    ...Array.from({ length: 10 }, (_, id) => ({ id: id + 20, code: `P${id}`, name: '同名项目', status: 'active' })),
+    project,
     { id: 8, code: 'PRJ-8', name: '已结项目', status: 'closed' },
     { id: 9, code: 'PRJ-9', name: '新需求', status: 'draft', customer_name: '甲客户', due_date: '2026-12-01' },
-  ] } : project)
+    { id: 10, code: 'PRJ-10', name: '交付项目', status: 'delivering' },
+    { id: 11, code: 'PRJ-11', name: '验收项目', status: 'warranty' },
+    { id: 12, code: 'PRJ-12', name: '取消项目', status: 'cancelled' },
+  ]
+  vi.mocked(read).mockResolvedValueOnce({ results, count: results.length })
   const { wrapper, router } = await render(BOMPage, '/bom')
   const links = wrapper.get('.bom-landing').findAll('a')
-  expect(links.map(link => link.find('strong').text())).toEqual(['装配线', '新需求'])
-  expect(links[1]!.text()).toContain('PRJ-9 · 甲客户 · 交期 2026-12-01')
-  await links[0]!.trigger('click')
+  expect(links).toHaveLength(results.length)
+  expect(links.slice(10).map(link => link.get('.status-badge').text())).toEqual(['执行中', '已结项', '需求中', '交付中', '已验收', '已取消'])
+  expect(links[12]!.text()).toContain('甲客户')
+  expect(links[12]!.text()).toContain('交期 2026-12-01')
+  await links[10]!.trigger('click')
   await flushPromises()
   expect(router.currentRoute.value.query.project).toBe('7')
+  expect(wrapper.findComponent({ name: 'BOMDemand' }).props('projectId')).toBe(7)
+  wrapper.unmount()
+})
+it('BOM 按组翻页，查看已完成项目返回时保留进度，切换分组回到第一页', async () => {
+  const closed = { ...project, status: 'closed' }
+  vi.mocked(read).mockImplementation(async (path, params) => {
+    if (path.endsWith('/7/')) return closed
+    return params?.phase === 'completed' ? { count: 51, results: [closed] } : { count: 0, results: [] }
+  })
+  const { wrapper } = await render(BOMPage, '/bom')
+  const choose = async (label: string) => {
+    await wrapper.findAll('[aria-label="项目进度"] button').find(b => b.text() === label)!.trigger('click')
+    await flushPromises()
+  }
+  await choose('已完成')
+  await wrapper.get('.pager-compact button:last-child').trigger('click')
+  await flushPromises()
+  const query = { ordering: 'phase', phase: 'completed', page: 2, page_size: 50 }
+  expect(read).toHaveBeenLastCalledWith('/business/projects/', query)
+  await wrapper.get('.bom-landing a').trigger('click')
+  await flushPromises()
+  expect(wrapper.findComponent({ name: 'BOMDemand' }).props('status')).toBe('closed')
+  await wrapper.get('.module-toolbar-target button').trigger('click')
+  await flushPromises()
+  expect(read).toHaveBeenLastCalledWith('/business/projects/', query)
+  await choose('进行中')
+  expect(read).toHaveBeenLastCalledWith('/business/projects/', { ...query, phase: 'ongoing', page: 1 })
+  expect(wrapper.text()).toContain('当前分组暂无项目')
+  wrapper.unmount()
+})
+it('BOM 切换分组时忽略过期结果，读取失败可重试', async () => {
+  let resolveOld!: (data: unknown) => void
+  vi.mocked(read).mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+    .mockRejectedValueOnce(new Error('未能读取项目'))
+    .mockResolvedValueOnce({ count: 1, results: [{ ...project, name: '已终止', status: 'cancelled' }] })
+  const { wrapper } = await render(BOMPage, '/bom')
+  await wrapper.get('[aria-label="项目进度"] button:last-child').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain('项目加载失败')
+  await wrapper.get('[role="alert"] button').trigger('click')
+  await flushPromises()
+  resolveOld({ count: 1, results: [project] })
+  await flushPromises()
+  expect(wrapper.get('.bom-landing a').text()).toContain('已终止')
+  expect(wrapper.text()).not.toContain('装配线')
   wrapper.unmount()
 })

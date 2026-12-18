@@ -100,6 +100,233 @@ class ExecutionFixtures(BusinessFixtures):
         delivery.refresh_from_db()
 
 
+class ProjectTypeTests(ExecutionFixtures, TestCase):
+    def setUp(self):
+        self.setup_execution()
+
+    def create(self, kind, **extra):
+        data = {
+            'name': '样机',
+            'manager': self.users['manager'].pk,
+            'project_type': kind,
+            'members': [self.users['member'].pk],
+            **extra,
+        }
+        return Project.objects.get(pk=self.post('manager', 'projects/', data, status=201)['id'])
+
+    def test_close_and_reopen_without_delivery(self):
+        for kind in ('research', 'trial', 'self_use', 'presale'):
+            project = self.create(kind)
+            path = f'projects/{project.pk}/'
+            self.assertEqual(self.get('manager', path)['customer_name'], '')
+            self.assertFalse(self.get('manager', path)['requires_delivery'])
+            self.assertEqual(self.get('manager', 'projects/', {'project_type': kind})['count'], 1)
+            self.post('manager', path + 'ship/', {'quantity': 1}, status=409)
+            task = self.task(project)
+            checks = self.get('manager', path + 'readiness/')
+            self.assertEqual(checks['ship'], [])
+            self.assertNotIn('deliveries', [check['key'] for check in checks['close']])
+            self.post('manager', path + 'close/', {'reason': '尚未完成'}, status=409)
+            self.complete(task)
+            self.post('member', path + 'close/', {'reason': '越权'}, status=403)
+            self.post('manager', path + 'close/', {'reason': '内部确认完成'})
+            self.assertEqual(self.get('manager', path)['status'], 'closed')
+            self.post('manager', path + 'reopen/', {'reason': '补充设计'})
+            self.assertEqual(self.get('manager', path)['status'], 'active')
+        self.assertFalse(Delivery.objects.exists())
+        self.assertFalse(Entry.objects.exists())
+
+    def test_delivery_nodes_are_not_scheduled_until_conversion(self):
+        project = self.create('presale', members=[self.users['sales_manager'].pk])
+        params = {'project': project.pk}
+        template = self.get('manager', 'tasks/milestone-template/', params)
+        self.assertEqual([stage['value'] for stage in template['stages']], ['design', 'purchase', 'assembly', 'test'])
+        self.assertFalse(any(node['system_managed'] for node in template['nodes']))
+        summary = self.get('manager', 'tasks/milestone-summary/', params)
+        self.assertEqual(summary['missing'], len(template['nodes']))
+        self.post(
+            'manager',
+            'tasks/',
+            {**params, 'kind': 'shipping', 'milestone': 'shipping_dispatch', 'assignee': project.manager_id},
+            status=400,
+        )
+        sale = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                'name': '合同设备',
+                'customer': self.customer.pk,
+                'manager': self.users['sales_manager'].pk,
+                'quote_amount': '800',
+                'estimate_materials': '100',
+                'estimate_labor': '20',
+                'estimate_expenses': '30',
+            },
+            status=201,
+        )['id']
+        Project.objects.filter(pk=project.pk).update(budget_materials=50, budget_labor=60, budget_expenses=70)
+        data = {
+            'date': TODAY,
+            'presale_project': project.pk,
+            'milestones': [{'title': '合同款', 'amount': '800', 'due_date': TODAY}],
+        }
+        choices = f'sales/{sale}/presale-projects/'
+        self.assertEqual(self.get('sales_manager', choices + f'{project.pk}/')['id'], project.pk)
+        self.get('sales_manager', f'projects/{project.pk}/', status=403)
+        self.post('sales_manager', f'sales/{sale}/sign/', data)
+        project.refresh_from_db()
+        self.assertEqual((project.budget_materials, project.budget_labor, project.budget_expenses), (50, 60, 70))
+        self.assertEqual(len(self.get('manager', 'tasks/milestone-template/', params)['stages']), 6)
+        self.assertTrue(self.get('manager', f'projects/{project.pk}/readiness/')['ship'])
+        self.post('admin', f'sales/{sale}/unsign/', {'reason': '更正合同'})
+        self.post('sales_manager', f'sales/{sale}/sign/', {k: v for k, v in data.items() if k != 'presale_project'})
+        self.assertEqual(project.entries.filter(cancelled=False, kind='receivable').count(), 1)
+        self.assertEqual(Project.objects.count(), 1)
+
+    def test_customer_mismatch_and_completed_projects_cannot_convert(self):
+        from apps.business.models import Partner
+
+        other = Partner.objects.create(code='P2', kind='customer', name='其他客户')
+        project = self.create('presale', customer=other.pk)
+        closed = self.create('presale')
+        self.post('manager', f'projects/{closed.pk}/close/', {'reason': '项目终止'})
+        sale = self.post(
+            'admin',
+            'sales/',
+            {
+                'name': '合同设备',
+                'customer': self.customer.pk,
+                'manager': self.users['admin'].pk,
+                'quote_amount': '800',
+            },
+            status=201,
+        )['id']
+        self.assertEqual(self.get('admin', f'sales/{sale}/presale-projects/')['count'], 0)
+        for candidate in (project, closed, self.create('trial')):
+            self.post(
+                'admin',
+                f'sales/{sale}/sign/',
+                {
+                    'date': TODAY,
+                    'presale_project': candidate.pk,
+                    'milestones': [{'title': '合同款', 'amount': '800', 'due_date': TODAY}],
+                },
+                status=409,
+            )
+        self.assertFalse(Entry.objects.exists())
+
+    def test_type_edit_and_boundaries(self):
+        for kind in ('sales', 'unknown'):
+            self.post(
+                'manager',
+                'projects/',
+                {'name': '未填客户', 'manager': self.users['manager'].pk, 'project_type': kind},
+                status=400,
+            )
+        old = self.create('sales', customer=self.customer.pk)
+        self.post('manager', f'projects/{old.pk}/close/', {'reason': '跳过交付'}, status=409)
+        self.post(
+            'manager',
+            f'projects/{old.pk}/edit/',
+            {'reason': '确认内部研发', 'project_type': 'research', 'customer': None},
+        )
+        old.refresh_from_db()
+        self.assertIsNone(old.customer_id)
+        self.post('manager', f'projects/{old.pk}/edit/', {'reason': '缺客户', 'project_type': 'sales'}, status=400)
+        signed = self.active_project()
+        self.post('manager', f'projects/{signed.pk}/edit/', {'reason': '跳过交付', 'project_type': 'trial'}, status=409)
+        self.post('manager', f'projects/{signed.pk}/close/', {'reason': '跳过交付'}, status=409)
+
+    def test_presale_sign_preserves_execution_facts_and_creates_receivable_once(self):
+        from unittest.mock import patch
+
+        from apps.business.services import finance
+
+        project = self.create('presale', requirements='保留设计说明')
+        path = f'projects/{project.pk}/'
+        self.post(
+            'manager',
+            path + 'revise-bom/',
+            {'expected_revision': self.bom_version(project.pk), 'lines': [{'item': self.item.pk, 'quantity': '4'}]},
+        )
+        task = self.task(project)
+        self.time(task)
+        self.complete(task)
+        purchase = self.purchase(project, qty='4')
+        self.post('manager', path + 'close/', {'reason': '采购未完成'}, status=409)
+        self.post(
+            'warehouse',
+            f'purchases/{purchase.pk}/receive/',
+            {'lines': [{'line': purchase.lines.get().pk, 'quantity': '4'}], 'reason': '试制收货'},
+        )
+        stock = Stock.objects.get()
+        self.post(
+            'warehouse', 'stocks/issue/', {'project': project.pk, 'stock': stock.pk, 'quantity': 2, 'reason': '领料'}
+        )
+        self.post('manager', path + 'close/', {'reason': '应付未清'}, status=409)
+
+        def facts():
+            return (
+                project.code,
+                project.manager_id,
+                list(project.members.values_list('pk', flat=True)),
+                list(BOMLine.objects.filter(project=project).values()),
+                list(project.purchases.values()),
+                list(StockMove.objects.filter(project=project).order_by('pk').values()),
+                list(Stock.objects.values()),
+                list(project.entries.filter(kind='payable').values()),
+                finance.cost(project),
+            )
+
+        before = facts()
+        self.assertGreater(Decimal(before[-1]['materials']), 0)
+        sale = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                'name': '合同设备',
+                'customer': self.customer.pk,
+                'manager': self.users['sales_manager'].pk,
+                'quote_amount': '800',
+            },
+            status=201,
+        )['id']
+        url = f'sales/{sale}/'
+        data = {
+            'date': TODAY,
+            'presale_project': project.pk,
+            'milestones': [{'title': '合同款', 'amount': '800', 'due_date': TODAY}],
+        }
+        choices = url + 'presale-projects/'
+        self.assertEqual(self.get('sales_manager', choices)['count'], 0)
+        self.post('sales_manager', url + 'sign/', data, status=409)
+        self.post('manager', url + 'sign/', data, status=403)
+        self.assertEqual(
+            self.get('admin', choices, {'search': project.code})['results'],
+            [{'id': project.pk, 'code': project.code, 'name': project.name}],
+        )
+        self.post('admin', url + 'sign/', {**data, 'project_code': 'NEW'}, status=400)
+        with (
+            patch.object(finance, 'record_contract', side_effect=RuntimeError('应收失败')),
+            self.assertRaises(RuntimeError),
+        ):
+            self.post('admin', url + 'sign/', data)
+        project.refresh_from_db()
+        self.assertEqual(project.project_type, 'presale')
+        self.assertFalse(AuditLog.objects.filter(operation='project.convert_presale').exists())
+        self.assertEqual(before, facts())
+        result = self.post('admin', url + 'sign/', data, key='convert-presale')
+        self.assertEqual(result, self.post('admin', url + 'sign/', data, key='convert-presale'))
+        project.refresh_from_db()
+        self.assertEqual((result['project'], project.project_type, project.status), (project.pk, 'sales', 'active'))
+        self.assertEqual((project.customer, project.requirements), (self.customer, '保留设计说明'))
+        self.assertEqual(before, facts())
+        self.assertEqual(Project.objects.count(), 1)
+        self.assertEqual(project.entries.get(kind='receivable').amount, 800)
+        self.assertEqual(self.get('admin', choices)['count'], 0)
+        self.post('manager', path + 'close/', {'reason': '转正后必须验收'}, status=409)
+
+
 class ExecutionTests(ExecutionFixtures, TestCase):
     def test_task_time_receipt_and_net_history_survive_correction_and_archiving(self):
         project = self.active_project()
@@ -1411,6 +1638,36 @@ class ProjectRiskListTests(ExecutionFixtures, TestCase):
         for params in ({'ordering': 'name'}, {'overdue': 'yes'}):
             with self.subTest(params=params):
                 self.assertEqual(self.clients['manager'].get('/api/business/projects/', params).status_code, 400)
+
+    def test_bom_project_phases_are_scoped_and_sorted_before_pagination(self):
+        today = date.fromisoformat(TODAY)
+        projects = {}
+        for status in Project.Status.values:
+            project = Project.objects.create(
+                code=f'PH-{status}',
+                name='阶段筛选',
+                customer=self.customer,
+                manager=self.users['manager'],
+                due_date=today if status in ('warranty', 'closed', 'cancelled') else today + timedelta(days=1),
+            )
+            project.members.add(self.users['member'])
+            projects[status] = force_status(project, status)
+        ongoing = ['delivering', 'active', 'quoted', 'draft']
+        completed = ['closed', 'warranty']
+        expected = ongoing + completed + ['cancelled']
+        for phase, statuses in (
+            ('', expected),
+            ('ongoing', ongoing),
+            ('completed', completed),
+            ('cancelled', ['cancelled']),
+        ):
+            rows = self.rows('member', phase=phase, ordering='phase')
+            self.assertEqual([row['status'] for row in rows], statuses)
+        self.assertEqual(self.rows(ordering='phase', page_size=2, page=3)[0]['id'], projects['closed'].pk)
+        projects['closed'].members.clear()
+        self.assertEqual(self.rows('member', phase='completed', search='PH-closed'), [])
+        self.assertEqual(self.rows('manager', phase='completed', search='PH-closed')[0]['id'], projects['closed'].pk)
+        self.assertEqual(self.clients['manager'].get('/api/business/projects/', {'phase': 'bad'}).status_code, 400)
 
     def test_started_filter_and_delivery_stage(self):
         project = self.ready_project()

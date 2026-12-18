@@ -22,6 +22,28 @@ class ReportTests(BusinessFixtures, TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.data
 
+    def test_internal_costs_do_not_reduce_sales_margin(self):
+        previous = self.report()['summary']
+        internal = Project.objects.create(
+            name='内部试制', code='PROTOTYPE', manager=self.users['manager'], status='active', project_type='trial'
+        )
+        self.post(
+            'finance',
+            'entries/expense/',
+            {
+                'project': internal.pk,
+                'title': '研发支出',
+                'amount': '500',
+                'due_date': timezone.localdate().isoformat(),
+            },
+            status=201,
+        )
+        summary = self.report()['summary']
+        self.assertEqual(summary['actual_cost'], '500.00')
+        for key in ['gross_margin_pct', 'contract_amount', 'gross_profit']:
+            self.assertEqual(summary[key], previous[key])
+        self.assertEqual(reports.company_overview()['backlog_count'], 1)
+
     def test_role_boundaries(self):
         for role in ['manager', 'finance', 'purchaser', 'warehouse', 'member']:
             self.assertEqual(self.clients[role].get('/api/business/reports/').status_code, 403)

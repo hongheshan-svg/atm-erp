@@ -190,6 +190,8 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
         return project_allowed(self.context['request'].user, obj, PRODUCTION_MANAGERS)
 
     def get_can_register_service(self, obj):
+        if not obj.requires_delivery:
+            return False
         if obj.status == 'closed':
             return self.get_can_manage(obj)
         return self.get_can_manage_production(obj) and obj.status in {'delivering', 'warranty'}
@@ -210,7 +212,7 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
     contract_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
     contract_date = serializers.DateField(read_only=True)
     sensitive_fields = ('quote_amount', 'contract_amount')
-    customer_name = serializers.CharField(source='customer.name', read_only=True)
+    customer_name = serializers.CharField(read_only=True)
     manager_name = PersonNameField(source='manager')
     # 仅项目列表、详情的查询带这些统计；其他入口（如删除快照）没有统计时返回空。
     task_total = serializers.SerializerMethodField()
@@ -259,6 +261,8 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
             'members',
             'member_names',
             'has_sale',
+            'project_type',
+            'requires_delivery',
             'task_supervisors',
             'supervisor_revision',
             'kickoff_date',
@@ -841,7 +845,7 @@ class EntrySerializer(serializers.ModelSerializer):
         if obj.purchase_id:
             return obj.purchase.supplier.name
         # 费用没有固定往来单位，应收的对方就是项目客户。
-        return obj.project.customer.name if obj.kind == 'receivable' else ''
+        return obj.project.customer_name if obj.kind == 'receivable' else ''
 
     def schedule(self, obj):
         """状态、到期日、当前到期金额和到期明细都出自同一份账期拆分，每行只算一次。"""
@@ -1271,7 +1275,7 @@ class PaymentSerializer(serializers.ModelSerializer):
     def get_partner_name(self, obj):
         if obj.entry.purchase_id:
             return obj.entry.purchase.supplier.name
-        return obj.entry.project.customer.name if obj.entry.kind == 'receivable' else ''
+        return obj.entry.project.customer_name if obj.entry.kind == 'receivable' else ''
 
     class Meta:
         model = Payment
