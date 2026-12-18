@@ -1,5 +1,6 @@
-from django.db.models import DecimalField, Sum, Value
+from django.db.models import DecimalField, Q, Sum, Value
 from django.db.models.functions import Coalesce
+from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -178,6 +179,25 @@ class SalesView(ImportableMixin, ReadView):
         if file_format:
             return customer_reconciliation.export(request.user, request.query_params, file_format)
         return Response(customer_reconciliation.listing(request.user, request.query_params))
+
+    def _presale_choices(self, request, pk):
+        # 搜索词只过滤候选项目，不参与销售单本身的查找。
+        sale = get_object_or_404(self.get_queryset(), pk=pk)
+        projects = sales.presale_candidates(request.user, sale)
+        if sale.project_id or sale.status != 'quoted':
+            return projects.none()
+        return projects.order_by('-pk').values('id', 'code', 'name')
+
+    @action(detail=True, methods=['get'], url_path='presale-projects')
+    def presale_projects(self, request, pk=None):
+        projects = self._presale_choices(request, pk)
+        if term := request.query_params.get('search', '').strip():
+            projects = projects.filter(Q(code__icontains=term) | Q(name__icontains=term))
+        return self.get_paginated_response(self.paginate_queryset(projects))
+
+    @action(detail=True, methods=['get'], url_path=r'presale-projects/(?P<project_id>[0-9]+)')
+    def presale_project(self, request, pk=None, project_id=None):
+        return Response(get_object_or_404(self._presale_choices(request, pk), pk=project_id))
 
     @action(detail=True, methods=['get'], url_path='quote-print')
     def quote_print(self, request, pk=None):

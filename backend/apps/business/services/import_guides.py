@@ -165,7 +165,7 @@ QUICK_START = {
     ),
     'projects': (
         '先确认是否已有销售单：已签约的销售请从销售签约生成项目，避免建两次。',
-        '项目名称、客户编码、负责人姓名或账号必填；负责人须是项目经理或管理员。',
+        '项目名称、负责人必填。销售项目须填客户编码，内部研发、试制、自用和售前项目可不填客户。',
         '例如直接新建执行项目：填真实项目名称、客户编码、项目经理姓名。'
         '要导入设计/装配/调试任务，请使用项目任务模板；要导入物料需求，请使用BOM模板。',
     ),
@@ -491,6 +491,12 @@ OVERRIDES = {
         '各行填写不同原因时合并保存，合计最多500字符；未超出留空。',
         '备件随设备发运',
     ),
+    ('projects', 'project_type'): (
+        '选填',
+        '销售项目、内部研发、试制项目、自用项目、售前项目。留空按销售项目处理。',
+        '销售项目',
+    ),
+    ('projects', 'customer'): ('条件必填', '销售项目填写已启用客户或双用途单位的编码，其他类型可留空。', 'C001'),
     ('projects', 'manager'): ('必填', FIELDS['manager'][1] + '须具备项目经理、总经理或管理员岗位。', '刘经理'),
     ('sales', 'manager'): ('必填', FIELDS['manager'][1] + '须具备销售经理、总经理或管理员岗位。', '刘经理'),
     ('tasks', 'kind'): (
@@ -752,7 +758,7 @@ def choices(resource, key):
         return list(Item.ProductCategory.labels)
     if key == 'method':
         return ['银行转账', '银行承兑', '商业承兑', '现金', '其他']
-    if key in ('part_type', 'payment_term'):
+    if key in ('part_type', 'payment_term', 'project_type'):
         return list(ENUMS[key])
     if (resource, key) == ('acceptance-bills', 'bill_type'):
         return ['银行承兑', '商业承兑']
@@ -812,6 +818,9 @@ def required_condition(resource, column, letters):
     key = column['key']
     if column['required'] == '必填':
         return 'TRUE'
+    if resource == 'projects' and key == 'customer' and 'project_type' in letters:
+        kind = f'TRIM(${letters["project_type"]}2&"")'
+        return f'OR({kind}="",{kind}="销售项目",{kind}="sales")'
     if resource == 'bom' and key in ('name', 'specification', 'product_category', 'unit'):
         return f'LEN(TRIM(${letters["code"]}2&""))=0'
     if resource == 'invoices' and key == 'partner':

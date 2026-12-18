@@ -62,6 +62,8 @@ LABELS = {
     'project_code': '项目编号',
     'customer': '客户ID',
     'customer_name': '客户名称',
+    'project_type': '项目类型',
+    'requires_delivery': '需交付验收',
     'supplier': '供应商ID',
     'supplier_name': '供应商名称',
     'manager': '负责人',
@@ -380,6 +382,10 @@ def document(name, headers, rows, file_format='csv', numeric=(), *, sheet_name='
 def export_rows(name, rows, file_format='csv', fields=None, exclude=()):
     flattened = []
     for row in rows:
+        if 'project_type' in row:
+            from ..models import Project
+
+            row = {**row, 'project_type': Project.Type(row['project_type']).label}
         if isinstance(row.get('lines'), list):
             parent = {key: value for key, value in row.items() if key != 'lines'}
             flattened.extend(

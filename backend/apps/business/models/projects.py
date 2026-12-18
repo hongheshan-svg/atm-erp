@@ -8,7 +8,7 @@ from django.db import models
 from django.db.models import Q
 
 from apps.core.models import BaseModel, ImmutableLedger
-from apps.core.workflow import StatusFlow
+from apps.core.workflow import StatusFlow, StatusFlowError
 
 from .fields import money
 
@@ -18,10 +18,10 @@ class Project(StatusFlow, BaseModel):
     STATUS_FLOW = {
         'draft': {'active', 'cancelled', 'quoted'},
         'quoted': {'active', 'cancelled', 'draft'},
-        'active': {'cancelled', 'delivering', 'draft', 'quoted'},
+        'active': {'cancelled', 'delivering', 'draft', 'quoted', 'closed'},
         'delivering': {'warranty'},
         'warranty': {'closed'},
-        'closed': {'warranty'},
+        'closed': {'warranty', 'active'},
         'cancelled': {'active', 'draft', 'quoted'},
     }
 
@@ -36,7 +36,36 @@ class Project(StatusFlow, BaseModel):
 
     code = models.CharField(max_length=30, unique=True)
     name = models.CharField(max_length=150)
-    customer = models.ForeignKey('Partner', models.PROTECT, related_name='projects')
+
+    class Type(models.TextChoices):
+        SALES = 'sales', '销售项目'
+        RESEARCH = 'research', '内部研发'
+        TRIAL = 'trial', '试制项目'
+        SELF_USE = 'self_use', '自用项目'
+        PRESALE = 'presale', '售前项目'
+
+    project_type = models.CharField(max_length=16, choices=Type.choices, default=Type.SALES)
+    customer = models.ForeignKey('Partner', models.PROTECT, related_name='projects', null=True, blank=True)
+
+    @property
+    def requires_delivery(self):
+        return self.project_type == self.Type.SALES
+
+    @property
+    def customer_name(self):
+        return self.customer.name if self.customer_id else ''
+
+    def save(self, *args, **kwargs):
+        # 直接结项和重开执行仅用于非交付项目，销售项目仍须经过交付和验收。
+        before = getattr(self, '_status_loaded', None)
+        after = self.__dict__.get('status')
+        if before and after and before != after:
+            direct = {before, after} == {'active', 'closed'}
+            delivery = bool({before, after} & {'delivering', 'warranty'})
+            if (direct and self.requires_delivery) or (delivery and not self.requires_delivery):
+                raise StatusFlowError(self.status_flow_message(before, after))
+        return super().save(*args, **kwargs)
+
     manager = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='managed_projects')
     members = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name='projects', db_table='lean_project_member')
     kickoff_date = models.DateField(null=True, blank=True)
@@ -69,6 +98,15 @@ class Project(StatusFlow, BaseModel):
     class Meta(BaseModel.Meta):
         db_table = 'lean_project'
         constraints = [
+            models.CheckConstraint(
+                condition=Q(project_type='sales', customer__isnull=False)
+                | Q(
+                    project_type__in=['research', 'trial', 'self_use', 'presale'],
+                    is_stock_pool=False,
+                    status__in=['active', 'closed', 'cancelled'],
+                ),
+                name='lean_project_delivery_type',
+            ),
             models.CheckConstraint(condition=Q(equipment_quantity__gt=0), name='lean_equipment_positive'),
             models.UniqueConstraint(
                 fields=['is_stock_pool'],

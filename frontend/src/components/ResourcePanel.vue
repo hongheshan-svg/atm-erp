@@ -35,7 +35,7 @@ import StatusBadge from './StatusBadge.vue'
 import RecordContext from './RecordContext.vue'
 import RemoteSelect from './RemoteSelect.vue'
 import { scopedImportProject } from '../utils/import-context'
-import { datedResources, extraFilters, filterQuery, isOverdueCell, recordPages, resourceFilters, searchableResources, sidePanelResources, sortableColumns } from '../resource-ui'
+import { datedResources, projectTypes, extraFilters, filterQuery, isOverdueCell, recordPages, resourceFilters, searchableResources, sidePanelResources, sortableColumns } from '../resource-ui'
 import { preference, preferencesReady, setPreference } from '../preferences'
 import { overlayOpen, typing } from '../shortcuts'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -364,7 +364,7 @@ function columnWidth(col: { key: string; format?: unknown }) {
   if (props.resource === 'bank-records' && key === 'account') return 200
   if (['bank-records', 'acceptance-bills'].includes(props.resource) && key === 'suggestion') return 280
   if (key === 'is_active') return 80
-  if (key === 'status') return 100
+  if (key === 'status' || key === 'project_type') return 100
   if (key === 'unit') return 64
   if (['discipline_label', 'logged_hours'].includes(key)) return 104
   if (nameColumns.has(key)) return 180
@@ -457,7 +457,7 @@ function mobileSummary(row: Row): string[] {
   // 状态已有独立的列，窄屏的名称格下改写成「计划日期 · 执行人」，不再把状态重复一遍。
   // 项目名已在任务名下面的副行里；只由本人执行的任务不必每张卡片再写自己的名字，多人共同执行时照常列出全部执行人。
   if (props.resource === 'tasks') return lines(joined(row.due_date ? `计划 ${row.due_date}` : '', onlyMine(row) ? '' : row.assignee_name), mobileTasks.value ? joined(row.stage_label, row.milestone_label) : '')
-  if (props.resource === 'projects') return [joined(row.customer_name, row.due_date ? `交期 ${row.due_date}` : '', row.manager_name)]
+  if (props.resource === 'projects') return [joined(projectTypes[row.project_type], row.customer_name, row.due_date ? `交期 ${row.due_date}` : '', row.manager_name)]
   if (mobileTasks.value) {
     if (props.resource === 'purchases') {
       const amount = row.total_amount ?? row.amount

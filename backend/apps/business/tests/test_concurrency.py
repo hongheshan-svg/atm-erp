@@ -454,6 +454,36 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
         self.assertEqual((project.status, sale.status), ('active', 'signed'))
         self.assertEqual(list(project.members.values_list('pk', flat=True)), [self.users['member'].pk])
 
+    def test_two_sales_cannot_convert_the_same_presale_project(self):
+        project = Project.objects.create(
+            code='PRE-1', name='试制', manager=self.users['manager'], project_type='presale', status='active'
+        )
+        requests = []
+        for code in ('SO-PRE-1', 'SO-PRE-2'):
+            sale = SalesOrder.objects.create(
+                code=code,
+                name='合同设备',
+                customer=self.customer,
+                manager=self.users['general_manager'],
+                status='quoted',
+                quote_amount=100,
+            )
+            requests.append(
+                (
+                    'general_manager',
+                    f'sales/{sale.pk}/sign/',
+                    {
+                        'date': TODAY,
+                        'presale_project': project.pk,
+                        'milestones': [{'title': '合同款', 'amount': '100', 'due_date': TODAY}],
+                    },
+                )
+            )
+        results = self.together(requests)
+        self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
+        self.assertEqual(SalesOrder.objects.filter(project=project, status='signed').count(), 1)
+        self.assertEqual(project.entries.filter(kind='receivable').count(), 1)
+
     def test_concurrent_approvals_create_one_payable(self):
         purchase = self.purchase(self.project, approve=False)
         results = self.together([('manager', f'purchases/{purchase.pk}/approve/', {})] * 2)

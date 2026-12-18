@@ -178,8 +178,10 @@ class ProductionResponsibilityTests(BusinessFixtures, TestCase):
 
     def test_post_shipment_stage_task_cancel_is_left_to_project_manager(self):
         before_shipment = self.task('assembly')
-        self.delivery()
+        delivery = self.delivery()
         mistaken = self.task('assembly')
+        # 保证误建任务严格晚于首批发货，避免系统时钟精度导致两者同一时刻。
+        Task.objects.filter(pk=mistaken.pk).update(created_at=delivery.created_at + timedelta(seconds=1))
         self.assertTrue(self.read(f'tasks/{mistaken.pk}/')['can_manage'])
         self.assertFalse(self.read(f'tasks/{mistaken.pk}/')['can_cancel'])
         before = ActionReceipt.objects.count(), AuditLog.objects.count()

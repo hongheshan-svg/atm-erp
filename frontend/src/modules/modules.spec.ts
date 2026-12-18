@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { all, read } from '../api'
 import { actionCommand, actionNames, createCommand } from '../business'
 import { user } from '../session'
+import { defaults, fieldIssues, payload } from '../forms'
 import { navigation } from '../navigation'
 import { userFields } from './settings'
 
@@ -182,7 +183,7 @@ describe('模块边界', () => {
     expect(customerField.remoteFilter?.({ kind: 'supplier' })).toBe(false)
     const sign = await actionCommand('sales', { id: 7, manager: 2, quote_amount: '100' }, '签约')
     expect(sign.path).toBe('/business/sales/7/sign/')
-    expect(sign.fields.map((f) => f.key)).toEqual(['date', 'contract_number', 'project_code', 'manager', 'members', 'milestones', 'milestone_mismatch', 'early_due_notice'])
+    expect(sign.fields.map((f) => f.key)).toEqual(['date', 'contract_number', 'project_mode', 'presale_project', 'project_code', 'manager', 'members', 'milestones', 'milestone_mismatch', 'early_due_notice'])
     expect(actionNames('projects', { status: 'quoted' })).not.toContain('签约')
     expect(actionNames('sales', { status: 'quoted' })).toContain('签约')
   })
@@ -229,6 +230,22 @@ describe('模块边界', () => {
     expect(command.prepare?.({ name: '更正' })).toEqual({ name: '更正', requirements: '', due_date: null, expected_updated_at: row.updated_at })
     expect(command.prepare?.({ name: '更正', requirements: '新需求', due_date: '2026-12-01' })).toEqual({ name: '更正', requirements: '新需求', due_date: '2026-12-01', expected_updated_at: row.updated_at })
     expect(command.fields.find(f => f.key === 'reason')?.hint).toContain('重新报价')
+  })
+
+  it('新建内部项目不强制客户，不显示交付字段，结项和销售交付入口互斥', async () => {
+    user.value = { id: 1, roles: ['manager'] }
+    vi.mocked(all).mockResolvedValue([{ id: 1, roles: ['manager'] }])
+    const cmd = await createCommand('projects')
+    const data = { ...defaults(cmd.fields), name: '研发测试', manager: 1 }
+    expect(fieldIssues(cmd.fields, data).some(issue => issue.path === 'customer')).toBe(true)
+    const internal = { ...data, project_type: 'research' }
+    expect(fieldIssues(cmd.fields, internal)).toEqual([])
+    expect(payload(cmd.fields, internal)).toEqual({ name: '研发测试', manager: 1, project_type: 'research', members: [] })
+    const row = { status: 'active', requires_delivery: false }
+    expect(actionNames('projects', row)).toContain('结项')
+    expect(actionNames('projects', row)).not.toContain('发货')
+    expect(actionNames('projects', { ...row, status: 'closed' })).not.toContain('登记售后')
+    expect(actionNames('projects', { ...row, requires_delivery: true })).not.toContain('结项')
   })
 
   it('编辑表单清空选填项时提交空值，已编码物料的只读字段不提交', async () => {

@@ -1,4 +1,4 @@
-from django.db.models import Count, F, Q
+from django.db.models import Case, Count, F, Q, When
 from django.utils import timezone
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -86,7 +86,7 @@ class ProjectView(ImportableMixin, ReadView):
     serializer_class = ProjectSerializer
     write_roles = MANAGERS
     search_fields = ['code', 'name']
-    filterset_fields = ['status', 'customer', 'manager']
+    filterset_fields = ['status', 'customer', 'manager', 'project_type']
 
     def get_permissions(self):
         if self.action == 'progress':
@@ -109,9 +109,20 @@ class ProjectView(ImportableMixin, ReadView):
             self.write_roles = MANAGERS
         return super().get_permissions()
 
+    # BOM 项目入口在分页前分组，保留原始状态和项目读取范围。
+    PHASES = {
+        'ongoing': ('draft', 'quoted', 'active', 'delivering'),
+        'completed': ('warranty', 'closed'),
+        'cancelled': ('cancelled',),
+    }
     # 列表排序只开放这几种；默认仍按创建倒序。交期为空的项目排在最后。
     ORDERINGS = {
         '-id': ('-id',),
+        'phase': (
+            Case(When(status__in=PHASES['ongoing'], then=0), When(status__in=PHASES['completed'], then=1), default=2),
+            F('due_date').asc(nulls_last=True),
+            '-id',
+        ),
         'due_date': (F('due_date').asc(nulls_last=True), '-id'),
         '-due_date': (F('due_date').desc(nulls_last=True), '-id'),
         '-task_overdue': ('-task_overdue', F('due_date').asc(nulls_last=True), '-id'),
@@ -133,6 +144,10 @@ class ProjectView(ImportableMixin, ReadView):
         params = self.request.query_params
         if self.action == 'list' and str(params.get('include_stock_pool') or '').lower() not in {'true', '1'}:
             queryset = queryset.filter(is_stock_pool=False)
+        if self.action == 'list' and (phase := params.get('phase')):
+            if phase not in self.PHASES:
+                raise ValidationError({'phase': '请选择有效的项目进度。'})
+            queryset = queryset.filter(status__in=self.PHASES[phase])
         overdue = params.get('overdue', '')
         if overdue not in {'', 'true', 'false'}:
             raise ValidationError({'overdue': '请选择是否只看有逾期的项目。'})

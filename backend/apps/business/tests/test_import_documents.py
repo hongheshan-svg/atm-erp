@@ -282,9 +282,9 @@ class DocumentTests(BusinessFixtures, TestCase):
         self.assertEqual(listing['results'][0]['project'], signed['project'])
         self.assertEqual(Document.objects.count(), 1)
         self.assertEqual(len([p for p in Path(self.directory.name).rglob('*') if p.is_file()]), 1)
-        self.assertEqual(
-            self.clients['sales_manager'].get(f'/api/business/documents/{doc.pk}/download/').status_code, 200
-        )
+        download = self.clients['sales_manager'].get(f'/api/business/documents/{doc.pk}/download/')
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(b''.join(download.streaming_content), b'private contract')
 
     def test_order_attachment_permissions_apply_to_listing_export_and_download(self):
         sale = SalesOrder.objects.get(project=self.project)
@@ -304,10 +304,11 @@ class DocumentTests(BusinessFixtures, TestCase):
             listing = client.get(f'/api/business/documents/?project={self.project.pk}')
             self.assertEqual({row['id'] for row in listing.data['results']}, visible)
             for doc_id in [sales_doc, purchase_doc, project_doc]:
-                self.assertEqual(
-                    client.get(f'/api/business/documents/{doc_id}/download/').status_code,
-                    200 if doc_id in visible else 404,
-                )
+                download = client.get(f'/api/business/documents/{doc_id}/download/')
+                self.assertEqual(download.status_code, 200 if doc_id in visible else 404)
+                if doc_id in visible:
+                    # 读完流，让 Django 测试客户端释放附件句柄，Windows 才能清理临时目录。
+                    self.assertTrue(b''.join(download.streaming_content))
             exported = client.get('/api/business/documents/export/?file_format=csv')
             self.assertEqual(exported.status_code, 200)
             if not visible:

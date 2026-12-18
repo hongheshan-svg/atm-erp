@@ -128,6 +128,54 @@ class TransferTests(BusinessFixtures, TestCase):
         self.users['admin'].save()
         self.commit('items', valid, status=403)
 
+    def test_project_template_lists_types_beside_name(self):
+        response = self.clients['manager'].get('/api/business/projects/import-template/', {'file_format': 'xlsx'})
+        book = load_workbook(io.BytesIO(response.content))
+        sheet = book['数据']
+        self.assertEqual([cell.value for cell in sheet[1][:3]], ['项目名称', '项目类型', '客户编码'])
+        dropdown = next(rule for rule in sheet.data_validations.dataValidation if 'B2' in rule)
+        self.assertEqual(dropdown.formula1.strip('"').split(','), list(Project.Type.labels))
+        self.assertIn('条件必填', sheet['C1'].comment.text)
+        self.assertIn('销售项目', sheet['C1'].comment.text)
+        book.close()
+
+    def test_project_type_import_and_old_template(self):
+        for columns, code in [
+            (transfers.SCHEMAS['projects'][1], 'INTERNAL-1'),
+            (transfers.PREVIOUS_PROJECT_COLUMNS, 'OLD-1'),
+        ]:
+            data = {
+                'name': '样机' + code,
+                'manager': 'manager',
+                'code': code,
+                'project_type': '内部研发',
+                'customer': 'C1' if code == 'OLD-1' else '',
+            }
+            output = io.StringIO()
+            writer = csv.writer(output)
+            writer.writerow([label for label, _ in columns])
+            writer.writerow([data.get(key, '') for _, key in columns])
+            preview = self.clients['manager'].post(
+                '/api/business/projects/import-file/',
+                {'file': SimpleUploadedFile('rows.csv', output.getvalue().encode())},
+                format='multipart',
+            )
+            self.assertEqual(preview.status_code, 200, preview.data)
+            self.commit('projects', preview, role='manager')
+        internal = Project.objects.get(code='INTERNAL-1')
+        self.assertEqual((internal.customer_id, internal.project_type), (None, 'research'))
+        self.assertEqual(Project.objects.get(code='OLD-1').project_type, 'sales')
+        export = self.clients['manager'].get('/api/business/projects/export/', {'project_type': 'research'})
+        self.assertIn('INTERNAL-1', export.content.decode())
+        rows = list(csv.DictReader(io.StringIO(export.content.decode('utf-8-sig'))))
+        self.assertEqual([row['项目类型'] for row in rows], ['内部研发'])
+        xlsx = self.clients['manager'].get('/api/business/projects/export/', {'file_format': 'xlsx'})
+        book = load_workbook(io.BytesIO(xlsx.content))
+        header, *values = book.active.values
+        self.assertEqual({row[header.index('项目类型')] for row in values}, {'销售项目', '内部研发'})
+        book.close()
+        self.assertNotIn('OLD-1', export.content.decode())
+
     def test_masterdata_sales_projects_and_grouped_purchase_import(self):
         self.users['manager'].display_name = '刘经理'
         self.users['manager'].save()
@@ -501,6 +549,13 @@ class TransferTests(BusinessFixtures, TestCase):
         self.assertFalse(PurchaseOrder.objects.exists())
 
     def downloaded_preview(self, resource, rows, fmt='csv', *, previous=False):
+        # 旧模板的列序可能与当前不同（项目类型插在项目名称后），按字段键恢复旧版行数据。
+        def values(row):
+            if previous:
+                labels = {key: label for label, key in transfers.SCHEMAS[resource][1]}
+                return [row.get(labels[key], '') for _, key in transfers.PREVIOUS_SCHEMAS[resource]]
+            return [row.get(label, '') for label in headers]
+
         response = self.clients['admin'].get(f'/api/business/{resource}/import-template/', {'file_format': fmt})
         self.assertEqual(response.status_code, 200)
         if fmt == 'csv':
@@ -508,13 +563,13 @@ class TransferTests(BusinessFixtures, TestCase):
             stream = io.StringIO()
             writer = csv.writer(stream)
             writer.writerow([label for label, _ in transfers.PREVIOUS_SCHEMAS[resource]] if previous else headers)
-            writer.writerows([[row.get(label, '') for label in headers] for row in rows])
+            writer.writerows(values(row) for row in rows)
             content = stream.getvalue().encode()
         else:
             book = load_workbook(io.BytesIO(response.content))
             headers = [cell.value for cell in book['数据'][1]]
             for row in rows:
-                book['数据'].append([row.get(label, '') for label in headers])
+                book['数据'].append(values(row))
             if previous:
                 previous_width = len(transfers.PREVIOUS_SCHEMAS[resource])
                 if book['数据'].max_column > previous_width:

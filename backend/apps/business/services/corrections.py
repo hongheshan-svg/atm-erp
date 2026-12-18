@@ -15,7 +15,7 @@ from apps.core.permissions import (
     task_management_roles,
 )
 
-from ..models import BOMLine, Entry, Partner, Project, PurchaseLine, SalesOrder, Task
+from ..models import BOMLine, Entry, Project, PurchaseLine, SalesOrder, Task
 from ..task_milestones import AUTOMATIC, PRE_SHIPMENT
 from .bom import BOM_STATES, linked_incoming_by_line, open_purchases_by, total_shortfalls
 from .common import (
@@ -35,6 +35,7 @@ from .common import (
 )
 from .execution import assigned_people, stage_cancel_block, task_action
 from .finance import balance
+from .projects import project_customer, project_type
 from .rules import check, enforce
 
 
@@ -43,6 +44,7 @@ def project_snapshot(project):
     return {
         'name': project.name,
         'customer': project.customer_id,
+        'project_type': project.project_type,
         'manager': project.manager_id,
         'members': sorted(project.members.values_list('pk', flat=True)),
         'requirements': project.requirements,
@@ -96,6 +98,7 @@ def edit_project(actor, key, project_id, data):
                 'members',
                 'requirements',
                 'kickoff_date',
+                'project_type',
                 'due_date',
                 'equipment_quantity',
                 'warranty_months',
@@ -109,10 +112,24 @@ def edit_project(actor, key, project_id, data):
             project.contract_date or project.deliveries.exists()
         ):
             raise Conflict('签约或交付后不能直接修改客户、设备数量或质保约定。')
-        if 'customer' in data:
-            project.customer = lookup(
-                Partner, data['customer'], 'customer', is_active=True, kind__in=['customer', 'both']
-            )
+        if 'project_type' in data and project.project_type != data['project_type']:
+            if (
+                project.status != 'active'
+                or project.is_stock_pool
+                or hasattr(project, 'sale')
+                or project.deliveries.exists()
+            ):
+                raise Conflict('仅执行中、无销售单且未发货的普通项目可以调整类型。')
+            if project.project_type == Project.Type.PRESALE and data['project_type'] == Project.Type.SALES:
+                raise Conflict('请从销售单签约转为正式项目。')
+            project.project_type = project_type(data['project_type'])
+            if (
+                not project.requires_delivery
+                and project.tasks.filter(status='open', kind__in=['shipping', 'site']).exists()
+            ):
+                raise Conflict('请先完成或取消尚未结束的发货、现场阶段任务，再调整项目类型。')
+        if 'customer' in data or (project.requires_delivery and not project.customer_id):
+            project.customer = project_customer(project.project_type, data.get('customer'))
         old_manager_id = project.manager_id
         if 'manager' in data:
             manager = lookup(User, data['manager'], 'manager', is_active=True)
@@ -351,7 +368,7 @@ def reopen_project(actor, key, project_id, data):
                 entry.cancellation_credit = None
                 save(entry, user)
         else:
-            project.status = 'warranty'
+            project.status = 'warranty' if project.requires_delivery else 'active'
         project.close_reason = ''
         save(project, user)
         return audit(user, 'project.reopen', project, before=before, after=project.status, reason=reason)
@@ -437,6 +454,8 @@ def change_task(actor, key, task_id, data, operation):
                     save(entry, user)
         elif operation == 'reopen':
             state(task, {'done', 'cancelled'})
+            if not project.requires_delivery and task.kind in {'shipping', 'site'}:
+                raise Conflict('当前项目无需交付，不能重开发货或现场任务。')
             if (
                 task.status == 'cancelled'
                 and task.milestone

@@ -5,7 +5,7 @@ import { milestoneTemplateCommand } from '../modules/milestones'
 import { message } from '../utils/request'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
-const props = defineProps<{ projectId: number; revision: number; phase: string }>()
+const props = defineProps<{ projectId: number; revision: number; phase: string; internal?: boolean }>()
 const emit = defineEmits<{ changed: []; phase: [value: string] }>()
 const summary = ref<Row>({ stages: [], can_generate: false })
 const command = ref<Command | null>(null)
@@ -15,7 +15,7 @@ const planned = computed(() => Number(summary.value.milestones) > 0)
 // 旧接口没有 missing 时按「仍可补充」处理，由对话框自己说明。
 const missing = computed(() => summary.value.missing == null ? null : Number(summary.value.missing))
 const complete = computed(() => planned.value && missing.value === 0)
-const note = '六阶段可交叉推进，点击阶段筛选下方任务。客户终验收阶段包含各批次的安装、验收任务；“发货”“现场安装接线”“现场验收”按实际交付记录同步。'
+const note = computed(() => props.internal ? '按设计、采购、装配、调试安排任务。无需发货或客户验收。' : '六阶段可交叉推进，点击阶段筛选下方任务。客户终验收阶段包含各批次的安装、验收任务；“发货”“现场安装接线”“现场验收”按实际交付记录同步。')
 function progress(stage: Row) {
   if (stage.shipped != null && !stage.total) return `已发货 ${stage.shipped} / ${stage.equipment} 台`
   return stage.total ? `${stage.done} / ${stage.total}` : '未安排'
@@ -43,7 +43,7 @@ async function generate() {
 }
 </script>
 <template>
-  <section class="panel milestones" aria-label="项目六阶段里程碑">
+  <section class="panel milestones" :aria-label="internal ? '项目里程碑' : '项目六阶段里程碑'">
     <div class="milestone-strip">
       <h2>里程碑<el-tooltip :content="note" placement="bottom-start"><button type="button" class="milestone-help" :aria-label="`里程碑说明：${note}`">?</button></el-tooltip></h2>
       <div ref="grid" class="phase-grid">
@@ -58,7 +58,7 @@ async function generate() {
       </div>
       <div class="milestone-actions">
         <template v-if="summary.can_generate">
-          <span v-if="complete" class="milestone-complete muted" title="六阶段节点已全部生成，新增其他任务请用「新建任务」">节点已全部生成</span>
+          <span v-if="complete" class="milestone-complete muted" title="节点已全部生成，新增其他任务请用「新建任务」">节点已全部生成</span>
           <el-button v-else :type="planned ? undefined : 'primary'" size="small" :loading="busy" @click="generate">{{ planned ? (missing ? `补充里程碑节点（缺 ${missing} 个）` : '补充里程碑节点') : '一键生成里程碑' }}</el-button>
         </template>
       </div>

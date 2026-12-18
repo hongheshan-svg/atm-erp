@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defaults, fieldIssues, payload } from '../forms'
 import { actionNames } from '../business'
 import { primaryActions } from '../row-actions'
 import { receivableDueText, salesColumns, salesCommand } from './sales'
@@ -32,6 +33,19 @@ describe('销售列表与签约对话框', () => {
     expect(primary({ status: 'draft', manager: 1 })).toBe('报价')
     expect(primary({ status: 'quoted', manager: 1 })).toBe('签约')
     expect(primary({ status: 'signed', manager: 1 })).toBe('交付与回款')
+  })
+
+  it('转签仅提交选中的售前项目，不会覆盖原项目人员或编号', async () => {
+    const cmd = await salesCommand({ id: 3, status: 'quoted', manager: 1, quote_amount: '500.00' }, '签约')
+    const data = { ...defaults(cmd.fields, cmd.initial), project_code: 'TEMP', manager: 8, members: [5], project_mode: 'presale' }
+    expect(fieldIssues(cmd.fields, data).some(issue => issue.path === 'presale_project')).toBe(true)
+    const selected = { ...data, presale_project: 7 }
+    const result = cmd.prepare!(payload(cmd.fields, selected)) as Row
+    expect(result.presale_project).toBe(7)
+    for (const key of ['project_code', 'members', 'manager', 'project_mode']) expect(result).not.toHaveProperty(key)
+    const normal = cmd.prepare!(payload(cmd.fields, { ...selected, project_mode: 'new' }))
+    expect(normal).toMatchObject({ project_code: 'TEMP', manager: 8, members: [5] })
+    expect(normal).not.toHaveProperty('presale_project')
   })
 
   it('签约：成员可搜索多选，收款节点按表格行排列，节点合计与报价不符时前端给出差额', async () => {

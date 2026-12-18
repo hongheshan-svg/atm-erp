@@ -1,5 +1,5 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, login, type Page, openImport } from './fixtures'
+import { test, expect, login, type Page, openImport, api } from './fixtures'
 
 async function read(page: Page, path: string) {
   const token = await page.evaluate(() => localStorage.getItem('access_token'))
@@ -21,6 +21,30 @@ async function importRows(page: Page, title: string, content: string) {
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   return response.json()
 }
+
+test('BOM 项目列表按进度浏览，打开项目再返回原分组', async ({ page }, info) => {
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  const actor = await api(page, 'auth/me/')
+  const customer = await api(page, 'business/partners/', { name: `装配示例客户${Date.now()}`, kind: 'customer' }, 201)
+  const project = await api(page, 'business/projects/', {
+    name: '电机自动装配与检测工作站', manager: actor.id, customer: customer.id, due_date: '2026-01-01',
+  }, 201)
+  await page.goto('/erp/bom?project=all')
+  const landing = page.getByRole('region', { name: '选择项目查看 BOM' })
+  await expect(landing.getByRole('button', { name: '全部', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await landing.getByRole('button', { name: '已完成', exact: true }).click()
+  await expect(landing.getByRole('button', { name: '已完成', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await landing.getByRole('button', { name: '进行中', exact: true }).click()
+  const link = landing.locator(`a[href$="?project=${project.id}"]`)
+  await expect(link).toContainText('执行中')
+  expect(await landing.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.screenshot({ path: info.outputPath('bom-projects.png'), animations: 'disabled' })
+  await link.click()
+  await expect(page.getByRole('region', { name: 'BOM 缺料需求' })).toBeVisible()
+  await page.getByRole('button', { name: '返回项目列表' }).click()
+  await expect(landing.getByRole('button', { name: '进行中', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(link).toBeVisible()
+})
 
 test('BOM 同屏采购跨页筛选保留草稿编辑，按准确含税金额保存所选明细', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)

@@ -1,4 +1,4 @@
-import { test, expect, login, openRowAction } from './fixtures'
+import { test, expect, login, openRowAction, choose } from './fixtures'
 
 test('合同设备命名说明与项目编号规范应用保留流水', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -40,6 +40,13 @@ test('合同设备命名说明与项目编号规范应用保留流水', async ({
     await page.goto('/erp/projects')
     await page.getByRole('button', { name: '新建项目', exact: true }).click()
     await expect(page.getByPlaceholder('按销售合同中的设备 / 产线名称原文填写')).toBeVisible()
+    const name = page.getByRole('dialog').getByLabel('项目名称', { exact: true })
+    await name.fill('视觉定位样机')
+    await choose(page, '项目类型', '内部研发')
+    await expect(name).toHaveAttribute('placeholder', '填写内部立项名称')
+    await choose(page, '项目类型', '售前项目')
+    await expect(name).toHaveAttribute('placeholder', '填写售前项目暂定名称')
+    await expect(name).toHaveValue('视觉定位样机')
   } finally {
     // 项目编号规则是全安装共用的：恢复用例前的配置（流水号不回退），后续用例不受本用例影响。
     const latest = await projectRule()

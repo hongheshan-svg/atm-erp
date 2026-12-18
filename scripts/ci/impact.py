@@ -65,6 +65,7 @@ MODULE_FILES = {
         'bom_import',
         'bom_material_import',
         'BOMPage',
+        'BOMProjectList',
         'BOMDemand',
         'UnitTemplateDialog',
         'BOMBorrowingDialog',

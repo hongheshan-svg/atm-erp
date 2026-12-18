@@ -52,7 +52,7 @@ const definitions: Record<string, Definition> = {
     nodes: [
       node('draft', '需求中', '登记客户需求'),
       node('quoted', '已报价', '报价金额已确认'),
-      node('signed', '已签约', '生成执行项目'),
+      node('signed', '已签约', '关联执行项目'),
     ],
     aborted: { cancelled: node('cancelled', '已取消', '销售终止，保留原记录') },
   },
@@ -150,6 +150,10 @@ const definitions: Record<string, Definition> = {
 export function flowFor(resource: string, row: Row | null | undefined): Flow | null {
   const definition = definitions[resource]
   if (!definition || !row) return null
+  if (resource === 'projects' && row.requires_delivery === false) {
+    const nodes = [node('active', '执行中', row.project_type === 'presale' ? '成交后从销售单签约转正式' : '完成项目任务和结算'), node('closed', '已结项', '保留业务和成本记录')]
+    return { label: definition.label, nodes, current: nodes.findIndex(item => item.key === row.status), aborted: definition.aborted?.[row.status] }
+  }
   const stage = (definition.locate || byStatus)(row)
   const aborted = definition.aborted?.[stage]
   if (aborted) return { label: definition.label, nodes: definition.nodes, current: -1, aborted }

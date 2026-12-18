@@ -53,13 +53,22 @@ def sync_milestones(user, project):
         )
 
 
+def project_phases(project):
+    return (
+        dict(PHASES)
+        if not project or project.requires_delivery
+        else {kind: label for kind, label in PHASES if kind not in {'shipping', 'site'}}
+    )
+
+
 def template(actor, project_id=None):
     project = lookup(Project, project_id) if project_id else None
     if project:
         require_project(actor, project, ALL_ROLES)
+    phases = project_phases(project)
     existing = list(project.tasks.exclude(milestone='').values_list('milestone', flat=True)) if project else []
     return {
-        'stages': [{'value': value, 'label': label} for value, label in PHASES],
+        'stages': [{'value': value, 'label': label} for value, label in phases.items()],
         'nodes': [
             {
                 'milestone': code,
@@ -67,7 +76,8 @@ def template(actor, project_id=None):
                 'discipline': default_discipline(DEFINITIONS[code]['kind'], code),
                 'system_managed': code in AUTOMATIC,
             }
-            for code, *_ in NODES
+            for code, kind, *_ in NODES
+            if kind in phases
         ],
         'existing': existing,
         'assignee': project.manager_id if project else None,
@@ -134,7 +144,8 @@ def summary(actor, project_id):
     today = timezone.localdate()
     shipped = shipped_quantity(project)
     stages = []
-    for kind, label in PHASES:
+    phases = project_phases(project)
+    for kind, label in phases.items():
         rows = [task for task in tasks if task.kind in STAGE_KINDS[kind] and task.status != 'cancelled']
         stage = {
             'key': kind,
@@ -155,6 +166,6 @@ def summary(actor, project_id):
         # 已落地的模板节点数：前端据此区分「首次生成」和「补充节点」，手工建的普通任务不算。
         'milestones': sum(bool(task.milestone) for task in tasks),
         # 尚未生成的模板节点数，口径与生成时的跳过规则一致（已取消的节点也算已存在）。
-        'missing': sum(code not in existing for code, *_ in NODES),
+        'missing': sum(code not in existing for code, kind, *_ in NODES if kind in phases),
         'can_generate': project.status in {'active', 'delivering'} and project_allowed(actor, project, MANAGERS),
     }

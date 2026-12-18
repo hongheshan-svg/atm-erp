@@ -40,7 +40,7 @@ def search(user, raw_query, *, limit=6):
                             'id': p.pk,
                             'code': p.code,
                             'title': p.name,
-                            'subtitle': f'{p.customer.name} · {p.get_status_display()}',
+                            'subtitle': f'{p.customer_name or p.get_project_type_display()} · {p.get_status_display()}',
                             'route': f'/projects/{p.pk}',
                         }
                         for p in projects
