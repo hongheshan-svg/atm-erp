@@ -63,12 +63,15 @@ const tabs = computed(() => [
   <ModulePage title="采购" :project-filter="!['monthly', 'scorecard', 'agreements', 'rules'].includes(String(route.query.section))" v-slot="{ revision, projectId, refresh }">
     <ModuleTabs :tabs="tabs" storage-key="purchases">
       <template #orders>
-        <div v-if="can(['admin', 'purchaser', 'purchase_manager'])" class="toolbar">
-          <span class="muted">跨项目分批导入时，采购单号每次填写同一原 PO，无需加后缀。</span>
-          <el-button link type="primary" :loading="loading" @click="reviewHistory">核对历史后缀单</el-button>
-          <span v-if="feedback" role="status">{{ feedback }}</span>
-        </div>
-        <ResourcePanel resource="purchases" title="采购订单" :params="{ project: projectId }" :project-id="projectId" :revision="revision" @changed="refresh" />
+        <ResourcePanel resource="purchases" title="采购订单" :params="{ project: projectId }" :project-id="projectId" :revision="revision" @changed="refresh">
+          <template #listTools>
+            <div v-if="can(['admin', 'purchaser', 'purchase_manager'])" class="toolbar">
+              <span class="muted">跨项目分批导入时，采购单号每次填写同一原 PO，无需加后缀。</span>
+              <el-button link type="primary" :loading="loading" @click="reviewHistory">核对历史后缀单</el-button>
+              <span v-if="feedback" role="status">{{ feedback }}</span>
+            </div>
+          </template>
+        </ResourcePanel>
         <ActionDialog :command="review" @close="review = null" @saved="feedback = '已关联原 PO，可按原号搜索各项目分单。'; refresh()" />
       </template>
       <template #expedite><PurchaseExpeditePanel :project-id="projectId" :revision="revision" /></template>
