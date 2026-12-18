@@ -64,15 +64,18 @@ class Matcher:
             .select_related('entry', 'project')
         )
         # 采购发票登记时总会带出应付款项，按款项统计即可覆盖挂采购单和只挂款项两种情况。
-        invoiced = _invoiced(Q(direction='input', entry__in=[order.entry for order in purchases]), 'entry_id')
+        from .monthly import invoiced_totals
+
+        invoiced = invoiced_totals(order.pk for order in purchases)
         return [
             {
                 'id': order.pk,
                 'code': order.code,
                 'name': order.project.name,
                 'contract': order.code,
+                'source_po': order.source_po,
                 'names': [order.code],
-                'remaining': order.entry.amount - order.entry.credit_amount - invoiced.get(order.entry.pk, ZERO),
+                'remaining': order.entry.amount - order.entry.credit_amount - invoiced.get(order.pk, ZERO),
                 'nodes': [],
             }
             for order in purchases
@@ -84,6 +87,11 @@ class Matcher:
         if key not in self.cache:
             self.cache[key] = self._sales(partner) if direction == 'output' else self._purchases(partner)
         candidates = self.cache[key]
+        if direction == 'input' and any(
+            c.get('source_po') and mentions(note or '', c['source_po']) for c in candidates
+        ):
+            # 备注写的是整张外部 PO，不能把票面金额都记在第一个项目上。
+            return None
         order, basis = self._choose(direction, candidates, note or '', amount)
         if order is None:
             return None

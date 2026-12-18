@@ -15,6 +15,7 @@ from ..models import (
     Delivery,
     Entry,
     Invoice,
+    InvoiceAllocation,
     IssueSlip,
     Payment,
     PurchaseOrder,
@@ -110,6 +111,17 @@ def entry_groups(entries, visible):
                 for invoice in Invoice.objects.filter(entry__in=ids)
                 .select_related('partner')
                 .order_by('invoice_date', 'pk')
+            ]
+            + [
+                node(
+                    part.invoice.invoice_number,
+                    code=part.invoice.invoice_number,
+                    status='已作废' if part.invoice.voided_at else '合并收票',
+                    date=part.invoice.invoice_date,
+                    amount=money(part.amount, visible),
+                    note=part.invoice.partner.name,
+                )
+                for part in InvoiceAllocation.objects.filter(entry__in=ids).select_related('invoice__partner')
             ],
         },
         {

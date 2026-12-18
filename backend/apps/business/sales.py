@@ -45,6 +45,8 @@ class SalesSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source='customer.name', read_only=True)
     manager_name = PersonNameField(source='manager')
     project_code = serializers.CharField(source='project.code', read_only=True, default=None)
+    pending_project = serializers.IntegerField(source='pending_project.pk', read_only=True, default=None)
+    pending_project_code = serializers.CharField(source='pending_project.code', read_only=True, default=None)
     project_status = serializers.CharField(source='project.status', read_only=True, default=None)
     amounts_visible = serializers.SerializerMethodField()
     can_transfer = serializers.SerializerMethodField()
@@ -78,6 +80,8 @@ class SalesSerializer(serializers.ModelSerializer):
             'project',
             'project_code',
             'project_status',
+            'pending_project',
+            'pending_project_code',
             'status',
             'requirements',
             'due_date',
@@ -156,7 +160,7 @@ class SalesSerializer(serializers.ModelSerializer):
 
 
 class SalesView(ImportableMixin, ReadView):
-    queryset = SalesOrder.objects.select_related('customer', 'manager', 'project', 'estimated_by')
+    queryset = SalesOrder.objects.select_related('customer', 'manager', 'project', 'estimated_by', 'pending_project')
     serializer_class = SalesSerializer
     read_roles = SALES_READERS
     write_roles = SALES

@@ -110,7 +110,7 @@ function print() { window.print() }
             <thead><tr><th>序号</th><th>项目</th><th>采购单号</th><th>期初</th><th>本期收货</th><th>本期退货</th><th>本期净付款</th><th>期末余额</th><th>已收票</th><th>未收票</th></tr></thead>
             <tbody>
               <tr v-for="(r, idx) in supplierRows" :key="r.code">
-                <td>{{ idx + 1 }}</td><td>{{ r.project_name }}</td><td>{{ r.code }}</td>
+                <td>{{ idx + 1 }}</td><td>{{ r.project_name }}</td><td>{{ r.original_po || r.code }}<small v-if="r.original_po && r.original_po !== r.code">（分单 {{ r.code }}）</small></td>
                 <td class="slip-number">{{ money(r.opening) }}</td><td class="slip-number">{{ money(r.received) }}</td>
                 <td class="slip-number">{{ money(r.returned) }}</td><td class="slip-number">{{ money(r.paid) }}</td>
                 <td class="slip-number"><strong>{{ money(r.closing) }}</strong></td>

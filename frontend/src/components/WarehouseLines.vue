@@ -41,8 +41,8 @@ const filters = computed(() => {
 })
 // 一张采购单几十行、分多次送货：按名称、编码、图号或型号找行，可一次粘贴送货单上的多个图号。
 const keyword = ref('')
-const searchable = computed(() => model.value.length > 5)
-const found = computed(() => searchLines(model.value.map(source), keyword.value))
+const searchable = computed(() => receipt.value || model.value.length > 5)
+const found = computed(() => searchLines(model.value.map(source), keyword.value, receipt.value))
 function onPaste(event: ClipboardEvent) {
   const text = event.clipboardData?.getData('text') || ''
   if (!/[\r\n\t]/.test(text)) return
@@ -52,7 +52,9 @@ function onPaste(event: ClipboardEvent) {
   const from = input.selectionStart ?? keyword.value.length, to = input.selectionEnd ?? from
   keyword.value = `${keyword.value.slice(0, from)}${text.replace(/[\r\n\t]+/g, ' ').trim()}${keyword.value.slice(to)}`
 }
-watch(keyword, () => { page.value = 0; anchor = null })
+const searchInput = ref<HTMLInputElement>()
+const checkedVersion = ref(false)
+watch(keyword, () => { emit('touched', props.prefix); page.value = 0; anchor = null; checkedVersion.value = false })
 const conflictByStock = computed(() => new Map(props.sharedConflicts?.map(row => [String(row.stock), row])))
 const conflictOf = (row: Row) => conflictByStock.value.get(String(row.stock))
 const visible = computed(() => {
@@ -107,6 +109,15 @@ const sum = (values: unknown[]) => sumQuantities(values.map(value => String(valu
 const total = (key: string) => quantityText(sum(model.value.map(row => row[key])), '0')
 const pickedRows = computed(() => model.value.filter(picked))
 const visibleRows = computed(() => visible.value.map(i => model.value[i]!))
+const hiddenPicked = computed(() => receipt.value && found.value.rows
+  ? pickedRows.value.length - visibleRows.value.filter(picked).length : 0)
+const checkCandidate = computed(() => receipt.value && found.value.candidates.size > 0 && !checkedVersion.value)
+const searchIssue = computed(() => {
+  if (hiddenPicked.value) return `搜索结果外还有 ${hiddenPicked.value} 行已勾选。请点“只收这几行”或清空搜索后核对全部勾选行。`
+  if (checkCandidate.value && [...found.value.candidates.keys()].some(i => picked(model.value[i]!))) return '请核对 A 与 A0 图号候选的实际版本后再收货。'
+  return ''
+})
+watch([searchInput, searchIssue], () => searchInput.value?.setCustomValidity(searchIssue.value))
 const allPicked = computed(() => visibleRows.value.length > 0 && visibleRows.value.every(picked))
 const somePicked = computed(() => visibleRows.value.some(picked))
 const pickAllLabel = computed(() => keyword.value.trim() ? '全选搜到的明细' : receipt.value ? '全选本次到货明细' : filter.value === 'all' ? '全选本次领用明细' : `全选${groupLabels[filter.value]}`)
@@ -232,6 +243,7 @@ async function loadProject() {
 watch(() => [props.context.project, props.context.task], loadProject, { immediate: true })
 onBeforeUnmount(() => { generation++ })
 async function focusPath(target: string) {
+  if (target === props.prefix) { searchInput.value?.focus(); return }
   const [index, key] = target.slice(props.prefix.length + 1).split('.')
   // 出错的行不在当前筛选里时先切回全部，再翻到所在页。
   if (!visible.value.includes(Number(index))) { filter.value = 'all'; keyword.value = ''; anchor = null; await nextTick() }
@@ -259,9 +271,11 @@ defineExpose({ focusPath })
       <button type="button" :disabled="disabled || !pickedRows.some(conflictOf)" @click="skipConflicts">取消勾选全部占用行（{{ conflictByStock.size }}）</button>
       <span>可逐行取消或调小数量，然后确认剩余物料出库。缺口可在项目 BOM 的「采购缺料」查看。</span>
     </div>
-    <div v-if="searchable" class="warehouse-search">
-      <input v-model="keyword" type="search" aria-label="搜索明细" placeholder="搜名称、编码、图号或型号；可粘贴多个图号" autocomplete="off" @paste="onPaste" @keydown.enter.prevent />
-      <template v-if="found.rows"><span role="status">找到 {{ visible.length }} 行</span><button v-if="selectable" type="button" :disabled="disabled || !visible.length" @click="pickOnlyFound">只{{ receipt ? '收' : '领' }}这 {{ visible.length }} 行</button><small v-if="found.missing.length" class="field-error">没找到：{{ found.missing.join('、') }}</small></template>
+    <div v-if="searchable" class="warehouse-search" :data-field-path="prefix">
+      <input ref="searchInput" v-model="keyword" type="search" aria-label="搜索明细" placeholder="搜名称、编码、图号或型号；可粘贴多个图号" autocomplete="off" @paste="onPaste" @keydown.enter.prevent />
+      <template v-if="found.rows"><span role="status">找到 {{ visible.length }} 行</span><button v-if="selectable" type="button" :disabled="disabled || !visible.length || checkCandidate" @click="pickOnlyFound">只{{ receipt ? '收' : '领' }}这 {{ visible.length }} 行</button><small v-if="found.missing.length" class="field-error">没找到：{{ found.missing.join('、') }}</small></template>
+      <label v-if="found.candidates.size"><input v-model="checkedVersion" type="checkbox" :disabled="disabled" @change="emit('touched', prefix)"> 已核对 {{ found.candidates.size }} 行 A / A0 候选，确认实物与 ERP 图纸版本一致</label>
+      <small v-if="searchIssue" class="field-error" role="alert">{{ searchIssue }}</small>
     </div>
     <TableScroll :label="field.label"><div data-table-scroll class="warehouse-scroll" tabindex="0" :aria-label="`${field.label}明细表，可左右滚动`">
       <table :aria-label="`${field.label}明细`">
@@ -269,7 +283,7 @@ defineExpose({ focusPath })
         <tbody><tr v-for="i in indices" :key="model[i]!.line || model[i]!.stock" :class="{ 'conflict-line': Boolean(conflictOf(model[i]!)), 'partial-line': partial(model[i]!), 'unpicked-line': !picked(model[i]!), 'excess-line': Boolean(excess(model[i]!)) }">
           <td :data-label="selectable ? (receipt ? '到货' : '领用') : '序号'" class="line-index"><label v-if="selectable" class="line-pick" :for="inputId(i, 'selected')"><input :id="inputId(i, 'selected')" type="checkbox" :checked="picked(model[i]!)" :disabled="disabled" :aria-label="`${pickName}：第 ${i + 1} 行 ${itemName(model[i]!)}`" @click="onPickClick(i, $event)" @change="onPick(i, ($event.target as HTMLInputElement).checked)" /><span>{{ i + 1 }}</span></label><template v-else>{{ i + 1 }}</template><span :id="rowId(i)" hidden>第 {{ i + 1 }} 行 {{ itemName(model[i]!) }}</span></td>
           <td v-for="column in columns" :key="column.key" :data-label="column.key === 'quantity' ? (field.warehouse === 'receipt' ? '本次合格数量' : '本次出库数量') : column.label" :class="[`col-${column.key}`, { 'editable-cell': !column.displayOnly, 'remark-cell': column.key === 'remark', 'material-cell': column.key === 'material_label' }]" :data-field-path="path(i, column.key)">
-            <span v-if="column.displayOnly" class="material-value">{{ shown(model[i]!, column.key) }}</span>
+            <span v-if="column.displayOnly" class="material-value">{{ shown(model[i]!, column.key) }}<strong v-if="column.key === 'spec_label' && found.candidates.has(i)" class="field-error candidate-number">搜索图号 {{ found.candidates.get(i) }} · 版本候选</strong></span>
             <template v-else>
               <label :id="`${inputId(i, column.key)}-label`" class="visually-hidden" :for="inputId(i, column.key)">{{ column.label }}</label>
               <textarea v-if="column.key === 'remark'" :id="inputId(i, column.key)" v-model="model[i]![column.key]" :aria-labelledby="nameOf(i, column.key)" :disabled="disabled || !picked(model[i]!)" :placeholder="column.placeholder" maxlength="500" rows="2" :aria-invalid="Boolean(issues?.[path(i, column.key)])" :aria-describedby="`${inputId(i, column.key)}-help`" @blur="emit('touched', path(i, column.key))" />
@@ -319,9 +333,12 @@ th:first-child, td:first-child { min-width: 36px; }
 .warehouse-fill button { min-height: 30px; padding: 4px 12px; font: inherit; font-size: 13px; color: var(--brand-ink); background: var(--paper, #fff); border: 1px solid var(--field-line); border-radius: 5px; cursor: pointer; }
 .warehouse-fill button:disabled { cursor: not-allowed; opacity: .6; }
 .warehouse-search { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0; font-size: 13px; }
-.warehouse-search input { flex: 0 1 380px; width: auto; min-width: 200px; }
+.warehouse-search input[type=search] { flex: 0 1 380px; width: auto; min-width: 200px; }
 .warehouse-search button { min-height: 34px; padding: 4px 12px; font: inherit; color: var(--brand-ink); background: var(--paper, #fff); border: 1px solid var(--brand); border-radius: 5px; cursor: pointer; }
 .warehouse-search button:disabled { cursor: not-allowed; opacity: .6; }
+.candidate-number { display: block; margin-top: 4px; }
+.warehouse-search label { display: flex; align-items: center; gap: 6px; }
+.warehouse-search label input[type=checkbox] { width: 18px; height: 18px; min-height: 0; flex: none; margin: 0; }
 .warehouse-search small { margin: 0; font-size: 12px; }
 .warehouse-filter { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .warehouse-filter button { min-height: 30px; padding: 4px 12px; font: inherit; font-size: 13px; color: var(--ink-3); background: var(--paper, #fff); border: 1px solid var(--field-line); border-radius: 15px; cursor: pointer; }
@@ -358,7 +375,7 @@ small { display: block; color: var(--mute); font-size: 11px; line-height: 1.4; m
   .warehouse-lines { padding: 8px; }
   .warehouse-fill { display: flex; width: 100%; }
   .warehouse-fill button { flex: 1 1 0; min-height: 40px; }
-  .warehouse-search input { flex: 1 1 100%; }
+  .warehouse-search input[type=search] { flex: 1 1 100%; }
   .warehouse-search button { min-height: 40px; }
   .warehouse-filter { display: flex; width: 100%; }
   .warehouse-filter button { flex: 1 1 auto; min-height: 40px; }

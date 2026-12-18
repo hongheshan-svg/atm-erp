@@ -24,7 +24,7 @@ from apps.core.api import Conflict
 from apps.core.models import AuditLog, Company
 from apps.core.permissions import ADMIN, MANAGERS, MONEY_READERS, PURCHASE_APPROVERS, PURCHASERS, has_role, require_role
 
-from ..models import Invoice, Item, PriceAgreement, ReservationRelease, Stock
+from ..models import Invoice, InvoiceAllocation, Item, PriceAgreement, ReservationRelease, Stock
 from .common import ZERO, audit, fields, number, price_text, project_action, save, text
 
 DEFAULTS = {
@@ -190,7 +190,8 @@ def invoiced_amount(entry):
     query = Q(entry=entry)
     if entry.purchase_id:
         query |= Q(purchase_id=entry.purchase_id)
-    return (
+    allocated = InvoiceAllocation.objects.filter(entry=entry, invoice__void_reason='').aggregate(total=Sum('amount'))
+    return (allocated['total'] or ZERO) + (
         Invoice.objects.filter(query, direction='input', voided_at__isnull=True).aggregate(total=Sum('amount'))['total']
         or ZERO
     )

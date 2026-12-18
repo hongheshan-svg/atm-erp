@@ -18,7 +18,7 @@ import { message, requestKey } from '../utils/request'
 import { money } from '../utils/money'
 import { quantityText } from '../utils/quantity'
 import type { Command, Row } from '../types'
-type Bucket = { count: number; page: number; results: Row[]; overdue_count?: number; overdue_total?: number; today_count?: number }
+type Bucket = { reversal_count?: number; count: number; page: number; results: Row[]; overdue_count?: number; overdue_total?: number; today_count?: number }
 const work = ref<Record<string, Bucket>>({})
 const mentions = ref<Row[]>([])
 const exceptions = ref<ExceptionRadarData | null>(null)
@@ -37,6 +37,7 @@ const labels: Record<string, string> = {
 }
 // 行上的「类型」按这一行的实际情况显示：「到期收付 / 待退款」一类里，应收显示到期待收、应付显示到期待付，只有负余额才是待退款。
 function kindLabel(key: string, row: Row) {
+  if (key === 'approvals' && row.reversal_request) return row.reversal_request.kind === 'order' ? '整单反审' : '入库冲回'
   if (key === 'settlements' && row.balance != null) {
     if (Number(row.balance) < 0) return '待退款'
     return row.kind === 'receivable' ? '到期待收' : '到期待付'
@@ -69,7 +70,7 @@ const metrics = computed(() => [
     ? [{ label: work.value.overdue_purchases ? '任务 / 到货逾期' : '任务逾期', value: (work.value.tasks?.overdue_total ?? work.value.tasks?.overdue_count ?? 0) + count('overdue_purchases') + (work.value.production_tasks?.overdue_count || 0), note: work.value.production_tasks ? '本人及生产任务分类计数；兼岗任务可能重叠' : work.value.overdue_purchases ? '我的逾期任务与采购到货逾期' : work.value.supervised_tasks ? '我的任务与我负责确认的任务 · 已超过计划完成日期' : '我的任务 · 已超过计划完成日期', tone: 'danger' }] : []),
   ...(work.value.tasks ? [{ label: '我的任务今日截止', value: work.value.tasks.today_count || 0, note: '任务计划完成日期，不含款项到期', tone: 'primary' }] : []),
   ...(work.value.receipts && can(['admin', 'warehouse']) ? [{ label: '待收货采购', value: count('receipts'), note: '已批准，等待到货入库', tone: 'primary' }] : []),
-  ...(work.value.approvals || work.value.prepayments || work.value.hr_approvals || work.value.expense_claims ? [{ label: '等待我审批', value: count('approvals') + count('prepayments') + count('hr_approvals') + count('expense_claims'), note: [work.value.approvals ? '采购批准' : '', work.value.prepayments ? '预付款核准' : '', work.value.expense_claims ? '报销审批/核付' : '', work.value.hr_approvals ? '人力行政审批' : ''].filter(Boolean).join(' + '), tone: 'warning' }] : []),
+  ...(work.value.approvals || work.value.prepayments || work.value.hr_approvals || work.value.expense_claims ? [{ label: '等待我审批', value: count('approvals') + count('prepayments') + count('hr_approvals') + count('expense_claims'), note: [work.value.approvals ? '采购审批' : '', work.value.prepayments ? '预付款核准' : '', work.value.expense_claims ? '报销审批/核付' : '', work.value.hr_approvals ? '人力行政审批' : ''].filter(Boolean).join(' + '), tone: 'warning' }] : []),
 ])
 function collection(key: string) {
   if (key === 'hr_attendance_pending') return { path: '/hr', query: { section: 'attendance' } }
@@ -290,8 +291,31 @@ async function load() {
   } catch (e) { if (current === generation) error.value = message(e) }
   finally { if (current === generation) loading.value = false }
 }
-onMounted(load)
-onBeforeUnmount(() => { generation++ })
+// 只刷新当前账号能审批的采购，不覆盖正在处理的单据或较晚发起的全页刷新。
+let refreshingApprovals = false
+let approvalTimer: ReturnType<typeof setInterval> | undefined
+async function refreshApprovals() {
+  if (!work.value.approvals || document.hidden || loading.value || refreshingApprovals || opening.value || command.value) return
+  const current = generation
+  refreshingApprovals = true
+  try {
+    const result = await read('/business/workbench/', { bucket: 'approvals', page_size: 7 })
+    if (generation !== current || command.value || opening.value) return
+    if (result.approvals) work.value.approvals = result.approvals
+    else delete work.value.approvals
+  } catch { /* 后台刷新失败时保留已加载的数据，手动刷新仍显示错误。 */ }
+  finally { refreshingApprovals = false }
+}
+onMounted(() => {
+  void load()
+  window.addEventListener('focus', refreshApprovals)
+  approvalTimer = setInterval(refreshApprovals, 60000)
+})
+onBeforeUnmount(() => {
+  generation++
+  window.removeEventListener('focus', refreshApprovals)
+  clearInterval(approvalTimer)
+})
 </script>
 <template>
   <div class="workbench-page">
@@ -302,6 +326,8 @@ onBeforeUnmount(() => { generation++ })
     <nav v-if="can(['admin', 'warehouse'])" class="panel warehouse-shortcuts" aria-label="日常库存入口"><span class="shortcut-label">日常库存</span><router-link to="/inventory?section=receipts&project=all"><el-icon aria-hidden="true"><Box /></el-icon>采购收货</router-link><router-link to="/inventory?section=stocks&intent=issue"><el-icon aria-hidden="true"><Upload /></el-icon>项目领料</router-link><router-link to="/inventory?section=moves&intent=return&project=all"><el-icon aria-hidden="true"><Download /></el-icon>项目退料</router-link><router-link to="/inventory?section=stocks&issue=bom&project=all"><el-icon aria-hidden="true"><List /></el-icon>按 BOM 领料</router-link></nav>
     <template v-if="initialized">
       <section v-if="metrics.length" class="work-overview" aria-label="待办概览"><div v-for="metric in metrics" :key="metric.label" class="work-metric" :class="metric.value ? `tone-${metric.tone}` : ''"><span>{{ metric.label }}</span><strong>{{ metric.value }}</strong><small>{{ metric.note }}</small></div></section>
+      <el-alert v-if="work.approvals?.reversal_count" role="status" type="warning" show-icon :closable="false"
+        :title="`待反审 ${work.approvals.reversal_count} 单 · 请到「采购 → 待反审」查看`" />
       <ExceptionRadarPanel :data="exceptions" :wecom-enabled="wecomEnabled" />
       <div class="work-main" :class="{ 'no-priority': !priority.length }">
       <section class="panel work-priority" aria-labelledby="priority-heading">
@@ -311,7 +337,7 @@ onBeforeUnmount(() => { generation++ })
           <el-table-column v-if="!narrow" label="类型" min-width="110"><template #default="{ row: item }">{{ kindLabel(item.key, item.row) }}</template></el-table-column>
           <el-table-column v-if="!narrow" label="截止 / 到期日期" width="135"><template #default="{ row: item }">{{ due(item.key, item.row) || '—' }}</template></el-table-column>
           <el-table-column label="状态" :width="narrow ? 108 : 132"><template #default="{ row: item }"><span class="work-status" :class="`tone-${item.tone}`">{{ item.text }}</span></template></el-table-column>
-          <el-table-column label="操作" :width="narrow ? 92 : 112" fixed="right"><template #default="{ row: item }"><span class="work-actions"><el-button v-if="quick(item.key, item.row)" size="small" type="primary" plain :loading="opening === `${item.key}:${item.row.id}`" :aria-label="`${quick(item.key, item.row)!.label}${title(item.key, item.row)}`" @click="runQuick(item.key, item.row)">{{ quick(item.key, item.row)!.label }}</el-button><router-link :to="target(item.key, item.row)" :aria-label="`处理${title(item.key, item.row)}`">{{ quick(item.key, item.row) ? '详情' : '处理' }}</router-link></span></template></el-table-column>
+          <el-table-column label="操作" :width="narrow ? 96 : 144" fixed="right"><template #default="{ row: item }"><span class="work-actions"><el-button v-if="quick(item.key, item.row)" size="small" type="primary" plain :loading="opening === `${item.key}:${item.row.id}`" :aria-label="`${quick(item.key, item.row)!.label}${title(item.key, item.row)}`" @click="runQuick(item.key, item.row)">{{ quick(item.key, item.row)!.label }}</el-button><router-link :to="target(item.key, item.row)" :aria-label="`处理${title(item.key, item.row)}`">{{ quick(item.key, item.row) ? '详情' : '处理' }}</router-link></span></template></el-table-column>
         </BusinessTable>
         <p v-else class="priority-empty muted">今天没有需要优先处理的事项</p>
       </section>
@@ -343,7 +369,7 @@ onBeforeUnmount(() => { generation++ })
         <p v-if="idleNote" class="muted work-idle">{{ idleNote }}</p>
       </section>
     </template>
-    <ActionDialog :command="command" @close="command = null" @saved="load" />
+    <ActionDialog :command="command" @replace="command = $event" @close="command = null" @saved="load" />
     <TaskNotices v-if="operations()" />
     <RoleTaskGuide v-if="!idle" />
   </div>
@@ -351,6 +377,9 @@ onBeforeUnmount(() => { generation++ })
 <style scoped>
 .work-actions { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .work-actions .el-button { margin: 0; }
+@media (max-width: 600px) {
+  .priority-table .work-actions { flex-direction: column; align-items: flex-start; gap: 4px; }
+}
 .work-refresh { display: flex; align-items: center; gap: 14px; color: var(--ink-4); font-size: 12px; }
 .work-main { display: flex; flex-direction: column; }
 .no-priority .work-ongoing { order: -1; }

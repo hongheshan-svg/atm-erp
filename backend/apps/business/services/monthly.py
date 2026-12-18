@@ -24,6 +24,7 @@ from apps.core.permissions import (
 from ..models import (
     Entry,
     Invoice,
+    InvoiceAllocation,
     Partner,
     Payment,
     Project,
@@ -93,15 +94,23 @@ STATEMENT_LABELS = {'pending': '未对账', 'confirmed': '已对账', 'changed':
 
 def invoiced_totals(purchases):
     """{采购单: 累计有效进项发票金额}。发票常在次月才开出，不按发票日期截到对账月份。"""
-    return {
+    ids = list(purchases)
+    totals = {
         row['purchase_id']: row['total'] or ZERO
-        for row in Invoice.objects.filter(
-            direction=Invoice.Direction.INPUT, void_reason='', purchase_id__in=list(purchases)
-        )
+        for row in Invoice.objects.filter(direction=Invoice.Direction.INPUT, void_reason='', purchase_id__in=ids)
         .order_by()
         .values('purchase_id')
         .annotate(total=Sum('amount'))
     }
+    for row in (
+        InvoiceAllocation.objects.filter(invoice__void_reason='', entry__purchase_id__in=ids)
+        .order_by()
+        .values('entry__purchase_id')
+        .annotate(total=Sum('amount'))
+    ):
+        pk = row['entry__purchase_id']
+        totals[pk] = totals.get(pk, ZERO) + row['total']
+    return totals
 
 
 def uninvoiced_amount(delivered, invoiced):
@@ -348,7 +357,9 @@ def summary(user, supplier, month):
             purchase__supplier_id=supplier,
             project__in=projects_for(user, Project.objects.all(), PURCHASE_MONEY_READERS),
         )
-        .values('pk', 'purchase_id', 'purchase__code', 'project_id', 'project__name')
+        .values(
+            'pk', 'purchase_id', 'purchase__code', 'purchase__source_po', 'project_id', 'project__name', 'project__code'
+        )
         .order_by('project_id', 'id')
     )
     entry_ids = [item['pk'] for item in entries_meta]
@@ -398,6 +409,8 @@ def summary(user, supplier, month):
                 'entry': meta['pk'],
                 'purchase': meta['purchase_id'],
                 'code': meta['purchase__code'],
+                'original_po': meta['purchase__source_po'] or meta['purchase__code'],
+                'project_code': meta['project__code'],
                 'project': meta['project_id'],
                 'project_name': meta['project__name'],
                 'opening': format(opening, '.2f'),
@@ -419,7 +432,19 @@ def summary(user, supplier, month):
         for key in ('opening', 'received', 'returned', 'paid', 'closing', 'invoiced', 'uninvoiced')
     }
     result = {'supplier': int(supplier), 'month': month, 'through': str(end), 'rows': rows, 'totals': totals}
-    return {**result, 'snapshot_hash': fingerprint(result)}
+    groups = {}
+    for row in rows:
+        groups.setdefault(row['original_po'], []).append(row)
+    po_totals = [
+        {
+            'original_po': code,
+            'projects': [row['project_code'] for row in parts],
+            **{key: format(sum(Decimal(row[key]) for row in parts), '.2f') for key in totals},
+        }
+        for code, parts in groups.items()
+        if len(parts) > 1 or parts[0]['code'] != code
+    ]
+    return {**result, 'po_totals': po_totals, 'snapshot_hash': fingerprint(result)}
 
 
 def detail_rows(user, supplier, month):
@@ -452,6 +477,7 @@ def detail_rows(user, supplier, month):
                 'date': day.isoformat(),
                 'kind': kind_labels.get(move.kind, move.kind),
                 'po_code': line.purchase.code,
+                'original_po': line.purchase.original_po,
                 'project_name': move.project.name if move.project_id else '',
                 'item_code': item.code,
                 'item_name': item.name,
@@ -483,6 +509,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False):
         '期末',
         '累计已收票',
         '已到货未收票',
+        '原PO号',
     ]
     rows = [
         [
@@ -498,6 +525,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False):
             row['closing'],
             row['invoiced'],
             row['uninvoiced'],
+            row['original_po'],
         ]
         for row in report['rows']
     ]
@@ -516,6 +544,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False):
             totals['closing'],
             totals['invoiced'],
             totals['uninvoiced'],
+            '',
         ]
     )
     if detail:
@@ -533,6 +562,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False):
             '单价',
             '对账金额',
             '备注/送货说明',
+            '原PO号',
         ]
         d_rows = [
             [
@@ -548,6 +578,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False):
                 row['unit_price'],
                 row['amount'],
                 row['remark'],
+                row['original_po'],
             ]
             for row in details
         ]

@@ -224,11 +224,9 @@ class AuditRemediationTests(BusinessFixtures, TestCase):
         self.assertEqual(
             log.detail['after'], {'name': '二期装配线', 'due_date': '2026-12-31', 'requirements': '增加视觉检测'}
         )
-        self.assertEqual(sorted(log.detail['sale_synced']), ['due_date', 'name', 'requirements'])
+        self.assertEqual(sorted(log.detail['sale_synced']), ['name', 'requirements'])
         sale = SalesOrder.objects.get(project=project)
-        self.assertEqual(
-            (sale.name, sale.due_date, sale.requirements), ('二期装配线', date(2026, 12, 31), '增加视觉检测')
-        )
+        self.assertEqual((sale.name, sale.due_date, sale.requirements), ('二期装配线', None, '增加视觉检测'))
 
     # 8
     def test_payment_and_bank_dates_cannot_be_in_future_and_reversal_follows_original(self):

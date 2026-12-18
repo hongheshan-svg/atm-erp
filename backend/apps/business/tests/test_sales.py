@@ -947,6 +947,24 @@ class ProjectManagerSalesBoundaryTests(BusinessFixtures, TestCase):
         sale.refresh_from_db()
         self.assertEqual((sale.status, sale.name, sale.requirements), ('signed', '销售经理的单', ''))
 
+    def test_member_only_edit_never_syncs_unrelated_sale_differences(self):
+        sale, project = self.signed()
+        SalesOrder.objects.filter(pk=sale.pk).update(requirements='历史销售说明')
+        actor = self.users['manager']
+        actor.additional_roles = ['purchase_manager']
+        actor.save(update_fields=['additional_roles'])
+        installer = self.users['production_manager']
+        url = f'projects/{project.pk}/edit/'
+        data = {'members': [installer.pk], 'reason': '安排安装'}
+        self.post('manager', url, {**data, 'name': project.name, 'requirements': '', 'due_date': None})
+        self.assertTrue(project.members.filter(pk=installer.pk).exists())
+        self.assertEqual(AuditLog.objects.get(operation='project.edit').detail['sale_synced'], [])
+        self.post('manager', url, {**data, 'members': [], 'requirements': '历史销售说明'}, status=403)
+        self.assertTrue(project.members.filter(pk=installer.pk).exists())
+        self.post('general_manager', url, {'name': '新项目名称', 'reason': '更正名称'})
+        sale.refresh_from_db()
+        self.assertEqual((sale.name, sale.requirements), ('新项目名称', '历史销售说明'))
+
     def test_general_manager_handles_every_sale_without_project_membership(self):
         sale, project = self.signed()
         self.assertFalse(project.members.filter(pk=self.users['general_manager'].pk).exists())

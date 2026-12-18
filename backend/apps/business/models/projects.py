@@ -44,6 +44,10 @@ class Project(StatusFlow, BaseModel):
         SELF_USE = 'self_use', '自用项目'
         PRESALE = 'presale', '售前项目'
 
+    # 签约前只在项目侧记下销售单，不授予销售详情访问权，也不参与已签合同和应收计算。
+    pending_sale = models.OneToOneField(
+        'SalesOrder', models.PROTECT, related_name='pending_project', null=True, blank=True
+    )
     project_type = models.CharField(max_length=16, choices=Type.choices, default=Type.SALES)
     customer = models.ForeignKey('Partner', models.PROTECT, related_name='projects', null=True, blank=True)
 

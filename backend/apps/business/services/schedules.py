@@ -1,8 +1,4 @@
-"""项目工期调整：非标项目常因客户或我方原因延误，调整交期时记录原因归属，未完成任务的计划日期随之顺延。
-
-客户原因（客户推迟验收、图纸确认晚、场地未就绪等）由销售负责人或项目经理调整；我方原因只由项目经理或管理员调整。
-每次调整留痕，可按原因汇总累计延误天数，用于复盘和与客户沟通。
-"""
+"""合同交期调整。独立保留项目排期，任务仅在明确勾选时按合同交期的变化量移动。"""
 
 from datetime import timedelta
 
@@ -61,7 +57,7 @@ def history(actor, sale_id):
     totals = {cause: sum(row['days'] or 0 for row in rows if row['cause'] == cause) for cause in CAUSES}
     return {
         'project': project.pk,
-        'due_date': project.due_date,
+        'due_date': sale.due_date,
         'status': project.status,
         'totals': totals,
         'can_internal': has_role(actor, SALES_ADMINS) and project_allowed(actor, project, SALES_ADMINS),
@@ -91,13 +87,13 @@ def delay(actor, key, sale_id, data):
         if cause not in CAUSES:
             raise ValidationError({'cause': '请选择延误原因：客户原因或我方原因。'})
         due_date = day(data, 'due_date')
-        before = project.due_date
+        before = sale.due_date
         if due_date == before:
             raise ValidationError({'due_date': '新交期与原交期相同。'})
         if project.contract_date and due_date < project.contract_date:
             raise ValidationError({'due_date': '交期不能早于签约日期。'})
         reason = text(data, 'reason', maximum=500)
-        shift = data.get('shift_tasks', True)
+        shift = data.get('shift_tasks', False)
         if not isinstance(shift, bool):
             raise ValidationError({'shift_tasks': '请选择是否顺延未完成任务。'})
         days = (due_date - before).days if before else 0
@@ -140,19 +136,16 @@ def delay(actor, key, sale_id, data):
                 )
                 entry.due_date = target
                 save(entry, user)
-        project.due_date = due_date
-        save(project, user)
-        if sale.due_date != due_date:
-            sale.due_date = due_date
-            save(sale, user)
+        sale.due_date = due_date
+        save(sale, user)
         notify = {project.manager_id, sale.manager_id} - {user.pk, None}
         if notify:
             from apps.core import wecom
 
             wecom.notify_on_commit(
                 sorted(notify),
-                f'项目交期已调整：{project.code}',
-                f'项目：{project.code} {project.name}\n交期：{before or "未设"} → {due_date}'
+                f'合同交期已调整：{project.code}',
+                f'项目：{project.code} {project.name}\n合同交期：{before or "未设"} → {due_date}'
                 f'（{CAUSES[cause]}）\n原因：{reason}',
                 f'/projects/{project.pk}',
             )

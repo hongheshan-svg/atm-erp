@@ -361,6 +361,8 @@ def mode_for(obj, actor):
     # references() runs one EXISTS per relation; compute it at most once per record.
     used = None
     if isinstance(obj, models.Project):
+        if obj.pending_sale_id:
+            raise Conflict('请先解除待签销售单关联。')
         used = references(obj, ignore=(models.Document,))
         if used:
             if obj.status not in ENDED_PROJECT:
@@ -371,6 +373,8 @@ def mode_for(obj, actor):
             return 'archive'
         check_owned_documents(obj, '项目')
     elif isinstance(obj, models.SalesOrder):
+        if models.Project.objects.filter(pending_sale=obj).exists():
+            raise Conflict('请先在售前项目解除待签销售单关联。')
         if obj.project_id or obj.status == 'signed':
             if not obj.project_id or obj.project.status not in ENDED_PROJECT:
                 raise Conflict(

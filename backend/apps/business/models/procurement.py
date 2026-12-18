@@ -78,6 +78,13 @@ class PurchaseOrder(StatusFlow, BaseModel):
         CANCELLED = 'cancelled', '已取消'
 
     code = models.CharField(max_length=30, unique=True)
+    # 独立单据沿用 code。跨项目后每个项目仍有唯一的内部编号，包括历史手工后缀。
+    source_po = models.CharField(max_length=30, blank=True, default='')
+
+    @property
+    def original_po(self):
+        return self.source_po or self.code
+
     project = models.ForeignKey('Project', models.PROTECT, related_name='purchases')
     supplier = models.ForeignKey('Partner', models.PROTECT)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
@@ -101,9 +108,12 @@ class PurchaseOrder(StatusFlow, BaseModel):
     class Meta(BaseModel.Meta):
         db_table = 'lean_purchase'
         constraints = [
+            models.UniqueConstraint(
+                fields=['source_po', 'project'], condition=~Q(source_po=''), name='lean_original_po_project'
+            ),
             models.CheckConstraint(
                 condition=Q(warranty_months__gte=1, warranty_months__lte=120), name='lean_purchase_warranty_months'
-            )
+            ),
         ]
         indexes = [
             models.Index(

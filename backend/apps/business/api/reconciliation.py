@@ -24,6 +24,8 @@ from .common import ImportableMixin, ReadView, key
 
 
 class ReconciliationSerializer(serializers.ModelSerializer):
+    original_po = serializers.CharField(source='entry.purchase.original_po', default='', read_only=True)
+    supplier_name = serializers.CharField(source='entry.purchase.supplier.name', default='', read_only=True)
     project = serializers.IntegerField(source='entry.project_id', read_only=True)
     project_name = serializers.CharField(source='entry.project.name', read_only=True)
     entry_title = serializers.CharField(source='entry.title', read_only=True)
@@ -51,6 +53,8 @@ class ReconciliationSerializer(serializers.ModelSerializer):
             'code',
             'entry',
             'entry_title',
+            'original_po',
+            'supplier_name',
             'project',
             'project_name',
             'kind',

@@ -402,6 +402,13 @@ def acceptance_checks(project):
     ]
 
 
+def pending_sale_checks(project):
+    if not project.pending_sale_id:
+        return []
+    message = '项目已关联待签销售单，请由销售签约或先解除关联。'
+    return [check('pending_sale', False, '待签销售单', message, message=message)]
+
+
 def close_checks(project, *, lock=False):
     """结项条件，顺序与结项校验一致；lock 只在实际结项时锁款项行。"""
     open_tasks = project.tasks.filter(status='open').count()
@@ -412,7 +419,7 @@ def close_checks(project, *, lock=False):
     unsettled = sum(balance(entry) != 0 for entry in entries)
     # 结项后报销不能再核付入项目成本：待审核、待核付的报销须先办结，不让员工的钱卡在已结项目上。
     claims = project.expense_claims.filter(status__in=['submitted', 'approved']).count()
-    checks = [
+    checks = pending_sale_checks(project) + [
         check(
             'tasks',
             not open_tasks,

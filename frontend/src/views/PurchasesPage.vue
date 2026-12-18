@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { can } from '../session'
+import { read } from '../api'
+import { message } from '../utils/request'
+import type { Command, Row } from '../types'
+import ActionDialog from '../components/ActionDialog.vue'
 import ModulePage from '../components/ModulePage.vue'
 import ModuleTabs from '../components/ModuleTabs.vue'
 import ResourcePanel from '../components/ResourcePanel.vue'
@@ -14,6 +18,33 @@ import PurchaseExpeditePanel from '../components/PurchaseExpeditePanel.vue'
 import ConsolidatedPurchasePanel from '../components/ConsolidatedPurchasePanel.vue'
 
 const route = useRoute()
+const review = ref<Command | null>(null)
+const loading = ref(false)
+const feedback = ref('')
+async function reviewHistory() {
+  loading.value = true
+  feedback.value = ''
+  try {
+    const { rows }: { rows: Row[] } = await read('/business/purchases/original-po/')
+    if (!rows.length) {
+      feedback.value = '未发现同供应商、不同项目且能对应原号的历史后缀单。'
+      return
+    }
+    review.value = {
+      title: '核对历史跨项目 PO', path: '/business/purchases/original-po/', submitLabel: '确认关联原 PO',
+      notice: { type: 'warning', text: '请逐张核对供应商原始订单。仅勾选为分项目录入而加后缀的单据，每项目一张。关联后保留内部编号、库存与已收付记录。' },
+      fields: [
+        { key: 'ids', label: '待核对的分单 → 原 PO（一次最多 200 张）', type: 'multi', searchableMulti: true, placeholder: '搜索采购单号、项目或供应商',
+          options: rows.map(row => ({ value: row.id, label: `${row.code}（${row.project}） → ${row.original_po}（${row.root_project}） · ${row.supplier_name}` })) },
+        { key: 'reason', label: '核对依据', type: 'textarea' },
+      ],
+      prepare: values => ({
+        reason: values.reason,
+        items: rows.filter(row => values.ids.map(Number).includes(row.id)).map(({ id, supplier, original_po }) => ({ id, supplier, original_po })),
+      }),
+    }
+  } catch (error) { feedback.value = message(error) } finally { loading.value = false }
+}
 const tabs = computed(() => [
   { key: 'orders', label: '采购订单', resources: ['purchases'] },
   { key: 'expedite', label: '供应商催货看板' },
@@ -31,7 +62,15 @@ const tabs = computed(() => [
 <template>
   <ModulePage title="采购" :project-filter="!['monthly', 'scorecard', 'agreements', 'rules'].includes(String(route.query.section))" v-slot="{ revision, projectId, refresh }">
     <ModuleTabs :tabs="tabs" storage-key="purchases">
-      <template #orders><ResourcePanel resource="purchases" title="采购订单" :params="{ project: projectId }" :project-id="projectId" :revision="revision" @changed="refresh" /></template>
+      <template #orders>
+        <div v-if="can(['admin', 'purchaser', 'purchase_manager'])" class="toolbar">
+          <span class="muted">跨项目分批导入时，采购单号每次填写同一原 PO，无需加后缀。</span>
+          <el-button link type="primary" :loading="loading" @click="reviewHistory">核对历史后缀单</el-button>
+          <span v-if="feedback" role="status">{{ feedback }}</span>
+        </div>
+        <ResourcePanel resource="purchases" title="采购订单" :params="{ project: projectId }" :project-id="projectId" :revision="revision" @changed="refresh" />
+        <ActionDialog :command="review" @close="review = null" @saved="feedback = '已关联原 PO，可按原号搜索各项目分单。'; refresh()" />
+      </template>
       <template #expedite><PurchaseExpeditePanel :project-id="projectId" :revision="revision" /></template>
       <template #consolidate><ConsolidatedPurchasePanel :project-id="projectId" :revision="revision" @saved="refresh" /></template>
       <template #monthly><SupplierMonthly /></template>

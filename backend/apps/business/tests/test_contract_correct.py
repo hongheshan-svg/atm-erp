@@ -181,7 +181,9 @@ class ScheduleDelayTests(Signed, TestCase):
 
     def test_sales_records_customer_delay_and_tasks_shift(self):
         sale, project = self.signed()
-        project.due_date = date(2026, 12, 31)
+        sale.due_date = date(2026, 12, 31)
+        sale.save(update_fields=['due_date'])
+        project.due_date = date(2026, 12, 15)
         project.save(update_fields=['due_date'])
         open_task = Task.objects.create(
             project=project, title='装配', kind='assembly', assignee=self.users['manager'], due_date=date(2026, 12, 10)
@@ -204,12 +206,12 @@ class ScheduleDelayTests(Signed, TestCase):
         self.post(
             'sales_manager',
             f'sales/{sale.pk}/delay/',
-            {'due_date': '2027-01-20', 'cause': 'customer', 'reason': '客户场地未就绪'},
+            {'due_date': '2027-01-20', 'cause': 'customer', 'reason': '客户场地未就绪', 'shift_tasks': True},
         )
         project.refresh_from_db()
         open_task.refresh_from_db()
         done.refresh_from_db()
-        self.assertEqual(project.due_date, date(2027, 1, 20))
+        self.assertEqual(project.due_date, date(2026, 12, 15))
         self.assertEqual(SalesOrder.objects.get(pk=sale.pk).due_date, date(2027, 1, 20))
         self.assertEqual(open_task.due_date, date(2026, 12, 10) + timedelta(days=20))
         self.assertEqual(done.due_date, date(2026, 11, 10))
@@ -220,13 +222,14 @@ class ScheduleDelayTests(Signed, TestCase):
         self.post(
             'general_manager',
             f'sales/{sale.pk}/delay/',
-            {'due_date': '2027-01-25', 'cause': 'internal', 'reason': '外协件晚到', 'shift_tasks': False},
+            {'due_date': '2027-01-25', 'cause': 'internal', 'reason': '外协件晚到'},
         )
         open_task.refresh_from_db()
         self.assertEqual(open_task.due_date, date(2026, 12, 30))
         # 我方原因默认不动合同收款日。
         self.assertEqual(Entry.objects.get(pk=entry.pk).due_date, entry.due_date)
         history = self.get('general_manager', f'sales/{sale.pk}/delay/')
+        self.assertEqual(str(history['due_date']), '2027-01-25')
         self.assertEqual(history['totals'], {'customer': 20, 'internal': 5})
         self.assertEqual([row['cause_label'] for row in history['results']], ['我方原因', '客户原因'])
         self.post(

@@ -32,6 +32,27 @@ describe('模块边界', () => {
     expect(actionNames('sales', { status: 'signed', manager: 7 })).toEqual(['查看明细', '打印报价单', '交付与回款', '变更记录', '关联单据', '修改需求说明', '附件'])
     expect(actionNames('purchases', { status: 'submitted' })).not.toContain('批准采购')
   })
+  it('项目经理只关联待签单，销售签约沿用售前项目，旧暂存不能改绑或重建', async () => {
+    user.value = { id: 7, role: 'manager', roles: ['manager', 'purchase_manager'] }
+    const project = { id: 5, project_type: 'presale', status: 'active', requires_delivery: false }
+    expect(actionNames('projects', project)).toContain('关联待签销售单')
+    expect(actionNames('projects', { ...project, project_type: 'sales', has_sale: true })).not.toContain('关联待签销售单')
+    const link = await actionCommand('projects', project, '关联待签销售单')
+    expect(link.prepare!({ sale_code: ' S8 ', quote_amount: '1', reason: '核对' })).toEqual({ sale_code: 'S8', reason: '核对' })
+    const associated = { ...project, pending_sale_code: 'S8' }
+    expect(actionNames('projects', associated)).toContain('解除待签关联')
+    expect((await actionCommand('projects', associated, '解除待签关联')).prepare!({ reason: '误选' })).toEqual({ unlink: true, sale_code: 'S8', reason: '误选' })
+    const sale = { id: 9, manager: 3, status: 'quoted', pending_project: 5, pending_project_code: 'A5', quote_amount: '10' }
+    expect(actionNames('sales', sale)).not.toContain('签约')
+    user.value = { id: 3, role: 'sales_manager' }
+    const sign = await actionCommand('sales', sale, '签约')
+    expect(sign.notice?.text).toContain('A5')
+    expect(sign.fields.map(f => f.key)).not.toContain('project_mode')
+    const body = sign.prepare!({ manager: 8, members: [1], presale_project: 99, milestones: [{ title: '款', amount: '10' }] })
+    expect(body).toMatchObject({ expected_pending_project: 5 })
+    expect(body).not.toHaveProperty('manager')
+    expect(body).not.toHaveProperty('presale_project')
+  })
   it('编码规则带版本且无日期可提交，物料仅新建时可手工编码', async () => {
     user.value = { role: 'admin' }
     const c = await actionCommand('codes', { id: 1, revision: 2, date_format: '' }, '编辑')
@@ -141,6 +162,23 @@ describe('模块边界', () => {
     expect(command.fields.map(f => f.key)).toEqual(['date', 'hours', 'reason'])
     expect(command.fields.find(f => f.key === 'reason')?.optional).toBeFalsy()
     expect(command.initial).toEqual({ date: '2026-11-02', hours: '3.00' })
+  })
+
+  it('兼任采购经理的项目经理添加安装人员，不提交合同字段或暂存的交期', async () => {
+    user.value = { id: 7, roles: ['manager', 'purchase_manager'] }
+    vi.mocked(all).mockResolvedValue([])
+    const r = { id: 4, status: 'active', has_sale: true, manager: 7, members: [3], kickoff_date: '2026-01-01' }
+    const cmd = await actionCommand('projects', r, '编辑项目')
+    expect(cmd.fields.map(f => f.key)).toEqual(['manager', 'members', 'kickoff_date', 'plan_due_date', 'reason'])
+    const stale = { ...r, name: '暂存项目名', requirements: '旧说明', due_date: '2027-01-01', reason: '派工' }
+    expect(cmd.prepare!({ ...stale, members: [3, 8] })).toEqual({ members: [3, 8], reason: '派工' })
+    expect(cmd.prepare!({ ...stale, kickoff_date: '' })).toEqual({ kickoff_date: null, reason: '派工' })
+    expect(cmd.prepare!({ ...stale, members: [] })).toEqual({ members: [], reason: '派工' })
+    expect(cmd.prepare!({ ...stale, plan_due_date: '2027-02-01' })).toEqual({ due_date: '2027-02-01', reason: '派工' })
+    const dated = await actionCommand('projects', { ...r, due_date: '2027-02-01' }, '编辑项目')
+    const form = { ...dated.initial, members: [3, 8], reason: '派工' }
+    expect(dated.prepare!(payload(dated.fields, form))).toEqual({ members: [3, 8], reason: '派工' })
+    expect(dated.prepare!(payload(dated.fields, { ...form, plan_due_date: '' }))).toEqual({ members: [3, 8], due_date: null, reason: '派工' })
   })
 
   it('无销售合同的已交付项目也隐藏交付约定编辑', async () => {

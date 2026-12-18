@@ -284,6 +284,19 @@ class ReceiptReversalTests(ReversalFixtures, TestCase):
             self.assertEqual(self.get(role, 'purchases/', {'pending_reversal': 'true'})['count'], 0)
             self.assertIsNone(self.get(role, self.url)['reversal_request'])
 
+    def test_reversal_count_and_priority_before_workbench_pagination(self):
+        self.receive('5')
+        ordinary = self.purchase(self.project, approve=False, over_bom_reason='额外备料')
+        later = self.purchase(self.project, over_bom_reason='另一张采购单')
+        self.post('warehouse', f'purchases/{later.pk}/request-reversal/', {'kind': 'order', 'reason': '数量有误'})
+        params = {'bucket': 'approvals', 'page_size': 1}
+        first = self.get('purchase_manager', 'workbench/', params)['approvals']
+        self.assertEqual((first['count'], first['reversal_count']), (2, 1))
+        self.assertEqual(first['results'][0]['id'], later.pk)
+        second = self.get('purchase_manager', 'workbench/', {**params, 'approvals_page': 2})['approvals']
+        self.assertEqual(second['results'][0]['id'], ordinary.pk)
+        self.assertEqual(second['reversal_count'], 1)
+
     def test_whole_order_request_reject_stale_and_independent_review(self):
         self.receive('5')
         request = {'kind': 'order', 'reason': '采购数量有误'}
@@ -298,6 +311,7 @@ class ReceiptReversalTests(ReversalFixtures, TestCase):
         user = self.users['warehouse']
         user.additional_roles = ['purchase_manager']
         user.save()
+        self.assertEqual(self.get('warehouse', 'workbench/', {'bucket': 'approvals'})['approvals']['reversal_count'], 0)
         self.post('warehouse', self.url + 'unapprove/', decision, status=403)
         self.post('purchase_manager', self.url + 'unapprove/', decision)
         self.assertEqual(self.stock()[0], 0)

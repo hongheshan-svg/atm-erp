@@ -251,7 +251,10 @@ def receipt_review(user, purchase, moves, all_moves=None):
     if entry is not None:
         if paid(entry):
             followed.append('本单已有付款')
-        if entry.invoices.filter(voided_at__isnull=True).exists():
+        if (
+            entry.invoices.filter(voided_at__isnull=True).exists()
+            or entry.invoice_allocations.filter(invoice__void_reason='').exists()
+        ):
             followed.append('本单已登记发票')
     modes = {}
     for move in moves:

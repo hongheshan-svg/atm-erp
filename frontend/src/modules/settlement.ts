@@ -6,6 +6,7 @@ import type { Column, Command, Field, Row } from '../types'
 import { C, date, finance, optionalReason, reason, remote, t } from './shared'
 import { termLabel } from './payment-terms'
 import { money } from '../utils/money'
+import { fromScaled, MONEY_SCALE, toScaled } from '../utils/decimal'
 import { dateTimeText } from '../utils/datetime'
 
 const kinds: Record<string, string> = { settlement: '业务对账', prepayment: '预付款核准', refund: '退款对账' }
@@ -126,7 +127,7 @@ export function actionNames(resource: string, r: Row): string[] {
   return ['查看银行明细', ...(r.suggestion?.action ? ['确认匹配建议'] : []), ...(untouched(r) ? ['调整归属项目'] : []), ...(!r.void_reason ? [
     ...(r.needs_review ? ['核实对方户名'] : []),
     ...(!r.needs_review && Number(r.remaining_amount) > 0 ? [
-      ...(Number(r.amount) > 0 ? ['认领到账', '关联未认领款退回'] : ['批量核销多笔应付', '核销月度工资', '核销公司费用']),
+      ...(Number(r.amount) > 0 ? ['认领到账', '关联未认领款退回'] : ['按原 PO 付款核销', '批量核销多笔应付', '核销月度工资', '核销公司费用']),
       ...(!r.project ? ['内部账户互转', '非经营 / 往来核销'] : []),
       '匹配已有收付款',
     ] : []),
@@ -246,12 +247,41 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   if (name === '查看银行明细') return { title: name, path: '', readonly: true, initial: { ...r, lines: r.matches }, fields: [t('reference', '银行流水号'), t('counterparty', '对方户名'), t('amount', '银行金额'), t('remaining_amount', '未匹配金额'), t('reason', '说明'), t('void_reason', '作废原因'), { key: 'lines', label: '匹配与撤销历史', type: 'rows', fields: [t('id', '记录ID'), t('payment_id', '收付流水ID'), t('payment__entry__title', '核销去向'), t('amount', '匹配金额'), t('reason', '原因'), t('reversal_of', '撤销原匹配')] }, { key: 'returns', label: '退回与内部互转历史', type: 'rows', fields: [t('id', '记录ID'), t('kind_label', '类型'), t('source_id', '收入流水ID'), t('returned_id', '支出流水ID'), t('amount', '抵消金额'), t('reason', '原因'), t('reversal_of', '撤销原关联')] }] }
   if (name === '作废误录银行记录') return { title: name, path: path + 'void/', fields: [reason] }
   if (name === '撤销银行匹配') return { title: name, path: path + 'unmatch/', fields: [{ key: 'match', label: '原匹配', type: 'select', options: r.matches.filter((m: Row) => !m.reversal_of && !m.reversal__id).map((m: Row) => ({ value: m.id, label: `${m.payment_id ? `流水 ${m.payment_id}` : (m.payment__entry__title || '非款项核销')} · ${money(m.amount)}` })) }, reason], notice: { type: 'info', text: '仅撤销银行匹配并保留历史，不冲销原收付款、工资或公司费用。' } }
-  if (name === '批量核销多笔应付') {
+  if (name === '批量核销多笔应付' || name === '按原 PO 付款核销') {
     const recs = await all('/business/reconciliations/', {
       status: 'confirmed',
       ...(r.project ? { entry__project: r.project } : {}),
     })
     const eligible = recs.filter(s => s.valid && Number(s.remaining_amount) > 0 && s.kind !== 'refund')
+    if (name === '按原 PO 付款核销') {
+      const groups = new Map<string, Row[]>()
+      for (const rec of eligible) {
+        if (!rec.original_po || rec.kind !== 'settlement') continue
+        const parts = groups.get(rec.original_po) || []
+        parts.push(rec)
+        groups.set(rec.original_po, parts)
+      }
+      const total = (parts: Row[]) => parts.reduce((sum, part) => sum + (toScaled(part.remaining_amount, MONEY_SCALE) ?? 0n), 0n)
+      return {
+        title: name, subject: `${r.counterparty || ''} · 银行支出剩余 ¥${money(r.remaining_amount)}`,
+        path: path + 'batch-match/', submitLabel: '按已确认余额付款并核销',
+        blocked: groups.size ? undefined : '没有可用的已确认采购应付，请先完成供应商对账和财务确认。',
+        notice: { type: 'info', text: '一次核销所选原 PO 下列出的全部已确认结算余额。请核对供应商、项目和金额。部分付款请用“批量核销多笔应付”。' },
+        fields: [
+          { key: 'original_po', label: '原 PO / 供应商 / 本次核销金额 / 项目', type: 'select', searchable: true, placeholder: '搜索原 PO、供应商或项目',
+            options: [...groups].map(([value, parts]) => ({
+              value, label: `${value} · ${parts[0]!.supplier_name} · ¥${fromScaled(total(parts), MONEY_SCALE)} · ${parts.map(p => p.project_name + ' ¥' + money(p.remaining_amount)).join('、')}`,
+            })) },
+          optionalReason(undefined, '选填，记录本笔银行支出核销依据'),
+        ],
+        prepare: data => {
+          const parts = groups.get(data.original_po) || []
+          if (!parts.length) throw new Error('请选择原 PO。')
+          if (total(parts) > (toScaled(r.remaining_amount, MONEY_SCALE) ?? 0n)) throw new Error('核销总额超过银行支出余额，请用“批量核销多笔应付”分配部分付款。')
+          return { ...data, items: parts.map(part => ({ reconciliation: part.id, amount: part.remaining_amount })) }
+        },
+      }
+    }
     return {
       title: '汇总出账批量核销多笔应付',
       subject: `${r.counterparty || ''} · 待匹配 ¥${money(r.remaining_amount)}`,
@@ -281,7 +311,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       initial: {
         items: eligible.map(s => ({
           reconciliation: s.id,
-          label: `${s.code} · ${s.project_name || ''} · ${s.entry_title || ''}`,
+          label: `${s.original_po || ''} · ${s.code} · ${s.project_name || ''} · ${s.entry_title || ''}`,
           remaining: money(s.remaining_amount),
           amount: '',
         })),

@@ -100,6 +100,42 @@ async function exportReport(fileFormat: 'xlsx' | 'csv', detail = false) {
     )
   } catch (e) { error.value = message(e) } finally { exporting.value = false }
 }
+function invoiceParts(po: Row): Row[] {
+  return data.value?.rows.filter((row: Row) => row.original_po === po.original_po && missing(row)) || []
+}
+function invoice(po: Row) {
+  const parts = invoiceParts(po)
+  const partner = data.value!.supplier
+  command.value = {
+    title: '跨项目合并收票', subject: `${supplierName.value} · ${po.original_po}`, path: '/business/invoices/',
+    draftScope: `invoice:${partner}:${po.original_po}:${month.value}`,
+    notice: { type: 'info', text: '按已到货未收票金额预填。部分收票可修改分配额，不涉及的项目填 0。请核对合计与票面含税金额。' },
+    fields: [
+      { key: 'invoice_number', label: '发票号码' },
+      { key: 'invoice_date', label: '开票日期', type: 'date', initial: today() },
+      { key: 'invoice_type', label: '发票类型', type: 'select', initial: 'vat_special', options: [
+        { value: 'vat_special', label: '增值税专用发票' }, { value: 'vat_normal', label: '增值税普通发票' }, { value: 'other', label: '其他票据' },
+      ] },
+      { key: 'amount', label: '票面含税金额（元）', numeric: { scale: 2, min: 0.01 } },
+      { key: 'tax_rate', label: '税率（%）', initial: '13.00' },
+      { key: 'tax_amount', label: '税额（元，留空自动计算）', optional: true },
+      { key: 'allocations', label: '项目分配', type: 'rows', readonly: true, compact: true, fields: [
+        { key: 'entry', label: '应付', hidden: true },
+        { key: 'label', label: '项目 / 采购单', readonly: true, displayOnly: true },
+        { key: 'amount', label: '本次收票（元）', numeric: { scale: 2, min: 0 } },
+      ] },
+    ],
+    initial: { amount: po.uninvoiced, allocations: parts.map(row => ({
+      entry: row.entry, label: `${row.project_code} · ${row.code}`, amount: row.uninvoiced,
+    })) },
+    prepare(values) {
+      const allocations = values.allocations.filter((part: Row) => Number(part.amount) > 0)
+        .map((part: Row) => ({ entry: part.entry, amount: part.amount }))
+      if (allocations.length < 2) throw new Error('仅一张采购单收票时，请在发票台账登记进项收票。')
+      return { ...values, direction: 'input', original_po: po.original_po, partner, allocations }
+    },
+  }
+}
 function confirm() {
   const report = data.value!
   if (!report || String(report.supplier) !== String(supplier.value) || report.month !== month.value) return
@@ -111,6 +147,11 @@ function confirm() {
   }
 }
 function saved(result: Row) {
+  if (result.invoice_number) {
+    feedback.value = `已登记发票 ${result.invoice_number}，分配至 ${result.allocations.length} 笔应付。`
+    void load()
+    return
+  }
   if (!Array.isArray(result.reconciliations)) {
     feedback.value = command.value?.path.endsWith('/uncheck/') ? '已撤销对账。' : '对账已完成，财务可以确认并付款。'
     void load()
@@ -165,8 +206,19 @@ function saved(result: Row) {
         <el-button v-if="canCheck() && data.rows.length && data.statement && data.statement.status !== 'confirmed'" type="primary" plain @click="check(detailRow, supplierName || `供应商 #${data.supplier}`)">{{ data.statement.status === 'changed' ? '重新对账' : '对账' }}</el-button>
         <el-button v-if="canConfirm() && data.rows.length && data.statement?.status === 'confirmed'" type="primary" @click="confirm">确认月度对账</el-button>
       </div>
-      <BusinessTable v-if="!narrow" label="供应商月结" :data="data.rows" max-height="450" stripe><el-table-column prop="project_name" label="项目" /><el-table-column prop="code" label="采购单" /><el-table-column v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末', invoiced: '已收票', uninvoiced: '未收票' }" :key="key" :prop="key" :label="label" /><el-table-column label="原单"><template #default="{ row }"><router-link v-if="canEntryLink()" :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link><router-link v-else :to="{ path: '/purchases', query: { section: 'orders', resource: 'purchases', focus: row.purchase } }">查看采购单</router-link></template></el-table-column></BusinessTable>
-      <ul v-else class="monthly-cards" aria-label="供应商月结明细"><li v-for="row in data.rows" :key="row.code"><strong>{{ row.code }} · {{ row.project_name }}</strong><dl><template v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末', invoiced: '已收票', uninvoiced: '未收票' }" :key="key"><div><dt>{{ label }}</dt><dd>{{ row[key] }}</dd></div></template></dl><router-link v-if="canEntryLink()" :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link><router-link v-else :to="{ path: '/purchases', query: { section: 'orders', resource: 'purchases', focus: row.purchase } }">查看采购单</router-link></li></ul>
+      <section v-if="data.po_totals?.length" aria-label="跨项目 PO 汇总">
+        <h3>跨项目 PO 汇总</h3>
+        <ul class="monthly-cards">
+          <li v-for="po in data.po_totals" :key="po.original_po">
+            <strong>{{ po.original_po }} · {{ po.projects.join('、') }}</strong>
+            <dl><div v-for="(label, key) in amountColumns" :key="key"><dt>{{ label }}</dt><dd>{{ money(po[key]) }}</dd></div></dl>
+            <el-button v-if="canConfirm() && invoiceParts(po).length > 1" type="primary" plain @click="invoice(po)">合并收票</el-button>
+          </li>
+        </ul>
+        <p class="muted">汇总仅含本月有发生额或余额的可见分单。财务确认后可在银行支出流水选择「按原 PO 付款核销」。</p>
+      </section>
+      <BusinessTable v-if="!narrow" label="供应商月结" :data="data.rows" max-height="450" stripe><el-table-column prop="project_name" label="项目" /><el-table-column prop="code" label="采购单" /><el-table-column v-if="data.po_totals?.length" prop="original_po" label="原 PO" /><el-table-column v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末', invoiced: '已收票', uninvoiced: '未收票' }" :key="key" :prop="key" :label="label" /><el-table-column label="原单"><template #default="{ row }"><router-link v-if="canEntryLink()" :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link><router-link v-else :to="{ path: '/purchases', query: { section: 'orders', resource: 'purchases', focus: row.purchase } }">查看采购单</router-link></template></el-table-column></BusinessTable>
+      <ul v-else class="monthly-cards" aria-label="供应商月结明细"><li v-for="row in data.rows" :key="row.code"><strong>{{ row.code }} · {{ row.project_name }}{{ row.original_po && row.original_po !== row.code ? ` · 原 PO ${row.original_po}` : '' }}</strong><dl><template v-for="(label, key) in { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末', invoiced: '已收票', uninvoiced: '未收票' }" :key="key"><div><dt>{{ label }}</dt><dd>{{ row[key] }}</dd></div></template></dl><router-link v-if="canEntryLink()" :to="{ path: '/finance', query: { section: 'entries', resource: 'entries', focus: row.entry } }">核对应付</router-link><router-link v-else :to="{ path: '/purchases', query: { section: 'orders', resource: 'purchases', focus: row.purchase } }">查看采购单</router-link></li></ul>
     </template>
     <ActionDialog :command="command" @close="command = null" @saved="saved" />
   </section>

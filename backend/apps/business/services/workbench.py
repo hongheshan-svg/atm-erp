@@ -2,7 +2,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.core.paginator import Paginator
-from django.db.models import Count, DecimalField, Exists, F, OuterRef, Q, Sum, Value
+from django.db.models import Case, Count, DecimalField, Exists, F, OuterRef, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -509,8 +509,12 @@ def summary(request):
         )
         reviewable = [pk for pk, pending in requests.items() if pending['can_review']]
         if reviewable:
-            approvals = approvals | purchases.filter(pk__in=reviewable)
+            # 反审往往是较早的单据，不能等工作台截取首页后才按待办类型排序。
+            approvals = (approvals | purchases.filter(pk__in=reviewable)).order_by(
+                Case(When(pk__in=reviewable, then=0), default=1), 'due_date', 'pk'
+            )
         result['approvals'] = bucket(approvals, PurchaseSerializer, 'approvals')
+        result['approvals']['reversal_count'] = len(reviewable)
         if admin and result['approvals'] is not None:
             for row in result['approvals']['results']:
                 row['self_requested'] = row['id'] in mine

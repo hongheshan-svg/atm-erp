@@ -21,7 +21,17 @@ from apps.core.permissions import (
     sales_for,
 )
 
-from ..models import Document, Entry, Invoice, Partner, Project, PurchaseOrder, SalesOrder
+from ..models import (
+    Document,
+    Entry,
+    Invoice,
+    InvoiceAllocation,
+    Partner,
+    Project,
+    PurchaseOrder,
+    Reconciliation,
+    SalesOrder,
+)
 from . import tabular, tax_invoices
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, text
 from .invoice_matching import Matcher
@@ -53,11 +63,13 @@ def visible_invoices(user, queryset=None):
     if has_role(user, GLOBAL_PROJECT_ROLES & MONEY_READERS):
         return qs
     cond = Q(pk__in=[])
-    if has_role(user, PURCHASERS):
+    if has_role(user, GLOBAL_PROJECT_ROLES & PURCHASERS):
         cond |= Q(direction=Invoice.Direction.INPUT)
     if has_role(user, MONEY_READERS):
         allowed_projects = projects_for(user, Project.objects.all(), MONEY_READERS)
-        cond |= Q(project__in=allowed_projects)
+        # 整张票包含所有分摊项目及金额。只参与部分项目时，按项目从四流和关联单据查看本份。
+        outside = InvoiceAllocation.objects.exclude(entry__project__in=allowed_projects).values('invoice_id')
+        cond |= Q(project__in=allowed_projects) | (Q(allocations__isnull=False) & ~Q(pk__in=outside))
     if has_role(user, SALES_READERS):
         allowed_sales = sales_for(user, SalesOrder.objects.all())
         cond |= Q(direction=Invoice.Direction.OUTPUT, sale__in=allowed_sales)
@@ -66,6 +78,16 @@ def visible_invoices(user, queryset=None):
 
 def serialize_invoice(inv):
     net_excl = rounded(inv.amount - inv.tax_amount)
+    allocations = [
+        {
+            'entry': part.entry_id,
+            'project_code': part.entry.project.code,
+            'code': part.entry.purchase.code,
+            'original_po': part.entry.purchase.original_po,
+            'amount': str(part.amount),
+        }
+        for part in inv.allocations.all()
+    ]
     return {
         'id': inv.pk,
         'direction': inv.direction,
@@ -87,7 +109,8 @@ def serialize_invoice(inv):
         'sale': inv.sale_id,
         'sale_code': inv.sale.code if inv.sale_id else '',
         'purchase': inv.purchase_id,
-        'purchase_code': inv.purchase.code if inv.purchase_id else '',
+        'purchase_code': inv.purchase.code if inv.purchase_id else allocations[0]['original_po'] if allocations else '',
+        'allocations': allocations,
         'entry': inv.entry_id,
         'entry_title': inv.entry.title if inv.entry_id else '',
         'document': inv.document_id,
@@ -104,9 +127,9 @@ def serialize_invoice(inv):
 def list_invoices(user, params, *, export=False):
     qs = visible_invoices(
         user,
-        Invoice.objects.select_related(
-            'partner', 'project', 'sale', 'purchase', 'entry', 'document', 'created_by'
-        ).order_by('-invoice_date', '-id'),
+        Invoice.objects.select_related('partner', 'project', 'sale', 'purchase', 'entry', 'document', 'created_by')
+        .prefetch_related('allocations__entry__project', 'allocations__entry__purchase')
+        .order_by('-invoice_date', '-id'),
     )
     direction = str(params.get('direction') or '').strip()
     if direction:
@@ -129,7 +152,12 @@ def list_invoices(user, params, *, export=False):
     ):
         raw = str(params.get(key_name) or '').strip()
         if raw and raw != 'all':
-            qs = qs.filter(**{field_name: identity(raw, key_name)})
+            pk = identity(raw, key_name)
+            match = Q(**{field_name: pk})
+            if key_name in ('project', 'purchase', 'entry'):
+                allocation_field = 'entry_id' if key_name == 'entry' else f'entry__{field_name}'
+                match |= Q(**{f'allocations__{allocation_field}': pk})
+            qs = qs.filter(match).distinct()
     month = str(params.get('month') or '').strip()
     if month:
         if len(month) != 7 or month[4] != '-' or not month[:4].isdigit() or not month[5:].isdigit():
@@ -144,8 +172,13 @@ def list_invoices(user, params, *, export=False):
             | Q(project__name__icontains=search)
             | Q(sale__code__icontains=search)
             | Q(purchase__code__icontains=search)
+            | Q(purchase__source_po__icontains=search)
+            | Q(allocations__entry__purchase__source_po__icontains=search)
+            | Q(allocations__entry__purchase__code__icontains=search)
+            | Q(allocations__entry__project__code__icontains=search)
+            | Q(allocations__entry__project__name__icontains=search)
             | Q(note__icontains=search)
-        )
+        ).distinct()
 
     all_rows = list(qs)
     output_amount = output_tax = input_amount = input_tax = input_special_tax = ZERO
@@ -198,6 +231,8 @@ def list_invoices(user, params, *, export=False):
         serialized = [serialize_invoice(inv) for inv in all_rows]
         for row in serialized:
             ref = row['sale_code'] or row['purchase_code'] or row['entry_title'] or ''
+            if row['allocations']:
+                ref += ' · ' + '、'.join(f'{a["project_code"]} {a["code"]} {a["amount"]}' for a in row['allocations'])
             body.append(
                 [
                     row['direction_label'],
@@ -309,6 +344,65 @@ def _resolve_links(direction, data):
     return sale, purchase, entry, project, partner
 
 
+def _check_single_input(purchase, entry, amount, *, previous=None):
+    """整张票不能误挂在跨项目 PO 的第一项。既有单项目票仍计入分单余额。"""
+    if not entry:
+        return
+    current = Entry.objects.select_for_update(of=('self',)).select_related('purchase').get(pk=entry.pk)
+    if not current.purchase.source_po:
+        return
+    if current.cancelled or current.purchase_id != purchase.pk:
+        raise Conflict('原应付已变化，请重新核对。')
+    from .reconciliation import snapshot
+
+    facts = snapshot(Reconciliation(entry=current))
+    remaining = Decimal(facts['received_net']) - Decimal(facts['invoice_match']['invoiced'])
+    if previous and previous.entry_id == entry.pk:
+        remaining += previous.amount
+    if amount > remaining:
+        raise Conflict('金额超过本项目已到货未收票余额。跨项目发票请到供应商月度对账按原 PO 合并收票。')
+
+
+def _allocation_plan(data, amount, partner):
+    from .reconciliation import snapshot
+
+    parts = data['allocations']
+    if not isinstance(parts, list) or not 2 <= len(parts) <= 200 or data['direction'] != 'input':
+        raise ValidationError({'allocations': '合并收票须分配至 2 至 200 个项目应付。'})
+    if any(data.get(field) for field in ('sale', 'purchase', 'entry', 'project', 'document')):
+        raise ValidationError({'allocations': '合并收票不能同时关联单个项目、单据或附件。'})
+    original = text(data, 'original_po', maximum=30)
+    values = {}
+    for row in parts:
+        fields(row, {'entry', 'amount'})
+        pk = identity(row.get('entry'), 'entry')
+        if pk in values:
+            raise ValidationError({'allocations': '同一笔应付不能重复分配。'})
+        values[pk] = number(row.get('amount'), 'amount', positive=True, places=2)
+    if sum(values.values(), ZERO) != amount:
+        raise ValidationError({'allocations': '项目分配金额合计必须等于票面含税金额。'})
+    query = Entry.objects.filter(
+        pk__in=values,
+        purchase__source_po=original,
+        purchase__supplier=partner,
+        kind='payable',
+        cancelled=False,
+        purchase__is_deleted=False,
+    )
+    list(Project.objects.select_for_update().filter(pk__in=query.values('project_id')).order_by('pk'))
+    entries = list(query.select_for_update(of=('self',)).select_related('purchase', 'project').order_by('pk'))
+    if len(entries) != len(values):
+        raise Conflict('请核对原 PO、供应商与项目应付，不能跨供应商或跨 PO 合并收票。')
+    for entry in entries:
+        if entry.purchase.status in {'draft', 'submitted', 'cancelled'}:
+            raise Conflict('仅已批准的采购单可登记进项收票。')
+        facts = snapshot(Reconciliation(entry=entry))
+        remaining = Decimal(facts['received_net']) - Decimal(facts['invoice_match']['invoiced'])
+        if values[entry.pk] > remaining:
+            raise Conflict(f'{entry.purchase.code} 分配超过已到货未收票金额，请刷新对账明细。')
+    return values
+
+
 def create_invoice(actor, key, data):
     """登记销项开票或进项收票（仅财务/管理员）。"""
     fields(
@@ -317,6 +411,8 @@ def create_invoice(actor, key, data):
             'direction',
             'invoice_type',
             'invoice_number',
+            'original_po',
+            'allocations',
             'invoice_date',
             'tax_rate',
             'amount',
@@ -353,6 +449,13 @@ def create_invoice(actor, key, data):
 
     def execute(user):
         sale, purchase, entry, project, partner = _resolve_links(direction, data)
+        if ('allocations' in data) != ('original_po' in data):
+            raise ValidationError({'allocations': '合并收票请同时填写原 PO 与分配明细。'})
+        plan = _allocation_plan(data, amount, partner) if 'allocations' in data else {}
+        if purchase:
+            if partner.pk != purchase.supplier_id:
+                raise Conflict('收票供应商与采购单不一致。')
+            _check_single_input(purchase, entry, amount)
 
         document = None
         if data.get('document') not in (None, ''):
@@ -383,6 +486,8 @@ def create_invoice(actor, key, data):
             ),
             user,
         )
+        for entry_id, allocated in plan.items():
+            save(InvoiceAllocation(invoice=inv, entry_id=entry_id, amount=allocated), user)
         audit(
             user,
             'invoice.create',
@@ -392,6 +497,7 @@ def create_invoice(actor, key, data):
             amount=str(amount),
             tax_amount=str(tax_amount),
             partner=partner.name,
+            allocations={str(pk): str(value) for pk, value in plan.items()},
         )
         return serialize_invoice(inv)
 
@@ -474,7 +580,9 @@ def match_suggestions(user):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
-    rows = Invoice.objects.filter(void_reason='', sale=None, purchase=None, entry=None).select_related('partner')
+    rows = Invoice.objects.filter(
+        void_reason='', sale=None, purchase=None, entry=None, allocations__isnull=True
+    ).select_related('partner')
     for inv in rows.order_by('invoice_date', 'pk'):
         found = matcher.find(inv.direction, inv.partner, inv.note, inv.amount)
         row = {
@@ -535,6 +643,8 @@ def link_invoices(actor, key, data):
             label = f'发票 {inv.invoice_number}'
             if inv.void_reason:
                 raise Conflict(f'{label} 已作废，不能关联单据。')
+            if inv.allocations.exists():
+                raise Conflict('合并收票已按项目分配，不能改挂单张采购单。')
             target = 'sale' if inv.direction == Invoice.Direction.OUTPUT else 'purchase'
             if row.get(target) in (None, ''):
                 raise ValidationError({target: f'{label} 请选择要关联的{"销售单" if target == "sale" else "采购单"}。'})
@@ -552,6 +662,8 @@ def link_invoices(actor, key, data):
             owner = sale.customer_id if target == 'sale' else purchase.supplier_id
             if owner != inv.partner_id:
                 raise ValidationError({target: f'{label} 的往来单位是「{inv.partner.name}」，与所选单据不一致。'})
+            if purchase:
+                _check_single_input(purchase, entry, inv.amount, previous=inv)
             if inv.document_id:
                 _check_document(inv.document, project)
             before = {

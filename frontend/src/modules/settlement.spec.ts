@@ -11,6 +11,20 @@ import type { Row } from '../types'
 vi.mock('../api', () => ({ all: vi.fn(), read: vi.fn(), download: vi.fn() }))
 beforeEach(() => { vi.resetAllMocks(); user.value = { id: 1, role: 'finance' }; vi.mocked(all).mockResolvedValue([]) })
 
+it('按原 PO 一次核销已确认结算余额，不带入其他单、预付或失效授权', async () => {
+  const row = { id: 8, amount: '-0.30', remaining_amount: '0.30' }
+  const base = { id: 1, original_po: 'PO-99', supplier_name: '甲', project_name: '车间', valid: true, remaining_amount: '0.10', kind: 'settlement' }
+  vi.mocked(all).mockResolvedValue([base, { ...base, id: 2, remaining_amount: '0.20' },
+    { ...base, id: 3, original_po: 'PO-100', remaining_amount: '2.00' }, { ...base, id: 4, kind: 'prepayment' }, { ...base, id: 5, valid: false }])
+  const cmd = await settlementCommand('bank-records', row, '按原 PO 付款核销')
+  expect(cmd.path).toBe('/business/bank-records/8/batch-match/')
+  expect(cmd.fields[0]!.options?.[0]?.label).toContain('¥0.30')
+  expect(cmd.prepare!({ original_po: 'PO-99' })).toEqual({ original_po: 'PO-99', items: [
+    { reconciliation: 1, amount: '0.10' }, { reconciliation: 2, amount: '0.20' },
+  ] })
+  expect(() => cmd.prepare!({ original_po: 'PO-100' })).toThrow('超过')
+})
+
 it('采购默认继承供应商账期，不偷偷提交当天作为指定付款日', () => {
   const fields = purchaseFields()
   const data = payload(fields, defaults(fields))

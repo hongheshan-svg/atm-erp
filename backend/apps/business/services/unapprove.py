@@ -54,6 +54,8 @@ def problems(purchase, lines, moves, stocks, entry):
             result.append(f'本单已付款 {net} 元，请财务先在「收付款」冲销这些付款，再反审。')
         elif net < ZERO:
             result.append(f'本单有供应商退款 {-net} 元，请财务先冲销退款记录，再反审。')
+        if entry.invoice_allocations.filter(invoice__void_reason='').exists():
+            result.append('本单已有跨项目合并收票，请先核对并作废该发票。')
         statements = list(entry.reconciliations.exclude(status='void').order_by('pk').values_list('code', flat=True))
         if statements:
             result.append(f'本单已有对账单 {"、".join(statements)}，请财务先作废对账单，再反审。')

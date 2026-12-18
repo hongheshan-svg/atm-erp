@@ -1,4 +1,5 @@
 import copy
+import re
 from datetime import date
 from decimal import Decimal
 
@@ -9,6 +10,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core import wecom
+from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import AuditLog, CodeRule
 from apps.core.periods import check_dates
@@ -16,6 +18,7 @@ from apps.core.permissions import (
     MANAGERS,
     PURCHASE_APPROVERS,
     PURCHASERS,
+    SUPPLIER_CHECKERS,
     WAREHOUSE,
     has_role,
     project_allowed,
@@ -357,7 +360,120 @@ def bom_review(purchase):
     return {'bom_warnings': warnings, 'bom_lines': notes, 'over_bom_reason': reason}
 
 
-def build_purchase(user, project, data, *, replenish=False):
+def _mark_original(user, order, code, reason):
+    if order.source_po == code:
+        return
+    # 仅补外部编号索引，保留历史单据的业务日期、状态、行及原审计信息。
+    order.source_po = code
+    order.save(update_fields=['source_po'])
+    audit(user, 'purchase.link_po', order, original_po=code, internal_code=order.code, reason=reason)
+
+
+def _purchase_codes(user, project, supplier, code, imported):
+    if imported and code:
+        # 批量导入已在物料锁之前按主键顺序锁定原单，直接新建仍由编号规则排重。
+        root = PurchaseOrder.objects.select_for_update().filter(code=code).first()
+        if root:
+            require_role(user, SUPPLIER_CHECKERS)
+            if root.original_po != code or root.status == 'cancelled' or root.supplier_id != supplier.pk:
+                raise ValidationError({'code': '该编号是分单、已取消或供应商不一致，请核对原 PO。'})
+            if (
+                root.project_id == project.pk
+                or PurchaseOrder.all_objects.filter(source_po=code, project=project).exists()
+            ):
+                raise ValidationError({'code': '该项目已使用此采购单号，请核对原单，不能重复导入。'})
+            if PurchaseOrder.objects.filter(
+                project=project, supplier=supplier, code__regex=rf'^{re.escape(code)}-[1-9][0-9]*$', source_po=''
+            ).exists():
+                raise ValidationError({'code': '本项目存在同号后缀单，请先核对历史采购单，避免重复入库。'})
+            _mark_original(user, root, code, '跨项目补录')
+            return CodeRule.generate_code('purchase'), code
+    return CodeRule.generate_code('purchase', custom=code), ''
+
+
+def po_candidates(user):
+    require_role(user, SUPPLIER_CHECKERS)
+    parts = list(
+        PurchaseOrder.objects.filter(code__regex=r'-[1-9][0-9]*$', source_po='')
+        .exclude(status='cancelled')
+        .select_related('supplier', 'project')
+        .order_by('code')
+    )
+    roots = (
+        PurchaseOrder.objects.exclude(status='cancelled')
+        .select_related('project')
+        .in_bulk({part.code.rsplit('-', 1)[0] for part in parts}, field_name='code')
+    )
+    result = []
+    for part in parts:
+        root = roots.get(part.code.rsplit('-', 1)[0])
+        if not root or root.original_po != root.code or root.supplier_id != part.supplier_id:
+            continue
+        if root.project_id != part.project_id:
+            result.append(
+                {
+                    'id': part.pk,
+                    'code': part.code,
+                    'original_po': root.code,
+                    'supplier': root.supplier_id,
+                    'supplier_name': part.supplier.name,
+                    'project': part.project.code,
+                    'root_project': root.project.code,
+                }
+            )
+    return result
+
+
+def link_po(actor, key, data):
+    fields(data, {'items', 'reason'})
+    reason = text(data, 'reason', maximum=500)
+    items = data.get('items')
+    if not isinstance(items, list) or not 1 <= len(items) <= 200:
+        raise ValidationError({'items': '请选择 1 至 200 张已核实的历史采购单。'})
+
+    def execute(user):
+        ids, codes = set(), set()
+        for row in items:
+            fields(row, {'id', 'original_po', 'supplier'})
+            ids.add(identity(row.get('id'), 'id'))
+            codes.add(text(row, 'original_po', maximum=30))
+        orders = list(
+            PurchaseOrder.objects.select_for_update()
+            .filter(Q(pk__in=ids) | Q(code__in=codes))
+            .exclude(status='cancelled')
+            .order_by('pk')
+        )
+        by_id, roots = {o.pk: o for o in orders}, {o.code: o for o in orders}
+        for row in items:
+            part, root = by_id.get(int(row['id'])), roots.get(row['original_po'])
+            if (
+                not part
+                or not root
+                or root.pk in ids
+                or part.source_po
+                or root.code != root.original_po
+                or root.supplier_id != part.supplier_id
+                or root.supplier_id != identity(row.get('supplier'), 'supplier')
+                or not re.fullmatch(rf'{re.escape(root.code)}-[1-9][0-9]*', part.code)
+                or part.project_id == root.project_id
+                or PurchaseOrder.all_objects.filter(source_po=root.code, project_id=part.project_id).exists()
+            ):
+                raise Conflict('原 PO、供应商或项目不匹配，或已归并过该项目。请刷新候选清单。')
+            _mark_original(user, root, root.code, reason)
+            _mark_original(user, part, root.code, reason)
+        return {'linked': len(items)}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='purchase.link_po',
+        payload=data,
+        authorize=lambda user: require_role(user, SUPPLIER_CHECKERS),
+        execute=execute,
+    )
+
+
+def build_purchase(user, project, data, *, replenish=False, imported=False):
     """新建采购单的校验与落库（已在项目锁和动作回执的事务里）：直接新建与询价定标共用。"""
     fields(
         data,
@@ -401,9 +517,11 @@ def build_purchase(user, project, data, *, replenish=False):
     items = lock_items({item_id for item_id, _ in prepared})
     gaps = {row['bom_line']: Decimal(row['shortage']) for row in demand(project)} if from_demand else {}
     overruns = []
+    code, source_po = _purchase_codes(user, project, supplier, text(data, 'code', default='', maximum=30), imported)
     purchase = save(
         PurchaseOrder(
-            code=CodeRule.generate_code('purchase', custom=text(data, 'code', default='', maximum=30)),
+            code=code,
+            source_po=source_po,
             project=project,
             supplier=supplier,
             order_date=event_date(data, 'order_date') if data.get('order_date') else timezone.localdate(),
@@ -463,10 +581,12 @@ def build_purchase(user, project, data, *, replenish=False):
     require_overrun_reason(overruns, over_bom_reason)
     if overruns:
         return audit(user, 'purchase.create', purchase, over_bom=overruns, over_bom_reason=over_bom_reason)
+    if source_po:
+        return audit(user, 'purchase.create', purchase, original_po=source_po)
     return audit(user, 'purchase.create', purchase)
 
 
-def create_purchase(actor, key, data):
+def create_purchase(actor, key, data, *, imported=False):
     replenish = data.get('is_stock_replenishment', False) if isinstance(data, dict) else False
     if not isinstance(replenish, bool):
         raise ValidationError({'is_stock_replenishment': '必须为布尔值。'})
@@ -477,7 +597,7 @@ def create_purchase(actor, key, data):
         project_id = pool.pk
 
     def execute(user, project):
-        return build_purchase(user, project, data, replenish=replenish)
+        return build_purchase(user, project, data, replenish=replenish, imported=imported)
 
     return project_action(actor, key, 'purchase.create', project_id, data, PURCHASERS, execute)
 
@@ -1036,7 +1156,9 @@ def delivery_plan(actor, key, purchase_id, data):
 
 def supplier_editable(purchase):
     # 历史收付款通过采购单关联供应商，反审作废的应付也要保留原归属。
-    return purchase.status == 'draft' and not Entry.objects.filter(purchase=purchase).exists()
+    return (
+        not purchase.source_po and purchase.status == 'draft' and not Entry.objects.filter(purchase=purchase).exists()
+    )
 
 
 def edit(actor, key, purchase_id, data):
@@ -1071,6 +1193,8 @@ def edit(actor, key, purchase_id, data):
         reason = text(data, 'reason')
         supplier_change = None
         if 'supplier' in data and identity(data['supplier'], 'supplier') != purchase.supplier_id:
+            if purchase.source_po:
+                raise Conflict('跨项目 PO 不能单独变更供应商。')
             if not supplier_editable(purchase):
                 raise Conflict('本单已有应付记录，请保留原供应商。需向其他供应商下单时请另建采购单。')
             supplier = lookup(Partner, data['supplier'], 'supplier', is_active=True, kind__in=['supplier', 'both'])

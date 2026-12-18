@@ -399,6 +399,21 @@ class Invoice(LedgerModel):
         ]
 
 
+class InvoiceAllocation(ImmutableLedger):
+    """跨项目收票保留一张发票，按原应付记录含税分配额。作废状态跟随发票。"""
+
+    invoice = models.ForeignKey(Invoice, models.PROTECT, related_name='allocations')
+    entry = models.ForeignKey(Entry, models.PROTECT, related_name='invoice_allocations')
+    amount = money()
+
+    class Meta(ImmutableLedger.Meta):
+        db_table = 'lean_invoice_allocation'
+        constraints = [
+            models.UniqueConstraint(fields=['invoice', 'entry'], name='lean_invoice_allocation_entry'),
+            models.CheckConstraint(condition=Q(amount__gt=0), name='lean_invoice_allocation_positive'),
+        ]
+
+
 class CompanyExpense(LedgerModel):
     """公司级非项目运营费用（房租、水电、办公、税费社保、售前差旅等），可与银行流水匹配核销并计入经营驾驶舱。"""
 

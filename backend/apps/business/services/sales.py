@@ -106,10 +106,13 @@ def action(
             # 历史项目签约会改写项目；与项目编辑、补充协议保持“先项目后销售单”的全局锁序，
             # 先无锁读出关联项目并加锁，再锁销售单并复核关联未变，避免与同项目操作形成死锁。
             initial = get_object_or_404(SalesOrder.objects, pk=identity(sale_id))
-            if initial.project_id or presale_id:
-                get_object_or_404(Project.objects.select_for_update(), pk=initial.project_id or presale_id)
+            pending = Project.objects.filter(pending_sale_id=initial.pk).values_list('pk', flat=True)
+            linked_id = pending.first() if operation == 'sale.sign' else None
+            target = initial.project_id or linked_id or presale_id
+            if target:
+                get_object_or_404(Project.objects.select_for_update(), pk=target)
             sale = get_object_or_404(SalesOrder.objects.select_for_update(), pk=identity(sale_id))
-            if sale.project_id != initial.project_id:
+            if sale.project_id != initial.project_id or (operation == 'sale.sign' and pending.first() != linked_id):
                 raise Conflict('销售单关联的项目已变化，请刷新后重试。')
             return sale
         return get_object_or_404(SalesOrder.objects.select_for_update(), pk=identity(sale_id))
@@ -220,6 +223,10 @@ def edit(actor, key, sale_id, data):
         values = detail_values({**before, **{key: value for key, value in data.items() if key in DETAIL_FIELDS}})
         if not has_role(user, SALES_ADMINS) and values['manager'].pk != user.pk:
             raise ValidationError({'manager': '销售单转交须由管理员或总经理操作。'})
+        if (
+            values['manager'].pk != sale.manager_id or values['customer'].pk != sale.customer_id
+        ) and Project.objects.filter(pending_sale=sale).exists():
+            raise Conflict('请先在售前项目解除关联，再变更客户或销售负责人。')
         for field, value in values.items():
             setattr(sale, field, value)
         after = detail_snapshot(sale)
@@ -247,6 +254,8 @@ def presale_candidates(user, sale):
             sale__isnull=True,
         )
     ).filter(Q(customer_id=sale.customer_id) | Q(customer__isnull=True))
+    linked = getattr(sale, 'pending_project', None)
+    queryset = queryset.filter(pk=linked.pk) if linked else queryset.filter(pending_sale__isnull=True)
     if not has_role(user, SALES_ADMINS):
         queryset = queryset.filter(Q(manager=user) | Q(members=user)).distinct()
     return queryset
@@ -258,9 +267,12 @@ def convert_presale(user, sale, project_id):
     if not project or project.deliveries.exists():
         raise Conflict('售前项目不可用，请核对项目成员、客户和执行状态，确认没有重复签约。')
     before = detail_snapshot(project)
+    project.pending_sale = None
     project.project_type = Project.Type.SALES
     for field in DETAIL_FIELDS - {'manager'}:
         value = getattr(sale, field)
+        if field == 'due_date' and project.due_date is not None:
+            continue
         if field in {'requirements', 'due_date'} and not value:
             continue
         setattr(project, field, value)
@@ -273,7 +285,19 @@ def sign(actor, key, sale_id, data):
     presale_id = identity(data['presale_project'], 'presale_project') if 'presale_project' in data else None
 
     def execute(user, sale):
-        fields(data, {'date', 'milestones', 'manager', 'members', 'contract_number', 'project_code', 'presale_project'})
+        fields(
+            data,
+            {
+                'date',
+                'milestones',
+                'manager',
+                'members',
+                'contract_number',
+                'project_code',
+                'presale_project',
+                'expected_pending_project',
+            },
+        )
         state(sale, {'quoted'})
         # Serialize contract identifiers with the existing sales numbering lock.
         CodeRule.objects.select_for_update().get(key='sale')
@@ -287,12 +311,19 @@ def sign(actor, key, sale_id, data):
         if sum((row['amount'] for row in milestones), ZERO) != sale.quote_amount:
             raise ValidationError({'milestones': '收款节点合计必须等于最终报价。'})
         sale.contract_date = event_date(data, 'date')
-        if presale_id:
+        linked = getattr(sale, 'pending_project', None)
+        if 'expected_pending_project' in data and (
+            not linked or identity(data['expected_pending_project'], 'expected_pending_project') != linked.pk
+        ):
+            raise Conflict('售前项目关联已变化，请刷新后核对。')
+        if linked and (presale_id not in (None, linked.pk) or {'manager', 'members', 'project_code'} & data.keys()):
+            raise Conflict('销售单已关联售前项目，请刷新后沿用原项目签约。')
+        if linked or presale_id:
             if sale.project_id or {'manager', 'members', 'project_code'} & data.keys():
                 raise ValidationError(
                     {'presale_project': '转正式须沿用原项目编号、负责人和成员，不能同时新建或改绑项目。'}
                 )
-            project = convert_presale(user, sale, presale_id)
+            project = convert_presale(user, sale, linked.pk if linked else presale_id)
         elif sale.project_id:
             # Forward-migrated pre-contract records retain their original project identity and members.
             project = get_object_or_404(Project.objects.select_for_update(), pk=sale.project_id)
@@ -301,7 +332,7 @@ def sign(actor, key, sale_id, data):
                 raise ValidationError({'project_code': '历史项目编号已确定，不能在签约时更换。'})
             if 'manager' in data or 'members' in data:
                 raise ValidationError('历史项目请先在项目中维护执行人员。')
-            for field in DETAIL_FIELDS - {'manager'}:
+            for field in DETAIL_FIELDS - {'manager', 'due_date'}:
                 setattr(project, field, getattr(sale, field))
             project.status = 'active'
             save(project, user)
@@ -665,6 +696,8 @@ def cancel(actor, key, sale_id, data):
         fields(data, {'reason'})
         state(sale, {'draft', 'quoted'})
         reason = text(data, 'reason')
+        if Project.objects.filter(pending_sale=sale).exists():
+            raise Conflict('请先在售前项目解除关联，再取消销售单。')
         sale.status = 'cancelled'
         save(sale, user)
         return audit(user, 'sale.cancel', sale, reason=reason)

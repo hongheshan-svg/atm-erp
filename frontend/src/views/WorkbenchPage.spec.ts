@@ -27,6 +27,31 @@ async function render() {
 const rows = (wrapper: any) => wrapper.get('.priority-table').findAll('.el-table__body-wrapper tbody tr')
 beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); user.value = { id: 7, roles: ['member'], display_name: '测试用户' }; vi.mocked(read).mockResolvedValue(data()) })
 
+it('经理切回工作台只更新有权限的采购审批，反审提示独立于七条优先事项', async () => {
+  user.value = { id: 7, roles: ['manager', 'purchase_manager'] }
+  const pending = { id: 8, code: 'PO-8', reversal_request: { requested_by: '仓管', kind: 'order', reason: '数量有误', can_review: true } }
+  const refresh = vi.fn().mockResolvedValueOnce({ approvals: { ...bucket([pending]), reversal_count: 1 } })
+    .mockResolvedValue({ approvals: { ...bucket([]), reversal_count: 0 } })
+  vi.mocked(read).mockImplementation(async (url, params) => {
+    if (url !== '/business/workbench/') return {}
+    if (params?.bucket === 'approvals') return refresh()
+    return { approvals: bucket([]) }
+  })
+  const wrapper = await render()
+  expect(wrapper.text()).not.toContain('待反审 1 单')
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  expect(wrapper.text()).toContain('待反审 1 单')
+  expect(wrapper.text()).toContain('整单反审')
+  expect(wrapper.text()).toContain('处理反审')
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('待反审 1 单')
+  wrapper.unmount()
+  window.dispatchEvent(new Event('focus'))
+  expect(refresh).toHaveBeenCalledTimes(2)
+})
+
 it.each([
   { roles: ['sales_manager'], visible: false },
   { roles: ['sales_manager', 'member'], visible: true },

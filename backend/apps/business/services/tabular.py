@@ -195,6 +195,7 @@ LABELS = {
     'partner_name': '往来单位',
     'purchase': '采购单ID',
     'purchase_code': '采购单号',
+    'original_po': '原PO号',
     'purchase_line': '采购明细ID',
     'paid_amount': '已收付金额',
     'prepaid_excess': '超额预付',

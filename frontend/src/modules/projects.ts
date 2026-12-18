@@ -29,7 +29,7 @@ export const projectFields = (c: Catalog, record?: Row): Field[] => [
   { key: 'members', label: '项目成员', type: 'multi', searchableMulti: true, optional: true, options: options(c.users) },
   t('requirements', '需求说明', true),
   { ...date('kickoff_date', '项目启动日期', true), hint: '按项目排期填写，可早于销售签约日期。' },
-  date('due_date', '计划交期', true),
+  { ...date('due_date', '计划交期', true), hint: '用于项目排期和逾期提醒。调整计划交期不会修改合同交期、任务或收款日期。' },
   { ...qty, key: 'equipment_quantity', label: '设备数量', initial: 1, visibleWhen: salesProject },
   { key: 'warranty_months', label: '质保月数', initial: 12, visibleWhen: salesProject },
 ]
@@ -46,7 +46,7 @@ import { all, read } from '../api'
 import { catalog } from '../catalog'
 import { options } from '../catalog'
 import { manager, hasRoles, production, productionProject, taskManager, taskConfirmer, timeAmender, serviceRegistrar } from '../session'
-import { user } from '../session'
+import { can, user } from '../session'
 import type { Command } from '../types'
 import type { Field } from '../types'
 import type { Row } from '../types'
@@ -94,7 +94,7 @@ export const columns: Record<string, Column[]> = {
   projects: [
     C('code', '项目编号'),
     C('name', '项目名称'),
-    { key: 'project_type', label: '项目类型', format: row => projectTypes[row.project_type] || '销售项目' },
+    { key: 'project_type', label: '项目类型', format: row => row.pending_sale_code ? `售前 · 待签 ${row.pending_sale_code}` : projectTypes[row.project_type] || '销售项目' },
     C('customer_name', '客户'),
     C('manager_name', '负责人'),
     C('status', '状态'),
@@ -182,6 +182,9 @@ export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'projects') {
     if (manager() && r.can_manage !== false) {
       if (!['closed', 'cancelled'].includes(r.status)) a.push('编辑项目')
+      if (r.project_type === 'presale' && r.status === 'active' && !r.has_sale) {
+        a.push(r.pending_sale_code ? '解除待签关联' : '关联待签销售单')
+      }
       if (r.status !== 'cancelled') a.push('修改项目号')
       if (['draft', 'quoted', 'active'].includes(r.status)) a.push('取消项目')
       if (r.requires_delivery !== false && ['active', 'delivering'].includes(r.status)) a.push('发货')
@@ -282,6 +285,19 @@ async function readinessGate(r: Row, key: 'ship' | 'close' | 'cancel', title: st
   }
 }
 export async function actionCommand(resource: string, r: Row, name: string): Promise<Command> {
+  if (resource === 'projects' && (name === '关联待签销售单' || name === '解除待签关联')) {
+    const unlink = name === '解除待签关联'
+    return {
+      title: name, subject: [r.code, r.name].filter(Boolean).join(' · '),
+      path: `/business/projects/${r.id}/pending-sale/`,
+      fields: unlink ? [reason] : [{ ...t('sale_code', '待签销售单号'), hint: '请填写销售提供的完整销售单号，销售负责人须已加入本项目。' }, reason],
+      notice: unlink
+        ? { type: 'warning', text: `解除与销售单 ${r.pending_sale_code} 的关联，保留本项目和销售报价。签约后不能解除或改绑。` }
+        : { type: 'info', text: '仅关联已报价、未签约的销售单。客户须相同或项目客户未填。由销售签约后沿用本项目及已有业务记录，届时才生成应收。' },
+      prepare: data => unlink ? { unlink: true, sale_code: r.pending_sale_code, reason: data.reason }
+        : { sale_code: String(data.sale_code || '').trim(), reason: data.reason },
+    }
+  }
   if (name === '查看配套清单') {
     const detail = await read(`/business/deliveries/${r.id}/`)
     const demand = await read(`/business/projects/${r.project}/demand/`)
@@ -341,16 +357,18 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     编辑任务: 'edit',
   }
   if (routes[name]) path += routes[name] + '/'
+  const teamOnly = name === '编辑项目' && r.has_sale && !can(['admin', 'general_manager'])
   if (name === '编辑项目') {
     fields = [
       ...projectFields(c, r).filter(
-        (f) =>
-          !(r.contract_date || ['delivering', 'warranty'].includes(r.status)) ||
-          !['customer', 'equipment_quantity', 'warranty_months'].includes(f.key),
+        f => teamOnly ? ['manager', 'members', 'kickoff_date'].includes(f.key)
+          : !(r.contract_date || ['delivering', 'warranty'].includes(r.status)) ||
+            !['customer', 'equipment_quantity', 'warranty_months'].includes(f.key),
       ),
+      ...(teamOnly ? [{ ...date('plan_due_date', '计划交期', true), hint: `合同交期${r.contract_due_date ? '为 ' + r.contract_due_date : '未设置'}，调整项目计划不会改变任务或收款日期。` }] : []),
       reason,
     ]
-    initial = r
+    initial = teamOnly ? { ...r, plan_due_date: r.due_date || '' } : r
   }
   if (name === '修改项目号') {
     fields = [
@@ -365,7 +383,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   if (name === '结项' && r.requires_delivery === false) {
     const labels: Record<string, string> = { research: '研发评审结论', trial: '试制验证结果', self_use: '内部验收结论', presale: '售前终止原因' }
     fields = [{ ...reason, label: labels[r.project_type] || '结项说明', hint: '结项后仍可查看项目记录。需要继续执行时，请先重新打开项目。' }]
-    if (r.project_type === 'presale') gate.notice = { type: 'warning', text: '已成交请到销售单签约并选择「售前项目转正式」。仅未成交或停止跟进时在此结项。' }
+    if (r.project_type === 'presale' && !r.pending_sale_code) gate.notice = { type: 'warning', text: '已成交请到销售单签约并选择「售前项目转正式」。仅未成交或停止跟进时在此结项。' }
   }
   if (name === '发货') {
     gate = { ...gate, successNote: shipReceivableNote }
@@ -512,11 +530,24 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     ...(['补录完成日期', '更正完成日期'].includes(name) ? { prepare: (data: Row) => ({ ...data, expected_completed_date: r.completed_date || null }) } : {}),
     // 选填项清空后也要提交空值，否则服务端按「未提交」保留原值：日期传 null，文本传空串，专业留空按阶段自动归属。
     ...(name === '重新分配' ? { prepare: (data: Row) => ({ ...data, discipline: data.discipline || '', due_date: data.due_date || null, ...(Object.prototype.hasOwnProperty.call(data, 'batch_no') ? { batch_no: data.batch_no === '' ? null : data.batch_no } : {}) }) } : {}),
-    ...(name === '编辑项目' ? { prepare: (data: Row) => ({ ...data, ...(!salesProject(data) ? { customer: data.customer || null } : {}), requirements: data.requirements ?? '', due_date: data.due_date || null }) } : {}),
+    ...(teamOnly ? {
+      notice: { type: 'info' as const, text: '可调整负责人、成员和项目排期。项目排期可提前或延期，不会改动销售合同。' },
+      prepare: (data: Row) => {
+        // 旧暂存或列表里的合同字段不能随人员调整一起提交。
+        const changes: Row = { reason: data.reason }
+        if (data.manager && Number(data.manager) !== Number(r.manager)) changes.manager = data.manager
+        const memberIds = (ids: unknown[]) => ids.map(Number).sort((a, b) => a - b).join(',')
+        if (Array.isArray(data.members) && memberIds(data.members) !== memberIds(r.members || [])) changes.members = data.members
+        if ((data.kickoff_date || null) !== (r.kickoff_date || null)) changes.kickoff_date = data.kickoff_date || null
+        // 单独的表单键避免旧暂存把原先随合同带出的交期写回项目。
+        if ((data.plan_due_date || null) !== (r.due_date || null)) changes.due_date = data.plan_due_date || null
+        return changes
+      },
+    } : name === '编辑项目' ? { prepare: (data: Row) => ({ ...data, ...(!salesProject(data) ? { customer: data.customer || null } : {}), requirements: data.requirements ?? '', due_date: data.due_date || null }) } : {}),
     ...(name === '编辑任务' ? { prepare: (data: Row) => ({ ...data, description: data.description ?? '' }) } : {}),
     // 「连续多天」只是表单开关，不提交给服务端。
     ...(name === '登记工时' ? { prepare: ({ multi: _multi, ...data }: Row) => data } : {}),
     ...(name === '修改项目号' ? { notice: { type: 'info' as const, text: '销售单、采购、库存、收付款等单据都按项目关联显示，修改后各处自动显示新项目号；已打印或导出的纸质单据不会变化，修改记录保留在操作审计中。' } } : {}),
-    ...(name === '编辑项目' && ['draft', 'quoted'].includes(r.status) ? { notice: { type: 'warning' as const, text: '历史未签约项目修改需求后将清除原报价，请到关联销售单重新报价并签约。' } } : {}),
+    ...(name === '编辑项目' && !teamOnly && ['draft', 'quoted'].includes(r.status) ? { notice: { type: 'warning' as const, text: '历史未签约项目修改需求后将清除原报价，请到关联销售单重新报价并签约。' } } : {}),
   }
 }
