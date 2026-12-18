@@ -37,7 +37,7 @@ describe('选择器就近建档', () => {
     user.value = { id: 1, roles: ['sales_manager', 'member'] }
     const supplier = quick({ label: '供应商' })
     expect(supplier.find('button').exists()).toBe(false)
-    expect(supplier.text()).toContain('请联系采购或项目经理维护')
+    expect(supplier.text()).toContain('请联系采购、财务、人事行政或项目经理维护')
     const customer = quick()
     expect(customer.text()).toContain('新增客户')
     user.value = { id: 2, roles: ['mechanical_engineer'] }

@@ -10,10 +10,9 @@ import type { Column } from '../types'
 import { t } from './shared'
 import { select } from './shared'
 import { choices } from './shared'
-import { buyer } from './shared'
 import { C } from './shared'
 import { endpoint } from './shared'
-import { materialEditor, partnerEditor, customerOnly, customerWriter } from '../session'
+import { materialEditor, partnerEditor, purchasing, supplierWriter, customerWriter } from '../session'
 import { termFields, termLabel } from './payment-terms'
 import { partTypeLabel, partTypes, productCategories } from '../product-categories'
 import { linkLabel, purchaseLink } from '../utils/links'
@@ -56,6 +55,13 @@ export const columns: Record<string, Column[]> = {
     C('is_active', '启用'),
   ],
 }
+function partnerTypes(): Record<string, string> {
+  const types: Record<string, string> = {}
+  if (customerWriter()) types.customer = '客户'
+  if (supplierWriter()) types.supplier = '供应商'
+  if (purchasing()) types.both = '客户及供应商'
+  return types
+}
 export function createLabel(resource: string) {
   return (
     (
@@ -92,7 +98,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
       select(
         'kind',
         '类型',
-        choices(customerOnly() ? { customer: '客户' } : customerWriter() ? { customer: '客户', supplier: '供应商', both: '客户及供应商' } : { supplier: '供应商', both: '客户及供应商' }),
+        choices(partnerTypes()),
       ),
       t('contact', '联系人', true),
       t('phone', '电话', true),
@@ -101,7 +107,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
       t('tax_id', '纳税人识别号（税号）', true),
       t('bank_name', '开户银行', true),
       t('bank_account', '银行账号', true),
-      ...(!customerOnly() ? termFields().map(field => ({
+      ...(supplierWriter() ? termFields().map(field => ({
         ...field,
         visibleWhen: (data: Row) => data.kind === 'supplier' || data.kind === 'both',
       })) : []),
@@ -110,7 +116,9 @@ export async function createCommand(resource: string, projectId?: number): Promi
     title: String(createLabel(resource)),
     path,
     fields,
-    initial: projectId ? { project: projectId } : {},
+    initial: resource === 'partners' && supplierWriter() && !customerWriter() && !purchasing()
+      ? { kind: 'supplier' }
+      : projectId ? { project: projectId } : {},
     prepare: resource === 'partners' ? partnerPayload : undefined,
   }
 }
@@ -119,16 +127,20 @@ export function actionNames(resource: string, _r: Row): string[] {
   if (resource === 'items' && materialEditor()) a.push('编辑')
   if (resource === 'items') a.push('图纸附件')
   if (resource === 'items' && _r.drawing_number) a.push('版本记录')
-  if (resource === 'partners' && buyer() && (_r.kind !== 'customer' || customerWriter())) a.push('编辑')
-  if (resource === 'partners' && customerOnly() && _r.kind === 'customer') a.push('编辑')
+  if (resource === 'partners' && Object.hasOwn(partnerTypes(), _r.kind)) a.push('编辑')
   return a
 }
 export async function actionCommand(resource: string, r: Row, name: string): Promise<Command> {
   if (resource === 'items' && name === '版本记录') return versionHistory(r)
   if (name !== '编辑' || !['items', 'partners'].includes(resource)) throw new Error('不支持的基础资料操作。')
+  const fields = (await createCommand(resource)).fields.filter(f => f.key !== 'code')
+  if (resource === 'partners' && !purchasing()) {
+    const kind = fields.find(f => f.key === 'kind')
+    if (kind) kind.options = choices({ [r.kind]: partnerTypes()[r.kind] })
+  }
   return {
     title: name, path: endpoint(resource) + r.id + '/', method: 'patch', initial: r,
-    fields: [...(await createCommand(resource)).fields.filter(f => f.key !== 'code').map(f => resource === 'items' && r.product_category && ['product_category', 'specification', 'drawing_number', 'drawing_revision'].includes(f.key) ? { ...f, readonly: true, displayOnly: true } : f), { key: 'is_active', label: '启用', type: 'boolean' }],
+    fields: [...fields.map(f => resource === 'items' && r.product_category && ['product_category', 'specification', 'drawing_number', 'drawing_revision'].includes(f.key) ? { ...f, readonly: true, displayOnly: true } : f), { key: 'is_active', label: '启用', type: 'boolean' }],
     // 选填文本清空后也提交空串，否则服务端按「未提交」保留原值；已编码物料的规格、图号、图档版本只读，不提交。
     prepare: data => resource === 'items'
       ? { ...data, brand: data.brand ?? '', part_type: data.part_type ?? '', purchase_url: data.purchase_url ?? '', safety_stock: data.safety_stock === '' || data.safety_stock == null ? '0' : data.safety_stock, lead_days: data.lead_days === '' || data.lead_days == null ? '0' : data.lead_days, ...(r.product_category ? {} : { specification: data.specification ?? '', drawing_number: data.drawing_number ?? '', drawing_revision: data.drawing_revision ?? '' }) }

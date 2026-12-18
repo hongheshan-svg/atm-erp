@@ -417,6 +417,10 @@ PUBLIC = {
 # 窄岗位账号（只做人事行政、只做销售）读得到的无参数接口。新增接口对它们可读时须确认属于其职责后再更新。
 NARROW_ROLE_ROUTES = {
     'hr_admin': {
+        'api/business/partners/',
+        'api/business/partners/export/',
+        'api/business/partners/import-schema/',
+        'api/business/partners/import-template/',
         'api/auth/directory/',
         'api/auth/me/',
         'api/auth/preferences/',

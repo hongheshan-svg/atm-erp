@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import ModulePage from '../components/ModulePage.vue'
 import ResourcePanel from '../components/ResourcePanel.vue'
-import { operations } from '../session'
+import { operations, customerReader, supplierWriter } from '../session'
 import { computed } from 'vue'
 import ModuleTabs from '../components/ModuleTabs.vue'
+const partnerLabel = computed(() => {
+  if (operations() || (customerReader() && supplierWriter())) return '客户与供应商'
+  return supplierWriter() ? '供应商资料' : '客户资料'
+})
 const tabs = computed(() => [
   ...(operations() ? [{ key: 'items', label: '物料' }] : []),
-  { key: 'partners', label: operations() ? '客户与供应商' : '客户资料' },
+  { key: 'partners', label: partnerLabel.value },
 ])
 </script>
 <template>
@@ -15,7 +19,7 @@ const tabs = computed(() => [
     <template #items><ResourcePanel v-if="operations()" resource="items" title="物料" :revision="revision" @changed="refresh" /></template>
     <template #partners><ResourcePanel
       resource="partners"
-      :title="operations() ? '客户与供应商' : '客户资料'"
+      :title="partnerLabel"
       :revision="revision"
       @changed="refresh"
   /></template></ModuleTabs></ModulePage>

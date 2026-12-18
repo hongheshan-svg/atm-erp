@@ -4,10 +4,11 @@ from rest_framework.response import Response
 from apps.core.permissions import (
     CUSTOMER_READERS,
     ITEM_WRITERS,
-    OPERATION_ROLES,
+    PARTNER_WRITERS,
     PURCHASE_MONEY_READERS,
     PURCHASERS,
-    has_role,
+    SUPPLIER_READERS,
+    partners_for,
     require_role,
 )
 
@@ -145,19 +146,12 @@ class ItemView(MasterView):
 
 
 class PartnerView(MasterView):
-    read_roles = OPERATION_ROLES | {'sales_manager'}
-    write_roles = PURCHASERS | {'sales_manager'}
+    read_roles = CUSTOMER_READERS | SUPPLIER_READERS
+    write_roles = PARTNER_WRITERS
     queryset = Partner.objects.all()
     serializer_class = PartnerSerializer
     filterset_fields = ['is_active', 'kind']
     sortable = {'code': 'code', 'name': 'name', 'kind': 'kind', 'contact': 'contact', 'is_active': 'is_active'}
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        user = self.request.user
-        # 销售经理只看客户；采购、仓库等运营岗位看不到纯客户。两类都看的是管理员、总经理和财务。
-        if not has_role(user, CUSTOMER_READERS):
-            queryset = queryset.exclude(kind='customer')
-        if not has_role(user, OPERATION_ROLES):
-            queryset = queryset.filter(kind__in=['customer', 'both'])
-        return queryset
+        return partners_for(self.request.user, super().get_queryset())

@@ -102,7 +102,13 @@ class P2SearchGanttWarehouseOpsTests(BusinessFixtures, TestCase):
         sup_res = self.get('sales_manager', 'search/', {'q': self.supplier.name})
         self.assertEqual(sup_res['groups'], [])
 
-        # 人事行政不泄露任何业务单据
+        # 人事行政可查供应商，不获得客户和业务单据权限。仓管同样不可从全局检索读纯客户。
+        for role in ('hr_admin', 'warehouse'):
+            groups = self.get(role, 'search/', {'q': self.supplier.name})['groups']
+            suppliers = next(group['items'] for group in groups if group['key'] == 'partners')
+            self.assertEqual([row['id'] for row in suppliers], [self.supplier.pk])
+            groups = self.get(role, 'search/', {'q': self.customer.name})['groups']
+            self.assertNotIn('partners', [group['key'] for group in groups])
         hr_res = self.get('hr_admin', 'search/', {'q': project.code})
         self.assertEqual(hr_res['groups'], [])
 

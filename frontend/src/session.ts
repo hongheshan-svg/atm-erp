@@ -33,7 +33,8 @@ export const purchasing = () => can(['admin', 'general_manager', 'manager', 'pur
 export const purchaseReader = () => purchasing() || can(['warehouse', 'finance'])
 export const stockReader = () => purchaseReader() || engineer() || production()
 export const materialEditor = () => purchasing() || engineer()
-export const partnerEditor = () => purchasing() || can(['sales_manager'])
+export const supplierWriter = () => purchasing() || can(['finance', 'hr_admin'])
+export const partnerEditor = () => supplierWriter() || can(['sales_manager'])
 export const bomEditor = (record?: Row) => manager() ? record?.can_edit_bom !== false : engineer() && record?.can_edit_bom === true
 export const purchaseApprover = (record: Row) => can(['admin', 'general_manager', 'manager', 'purchase_manager']) && (record.can_approve ?? (manager() && record.can_manage !== false))
 export const money = () => can(['admin', 'general_manager', 'manager', 'finance'])
@@ -41,7 +42,6 @@ export const money = () => can(['admin', 'general_manager', 'manager', 'finance'
 export const contractReader = () => purchasing() || money()
 export const reports = () => generalManager() || (can(['manager']) && user.value?.management_reports === true)
 export const salesOnly = () => can(['sales_manager']) && !salesAdmin()
-export const customerOnly = () => can(['sales_manager']) && !purchasing()
 // 与后端 CUSTOMER_READERS / CUSTOMER_WRITERS 一致：采购、仓库、工程和生产岗位看不到纯客户资料。
 export const customerReader = () => can(['admin', 'general_manager', 'manager', 'sales_manager', 'finance'])
 export const customerWriter = () => can(['admin', 'general_manager', 'manager', 'sales_manager'])
@@ -49,7 +49,7 @@ export const operations = () => purchaseReader() || can(['member']) || engineer(
 export const hrAdmin = () => can(['admin', 'hr_admin'])
 export const hrApprover = () => can(['admin', 'hr_admin', 'general_manager', 'manager', 'production_manager', 'sales_manager', 'purchase_manager'])
 export const hrSummaryReader = () => can(['admin', 'hr_admin', 'finance']) || reports()
-export const masterdataReader = () => operations() || can(['sales_manager'])
+export const masterdataReader = () => operations() || partnerEditor()
 export function canImportResource(resource: string) {
   if (resource === 'items') return materialEditor()
   if (resource === 'partners') return partnerEditor()

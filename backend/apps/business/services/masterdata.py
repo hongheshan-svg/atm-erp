@@ -8,7 +8,14 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
-from apps.core.permissions import CUSTOMER_WRITERS, ITEM_WRITERS, PURCHASERS, has_role, require_role
+from apps.core.permissions import (
+    ITEM_WRITERS,
+    PARTNER_WRITERS,
+    PURCHASERS,
+    has_role,
+    partner_write_kinds,
+    require_role,
+)
 
 from ..models import Item, Partner, comparison_expression
 from .common import (
@@ -171,20 +178,19 @@ def check_referenced_identity(item, data):
 
 def masterdata(actor, key, model, data, object_id=None):
     def authorize(user):
-        require_role(user, ITEM_WRITERS if model is Item else PURCHASERS | {'sales_manager'})
-        if model is Partner and not has_role(user, PURCHASERS):
-            current = model.objects.select_for_update().get(pk=identity(object_id)) if object_id else None
-            if data.get('kind', current.kind if current else None) != 'customer' or (
-                current and current.kind != 'customer'
-            ):
-                raise PermissionDenied('销售经理只能维护纯客户资料。')
-        if model is Partner and not has_role(user, CUSTOMER_WRITERS):
-            # 采购岗位看不到纯客户：不能新建客户、改客户，也不能把供应商改成纯客户。
-            current = model.objects.select_for_update().get(pk=identity(object_id)) if object_id else None
-            if data.get('kind', current.kind if current else None) == 'customer' or (
-                current and current.kind == 'customer'
-            ):
-                raise PermissionDenied('采购岗位只能维护供应商资料，客户资料由销售经理或总经理维护。')
+        require_role(user, ITEM_WRITERS if model is Item else PARTNER_WRITERS)
+        if model is Item:
+            return
+        current = model.objects.select_for_update().get(pk=identity(object_id)) if object_id else None
+        kind = data.get('kind', current.kind if current else None)
+        # 同时检查原档和目标类型，不能借改类型覆盖另一岗位的档案。
+        if kind not in Partner.Kind.values:
+            raise ValidationError({'kind': '请选择客户、供应商或客户及供应商。'})
+        permitted = partner_write_kinds(user)
+        if kind not in permitted or (current and current.kind not in permitted):
+            raise PermissionDenied('当前岗位不能维护该类型的往来单位。')
+        if current and current.kind != kind and not has_role(user, PURCHASERS):
+            raise PermissionDenied('当前岗位不能变更往来单位类型。')
 
     allowed = {'name', 'is_active'} | (
         {
@@ -275,12 +281,6 @@ def masterdata(actor, key, model, data, object_id=None):
                     errors.update(exc.detail)
             if errors:
                 raise ValidationError(errors)
-        if (
-            model is Partner
-            and not has_role(user, PURCHASERS)
-            and (data.get('kind', obj.kind) != 'customer' or (object_id and obj.kind != 'customer'))
-        ):
-            raise PermissionDenied('销售经理只能维护纯客户资料，不能修改供应商或双用途往来单位。')
         if not object_id:
             obj.code = CodeRule.generate_code(
                 'item' if model is Item else 'partner',

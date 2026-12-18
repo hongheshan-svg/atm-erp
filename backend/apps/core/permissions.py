@@ -32,6 +32,10 @@ SALES_READERS = MONEY_READERS | {'sales_manager'}
 # 只看供应商和「客户及供应商」；能新建、修改纯客户的是管理员、总经理、项目经理和销售经理。
 CUSTOMER_READERS = SALES | FINANCE | {'manager'}
 CUSTOMER_WRITERS = SALES | {'manager'}
+# 维护供应商档案不授予采购业务权限。双用途单位的维护仍按原采购岗位范围。
+SUPPLIER_WRITERS = PURCHASERS | FINANCE | HR_ADMINS
+PARTNER_WRITERS = CUSTOMER_WRITERS | SUPPLIER_WRITERS
+SUPPLIER_READERS = OPERATION_ROLES | HR_ADMINS
 GLOBAL_PROJECT_ROLES = {'admin', 'general_manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'}
 # 没有项目归属的库存金额（库存结存、期初与盘点流水）汇总了各项目的采购成本：只对管理员、财务和采购岗位开放，
 # 外加总经理和获报表授权的项目经理（见 can_read_stock_value）；普通项目经理只看负责或参与项目的金额，仓管不可见成本。
@@ -42,6 +46,28 @@ SUPPLIER_CHECKERS = ADMIN | PURCHASE_ROLES
 # 采购业务的岗位范围：所需角色含采购岗位、且只在采购、仓库、财务、工程岗位内取值的动作（采购单、补库、采购合同、
 # 图纸包等）才算采购业务；含普通成员、生产主管的通用项目范围，以及只含经理、财务的项目金额与维护动作都不算。
 PURCHASE_DOMAIN = PURCHASE_READERS | ENGINEERS
+
+
+def partner_write_kinds(user):
+    return {
+        kind
+        for kind, writers in (
+            ('customer', CUSTOMER_WRITERS),
+            ('supplier', SUPPLIER_WRITERS),
+            ('both', PURCHASERS),
+        )
+        if has_role(user, writers)
+    }
+
+
+def partners_for(user, queryset):
+    """列表、详情和全局检索共用同一范围。双用途单位在两类名单中均可见。"""
+    require_role(user, CUSTOMER_READERS | SUPPLIER_READERS)
+    if not has_role(user, CUSTOMER_READERS):
+        return queryset.exclude(kind='customer')
+    if not has_role(user, SUPPLIER_READERS):
+        return queryset.exclude(kind='supplier')
+    return queryset
 
 
 def sales_for(user, queryset):

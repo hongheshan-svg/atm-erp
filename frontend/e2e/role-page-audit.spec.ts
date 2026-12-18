@@ -11,7 +11,7 @@ const identities = [
   { key: 'purchaser', roles: ['purchaser'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'settings'] },
   { key: 'warehouse', roles: ['warehouse'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'settings'] },
   { key: 'finance', roles: ['finance'], pages: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'hr', 'masterdata', 'settings'] },
-  { key: 'hr_admin', roles: ['hr_admin'], pages: ['workbench', 'hr', 'settings'] },
+  { key: 'hr_admin', roles: ['hr_admin'], pages: ['workbench', 'hr', 'masterdata', 'settings'] },
   { key: 'member', roles: ['member'], pages: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'settings'] },
   { key: 'purchase_manager', roles: ['purchase_manager'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'settings'] },
   { key: 'mechanical_engineer', roles: ['mechanical_engineer'], pages: ['workbench', 'projects', 'bom', 'tracking', 'inventory', 'hr', 'masterdata', 'settings'] },
@@ -31,6 +31,7 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
     { label: '物料', roles: everyone('sales_manager', 'hr_admin') },
     { label: '客户与供应商', roles: everyone('sales_manager', 'hr_admin') },
     { label: '客户资料', roles: ['sales_manager'] },
+    { label: '供应商资料', roles: ['hr_admin'] },
   ],
   inventory: [
     { label: '现有库存' },

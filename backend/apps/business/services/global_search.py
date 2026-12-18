@@ -4,16 +4,20 @@ from django.db.models import Q
 
 from apps.core.permissions import (
     ALL_ROLES,
+    CUSTOMER_READERS,
     OPERATION_ROLES,
     PURCHASE_READERS,
     SALES_READERS,
+    SUPPLIER_READERS,
     has_role,
+    partners_for,
     projects_for,
     require_role,
     sales_for,
 )
 
 from ..models import Item, Partner, Project, PurchaseOrder, SalesOrder
+from .deletions import visible_rows
 
 
 def search(user, raw_query, *, limit=6):
@@ -132,10 +136,8 @@ def search(user, raw_query, *, limit=6):
                 }
             )
 
-    if has_role(user, OPERATION_ROLES | {'sales_manager'}):
-        partners_qs = Partner.objects.all()
-        if not has_role(user, OPERATION_ROLES):
-            partners_qs = partners_qs.filter(kind__in=['customer', 'both'])
+    if has_role(user, CUSTOMER_READERS | SUPPLIER_READERS):
+        partners_qs = partners_for(user, visible_rows(Partner.objects.all()))
         partners = partners_qs.filter(
             Q(code__icontains=q) | Q(name__icontains=q) | Q(contact__icontains=q) | Q(tax_id__icontains=q)
         ).order_by('-is_active', '-id')[:limit]

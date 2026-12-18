@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch }
 import { read } from '../api'
 import { referenceLabel, referenceSession } from '../catalog'
 import { createCommand, createLabel } from '../modules/masterdata'
-import { customerOnly } from '../session'
+import { customerWriter, supplierWriter } from '../session'
 import { message } from '../utils/request'
 import type { Command, Row } from '../types'
 
@@ -17,8 +17,8 @@ const emit = defineEmits<{ selected: [row: Row]; closed: [] }>()
 const resource = computed(() => props.path === '/business/items/' ? 'items' : props.path === '/business/partners/' ? 'partners' : '')
 const isSupplier = computed(() => props.params?.kind === 'supplier' || props.label.includes('供应商'))
 const noun = computed(() => resource.value === 'items' ? '物料' : isSupplier.value ? '供应商' : '客户')
-const allowed = computed(() => Boolean(resource.value && createLabel(resource.value)) && !(resource.value === 'partners' && isSupplier.value && customerOnly()))
-const maintainer = computed(() => resource.value === 'items' ? '工程师、采购或项目经理' : isSupplier.value ? '采购或项目经理' : '销售经理、采购或项目经理')
+const allowed = computed(() => resource.value === 'partners' ? (isSupplier.value ? supplierWriter() : customerWriter()) : Boolean(resource.value && createLabel(resource.value)))
+const maintainer = computed(() => resource.value === 'items' ? '工程师、采购或项目经理' : isSupplier.value ? '采购、财务、人事行政或项目经理' : '销售经理或项目经理')
 const trigger = ref<HTMLButtonElement>()
 const command = ref<Command | null>(null)
 const similar = ref<Row[]>([])
