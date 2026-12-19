@@ -628,7 +628,9 @@ def _execute_purchase(actor, raw, key, *, line_rows=None, explicit_line_due=None
         )
     raw_days = str(raw.get('payment_days') or '').strip()
     if raw_days and (not raw_days.isdigit() or not 0 <= int(raw_days) <= 365):
-        header_errors['payment_days'] = f'自定义月结天数「{raw_days}」无效，须为 0 至 365 的整数（仅自定义月结时填写）。'
+        header_errors['payment_days'] = (
+            f'自定义月结天数「{raw_days}」无效，须为 0 至 365 的整数（仅自定义月结时填写）。'
+        )
 
     raw_pay_due = str(raw.get('payment_due_date') or '').strip()
     if raw_pay_due:

@@ -515,7 +515,9 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
             raise ValidationError({'lines': {index: exc.detail}}) from exc
         row_key = (item_id, bom_id)
         if row_key in prepared:
-            raise ValidationError({'lines': {index: {'item': '同一采购单不能重复添加同一 BOM 行或未关联 BOM 的物料。'}}})
+            raise ValidationError(
+                {'lines': {index: {'item': '同一采购单不能重复添加同一 BOM 行或未关联 BOM 的物料。'}}}
+            )
         prepared[row_key] = row
     items = lock_items({item_id for item_id, _ in prepared})
     gaps = {row['bom_line']: Decimal(row['shortage']) for row in demand(project)} if from_demand else {}

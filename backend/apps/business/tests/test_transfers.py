@@ -926,7 +926,9 @@ class TransferTests(BusinessFixtures, TestCase):
         # 单头其他信息不一致仍整组拒绝，并明确指出行号、首行号与差异内容。
         mismatch = upload([{**row, 'group': 'G4'}, {**row, 'group': 'G4', 'item': other.code, 'note': '另写说明'}])
         self.assertEqual(mismatch.status_code, 400, mismatch.data)
-        self.assertIn('第3行分组号G4的单据信息不一致（说明与第2行不同（首行为「空」，本行为「另写说明」））', str(mismatch.data))
+        self.assertIn(
+            '第3行分组号G4的单据信息不一致（说明与第2行不同（首行为「空」，本行为「另写说明」））', str(mismatch.data)
+        )
 
     def test_purchase_import_line_remarks_and_accurate_line_errors(self):
         from apps.business.services.bom_import import message as format_message
