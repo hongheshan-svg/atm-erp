@@ -508,11 +508,8 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
     prepared = {}
     for index, row in enumerate(rows(data)):
         fields(row, {'item', 'bom_line', 'quantity', 'unit_price', 'due_date', 'remark'})
-        try:
-            item_id = identity(row.get('item'), 'item')
-            bom_id = identity(row['bom_line'], 'bom_line') if row.get('bom_line') is not None else None
-        except ValidationError as exc:
-            raise ValidationError({'lines': {index: exc.detail}}) from exc
+        item_id = identity(row.get('item'), 'item')
+        bom_id = identity(row['bom_line'], 'bom_line') if row.get('bom_line') is not None else None
         row_key = (item_id, bom_id)
         if row_key in prepared:
             raise ValidationError(
