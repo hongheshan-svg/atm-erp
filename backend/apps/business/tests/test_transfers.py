@@ -871,7 +871,8 @@ class TransferTests(BusinessFixtures, TestCase):
             'unit_price': '10',
         }
         self.assertEqual(transfers.PREVIOUS_OVER_BOM_COLUMNS[-1], ('超 BOM 采购原因', 'over_bom_reason'))
-        self.assertEqual(transfers.SCHEMAS['purchases'][1][-1], ('下单日期', 'order_date'))
+        self.assertEqual(transfers.PREVIOUS_ORDER_DATE_COLUMNS[-1], ('下单日期', 'order_date'))
+        self.assertEqual(transfers.SCHEMAS['purchases'][1][-1], ('备注', 'remark'))
         # 不填原因：超出缺口的行被拒绝，错误落在原因列并写明超出数量。
         rejected = upload([row])
         self.assertEqual(rejected.status_code, 200, rejected.data)
@@ -921,7 +922,238 @@ class TransferTests(BusinessFixtures, TestCase):
         )
         self.assertFalse(too_long.data['can_import'])
         self.assertEqual({error['fields'][0] for error in too_long.data['errors']}, {'over_bom_reason'})
-        # 单头其他信息不一致仍整组拒绝。
+        # 单头其他信息不一致仍整组拒绝，并明确指出行号、首行号与差异内容。
         mismatch = upload([{**row, 'group': 'G4'}, {**row, 'group': 'G4', 'item': other.code, 'note': '另写说明'}])
         self.assertEqual(mismatch.status_code, 400, mismatch.data)
-        self.assertIn('分组号G4的单据信息不一致', str(mismatch.data))
+        self.assertIn('第3行分组号G4的单据信息不一致（说明与第2行不同（首行为「空」，本行为「另写说明」））', str(mismatch.data))
+
+    def test_purchase_import_line_remarks_and_accurate_line_errors(self):
+        from apps.business.services.bom_import import message as format_message
+
+        # 嵌套明细字典含整数行下标时，格式化错误文案不再触发 TypeError。
+        self.assertEqual(
+            format_message({'lines': {0: {'unit_price': ['请输入不小于 0 的数字']}}}, {'unit_price': '含税单价'}),
+            '含税单价：请输入不小于 0 的数字',
+        )
+
+        project = self.active_project()
+        other = Item.objects.create(code='I2', name='物料二')
+        inactive = Item.objects.create(code='I-OFF', name='停用物料', is_active=False)
+
+        def upload(rows, columns=None):
+            columns = columns or transfers.SCHEMAS['purchases'][1]
+            stream = io.StringIO()
+            writer = csv.writer(stream)
+            writer.writerow([label for label, _ in columns])
+            writer.writerows([[row.get(key, '') for _, key in columns] for row in rows])
+            return self.clients['purchaser'].post(
+                '/api/business/purchases/import-file/',
+                {'file': SimpleUploadedFile('purchases.csv', stream.getvalue().encode())},
+                format='multipart',
+            )
+
+        base = {
+            'group': 'G1',
+            'project': project.code,
+            'supplier': 'S1',
+            'due_date': TODAY,
+            'note': '整单说明',
+            'item': 'I1',
+            'quantity': '2',
+            'unit_price': '10',
+            'line_due_date': TODAY,
+        }
+
+        # 同组不同行可填写各自明细备注，不触发单头不一致；提交后明细、查询、导出与草稿编辑均保留。
+        ok = upload(
+            [
+                {**base, 'remark': '加急件'},
+                {**base, 'item': other.code, 'unit_price': '0', 'remark': '供应商赠送，单价按0计'},
+            ]
+        )
+        self.assertEqual(ok.status_code, 200, ok.data)
+        self.assertTrue(ok.data['can_import'], ok.data)
+        self.commit('purchases', ok, role='purchaser')
+        purchase = PurchaseOrder.objects.get()
+        self.assertEqual(purchase.note, '整单说明')
+        self.assertEqual(
+            list(purchase.lines.order_by('id').values_list('item__code', 'unit_price', 'remark')),
+            [('I1', Decimal('10'), '加急件'), ('I2', Decimal('0'), '供应商赠送，单价按0计')],
+        )
+        listed = self.clients['purchaser'].get('/api/business/purchases/', {'search': '供应商赠送'})
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual([row['id'] for row in listed.data['results']], [purchase.pk])
+        exported = self.clients['purchaser'].get('/api/business/purchases/export/').content.decode('utf-8-sig')
+        self.assertIn('备注', exported)
+        self.assertIn('供应商赠送，单价按0计', exported)
+
+        # 草稿编辑可更新明细备注；未传 remark 的已有明细保留原备注。
+        lines = list(purchase.lines.order_by('id'))
+        edited = self.clients['purchaser'].post(
+            f'/api/business/purchases/{purchase.pk}/edit/',
+            {
+                'expected_updated_at': purchase.updated_at.isoformat(),
+                'due_date': TODAY,
+                'note': '整单说明',
+                'reason': '调整明细备注',
+                'lines': [
+                    {'id': lines[0].pk, 'quantity': '2', 'unit_price': '10', 'due_date': TODAY},
+                    {'id': lines[1].pk, 'quantity': '2', 'unit_price': '0', 'due_date': TODAY, 'remark': '已确认赠品'},
+                ],
+            },
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=str(uuid4()),
+        )
+        self.assertEqual(edited.status_code, 200, edited.data)
+        self.assertEqual(
+            list(purchase.lines.order_by('id').values_list('remark', flat=True)),
+            ['加急件', '已确认赠品'],
+        )
+
+        # 旧版 15 列模板（含下单日期、不含备注）仍可正常导入，明细备注为空。
+        legacy = upload([{**base, 'group': 'G-OLD'}], transfers.PREVIOUS_ORDER_DATE_COLUMNS)
+        self.assertEqual(legacy.status_code, 200, legacy.data)
+        self.assertTrue(legacy.data['can_import'], legacy.data)
+
+        # 多行分组里单行缺含税单价：返回 200 预览错误而非 500，且只标出错的那一行与单价列。
+        blank_price = upload(
+            [
+                {**base, 'group': 'G-ERR1'},
+                {**base, 'group': 'G-ERR1', 'item': other.code, 'unit_price': ''},
+            ]
+        )
+        self.assertEqual(blank_price.status_code, 200, blank_price.data)
+        self.assertFalse(blank_price.data['can_import'])
+        self.assertEqual(len(blank_price.data['errors']), 1)
+        self.assertEqual(
+            (blank_price.data['errors'][0]['row'], blank_price.data['errors'][0]['fields']), (3, ['unit_price'])
+        )
+        self.assertIn('含税单价', blank_price.data['errors'][0]['message'])
+        self.assertIn('赠品请填 0', blank_price.data['errors'][0]['message'])
+        self.assertIn('error_file', blank_price.data)
+
+        # 单行含税单价非数字（走到 supply.build_purchase 整数键 lines 校验）：同样返回 200 并精确定位到第 3 行。
+        bad_price = upload(
+            [
+                {**base, 'group': 'G-ERR2'},
+                {**base, 'group': 'G-ERR2', 'item': other.code, 'unit_price': 'abc'},
+            ]
+        )
+        self.assertEqual(bad_price.status_code, 200, bad_price.data)
+        self.assertFalse(bad_price.data['can_import'])
+        self.assertEqual([(e['row'], e['fields']) for e in bad_price.data['errors']], [(3, ['unit_price'])])
+        self.assertIn('含税单价', bad_price.data['errors'][0]['message'])
+
+        # 单行明细交期非法、停用物料、同单重复物料、备注超长、未知物料、空物料均精确定位到实际行与列。
+        cases = [
+            (
+                {**base, 'group': 'G-DUE', 'item': other.code, 'line_due_date': '2026-02-30'},
+                3,
+                ['line_due_date'],
+                '明细交期',
+            ),
+            ({**base, 'group': 'G-OFF', 'item': inactive.code}, 3, ['item'], '已停用物料'),
+            ({**base, 'group': 'G-DUP', 'item': 'I1'}, 3, ['item'], '不能重复添加'),
+            ({**base, 'group': 'G-REM', 'item': other.code, 'remark': '备' * 501}, 3, ['remark'], '备注'),
+            ({**base, 'group': 'G-MISS', 'item': 'NO-SUCH-ITEM'}, 3, ['item'], '找不到物料：NO-SUCH-ITEM'),
+            ({**base, 'group': 'G-BLANK', 'item': ''}, 3, ['item'], '请填写物料编码'),
+        ]
+        for bad_row, expected_row, expected_fields, expected_text in cases:
+            first_row = {**base, 'group': bad_row['group']}
+            res = upload([first_row, bad_row])
+            self.assertEqual(res.status_code, 200, (bad_row, res.data))
+            self.assertFalse(res.data['can_import'])
+            self.assertEqual([(e['row'], e['fields']) for e in res.data['errors']], [(expected_row, expected_fields)])
+            self.assertIn(expected_text, res.data['errors'][0]['message'])
+
+        # 同文件内不同分组重复使用同一采购单号：区分同项目同供应商、同项目不同供应商、跨项目不同供应商。
+        other_supplier = Partner.objects.create(code='S2', name='供应商二', kind=Partner.Kind.SUPPLIER)
+        other_project = self.active_project()
+        dup_po = upload(
+            [
+                {**base, 'group': 'G-PO1', 'code': 'PO-DUP-001'},
+                {**base, 'group': 'G-PO2', 'item': other.code, 'code': 'PO-DUP-001'},
+                {**base, 'group': 'G-PO3', 'code': 'PO-DUP-002'},
+                {**base, 'group': 'G-PO4', 'supplier': other_supplier.code, 'item': other.code, 'code': 'PO-DUP-002'},
+                {
+                    **base,
+                    'group': 'G-PO5',
+                    'project': other_project.code,
+                    'supplier': other_supplier.code,
+                    'item': other.code,
+                    'code': 'PO-DUP-001',
+                },
+            ]
+        )
+        self.assertEqual(dup_po.status_code, 200, dup_po.data)
+        self.assertFalse(dup_po.data['can_import'])
+        self.assertEqual(
+            [(e['row'], e['fields']) for e in dup_po.data['errors']],
+            [(3, ['code']), (5, ['code']), (6, ['code'])],
+        )
+        self.assertIn('本文件第 2 行（分组 G-PO1）', dup_po.data['errors'][0]['message'])
+        self.assertIn('统一改为 G-PO1', dup_po.data['errors'][0]['message'])
+        self.assertIn('本文件第 4 行（分组 G-PO3，供应商 S1）', dup_po.data['errors'][1]['message'])
+        self.assertIn('供应商不一致', dup_po.data['errors'][1]['message'])
+        self.assertIn('不同供应商不能共用同一采购单号', dup_po.data['errors'][2]['message'])
+
+        # 供应商停用 / 填成纯客户、项目状态不可采购、单头账期/日期/单号错误均精准指出列与原因。
+        inactive_supplier = Partner.objects.create(
+            code='S-OFF', name='停用供应商', kind=Partner.Kind.SUPPLIER, is_active=False
+        )
+        customer_only = Partner.objects.create(code='C-ONLY', name='纯客户', kind=Partner.Kind.CUSTOMER)
+        closed_project = self.active_project()
+        Project.objects.filter(pk=closed_project.pk).update(status=Project.Status.CLOSED)
+        header_cases = [
+            ({**base, 'group': 'G-H1', 'supplier': inactive_supplier.code}, ['supplier'], '已停用'),
+            ({**base, 'group': 'G-H2', 'supplier': customer_only.code}, ['supplier'], '不能作为采购供应商'),
+            (
+                {**base, 'group': 'G-H3', 'project': closed_project.code},
+                ['project'],
+                '仅执行中、交付中或已验收项目允许新建采购',
+            ),
+            ({**base, 'group': 'G-H4', 'due_date': '', 'line_due_date': ''}, ['due_date'], '请填写采购单交期'),
+            ({**base, 'group': 'G-H5', 'payment_term': '月结45天'}, ['payment_term'], '不是有效的采购账期'),
+            ({**base, 'group': 'G-H6', 'payment_days': '999'}, ['payment_days'], '0 至 365'),
+            (
+                {**base, 'group': 'G-H7', 'payment_term': '月结30天', 'payment_due_date': TODAY},
+                ['payment_due_date'],
+                '请清空付款到期日',
+            ),
+            ({**base, 'group': 'G-H8', 'order_date': '2099-01-01'}, ['order_date'], '不能晚于今天'),
+            ({**base, 'group': 'G-H9', 'code': 'P' * 31}, ['code'], '最多 30 个字符'),
+        ]
+        for bad_header, expected_fields, expected_text in header_cases:
+            res = upload([bad_header])
+            self.assertEqual(res.status_code, 200, (bad_header, res.data))
+            self.assertFalse(res.data['can_import'])
+            self.assertEqual([(e['row'], e['fields']) for e in res.data['errors']], [(2, expected_fields)])
+            self.assertIn(expected_text, res.data['errors'][0]['message'])
+
+        # 同一分组内多行同时存在多个错误：一次预览全部返回，按行号与列拆清，不需逐条修完重传。
+        multi = upload(
+            [
+                {**base, 'group': 'G-MULTI'},
+                {**base, 'group': 'G-MULTI', 'item': other.code, 'quantity': '0', 'unit_price': ''},
+                {
+                    **base,
+                    'group': 'G-MULTI',
+                    'item': 'I1',
+                    'line_due_date': '2026-02-30',
+                    'remark': '长' * 501,
+                },
+            ]
+        )
+        self.assertEqual(multi.status_code, 200, multi.data)
+        self.assertFalse(multi.data['can_import'])
+        self.assertEqual(
+            [(e['row'], e['fields']) for e in multi.data['errors']],
+            [
+                (3, ['quantity']),
+                (3, ['unit_price']),
+                (4, ['item']),
+                (4, ['line_due_date']),
+                (4, ['remark']),
+            ],
+        )
+        self.assertIn('与本组第 2 行重复', multi.data['errors'][2]['message'])

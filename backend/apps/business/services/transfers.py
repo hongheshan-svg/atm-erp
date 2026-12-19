@@ -12,6 +12,7 @@ from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import transaction
 from django.db.models import Q, prefetch_related_objects
 from django.http import Http404
+from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from apps.accounts.models import User
@@ -43,6 +44,7 @@ from ..models import (
     Entry,
     Item,
     Partner,
+    PaymentTerm,
     Project,
     PurchaseOrder,
     Reconciliation,
@@ -63,7 +65,7 @@ from . import (
     tax_invoices,
 )
 from .bom_import import message, read_file
-from .common import identity
+from .common import day, identity, number, purchase_price, rounded
 from .import_dedup import (
     DUPLICATE_MESSAGE,
     ROW_DEDUP,
@@ -327,6 +329,9 @@ SCHEMAS['purchases'][1].append(('超 BOM 采购原因', 'over_bom_reason'))
 # 下单日期列加在最后；不含此列的上一版模板仍可导入，按导入当天计。
 PREVIOUS_OVER_BOM_COLUMNS = SCHEMAS['purchases'][1][:]
 SCHEMAS['purchases'][1].append(('下单日期', 'order_date'))
+# 明细备注列加在最后；不含此列的上一版模板仍可导入，明细备注留空。
+PREVIOUS_ORDER_DATE_COLUMNS = SCHEMAS['purchases'][1][:]
+SCHEMAS['purchases'][1].append(('备注', 'remark'))
 # 业务日期列加在最后，补录以前的期初和领料时填写；之前下载的模板即 PREVIOUS_SCHEMAS，照常接受，按导入当天计。
 SCHEMAS['stocks'][1].append(('入库日期', 'date'))
 SCHEMAS['moves'][1].append(('领料日期', 'date'))
@@ -500,8 +505,11 @@ def payload(raw, people=None):
     data = {key: value for key, value in raw.items() if value != ''}
     for field in ['item', 'customer', 'supplier', 'project']:
         if field in data:
-            data[field] = resolve(
-                {'item': Item, 'customer': Partner, 'supplier': Partner, 'project': Project}[field], data[field]
+            data[field] = located(
+                field,
+                resolve,
+                {'item': Item, 'customer': Partner, 'supplier': Partner, 'project': Project}[field],
+                data[field],
             )
     for field in ['manager', 'assignee', 'user', 'installer', 'acceptor']:
         if field in data:
@@ -568,7 +576,208 @@ def check_references(actor, resource, data):
         need('task', Task)
 
 
-def execute_row(actor, resource, raw, key, people=None):
+def _execute_purchase(actor, raw, key, *, line_rows=None, explicit_line_due=None, po_conflict=None):
+    """一次校验采购分组的全部单头与明细字段，返回清晰、可定位到具体行和列的错误。"""
+    header_errors = dict(po_conflict or {})
+    code = str(raw.get('code') or '').strip()
+    if code and (len(code) > 30 or not code.isprintable()):
+        header_errors.setdefault(
+            'code',
+            f'采购单号最多 30 个字符（当前 {len(code)} 字符），且不能包含换行、制表符或不可见字符。',
+        )
+
+    project_code = str(raw.get('project') or '').strip()
+    project = None
+    if not project_code:
+        header_errors['project'] = '请填写可操作的执行项目编号。'
+    else:
+        project = Project.objects.filter(code=project_code).first()
+        if project is None or not project_allowed(actor, project, SCHEMAS['purchases'][0]):
+            header_errors['project'] = UNREACHABLE
+        elif project.status not in {'active', 'delivering', 'warranty'}:
+            header_errors['project'] = (
+                f'项目「{project.code}（{project.name}）」当前状态为「{project.get_status_display()}」，'
+                '仅执行中、交付中或已验收项目允许新建采购。'
+            )
+
+    supplier_code = str(raw.get('supplier') or '').strip()
+    supplier = None
+    if not supplier_code:
+        header_errors['supplier'] = '请填写已启用供应商（或客户及供应商）的编码。'
+    else:
+        supplier = Partner.objects.filter(code=supplier_code).first()
+        if supplier is None:
+            header_errors['supplier'] = (
+                f'找不到往来单位：{supplier_code}，请到「基础资料 → 往来单位」核对编码（不能填名称或记录ID）。'
+            )
+        elif not supplier.is_active:
+            header_errors['supplier'] = (
+                f'往来单位「{supplier.code}（{supplier.name}）」已停用，请先启用或更换已启用的供应商。'
+            )
+        elif supplier.kind not in {'supplier', 'both'}:
+            header_errors['supplier'] = (
+                f'往来单位「{supplier.code}（{supplier.name}）」类型为「{supplier.get_kind_display()}」，'
+                '不能作为采购供应商；请核对编码或在基础资料中改为供应商。'
+            )
+
+    raw_term = str(raw.get('payment_term') or '').strip()
+    if raw_term and raw_term not in PaymentTerm.values:
+        header_errors['payment_term'] = (
+            f'「{raw_term}」不是有效的采购账期，请填写：指定日期、现付、月结30天、月结60天、月结90天、'
+            '月结120天或自定义月结（留空沿用供应商默认账期）。'
+        )
+    raw_days = str(raw.get('payment_days') or '').strip()
+    if raw_days and (not raw_days.isdigit() or not 0 <= int(raw_days) <= 365):
+        header_errors['payment_days'] = f'自定义月结天数「{raw_days}」无效，须为 0 至 365 的整数（仅自定义月结时填写）。'
+
+    raw_pay_due = str(raw.get('payment_due_date') or '').strip()
+    if raw_pay_due:
+        effective_term = raw_term or (supplier.payment_term if supplier is not None else '')
+        if effective_term in PaymentTerm.values and effective_term != 'manual':
+            term_label = PaymentTerm(effective_term).label
+            header_errors['payment_due_date'] = (
+                f'当前采购账期为「{term_label}」（自动按收货日期计算），请清空付款到期日；'
+                '如需指定日期请将采购账期改为「指定日期」。'
+            )
+        else:
+            try:
+                day({'payment_due_date': raw_pay_due}, 'payment_due_date')
+            except ValidationError:
+                header_errors['payment_due_date'] = (
+                    f'付款到期日「{raw_pay_due}」格式无效，请填写有效日期 YYYY-MM-DD（例如 2026-10-20）。'
+                )
+
+    raw_due = str(raw.get('due_date') or '').strip()
+    if not raw_due:
+        header_errors['due_date'] = '请填写采购单交期（格式 YYYY-MM-DD，例如 2026-10-20）。'
+    else:
+        try:
+            day({'due_date': raw_due}, 'due_date')
+        except ValidationError:
+            header_errors['due_date'] = (
+                f'交期「{raw_due}」格式无效，请填写有效日期 YYYY-MM-DD（例如 2026-10-20），不要填天数或中文日期。'
+            )
+
+    raw_order_date = str(raw.get('order_date') or '').strip()
+    if raw_order_date:
+        try:
+            order_day = day({'order_date': raw_order_date}, 'order_date')
+        except ValidationError:
+            header_errors['order_date'] = (
+                f'下单日期「{raw_order_date}」格式无效，请填写有效日期 YYYY-MM-DD（留空默认导入当天）。'
+            )
+        else:
+            today = timezone.localdate()
+            if order_day > today:
+                header_errors['order_date'] = f'实际下单日期（{raw_order_date}）不能晚于今天（{today.isoformat()}）。'
+
+    raw_note = str(raw.get('note') or '').strip()
+    if len(raw_note) > 500:
+        header_errors['note'] = f'说明不能超过 500 字符（当前 {len(raw_note)} 字符）。'
+
+    raw_over_bom = str(raw.get('over_bom_reason') or '').strip()
+    if len(raw_over_bom) > 500:
+        header_errors['over_bom_reason'] = (
+            f'超 BOM 采购原因不能超过 500 字符（当前 {len(raw_over_bom)} 字符），请精简后重试。'
+        )
+
+    raw_lines = raw.get('lines') or []
+    item_codes = {str(line.get('item') or '').strip() for line in raw_lines if str(line.get('item') or '').strip()}
+    items_by_code = {item.code: item for item in Item.objects.filter(code__in=item_codes)}
+    seen_items, line_errors, resolved_lines = {}, {}, []
+    for index, line in enumerate(raw_lines):
+        err = {}
+        excel_row = line_rows[index] if line_rows and index < len(line_rows) else None
+        item_code = str(line.get('item') or '').strip()
+        item_obj = None
+        if not item_code:
+            err['item'] = '请填写已启用物料的系统编码。'
+        else:
+            item_obj = items_by_code.get(item_code)
+            if item_obj is None:
+                err['item'] = f'找不到物料：{item_code}，请到「基础资料 → 物料」核对编码（不能填名称、图号或记录ID）。'
+            elif not item_obj.is_active:
+                err['item'] = f'物料「{item_obj.code}（{item_obj.name}）」已停用，不能新建采购。'
+            elif item_obj.pk in seen_items:
+                first_row = seen_items[item_obj.pk]
+                where = f'第 {first_row} 行' if excel_row is not None else f'第 {first_row} 条明细'
+                err['item'] = (
+                    f'同一采购单不能重复添加物料「{item_obj.code}（{item_obj.name}）」（与本组{where}重复），'
+                    '请合并数量或拆分分组。'
+                )
+            else:
+                seen_items[item_obj.pk] = excel_row if excel_row is not None else index + 1
+
+        raw_qty = str(line.get('quantity') or '').strip()
+        qty_val = None
+        if not raw_qty:
+            err['quantity'] = '请填写大于 0 的数量，最多 3 位小数，不要带单位或千分位。'
+        else:
+            try:
+                qty_val = number(raw_qty, 'quantity', 3, positive=True)
+            except ValidationError:
+                err['quantity'] = f'数量「{raw_qty}」无效，请输入大于 0 的数字，最多 3 位小数，不要带单位或千分位。'
+
+        raw_price = str(line.get('unit_price') or '').strip()
+        price_val = None
+        if not raw_price:
+            err['unit_price'] = '请填写不小于 0 的含税单价（赠品请填 0），最多 6 位小数。'
+        else:
+            try:
+                price_val = purchase_price(raw_price)
+            except ValidationError:
+                err['unit_price'] = (
+                    f'含税单价「{raw_price}」无效，请输入不小于 0 的数字（赠品请填 0），最多 6 位小数，'
+                    '不要带货币符号、单位或千分位。'
+                )
+
+        if qty_val is not None and price_val is not None:
+            try:
+                number(rounded(qty_val * price_val), 'line_amount')
+            except ValidationError:
+                err['unit_price'] = '本行含税金额（数量 × 含税单价）超出系统上限，请核对数量与单价。'
+
+        has_explicit_due = (
+            explicit_line_due[index] if explicit_line_due is not None and index < len(explicit_line_due) else True
+        )
+        raw_line_due = str(line.get('due_date') or '').strip()
+        if has_explicit_due and raw_line_due:
+            try:
+                day({'due_date': raw_line_due}, 'due_date')
+            except ValidationError:
+                err['line_due_date'] = (
+                    f'明细交期「{raw_line_due}」格式无效，请填写有效日期 YYYY-MM-DD（留空沿用采购单交期）。'
+                )
+
+        raw_remark = str(line.get('remark') or '').strip()
+        if len(raw_remark) > 500:
+            err['remark'] = f'备注不能超过 500 字符（当前 {len(raw_remark)} 字符）。'
+
+        if err:
+            line_errors[index] = err
+        elif item_obj is not None:
+            resolved_line = {k: v for k, v in line.items() if v != ''}
+            resolved_line['item'] = item_obj.pk
+            resolved_lines.append(resolved_line)
+
+    if header_errors or line_errors:
+        combined = dict(header_errors)
+        if line_errors:
+            combined['lines'] = line_errors
+        raise ValidationError(combined)
+
+    data = {k: v for k, v in raw.items() if v != '' and k != 'group'}
+    data['project'] = project.pk
+    data['supplier'] = supplier.pk
+    data['lines'] = resolved_lines
+    return supply.create_purchase(actor, key, data, imported=True)
+
+
+def execute_row(actor, resource, raw, key, people=None, *, line_rows=None, explicit_line_due=None, po_conflict=None):
+    if resource == 'purchases':
+        return _execute_purchase(
+            actor, raw, key, line_rows=line_rows, explicit_line_due=explicit_line_due, po_conflict=po_conflict
+        )
     data = payload(raw, people)
     if resource == 'tasks' and not has_role(actor, task_management_roles(data.get('kind'))):
         raise ValidationError({'kind': '生产经理只能导入装配、调试任务；设计任务须由项目经理或管理员导入。'})
@@ -595,10 +804,6 @@ def execute_row(actor, resource, raw, key, people=None):
     }
     if resource in simple:
         return simple[resource](actor, key, data)
-    if resource == 'purchases':
-        data.pop('group', None)
-        data['lines'] = [payload(line) for line in raw['lines']]
-        return supply.create_purchase(actor, key, data, imported=True)
     if resource == 'payments':
         # 填写说明约定结算方式留空按银行转账；否则导入的流水之后无法与银行流水匹配或认领。
         data.setdefault('method', 'bank')
@@ -619,7 +824,11 @@ def accepted_schemas(resource):
         *([PREVIOUS_CODE_COLUMNS[resource]] if resource in PREVIOUS_CODE_COLUMNS else []),
         *([PREVIOUS_TASK_COLUMNS] if resource == 'tasks' else []),
         *([PREVIOUS_PROJECT_COLUMNS] if resource == 'projects' else []),
-        *([PREVIOUS_OVER_BOM_COLUMNS, PREVIOUS_PURCHASE_COLUMNS] if resource == 'purchases' else []),
+        *(
+            [PREVIOUS_ORDER_DATE_COLUMNS, PREVIOUS_OVER_BOM_COLUMNS, PREVIOUS_PURCHASE_COLUMNS]
+            if resource == 'purchases'
+            else []
+        ),
         old,
         *[old[:size] for size in sizes.get(resource, [])],
         *([PREVIOUS_ITEM_COLUMNS] if resource == 'items' else []),
@@ -677,30 +886,64 @@ def executable_records(resource, records):
         if 'kind' in data:
             data['kind'] = kinds.get(data['kind'], data['kind'])
     if resource == 'purchases':
-        grouped, reasons, headers = {}, {}, {}
+        grouped, reasons, headers, header_rows, structural_errors = {}, {}, {}, {}, []
+        labels = {key: label for label, key in SCHEMAS['purchases'][1]}
         for record in records:
             data = record['data']
             group = data['group']
             if not group:
-                raise ValidationError(f'第{record["row"]}行必须填写分组号。')
+                structural_errors.append(f'第{record["row"]}行必须填写分组号。')
+                continue
             header = (data.get('code'), data['supplier'])
-            if headers.setdefault(group, header) != header:
-                raise ValidationError(f'分组号{group}的单据信息不一致。')
+            if group not in headers:
+                headers[group] = header
+                header_rows[group] = record['row']
+            elif headers[group] != header:
+                diffs = [
+                    f'{name}与第{header_rows[group]}行不同（首行为「{old or "空"}」，本行为「{new or "空"}」）'
+                    for name, old, new in (
+                        ('采购单号', headers[group][0], header[0]),
+                        ('供应商编码', headers[group][1], header[1]),
+                    )
+                    if old != new
+                ]
+                structural_errors.append(f'第{record["row"]}行分组号{group}的单据信息不一致（{"；".join(diffs)}）。')
+                continue
             if data.get('code'):
                 group = (group, data['project'])
-            line = {key: data.pop(key) for key in ['item', 'quantity', 'unit_price']}
-            line['due_date'] = data.pop('line_due_date', '') or data['due_date']
+            explicit_due = data.pop('line_due_date', '')
+            line = {key: data.pop(key) for key in ['item', 'quantity', 'unit_price', 'remark']}
+            line['due_date'] = explicit_due or data['due_date']
             # 超 BOM 原因通常只写在超出的那一行：同组任一行填写即作为整单原因，不同原因去重后合并，留空行不算不一致。
             reason = data.pop('over_bom_reason', '').strip()
             if group not in grouped:
-                grouped[group] = {'row': record['row'], 'data': {**data, 'lines': []}}
+                grouped[group] = {
+                    'row': record['row'],
+                    'line_rows': [],
+                    'explicit_line_due': [],
+                    'data': {**data, 'lines': []},
+                }
                 reasons[group] = []
             target = grouped[group]['data']
-            if any(target[key] != value for key, value in data.items()):
-                raise ValidationError(f'分组号{group}的单据信息不一致。')
+            diffs = [
+                f'{labels.get(key, key)}与第{grouped[group]["row"]}行不同'
+                f'（首行为「{target[key] or "空"}」，本行为「{value or "空"}」）'
+                for key, value in data.items()
+                if target[key] != value
+            ]
+            if diffs:
+                group_name = group[0] if isinstance(group, tuple) else group
+                structural_errors.append(
+                    f'第{record["row"]}行分组号{group_name}的单据信息不一致（{"；".join(diffs)}）。'
+                )
+                continue
             target['lines'].append(line)
+            grouped[group]['line_rows'].append(record['row'])
+            grouped[group]['explicit_line_due'].append(bool(explicit_due))
             if reason and reason not in reasons[group]:
                 reasons[group].append(reason)
+        if structural_errors:
+            raise ValidationError(' '.join(structural_errors))
         for group, record in grouped.items():
             record['data']['over_bom_reason'] = '；'.join(reasons[group])
         records = list(grouped.values())
@@ -724,12 +967,67 @@ def run(actor, resource, records, *, preview=False, locked=False):
                     record['existing_po'] = roots.get(code)
                 elif 'existing_po' not in record or record['existing_po'] != roots.get(code):
                     raise Conflict('原 PO 已发生变化，请重新预览并核对跨项目归属。')
+        seen_po = {}
         for record in records:
+            po_conflict = None
+            if resource == 'purchases':
+                code = str(record['data'].get('code') or '').strip()
+                project_code = str(record['data'].get('project') or '').strip()
+                supplier_code = str(record['data'].get('supplier') or '').strip()
+                group_label = str(record['data'].get('group') or '').strip()
+                if code:
+                    prev = seen_po.get(code)
+                    if prev is None:
+                        seen_po[code] = {
+                            'row': record['row'],
+                            'group': group_label,
+                            'supplier': supplier_code,
+                            'projects': {project_code: (record['row'], group_label)},
+                        }
+                    elif project_code in prev['projects']:
+                        first_row, first_group = prev['projects'][project_code]
+                        if supplier_code != prev['supplier']:
+                            po_conflict = {
+                                'code': (
+                                    f'采购单号「{code}」在项目 {project_code} 已由本文件第 {first_row} 行'
+                                    f'（分组 {first_group}，供应商 {prev["supplier"]}）使用，且供应商不一致，'
+                                    '请核对并更正采购单号或供应商编码。'
+                                )
+                            }
+                        else:
+                            po_conflict = {
+                                'code': (
+                                    f'采购单号「{code}」在项目 {project_code} 已由本文件第 {first_row} 行'
+                                    f'（分组 {first_group}）使用，同一项目不能拆成多个分组导入同一采购单号；'
+                                    f'若属同一张单，请把分组号统一改为 {first_group}。'
+                                )
+                            }
+                    elif supplier_code != prev['supplier']:
+                        po_conflict = {
+                            'code': (
+                                f'采购单号「{code}」与本文件第 {prev["row"]} 行'
+                                f'（分组 {prev["group"]}，供应商 {prev["supplier"]}）供应商不一致，'
+                                '不同供应商不能共用同一采购单号，请核对采购单号或供应商编码。'
+                            )
+                        }
+                    else:
+                        prev['projects'][project_code] = (record['row'], group_label)
             try:
                 with transaction.atomic():
                     # Bind previewed identities in the signed token, then reject silent reassignment on confirmation.
                     people = record.setdefault('people', {}) if preview else record.get('people')
-                    results.append(execute_row(actor, resource, record['data'], str(uuid4()), people))
+                    results.append(
+                        execute_row(
+                            actor,
+                            resource,
+                            record['data'],
+                            str(uuid4()),
+                            people,
+                            line_rows=record.get('line_rows'),
+                            explicit_line_due=record.get('explicit_line_due'),
+                            po_conflict=po_conflict,
+                        )
+                    )
                     current = normalized_record(actor, resource, record['data'], people)
                     if not preview and record.get('normalized') != current:
                         raise ValidationError('引用资料或默认值已变化，请重新上传预览后确认。')
@@ -743,11 +1041,55 @@ def run(actor, resource, records, *, preview=False, locked=False):
                 labels = {key: label for label, key in schema(actor, resource)}
                 if resource == 'tasks' and isinstance(detail, dict) and 'assignees' in detail:
                     detail = {('assignee' if key == 'assignees' else key): value for key, value in detail.items()}
-                fields = [key for key in detail if key in labels] if isinstance(detail, dict) else []
-                tagged = getattr(exc, 'import_field', None)
-                if not fields and tagged in labels:
-                    fields = [tagged]
-                errors.append({'row': record['row'], 'message': message(detail, labels), 'fields': fields})
+                if resource == 'purchases' and isinstance(detail, dict):
+                    rest = {key: value for key, value in detail.items() if key != 'lines'}
+                    for field_key, field_val in rest.items():
+                        field_list = [field_key] if field_key in labels else []
+                        errors.append(
+                            {
+                                'row': record['row'],
+                                'message': message({field_key: field_val}, labels),
+                                'fields': field_list,
+                            }
+                        )
+                    if isinstance(detail.get('lines'), dict) and record.get('line_rows'):
+                        line_rows = record['line_rows']
+                        for line_key, line_detail in detail['lines'].items():
+                            try:
+                                row_no = line_rows[int(line_key)]
+                            except (TypeError, ValueError, IndexError):
+                                row_no = record['row']
+                            if isinstance(line_detail, dict):
+                                for field_key, field_val in line_detail.items():
+                                    mapped = 'line_due_date' if field_key == 'due_date' else field_key
+                                    field_list = [mapped] if mapped in labels else []
+                                    errors.append(
+                                        {
+                                            'row': row_no,
+                                            'message': message({mapped: field_val}, labels),
+                                            'fields': field_list,
+                                            'exact': True,
+                                        }
+                                    )
+                            else:
+                                errors.append(
+                                    {
+                                        'row': row_no,
+                                        'message': message(line_detail, labels),
+                                        'fields': [],
+                                        'exact': True,
+                                    }
+                                )
+                    elif 'lines' in detail:
+                        errors.append(
+                            {'row': record['row'], 'message': message({'lines': detail['lines']}, labels), 'fields': []}
+                        )
+                else:
+                    fields = [key for key in detail if key in labels] if isinstance(detail, dict) else []
+                    tagged = getattr(exc, 'import_field', None)
+                    if not fields and tagged in labels:
+                        fields = [tagged]
+                    errors.append({'row': record['row'], 'message': message(detail, labels), 'fields': fields})
                 if not preview:
                     locate(errors, schema(actor, resource))
                     raise ValidationError({'rows': errors}) from exc
@@ -762,12 +1104,20 @@ def expand_errors(resource, errors, display_records):
     groups = {
         r['row']: (r['data']['group'], r['data']['project'] if r['data'].get('code') else '') for r in display_records
     }
-    return [
-        {**error, 'row': record['row']}
-        for error in errors
-        for record in display_records
-        if groups[record['row']] == groups[error['row']]
-    ]
+    expanded = []
+    for error in errors:
+        exact = error.get('exact')
+        clean = {key: value for key, value in error.items() if key != 'exact'}
+        if exact:
+            expanded.append(clean)
+        else:
+            expanded.extend(
+                {**clean, 'row': record['row']}
+                for record in display_records
+                if groups[record['row']] == groups[clean['row']]
+            )
+    expanded.sort(key=lambda error: error.get('row') or 0)
+    return expanded
 
 
 def preview(actor, resource, upload):

@@ -30,7 +30,7 @@ export const purchaseFields = (): Field[] => [
   t('note', '说明', true),
   overBomReason,
   { key: 'warranty_months', label: '供应商质保月数', initial: '12', numeric: { scale: 0, min: 1, max: 120 }, hint: '按每批合格收货日起算，写入采购合同质保条款；默认 12 个月。' },
-  rows('lines', '采购明细', [item(), { ...qty, numeric: { scale: 3, min: 0.001 } }, price, { ...date('due_date', '明细交期'), optional: true }]),
+  rows('lines', '采购明细', [item(), { ...qty, numeric: { scale: 3, min: 0.001 } }, price, { ...date('due_date', '明细交期'), optional: true }, t('remark', '备注', true)]),
 ]
 import { all, read } from '../api'
 import { purchaseApprover } from '../session'
@@ -110,6 +110,7 @@ export const columns: Record<string, Column[]> = {
       tip: row => (row.status === 'draft' && row.returned_note ? String(row.returned_note) : undefined),
     },
     C('order_date', '下单日期'), C('next_delivery_date', '最近待到货日'), C('payment_due_date', '付款到期日'),
+    { key: 'note', label: '说明', format: row => (row.note ? shortNote(String(row.note)) : '—'), tip: row => (row.note ? String(row.note) : undefined) },
   ],
 }
 export function createLabel(resource: string) {
@@ -473,11 +474,12 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
             { ...qty, numeric: { scale: 3, min: 0.001 } },
             price,
             { ...date('due_date', '明细交期'), optional: true },
+            t('remark', '备注', true),
           ]),
           compact: true,
         },
       ],
-      initial: { ...detail, lines: detail.lines.map((l: Row) => ({ ...l, due_date: l.due_date || detail.due_date })) },
+      initial: { ...detail, lines: detail.lines.map((l: Row) => ({ ...l, due_date: l.due_date || detail.due_date, remark: l.remark || '' })) },
       prepare: data => ({
         ...(detail.supplier_editable && data.replacement_supplier ? { supplier: data.replacement_supplier } : {}),
         due_date: data.due_date,
@@ -491,8 +493,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         expected_updated_at: detail.updated_at,
         lines: (data.lines || []).map((l: Row) => (
           l.id
-            ? { id: l.id, quantity: l.quantity, unit_price: l.unit_price, due_date: l.due_date || data.due_date }
-            : { item: l.item, quantity: l.quantity, unit_price: l.unit_price, ...(l.due_date ? { due_date: l.due_date } : {}) }
+            ? { id: l.id, quantity: l.quantity, unit_price: l.unit_price, due_date: l.due_date || data.due_date, remark: l.remark || '' }
+            : { item: l.item, quantity: l.quantity, unit_price: l.unit_price, ...(l.due_date ? { due_date: l.due_date } : {}), ...(l.remark ? { remark: l.remark } : {}) }
         )),
       }),
     }
@@ -590,6 +592,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
           ...(has('returned_quantity') ? [{ ...t('returned_quantity', '已退货'), width: 64, short: true }] : []),
           ...(has('pending_quantity') ? [{ ...t('pending_quantity', '到货待检'), width: 88, short: true }] : []),
           { key: 'received_label', label: '入库日期', multiline: true, width: 136 },
+          { ...t('remark', '备注'), multiline: true, width: 132 },
         ]),
       ]
       initial = { ...detail, receipt_status: receiptStatus(detail), last_received_label: latest, payment_term_label: termLabel(detail), project_label: [detail.project_code, detail.project_name].filter(Boolean).join(' · '), total_label: purchaseTotal(detail.lines || []), lines: lines.map((line: Row) => ({ ...line, ...Object.fromEntries(['quantity', 'received_quantity', 'cancelled_quantity', 'returned_quantity', 'pending_quantity', 'remaining'].filter(key => key in line).map(key => [key, quantityText(line[key])])), ...(line.unit_price == null || line.unit_price === '' ? {} : { unit_price: formatMoney(line.unit_price) }) })) }
@@ -713,6 +716,7 @@ export function approvalContent(r: Row, check: Row, priceHistoryMap: Record<numb
       ...(line.assembly_unit ? [line.assembly_unit] : []),
       `${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${formatMoney(line.unit_price)} = ${purchaseTotal([line])}`,
       line.bom_line ? '按 BOM 下单' : notes[String(line.id)] || '未关联 BOM 行',
+      ...(line.remark ? [`备注：${line.remark}`] : []),
       ...(histNote ? [histNote] : []),
     ].join('｜')
   })

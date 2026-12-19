@@ -104,6 +104,24 @@ const partsVersion = ref(0)
 const search = ref(''), brand = ref(''), unit = ref(''), partType = ref(''), shortageOnly = ref(view.value === 'purchase')
 // 草稿和待批采购照常扣减缺料（防止重复下单），但「仅看缺料」默认仍保留这些行，草稿被遗忘时还有人看得到。
 const includeUnapproved = ref(true), overdueOnly = ref(false), inactiveOnly = ref(false), unreadyOnly = ref(false), staleOnly = ref(false)
+function resetFilters() {
+  search.value = ''
+  brand.value = ''
+  unit.value = ''
+  partType.value = ''
+  shortageOnly.value = view.value === 'purchase'
+  includeUnapproved.value = true
+  overdueOnly.value = false
+  inactiveOnly.value = false
+  unreadyOnly.value = false
+  staleOnly.value = false
+}
+function resetChanges() {
+  changeSearch.value = ''
+  changeStart.value = ''
+  changeEnd.value = ''
+  void loadChanges(1)
+}
 const kittingBoardOpen = ref(false)
 // 窄屏「筛选 · N」：N 为当前生效的筛选条件数（采购视图默认的「仅看缺料」也算）。
 const activeFilters = computed(() => [brand.value, unit.value, partType.value, shortageOnly.value, overdueOnly.value, inactiveOnly.value, unreadyOnly.value, staleOnly.value].filter(Boolean).length)
@@ -620,6 +638,7 @@ function saved() {
     <BOMRevisionPanel v-if="demand.revision_changes" :project-id="projectId" :refresh="(revision ?? 0) + partsVersion" :can-edit-bom="canEditBom" :can-edit-purchase="canEditPurchase" :status="status" @command="value => { command = value }" />
     <div class="bom-demand-filters">
       <label class="bom-search"><span class="visually-hidden">搜索物料</span><input v-model="search" aria-label="搜索 BOM 物料" placeholder="编码、名称、规格、图号、品牌" /></label>
+      <el-button @click="resetFilters">重置</el-button>
       <el-button v-if="mobile" class="bom-filter-toggle" :aria-expanded="filtersOpen" :aria-controls="filterId" @click="filtersOpen = !filtersOpen">筛选{{ activeFilters ? ` · ${activeFilters}` : '' }} {{ filtersOpen ? '▴' : '▾' }}</el-button>
       <div :id="filterId" class="bom-filter-group" :class="{ 'is-collapsed': mobile && !filtersOpen }">
         <label><span class="visually-hidden">品牌</span><select v-model="brand" aria-label="筛选品牌"><option value="">全部品牌</option><option v-for="value in options('brand')" :key="value">{{ value }}</option></select></label><label><span class="visually-hidden">单元</span><select v-model="unit" aria-label="筛选单元"><option value="">全部单元</option><option v-for="value in options('assembly_unit')" :key="value">{{ value }}</option><option v-if="demand.lines.some((line: Row) => !line.assembly_unit)" :value="UNASSIGNED">未分单元</option></select></label><label><span class="visually-hidden">类别</span><select v-model="partType" aria-label="筛选类别"><option value="">全部类别</option><option v-for="(label, value) in partTypes" :key="value" :value="value">{{ label }}</option></select></label>
@@ -718,6 +737,7 @@ function saved() {
         <label>起始日期<input v-model="changeStart" type="date" aria-label="变更起始日期" /></label>
         <label>截止日期<input v-model="changeEnd" type="date" aria-label="变更截止日期" /></label>
         <el-button native-type="submit" :loading="changeLoading">查询</el-button>
+        <el-button :disabled="changeLoading" @click="resetChanges">重置</el-button>
       </form>
       <el-alert v-if="changeError" :title="changeError" type="error" :closable="false" role="alert" />
       <BusinessTable label="BOM变更记录" :data="changeRows" :numbered="!mobile" :row-offset="(changePage - 1) * pageSize" :max-height="mobile ? undefined : 420" :empty-text="changeLoading ? '正在加载……' : '暂无变更记录'">

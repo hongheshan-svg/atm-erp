@@ -851,7 +851,7 @@ async function inspect(row: Row) {
       </div>
       <!-- 加载中仍可提交：禁用的提交按钮会让回车搜索被浏览器静默忽略；load 按代次丢弃过期结果。 -->
       <el-button native-type="submit">搜索</el-button>
-      <el-button v-if="search || filterValue || enabledFilter || locationFilter || brandFilter || unsettled !== unsettledDefault || dateFrom || dateTo || supplierActive || Object.values(extraValues).some(Boolean)" text @click="resetFilters">重置</el-button>
+      <el-button @click="resetFilters">重置</el-button>
     </form>
     <p v-if="resource === 'tasks' && records.some(row => !row.can_confirm && !row.system_managed)" class="task-confirm-note">本项目任务由对应专业主管确认完成并登记工时。</p>
     <section v-if="savedRecord" class="saved-result" role="status"><strong>{{ savedRecord.title }}</strong><span>{{ savedRecord.timeTask ? '可查看本次记录及任务累计工时。' : savedRecord.slip ? '可查看并打印领料单，交领料人签字。' : '下一步：查看结果并继续处理。' }}</span><el-button :type="savedRecord.slip ? 'primary' : undefined" @click="viewSaved">{{ savedRecord.timeTask ? '查看工时明细' : savedRecord.slip ? '查看 / 打印领料单' : '查看结果并继续' }}</el-button><el-button text aria-label="关闭结果提示" @click="savedRecord = null">关闭提示</el-button></section>
