@@ -204,7 +204,7 @@ def message(detail, labels=None):
     if isinstance(detail, dict):
         return '；'.join(
             f'{labels.get(key, key)}：{message(value, labels)}'
-            if key in labels or re.search(r'[\u4e00-\u9fff]', key)
+            if key in labels or (isinstance(key, str) and re.search(r'[\u4e00-\u9fff]', key))
             else message(value, labels)
             for key, value in detail.items()
         )

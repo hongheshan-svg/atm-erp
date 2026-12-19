@@ -560,3 +560,31 @@ it('收付款页默认只看未结；全部结清时说明原因并可一键显�
   expect(vi.mocked(read).mock.calls[0]![1]).not.toHaveProperty('unsettled')
   scoped.unmount()
 })
+
+it('项目列表搜索栏常驻重置按钮，清空搜索词与筛选后重新查询', async () => {
+  user.value = { roles: ['admin'] }
+  route.query = {}
+  sessionStorage.clear()
+  vi.mocked(read).mockClear().mockResolvedValue({ count: 0, results: [], next: null })
+  const wrapper = shallowMount(ResourcePanel, {
+    props: { resource: 'projects', title: '项目列表' },
+    global: { plugins: [ElementPlus], renderStubDefaultSlot: true, stubs: { RouterLink: true, BusinessTable: { template: '<div />' } } },
+  })
+  await flushPromises()
+  const resetBtn = () => wrapper.findAllComponents({ name: 'ElButton' }).find(button => button.text() === '重置')
+  expect(resetBtn()?.exists()).toBe(true)
+
+  const input = wrapper.get('input[type="search"]')
+  await input.setValue('A2604')
+  await wrapper.get('form.resource-search').trigger('submit')
+  await flushPromises()
+  expect(vi.mocked(read).mock.lastCall![1]).toMatchObject({ search: 'A2604', page: 1 })
+
+  // 即使手动清空输入框但未重新点搜索，重置按钮仍可见且可恢复全部列表。
+  await input.setValue('')
+  expect(resetBtn()?.exists()).toBe(true)
+  resetBtn()!.vm.$emit('click')
+  await flushPromises()
+  expect(vi.mocked(read).mock.lastCall![1]).toMatchObject({ search: '', page: 1 })
+  wrapper.unmount()
+})

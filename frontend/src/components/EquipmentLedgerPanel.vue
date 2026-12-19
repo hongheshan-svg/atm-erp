@@ -46,6 +46,13 @@ async function load() {
 }
 
 function submit() { page.value = 1; void load() }
+function resetFilters() {
+  customer.value = undefined
+  warrantyStatus.value = ''
+  search.value = ''
+  page.value = 1
+  void load()
+}
 function tagType(status: string): 'success' | 'warning' | 'danger' | 'info' {
   if (status === 'expiring_30' || status === 'expired') return 'danger'
   if (status === 'expiring_60') return 'warning'
@@ -78,6 +85,7 @@ void load()
       </select>
       <input v-model="search" type="search" aria-label="搜索设备序列号或项目" placeholder="搜索批次号、序列号、项目或客户" />
       <el-button native-type="submit" :loading="loading">筛选</el-button>
+      <el-button :disabled="loading" @click="resetFilters">重置</el-button>
     </form>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <BusinessTable label="已交付设备质保台账" :data="rows" :row-offset="(page - 1) * pageSize" :aria-busy="loading" stripe>

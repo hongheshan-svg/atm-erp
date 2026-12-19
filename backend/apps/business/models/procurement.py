@@ -140,6 +140,7 @@ class PurchaseLine(BaseModel):
     replace_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
     pending_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
     due_date = models.DateField(null=True, blank=True)
+    remark = models.CharField(max_length=500, blank=True, default='')
 
     class RevisionRole(models.TextChoices):
         NONE = '', ''

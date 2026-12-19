@@ -59,6 +59,8 @@ class PurchaseView(ImportableMixin, ReadView):
         'lines__item__code',
         'lines__item__drawing_number',
         'lines__item__specification',
+        'note',
+        'lines__remark',
     ]
     sortable = {
         'code': 'code',

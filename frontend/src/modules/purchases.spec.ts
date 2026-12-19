@@ -5,7 +5,7 @@ import { industryCommand } from '../industry-forms'
 import { user } from '../session'
 import type { Field, Row } from '../types'
 import { all } from '../api'
-import { actionCommand, actionNames, purchaseDetailLine, purchaseTotal, receiptLines } from './purchases'
+import { actionCommand, actionNames, approvalContent, columns, purchaseDetailLine, purchaseFields, purchaseTotal, receiptLines } from './purchases'
 
 vi.mock('../api', () => ({ all: vi.fn(), read: vi.fn() }))
 
@@ -69,9 +69,9 @@ it('查看明细：首列合并名称、编码、规格，项目号与单元同�
   const command = await actionCommand('purchases', { id: 9, status: 'partial' }, '查看明细')
   expect(command.readonly).toBe(true)
   const lines = command.fields.find(f => f.key === 'lines')!
-  const columns = lines.fields!.map((f: Field) => f.label)
-  expect(columns).toEqual(['物料 / 编码 / 规格', '项目号 / 单元', '明细交期', '采购数量', '已收', '待收', '已取消', '到货待检', '入库日期'])
-  expect(lines.fields!.filter((f: Field) => f.multiline).map(f => f.key)).toEqual(['material_text', 'project_unit', 'received_label'])
+  const lineColumns = lines.fields!.map((f: Field) => f.label)
+  expect(lineColumns).toEqual(['物料 / 编码 / 规格', '项目号 / 单元', '明细交期', '采购数量', '已收', '待收', '已取消', '到货待检', '入库日期', '备注'])
+  expect(lines.fields!.filter((f: Field) => f.multiline).map(f => f.key)).toEqual(['material_text', 'project_unit', 'received_label', 'remark'])
   expect(command.initial!.last_received_label).toBe('2026-11-08')
   const [first, second, third] = command.initial!.lines as Row[]
   expect(first!.material_text).toBe('伺服电机\n编码 M-1 · 规格 400W\n品牌 安川')
@@ -205,4 +205,36 @@ it('其他采购员看到别人建的草稿、待审批采购时，不展示修�
   expect(actionNames('purchases', submitted)).not.toContain('作废采购')
   const own = { ...draft, can_edit_draft: true }
   expect(actionNames('purchases', own)).toEqual(expect.arrayContaining(['修改采购', '提交采购', '作废采购']))
+})
+
+it('采购列表展示整单说明，新建、修改草稿及审批内容支持明细备注', async () => {
+  const noteCol = columns.purchases!.find(col => col.key === 'note')!
+  expect(noteCol.label).toBe('说明')
+  expect(noteCol.format!({ note: '' })).toBe('—')
+  expect(noteCol.format!({ note: '按约定分批交付' })).toBe('按约定分批交付')
+  expect(noteCol.tip!({ note: '按约定分批交付' })).toBe('按约定分批交付')
+
+  const lineFields = purchaseFields().find(field => field.key === 'lines')!.fields!
+  expect(lineFields.some(field => field.key === 'remark' && field.label === '备注' && field.optional)).toBe(true)
+
+  user.value = { id: 3, roles: ['purchaser'] }
+  const draftDetail = { ...detail, status: 'draft', updated_at: '2026-11-01T09:00:00Z', lines: [{ ...detail.lines[0], remark: '加急件' }] }
+  vi.mocked(read).mockResolvedValueOnce(draftDetail)
+  const editCmd = await actionCommand('purchases', draftDetail, '修改采购')
+  const editLineFields = editCmd.fields.find(field => field.key === 'lines')!.fields!
+  expect(editLineFields.some(field => field.key === 'remark' && field.label === '备注')).toBe(true)
+  const body = editCmd.prepare!({
+    due_date: '2026-12-01', note: '整单说明', warranty_months: '12', reason: '补充备注',
+    lines: [
+      { id: 1, quantity: '5', unit_price: '100', due_date: '2026-12-01', remark: '已确认加急' },
+      { item: 2, quantity: '1', unit_price: '0', due_date: '2026-12-01', remark: '供应商赠送' },
+    ],
+  })
+  expect(body.lines).toEqual([
+    { id: 1, quantity: '5', unit_price: '100', due_date: '2026-12-01', remark: '已确认加急' },
+    { item: 2, quantity: '1', unit_price: '0', due_date: '2026-12-01', remark: '供应商赠送' },
+  ])
+
+  const approval = approvalContent({ ...detail, lines: [{ ...detail.lines[0], remark: '赠品按0计' }] }, {})
+  expect(approval.initial.approval_lines).toContain('备注：赠品按0计')
 })
