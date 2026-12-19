@@ -1055,11 +1055,11 @@ class TransferTests(BusinessFixtures, TestCase):
                 ['line_due_date'],
                 '明细交期',
             ),
-            ({**base, 'group': 'G-OFF', 'item': inactive.code}, 3, ['item'], '已停用物料'),
+            ({**base, 'group': 'G-OFF', 'item': inactive.code}, 3, ['item'], '已停用，不能新建采购'),
             ({**base, 'group': 'G-DUP', 'item': 'I1'}, 3, ['item'], '不能重复添加'),
             ({**base, 'group': 'G-REM', 'item': other.code, 'remark': '备' * 501}, 3, ['remark'], '备注'),
             ({**base, 'group': 'G-MISS', 'item': 'NO-SUCH-ITEM'}, 3, ['item'], '找不到物料：NO-SUCH-ITEM'),
-            ({**base, 'group': 'G-BLANK', 'item': ''}, 3, ['item'], '请填写物料编码'),
+            ({**base, 'group': 'G-BLANK', 'item': ''}, 3, ['item'], '请填写已启用物料的系统编码'),
         ]
         for bad_row, expected_row, expected_fields, expected_text in cases:
             first_row = {**base, 'group': bad_row['group']}
