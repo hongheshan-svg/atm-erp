@@ -3,6 +3,7 @@ import io
 import zipfile
 from decimal import Decimal
 from unittest.mock import patch
+from uuid import uuid4
 from xml.etree import ElementTree
 
 from django.core.files.uploadedfile import SimpleUploadedFile
