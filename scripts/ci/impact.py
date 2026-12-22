@@ -12,6 +12,9 @@ MODULE_FILES = {
     'sales': (
         'contract_reading',
         'ContractReader',
+        'requirement_reading',
+        'RequirementReader',
+        'similar_projects',
         'sales',
         'amendments',
         'schedules',
@@ -166,6 +169,8 @@ MODULE_FILES = {
         'paper_reading',
         'tickets',
         'ask_data',
+        'field_notes',
+        'FieldNotes',
         'AskDataDialog',
         'ExpenseClaimPanel',
         'CompanyExpensePanel',

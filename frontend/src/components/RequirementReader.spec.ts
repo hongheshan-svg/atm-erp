@@ -53,6 +53,16 @@ it('对不上原文的条目默认不带入，确认后追加到现有说明', a
   expect(wrapper.emitted('saved')).toHaveLength(1)
 })
 
+it('已经存上的内容再点追加不会写第二遍', async () => {
+  const wrapper = await organise()
+  vi.mocked(read).mockResolvedValue(sale({ requirements: draft(wrapper) }))
+  vi.mocked(write).mockClear()
+  await button(wrapper, '追加到需求说明').trigger('click')
+  await flushPromises()
+  expect(write).not.toHaveBeenCalled()
+  expect(wrapper.emitted('saved')).toHaveLength(1)
+})
+
 it('已报价的单要先确认报价会清空；已签约走修改需求说明', async () => {
   const quoted = await organise(sale({ status: 'quoted' }))
   expect(button(quoted, '追加到需求说明').attributes('disabled')).toBeDefined()

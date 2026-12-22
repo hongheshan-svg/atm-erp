@@ -73,6 +73,13 @@ async function copy() {
 const store = (replace: boolean) => run(async () => {
   // 按服务器上最新的内容追加，避免盖掉别人刚改的说明。
   const sale = await read(base())
+  // 上次其实已经存上（例如超时后再点一次）时，不再追加第二遍。
+  if (!replace && sale.requirements?.includes(draft.value.trim())) {
+    ElMessage.info('这段内容已经在需求说明里了。')
+    draft.value = ''
+    emit('saved')
+    return
+  }
   const requirements = (replace || !sale.requirements ? draft.value : `${sale.requirements}\n\n${draft.value}`).trim()
   if (requirements.length > LIMIT) throw new Error(`需求说明最多 ${LIMIT} 字，现在有 ${requirements.length} 字，请删减后再保存。`)
   const signed = sale.status === 'signed'
@@ -108,7 +115,7 @@ const search = () => run(async current => {
         <p v-for="notice in result.notices" :key="notice" class="req-warn">{{ notice }}</p>
         <h3>客户要求（勾选要留下的，可改字）</h3>
         <ul class="req-list">
-          <li v-for="(item, index) in result.items" :key="index">
+          <li v-for="(item, index) in (result.items as Row[])" :key="index">
             <label><input v-model="item.keep" type="checkbox" :aria-label="`保留要求 ${index + 1}`" /> {{ item.label }}</label>
             <input v-model="item.requirement" type="text" :aria-label="`要求 ${index + 1}`" />
             <small class="muted">原文：{{ item.quote || '没有给出' }}</small>

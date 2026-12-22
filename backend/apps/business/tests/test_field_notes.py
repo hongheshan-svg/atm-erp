@@ -162,6 +162,13 @@ class FieldNoteTests(RecognitionFixtures, TestCase):
         )
         self.get('member', 'field-notes/', {'project': hidden.pk}, status=403)
 
+    def test_me_means_the_speaker_only_when_on_the_project(self):
+        note = '自动装配线我明天去换气管'
+        row = item('task', note, title='换气管', project='自动装配线', person='我', date='明天')
+        self.assertEqual(self.read(row, note=note)['items'][0]['assignee'], self.users['member'].pk)
+        outsider = self.read(row, note=note, role='warehouse')['items'][0]
+        self.assertIsNone(outsider['assignee'])
+
     def test_bad_answers_limits_roles_and_photo_permission(self):
         self.answer = {'items': [item('pay', '付款给供应商')]}
         self.post('member', 'field-notes/', {'text': '付款'}, status=400)

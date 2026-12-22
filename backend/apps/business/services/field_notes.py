@@ -179,7 +179,7 @@ def spoken_hours(phrase):
         return hours, f'“{match["day"]}”按 {hours} 小时填的，请核对'
     number = _numeral(match['number'])
     # “三四个小时”“两三小时”是约数，不替人定。
-    if number is None or re.search(rf'[\d零一二两三四五六七八九十][、到至~-]?$', phrase[: match.start()]):
+    if number is None or re.search(r'[\d零一二两三四五六七八九十][、到至~-]?$', phrase[: match.start()]):
         return None, '时长没有说清，请填写小时数'
     return number + (Decimal('0.5') if match['half'] or match['tail'] else ZERO), ''
 
@@ -238,6 +238,14 @@ def _match_person(phrase, people):
     if exact:
         return None, f'叫“{phrase}”的不止一人，请选择'
     return None, f'项目成员里没有“{phrase}”，请选择'
+
+
+def _pick_person(user, phrase, people):
+    """执行人、整改负责人：“我”指本人，但本人也得是这个项目的人。"""
+    if _key(phrase) in {'我', '本人', '自己'}:
+        mine = next((p for p in people if p.pk == user.pk), None)
+        return mine, '' if mine else '你不是这个项目的成员，请选择执行人'
+    return _match_person(phrase, people)
 
 
 def _means_me(phrase, user):
@@ -441,9 +449,7 @@ def _card(user, row, projects, today, note, photo):
             _check_hours(user, card, hours, day, warnings)
     elif project:
         if kind == 'task' and row['person']:
-            person, problem = (
-                (user, '') if _key(row['person']) == '我' else _match_person(row['person'], _project_people(project))
-            )
+            person, problem = _pick_person(user, row['person'], _project_people(project))
             card['assignee'] = person.pk if person else None
             if problem:
                 warnings.append(problem)
@@ -457,7 +463,7 @@ def _card(user, row, projects, today, note, photo):
                     problem if project.deliveries.exists() else '这个项目还没有发货，不能记整改项；可改为任务'
                 )
             elif row['person']:
-                person, problem = _match_person(row['person'], _project_people(project))
+                person, problem = _pick_person(user, row['person'], _project_people(project))
                 card['assignee'] = person.pk if person else None
                 if problem:
                     warnings.append(problem)

@@ -105,6 +105,7 @@ TARGETS = {
 MODULE_TESTS = {
     'sales': (
         'contract_reading',
+        'requirement_reading',
         'ux_workspace',
         'erp_insights',
         'document_preview',
@@ -129,6 +130,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'projects': (
+        'field_notes',
         'ux_workspace',
         'procurement_controls',
         'erp_insights',

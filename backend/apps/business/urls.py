@@ -6,7 +6,6 @@ from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
 from .api.data_checks import DataCheckView
 from .api.deletions import DeletionView
-from .api.field_notes import FieldNoteView
 from .api.execution import DeliveryView, TaskView, TimeView
 from .api.expenses import (
     CompanyExpenseCancelView,
@@ -21,6 +20,7 @@ from .api.expenses import (
     ExpenseProjectSuggestionView,
     ExpenseTicketView,
 )
+from .api.field_notes import FieldNoteView
 from .api.finance import EntryView, PaymentView
 from .api.hr import HRRequestView
 from .api.hr_settlement import (

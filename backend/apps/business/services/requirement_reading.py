@@ -93,7 +93,9 @@ def _check(quote, statement, original):
         return ''
     if not quote or _key(quote) not in _key(original):
         return '原文里没找到这句话，请对照原件'
-    missing = [n for n in re.findall(r'\d+(?:\.\d+)?', statement) if len(n) > 1 and n not in ai_documents._plain(quote)]
+    number = r'\d+(?:\.\d+)?'
+    said = set(re.findall(number, ai_documents._plain(quote)))
+    missing = [n for n in re.findall(number, ai_documents._plain(statement)) if len(n) > 1 and n not in said]
     return f'数字 {missing[0]} 不在这句原文里，请核对' if missing else ''
 
 
