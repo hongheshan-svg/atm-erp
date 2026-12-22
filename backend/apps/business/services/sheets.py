@@ -17,7 +17,7 @@ import xlrd
 from openpyxl import load_workbook
 from rest_framework.exceptions import ValidationError
 
-from .bom_import import check_xlsx
+from .bom_import import MAX_MERGED, check_xlsx
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_DOCUMENT = 10 * 1024 * 1024
@@ -58,6 +58,9 @@ def _trim(rows):
 
 def _spread(rows, areas):
     """合并单元格只有左上角有值，补给区域里的每一格。areas 为 (首行, 末行, 首列, 末列)，从 0 起、含末尾。"""
+    areas = list(areas)
+    if sum((min(b, MAX_ROWS) - t + 1) * (min(r, MAX_COLUMNS) - x + 1) for t, b, x, r in areas) > MAX_MERGED:
+        raise _error('表格里的合并单元格范围过大，请取消整行整列的合并后再上传。')
     for top, bottom, left, right in areas:
         if top >= len(rows) or left >= len(rows[top]):
             continue
@@ -147,6 +150,8 @@ class _Tables(HTMLParser):
         while (len(self.rows), len(self.row)) in self.spans:
             self.row.append(self.spans.pop((len(self.rows), len(self.row))))
         for _ in range(columns):
+            if len(self.row) > 5 * MAX_COLUMNS or len(self.spans) > MAX_ROWS * MAX_COLUMNS:
+                raise _error('网页表格太宽，或合并单元格范围过大，请另存为 XLSX 后再上传。')
             for below in range(1, rows):
                 self.spans[(len(self.rows) + below, len(self.row))] = text
             self.row.append(text)

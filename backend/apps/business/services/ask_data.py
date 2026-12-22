@@ -9,6 +9,7 @@ import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from django.http import HttpRequest
@@ -305,6 +306,13 @@ def status(user):
 # ---- 核对查询条件 ----
 
 
+def _is_day(value):
+    try:
+        return bool(re.fullmatch(r'\d{4}-\d\d-\d\d', value) and date.fromisoformat(value))
+    except ValueError:
+        return False
+
+
 def _check(plan, available):
     """AI 写的条件逐项核对，只保留认识的；有一处不对就整条退回，不按猜的查。"""
     if plan['dataset'] not in available:
@@ -332,10 +340,8 @@ def _check(plan, available):
             if op not in {'eq', 'ne'} or not set(values) <= {'是', '否'}:
                 raise _Invalid(f'{item["field"]} 只能用 eq 或 ne，值只能是 是、否')
         elif kind == DATE:
-            if op == 'contains' or not all(
-                re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])', v) for v in values
-            ):
-                raise _Invalid(f'{item["field"]} 是日期，值写成 YYYY-MM-DD，不能用 contains')
+            if op == 'contains' or not all(_is_day(value) for value in values):
+                raise _Invalid(f'{item["field"]} 是日期，值写成真实存在的 YYYY-MM-DD，不能用 contains')
         elif kind in {NUMBER, MONEY}:
             if op == 'contains' or any(_number(value) is None for value in values):
                 raise _Invalid(f'{item["field"]} 是数字，不能用 contains')

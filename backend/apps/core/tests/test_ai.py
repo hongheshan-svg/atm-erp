@@ -254,6 +254,11 @@ class AICallTests(AIFixtures):
                     self.assertIn('跳转', caught.exception.message)
             self.assertEqual(target.requests, [])
 
+    def test_retries_stop_before_the_proxy_gives_up(self):
+        configure('http://127.0.0.1:1/v1')
+        with patch.object(ai, 'TOTAL', 1), self.assertRaisesMessage(ai.AIError, '用时太长'):
+            self.ask()
+
     def test_a_silent_or_unreachable_service_is_reported(self):
         configure('http://127.0.0.1:9/v1')
         with self.assertRaises(ai.AIError) as caught:

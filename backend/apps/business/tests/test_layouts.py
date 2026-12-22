@@ -9,6 +9,7 @@ from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from openpyxl import Workbook
+from rest_framework.exceptions import ValidationError
 
 from apps.business.models import (
     AcceptanceBill,
@@ -504,6 +505,30 @@ class ReaderTests(TestCase):
         ):
             with self.assertRaisesRegex(Exception, text):
                 self.read(content)
+
+    def test_huge_merged_areas_are_refused_before_they_are_expanded(self):
+        import io
+        import zipfile
+
+        book, packed = io.BytesIO(), io.BytesIO()
+        Workbook().save(book)
+        with zipfile.ZipFile(book) as old, zipfile.ZipFile(packed, 'w') as new:
+            for name in old.namelist():
+                data = old.read(name)
+                if name == 'xl/worksheets/sheet1.xml':
+                    data = data.replace(
+                        b'<sheetData/>', b'<sheetData/><mergeCells><mergeCell ref="A1:XFD1048576"/></mergeCells>'
+                    )
+                    data = data.replace(
+                        b'<sheetData></sheetData>',
+                        b'<sheetData/><mergeCells><mergeCell ref="A1:XFD1048576"/></mergeCells>',
+                    )
+                    self.assertIn(b'mergeCell', data)
+                new.writestr(name, data)
+        page = '<table><tr>' + '<td rowspan=500 colspan=60>x</td>' * 200 + '</tr></table>'
+        for name, content in (('a.xlsx', packed.getvalue()), ('a.xls', page.encode())):
+            with self.subTest(name), self.assertRaisesMessage(ValidationError, '合并单元格范围过大'):
+                sheets.read(SimpleUploadedFile(name, content))
 
     def test_capital_amounts(self):
         for text, value in (

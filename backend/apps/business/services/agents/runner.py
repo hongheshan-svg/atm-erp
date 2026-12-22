@@ -3,12 +3,13 @@
 import hashlib
 import json
 import logging
+import time
 from datetime import timedelta
 from functools import partial
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.http import Http404
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
@@ -29,6 +30,8 @@ logger = logging.getLogger(__name__)
 FAILED = '这次没有查完。请稍后点“现在查一遍”，仍不行请联系管理员。'
 REMIND_AGAIN_DAYS = 7  # 点了“已处理”但事情还在，过几天再提醒
 AUTO_LIMIT = 3  # 同一件事自动办过几次还没解决，就交给人
+REPEAT_DAYS = 30  # 解决后又出现的，这些天内办过的次数仍然算数
+BUDGET = 120  # 一次最多连续办多少秒，其余下次再办
 SEND_LIMIT = 30  # 一次最多发几条，其余下次再发
 RECENT_DAYS = 7  # 工作台显示最近几天自动办的事
 HANDLED = '这条建议已经处理过了，请刷新。'
@@ -111,6 +114,8 @@ def _sync(agent, owner, today):
         save(row, owner)
     for key, row in live.items():
         if key not in found:
+            if row.status != 'open':
+                row.result = {**row.result, 'solved': True}
             _close(row, owner, 'expired' if row.status == 'open' else None)
     return len(found)
 
@@ -126,9 +131,22 @@ def _reason(exc):
     return str(detail)[:200]
 
 
-def _act(agent, owner):
-    """直接办掉助手能办的事；办不成的写明原因留给负责人。返回提交后要发出的建议。"""
-    outgoing = []
+def tried(agent, kind, key, payload):
+    """同一件事已经自动办过几次。
+
+    发给外部的按总次数算，不反复打扰。内部的事解决后又出现算新的一件，但短期内反复出现仍累计，
+    免得草稿被人删掉后又一遍遍生成。
+    """
+    done = AgentSuggestion.objects.filter(agent=agent.name, kind=kind, key=key, status='auto')
+    if kind in agent.apply and 'times' not in payload:
+        last = done.filter(result__solved=True).order_by('-pk').values_list('pk', flat=True).first() or 0
+        done = done.filter(Q(pk__gt=last) | Q(handled_at__gte=timezone.now() - timedelta(days=REPEAT_DAYS)))
+    return done.count()
+
+
+def _plan(agent, owner):
+    """挑出助手能办的事，办不了的写明原因留给负责人。返回提交后 (要办的, 要发出的) 建议。"""
+    ready, outgoing = [], []
     rows = AgentSuggestion.objects.select_for_update().filter(agent=agent.name, owner=owner, status='open')
     for row in rows.order_by('-urgent', 'id'):
         action = agent.apply.get(row.kind)
@@ -140,10 +158,10 @@ def _act(agent, owner):
                 row.result = {**row.result, 'blocked': outbox.UNSURE}
                 save(row, owner)
             continue
-        tried = AgentSuggestion.objects.filter(agent=row.agent, kind=row.kind, key=row.key, status='auto').count()
+        times = tried(agent, row.kind, row.key, row.payload)
         problem = ''
-        if tried >= row.payload.get('times', AUTO_LIMIT):
-            problem = f'已经自动办过 {tried} 次还没解决，请你跟进。'
+        if times >= row.payload.get('times', AUTO_LIMIT):
+            problem = f'已经自动办过 {times} 次还没解决，请你跟进。'
         elif sends:
             problem = outbox.blocked(row.payload)
             if not problem and len(outgoing) >= SEND_LIMIT:
@@ -154,22 +172,38 @@ def _act(agent, owner):
                 outgoing.append(row.pk)
                 continue
         else:
-            try:
-                with transaction.atomic():
-                    result = action(owner, _child_key(row), row.payload)
-                    row.status, row.handled_at, row.result = 'auto', timezone.now(), result
-                    save(row, owner)
-                    audit(owner, 'agent.auto', row, agent=row.agent, kind=row.kind)
-                continue
-            except APIException as exc:
-                problem = f'没有办成：{_reason(exc)}'
-            except Exception:
-                logger.exception('岗位助手 %s 自动办理失败', agent.name)
-                problem = '没有办成，请到原页面处理。'
-            row.status, row.handled_at = 'open', None
+            ready.append(row.pk)
+            continue
         row.result = {'blocked': problem}
         save(row, owner)
-    return outgoing
+    return ready, outgoing
+
+
+def _act(agent, owner, ids):
+    """逐件办理，每件一个事务：款项、账户、流水有固定的加锁顺序，几件合在一起会打乱它，还会长时间占着锁。"""
+    deadline = time.monotonic() + BUDGET
+    for pk in ids:
+        if time.monotonic() > deadline:
+            return
+        problem = ''
+        try:
+            with transaction.atomic():
+                mutation_lock()
+                row = AgentSuggestion.objects.select_for_update().get(pk=pk)
+                # 查完到现在，负责人可能已经自己处理了。
+                if row.status != 'open':
+                    continue
+                result = agent.apply[row.kind](owner, _child_key(row), row.payload)
+                row.status, row.handled_at, row.result = 'auto', timezone.now(), result
+                save(row, owner)
+                audit(owner, 'agent.auto', row, agent=row.agent, kind=row.kind)
+        except APIException as exc:
+            problem = f'没有办成：{_reason(exc)}'
+        except Exception:
+            logger.exception('岗位助手 %s 自动办理失败', agent.name)
+            problem = '没有办成，请到原页面处理。'
+        if problem:
+            AgentSuggestion.objects.filter(pk=pk, status='open').update(result={'blocked': problem})
 
 
 def _ran_today(setting, today):
@@ -200,7 +234,9 @@ def run(name, *, force=False, today=None, wait=True, retry_failed=False):
             # 一个助手出错只撤销它自己的写入，不影响其他助手。
             with transaction.atomic():
                 count = _sync(agent, setting.owner, today)
-                outgoing = _act(agent, setting.owner) if setting.auto else []
+                ready, outgoing = _plan(agent, setting.owner) if setting.auto else ([], [])
+                if ready:
+                    transaction.on_commit(partial(_act, agent, setting.owner, ready))
                 if outgoing:
                     transaction.on_commit(partial(outbox.deliver, setting.owner, outgoing))
         except Exception:

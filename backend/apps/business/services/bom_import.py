@@ -12,7 +12,7 @@ from xml.etree.ElementTree import ParseError
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 from openpyxl import load_workbook
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import get_column_letter, range_boundaries
 from openpyxl.utils.exceptions import InvalidFileException
 from rest_framework.exceptions import ValidationError
 
@@ -158,6 +158,18 @@ def sheet_rows(sheet, columns, max_rows):
     return result
 
 
+MAX_MERGED = 200_000
+
+
+def _merged_area(ref):
+    """合并区域的格数；几个字的区域就能让解析库展开上百亿格，打开前先算。"""
+    try:
+        left, top, right, bottom = range_boundaries(ref)
+        return (right - left + 1) * (bottom - top + 1)
+    except (TypeError, ValueError):
+        return MAX_MERGED + 1
+
+
 def check_xlsx(content, columns, max_rows, *, saved_values=False):
     """打开前先核对：限制实际解压大小、行列范围并拒绝实体声明；saved_values 时公式必须带有保存过的计算结果。"""
     # Bound actual decompression bytes and reject entity declarations before openpyxl sees XML.
@@ -175,6 +187,9 @@ def check_xlsx(content, columns, max_rows, *, saved_values=False):
             if is_xml:
                 root = ElementTree.fromstring(raw, forbid_dtd=True, forbid_entities=True, forbid_external=True)
                 if info.filename.startswith('xl/worksheets/'):
+                    areas = root.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}mergeCell')
+                    if sum(_merged_area(area.get('ref', '')) for area in areas) > MAX_MERGED:
+                        raise ValidationError({'file': '表格里的合并单元格范围过大，请取消整行整列的合并后再上传。'})
                     for row in root.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}row'):
                         if int(row.get('r', '0')) > max_rows:
                             raise ValidationError(

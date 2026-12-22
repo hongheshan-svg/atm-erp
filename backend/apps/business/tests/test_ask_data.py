@@ -120,6 +120,10 @@ class AskTests(RecognitionFixtures, TestCase):
         )
         self.ask(plan('purchases'), status=400, question='')
 
+    def test_dates_that_do_not_exist_are_sent_back(self):
+        result = self.ask(plan('payments', filters=[where('date', 'lte', '2026-11-31')]))
+        self.assertFalse(result['answered'])
+
     def test_follow_up_carries_the_last_query_and_mixed_units_are_flagged(self):
         first = self.ask(plan('stocks', measures=[measure('quantity')]))
         self.ask(plan('stocks', columns=['item_name']), previous=first['plan'])

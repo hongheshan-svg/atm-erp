@@ -22,6 +22,9 @@ beforeEach(() => {
 })
 afterEach(() => { request.defaults.adapter = adapter; vi.restoreAllMocks(); resetSession() })
 
+// 不带文件、但要等 AI 或岗位助手办完的入口。
+const AI_PATHS = ['/business/ask/', '/business/field-notes/', '/business/agents/check/', '/business/reports/weekly/', '/business/items/judge-similar/', '/business/purchases/read-reply/', '/business/sales/3/read-requirements/', '/business/items/3/read-title-block/']
+
 describe('JWT 会话与刷新', () => {
   it('并发 401 只刷新一次，重试携带新令牌', async () => {
     let finish!: (value: unknown) => void
@@ -306,6 +309,7 @@ describe('上传、导入与导出超时', () => {
     await write('/business/tasks/import-file/', file(), 'key-3')
     await write('/business/tasks/import-confirm/', { token: 't' }, 'key-4')
     await write('/business/projects/3/import-preview/', file(), 'key-5')
+    for (const path of AI_PATHS) await write(path, {}, `key-${path}`)
     await write('/business/projects/3/bom-import-confirm/', { token: 't' }, 'key-6')
     await download('/business/tasks/export/', '任务.xlsx')
     await readBlob('/api/business/documents/1/file/')
@@ -318,6 +322,7 @@ describe('上传、导入与导出超时', () => {
       ['post /business/tasks/import-file/', TRANSFER_TIMEOUT],
       ['post /business/tasks/import-confirm/', TRANSFER_TIMEOUT],
       ['post /business/projects/3/import-preview/', TRANSFER_TIMEOUT],
+      ...AI_PATHS.map(path => [`post ${path}`, TRANSFER_TIMEOUT]),
       ['post /business/projects/3/bom-import-confirm/', TRANSFER_TIMEOUT],
       ['get /business/tasks/export/', TRANSFER_TIMEOUT],
       ['get /business/documents/1/file/', TRANSFER_TIMEOUT],

@@ -32,6 +32,7 @@ from .permissions import ADMIN, PermissionMixin, require_role
 
 logger = logging.getLogger(__name__)
 TIMEOUT = 120
+TOTAL = 270  # 一次识别（几页、重试加在一起）的总时长；反向代理 300 秒断开，要在那之前给出答复
 MAX_RESPONSE = 8 * 1024 * 1024
 OPENAI, ANTHROPIC = 'openai', 'anthropic'
 CLOSED = '官方支持的地区不含中国大陆、香港和澳门。'
@@ -511,11 +512,11 @@ def _http(config, path, body=None, timeout=TIMEOUT):
         with exc:
             raise _failure(exc.code, _provider_error(exc.read(20000).decode('utf-8', 'replace'), config.key)) from None
     except TimeoutError:
-        raise AIError(f'AI 服务商在 {timeout} 秒内没有回答，请稍后再试。') from None
+        raise AIError(f'AI 服务商在 {timeout:.0f} 秒内没有回答，请稍后再试。') from None
     except (urllib.error.URLError, OSError) as exc:
         reason = getattr(exc, 'reason', exc)
         if isinstance(reason, TimeoutError):
-            raise AIError(f'AI 服务商在 {timeout} 秒内没有回答，请稍后再试。') from None
+            raise AIError(f'AI 服务商在 {timeout:.0f} 秒内没有回答，请稍后再试。') from None
         raise AIError('连接不上 AI 服务商，请检查服务器能否访问外网和接口地址。', str(reason)[:300]) from None
     try:
         return json.loads(b''.join(chunks))
@@ -629,7 +630,7 @@ def _claude(config, system, content, images, schema, timeout):
                 **options,
             )
     except anthropic.APITimeoutError:
-        raise AIError(f'AI 服务商在 {timeout} 秒内没有回答，请稍后再试。') from None
+        raise AIError(f'AI 服务商在 {timeout:.0f} 秒内没有回答，请稍后再试。') from None
     except anthropic.APIConnectionError as exc:
         raise AIError('连接不上 AI 服务商，请检查服务器能否访问外网和接口地址。', _hide(exc, config.key)) from None
     except anthropic.APIStatusError as exc:
@@ -691,12 +692,15 @@ def _parsed(text, schema):
     return fit(json.loads(text[start : end + 1]), schema)
 
 
-def _call(config, system, content, images, schema, timeout):
+def _call(config, system, content, images, schema, timeout, until):
     """一次调用；不访问数据库，可以放进线程。返回 (结果, 输入 token, 输出 token)。"""
     send = _claude if config.provider.kind == ANTHROPIC else _openai
     for attempt in (1, 2):
+        left = until - time.monotonic()
+        if left < 5:
+            raise AIError('AI 识别用时太长，已停止。请拆成页数少一些的文件，或换一个快一些的模型。')
         try:
-            text, tokens_in, tokens_out = send(config, system, content, images, schema, timeout)
+            text, tokens_in, tokens_out = send(config, system, content, images, schema, min(timeout, left))
             return _parsed(text, schema), tokens_in, tokens_out
         except ValueError:
             # 偶尔答非所问，再问一次通常就好；仍不行说明这个模型不适合。
@@ -722,7 +726,8 @@ def ask(system, contents, schema, *, actor, purpose, source='', images=None, tim
     }
     try:
         jobs = [
-            (config, system, content, group, schema, timeout) for content, group in zip(contents, images, strict=True)
+            (config, system, content, group, schema, timeout, started + TOTAL)
+            for content, group in zip(contents, images, strict=True)
         ]
         if len(jobs) == 1:
             answers = [_call(*jobs[0])]

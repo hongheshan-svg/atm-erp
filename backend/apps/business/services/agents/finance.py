@@ -193,7 +193,8 @@ def _settled_bank():
 
 def book(actor, key, payload):
     """按此刻的数据重新核对，还是同一种对法才入账。"""
-    bank = BankRecord.objects.select_for_update().get(pk=payload['bank'])
+    # 不先锁流水：原有入账按项目、款项、流水的顺序加锁并重新核对余额，先锁流水会和人工认领互相等待。
+    bank = BankRecord.objects.get(pk=payload['bank'])
     found = bank_suggest.suggest(bank)
     if not (found and found['sure'] and (found['action'], found['label']) == (payload['action'], payload['label'])):
         raise ValidationError('这笔流水的对应关系有变化，请到银行流水核对。')

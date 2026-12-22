@@ -386,3 +386,52 @@ class AutoTests(AgentFixtures, TestCase):
             self.run_auto('manager', 'project')
         self.assertEqual(len(box.sent), 1)
         self.assertEqual(self.suggestion('pending_acceptance').payload, {})
+
+    def test_recurring_matters_are_not_given_up_for_good(self):
+        """同一个人、同一批物料过几个月又出现时照常自动办；短期内反复出现才交给人。"""
+        from apps.business.services.agents import runner
+
+        agent = registry.AGENTS['project']
+        owner = self.users['manager']
+        self.enable('project', 'manager', auto=True)
+        old = timezone.now() - timedelta(days=90)
+        for _ in range(3):
+            AgentSuggestion.objects.create(
+                agent='project', owner=owner, kind='overdue_tasks', key='user:1', title='旧事', status='auto',
+                settled=True, handled_at=old, result={'detail': '已提醒', 'solved': True},
+            )  # fmt: skip
+        self.assertEqual(runner.tried(agent, 'overdue_tasks', 'user:1', {}), 0)
+        AgentSuggestion.objects.filter(key='user:1').update(result={'detail': '已提醒'})
+        self.assertEqual(runner.tried(agent, 'overdue_tasks', 'user:1', {}), 3)
+        AgentSuggestion.objects.filter(key='user:1').update(handled_at=timezone.now(), result={'solved': True})
+        self.assertEqual(runner.tried(agent, 'overdue_tasks', 'user:1', {}), 3)
+        self.assertEqual(runner.tried(agent, 'chase', 'user:1', {'times': 1}), 0)
+
+    def test_matter_that_went_away_is_marked_solved(self):
+        self.shortage()
+        self.agreement()
+        self.run_auto()
+        self.run_auto(enable=False)
+        self.assertTrue(self.rows('order_shortage')[0].result['solved'])
+
+    def test_each_action_is_its_own_transaction(self):
+        """几笔入账合在一个事务里会打乱加锁顺序；一笔失败也不影响别的。"""
+        from apps.business.services.agents import runner
+
+        seen = []
+
+        def action(actor, key, payload):
+            seen.append(payload)
+            return {'detail': '办了'}
+
+        self.shortage()
+        self.agreement()
+        self.enable('purchasing', 'purchaser', auto=True)
+        with patch.dict(registry.AGENTS['purchasing'].apply, {'order_shortage': action}):
+            with self.captureOnCommitCallbacks() as callbacks:
+                runner.run('purchasing')
+            self.assertEqual(seen, [])
+            for callback in callbacks:
+                callback()
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(self.rows('order_shortage')[0].status, 'auto')
