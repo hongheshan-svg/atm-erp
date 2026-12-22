@@ -51,7 +51,7 @@ describe('审查问题回归', () => {
     wrapper.unmount()
   })
   it('销售保存通过页面刷新负责人更新列表一次', async () => {
-    const wrapper = mount(SalesPage, { global: { ...global, stubs: { ...global.stubs, ActionDialog: true, TransferTools: true, ListPagination: true } } })
+    const wrapper = mount(SalesPage, { global: { ...global, stubs: { ...global.stubs, ActionDialog: true, TransferTools: true, ListPagination: true, ContractReader: true } } })
     await flushPromises()
     expect(read).toHaveBeenCalledTimes(1)
     wrapper.findComponent(ActionDialog).vm.$emit('saved', {})

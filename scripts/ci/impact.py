@@ -165,7 +165,6 @@ MODULE_FILES = {
         'expenses',
         'paper_reading',
         'tickets',
-        'ask',
         'ask_data',
         'AskDataDialog',
         'ExpenseClaimPanel',
