@@ -59,6 +59,33 @@ class TransferTests(BusinessFixtures, TestCase):
     def commit(self, resource, preview, role='admin', status=200):
         return self.post(role, resource + '/import-confirm/', {'token': preview.data['token']}, status=status)
 
+    def test_partner_templates_downloaded_before_the_email_column_still_import(self):
+        # 表头逐字写出：客户手里已下载的模板不会跟着代码变。
+        old = ['名称', '类型', '联系人', '电话', '地址']
+        current = ['往来单位', '类型', '联系人', '电话', '采购账期', '自定义月结天数', '地址', '往来单位编码']
+        for number, (headers, extra) in enumerate(
+            (
+                (old, {}),
+                ([*old, '采购账期', '自定义月结天数'], {}),
+                (current[:-1], {}),
+                (current, {}),
+                ([*current, '邮箱'], {'邮箱': 'sales@example.com'}),
+            )
+        ):
+            with self.subTest(headers=headers):
+                name = f'旧模板单位{number}'
+                values = {'名称': name, '往来单位': name, '类型': '供应商', **extra}
+                content = ','.join(headers) + '\n' + ','.join(values.get(label, '') for label in headers) + '\n'
+                preview = self.clients['admin'].post(
+                    '/api/business/partners/import-file/',
+                    {'file': SimpleUploadedFile('rows.csv', content.encode())},
+                    format='multipart',
+                )
+                self.assertEqual(preview.status_code, 200, preview.data)
+                self.assertIsNone(preview.data['recognized'])
+                self.commit('partners', preview)
+                self.assertEqual(Partner.objects.get(name=name).email, extra.get('邮箱', ''))
+
     def test_keyed_confirm_locks_once_and_still_authorizes_each_row(self):
         from datetime import date, timedelta
 

@@ -113,7 +113,6 @@ LEGACY_SCHEMAS = {
             ('类型', 'kind'),
             ('联系人', 'contact'),
             ('电话', 'phone'),
-            ('邮箱', 'email'),
             ('地址', 'address'),
             ('采购账期', 'payment_term'),
             ('自定义月结天数', 'payment_days'),
@@ -338,6 +337,10 @@ SCHEMAS['purchases'][1].append(('备注', 'remark'))
 # 业务日期列加在最后，补录以前的期初和领料时填写；之前下载的模板即 PREVIOUS_SCHEMAS，照常接受，按导入当天计。
 SCHEMAS['stocks'][1].append(('入库日期', 'date'))
 SCHEMAS['moves'][1].append(('领料日期', 'date'))
+
+# 邮箱列加在最后；不含此列的上一版模板仍可导入，邮箱留空。
+PREVIOUS_PARTNER_COLUMNS = SCHEMAS['partners'][1][:]
+SCHEMAS['partners'][1].append(('邮箱', 'email'))
 
 TABLE_KEYS = {
     'item': ['item_code', 'item_name'],
@@ -827,6 +830,7 @@ def accepted_schemas(resource):
         SCHEMAS[resource][1],
         PREVIOUS_SCHEMAS[resource],
         *([PREVIOUS_CODE_COLUMNS[resource]] if resource in PREVIOUS_CODE_COLUMNS else []),
+        *([PREVIOUS_PARTNER_COLUMNS] if resource == 'partners' else []),
         *([PREVIOUS_TASK_COLUMNS] if resource == 'tasks' else []),
         *([PREVIOUS_PROJECT_COLUMNS] if resource == 'projects' else []),
         *(
