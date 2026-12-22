@@ -336,6 +336,7 @@ def settings_snapshot(company=None):
         'base_url': saved.get('base_url', ''),
         'model': saved.get('model', ''),
         'documents': bool(saved.get('documents')),
+        'report_polish': bool(saved.get('report_polish')),
         'tested': saved.get('tested'),
         'key_configured': bool(_key(company)),
         'providers': [
@@ -374,10 +375,11 @@ def _text_field(data, name, label, limit):
 def update_settings(actor, key, data):
     if not isinstance(data, dict):
         raise ValidationError('请提交 JSON 对象。')
-    unknown = set(data) - {'enabled', 'provider', 'base_url', 'model', 'documents', 'api_key', 'clear_key'}
+    allowed = {'enabled', 'provider', 'base_url', 'model', 'documents', 'report_polish', 'api_key', 'clear_key'}
+    unknown = set(data) - allowed
     if unknown:
         raise ValidationError({name: '不支持的字段。' for name in sorted(unknown)})
-    for name in ('enabled', 'documents', 'clear_key'):
+    for name in ('enabled', 'documents', 'report_polish', 'clear_key'):
         if name in data and not isinstance(data[name], bool):
             raise ValidationError({name: '必须为布尔值。'})
     api_key = _text_field(data, 'api_key', '密钥', 1000)
@@ -402,6 +404,8 @@ def update_settings(actor, key, data):
             'base_url': base_url,
             'model': model,
             'documents': data.get('documents', bool(saved.get('documents'))),
+            # 周报润色会把项目名称、客户名称和金额发出去，单独开关，默认关闭。
+            'report_polish': data.get('report_polish', bool(saved.get('report_polish'))),
             'tested': saved.get('tested') if unchanged else None,
         }
         if company.ai_settings['enabled'] and not _configured(company):
@@ -417,7 +421,10 @@ def update_settings(actor, key, data):
             resource=f'company:{company.pk}',
             detail={
                 'fields': sorted(set(data)),
-                **{name: company.ai_settings[name] for name in ('enabled', 'provider', 'model', 'documents')},
+                **{
+                    name: company.ai_settings[name]
+                    for name in ('enabled', 'provider', 'model', 'documents', 'report_polish')
+                },
             },
         )
         return settings_snapshot(company)

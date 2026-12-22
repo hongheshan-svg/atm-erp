@@ -98,6 +98,7 @@ from .api.unit_templates import (
     UnitTemplateListView,
 )
 from .api.vouchers import VoucherAccountView, VoucherView
+from .api.weekly_report import WeeklyReportView
 from .attachments import DocumentView
 from .reports import ReportsView
 from .sales import SalesView
@@ -147,6 +148,7 @@ urlpatterns = [
     path('stocks/stocktakes/<int:batch_id>/approve/', StocktakeApproveView.as_view()),
     path('stocks/stocktakes/<int:batch_id>/cancel/', StocktakeCancelView.as_view()),
     path('reports/', ReportsView.as_view()),
+    path('reports/weekly/', WeeklyReportView.as_view()),
     path('data-checks/', DataCheckView.as_view()),
     path('module-purge/', ModulePurgeView.as_view()),
     path('material-tracking/', MaterialTrackingView.as_view()),
