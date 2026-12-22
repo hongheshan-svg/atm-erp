@@ -113,6 +113,7 @@ LEGACY_SCHEMAS = {
             ('类型', 'kind'),
             ('联系人', 'contact'),
             ('电话', 'phone'),
+            ('邮箱', 'email'),
             ('地址', 'address'),
             ('采购账期', 'payment_term'),
             ('自定义月结天数', 'payment_days'),

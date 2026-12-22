@@ -172,6 +172,7 @@ class PartnerSerializer(serializers.ModelSerializer):
             'kind',
             'contact',
             'phone',
+            'email',
             'address',
             'tax_id',
             'bank_name',

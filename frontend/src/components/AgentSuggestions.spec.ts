@@ -90,3 +90,13 @@ it('负责人停摆的提示给管理员看', async () => {
   const wrapper = await render()
   expect(wrapper.text()).toContain('负责人已停用或离职')
 })
+
+it('列出助手已办的事，没办成的写明原因', async () => {
+  vi.mocked(read).mockResolvedValue(listing({
+    items: [item({ kind: 'chase', actionable: false, blocked: '没有自动发出：档案里没有填邮箱。' })],
+    recent: [{ id: 9, title: '缺料该下单', detail: '已生成采购草稿 PO3', link: '/purchases', handled_at: '2026-12-22T08:00:00+08:00' }],
+  }))
+  const wrapper = await render()
+  expect(wrapper.text()).toContain('没有填邮箱')
+  expect(wrapper.get('.agent-recent').text()).toContain('已生成采购草稿 PO3')
+})

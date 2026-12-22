@@ -46,8 +46,8 @@ class PurchasingAgentTests(AgentFixtures, TestCase):
         other = Partner.objects.create(code='S2', name='第二供应商', kind='supplier')
         project, _ = self.shortage(days=-1)
         self.check()
-        row = self.suggestion('shortage_manual')
-        self.assertEqual((row.payload, row.urgent), ({}, True))
+        row = self.suggestion('inquiry')
+        self.assertEqual((row.payload['project'], row.urgent), (project.pk, True))
         self.order(self.active_project(), status='received', price='12.0000', received_quantity=Decimal('5'))
         self.check()
         self.assertIn('上次采购单 PO-T1', str(self.suggestion('order_shortage').facts))
@@ -77,12 +77,12 @@ class PurchasingAgentTests(AgentFixtures, TestCase):
     def test_dismissed_shortage_returns_only_when_another_line_goes_short(self):
         project, _ = self.shortage(days=-1)
         self.check()
-        self.act(self.suggestion('shortage_manual'), 'dismiss')
+        self.act(self.suggestion('inquiry'), 'dismiss')
         self.check()
         self.assertEqual(self.kinds(), [])
         self.shortage(project, item=Item.objects.create(code='I9', name='联轴器'))
         self.check()
-        self.assertEqual(self.kinds(), ['shortage_manual'])
+        self.assertEqual(self.kinds(), ['inquiry'])
 
     def test_low_stock_reminder(self):
         item = Item.objects.create(code='SAFE-1', name='接近开关', safety_stock=Decimal('10'), unit='个')

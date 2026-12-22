@@ -11,6 +11,7 @@ from apps.accounts.api import (
 )
 from apps.core.ai import AIModelsView, AISettingsView, AITestView
 from apps.core.backups import BackupDownloadView, BackupFileView, BackupRestoreView, BackupSettingsView, BackupView
+from apps.core.mail import MailSettingsView, MailTestView
 from apps.core.ota import AgentView, RestartView, UpgradeView
 from apps.core.preferences import CommentRecallView, CommentView, MentionView, PreferenceItemView, PreferenceView
 from apps.core.setup import SetupView
@@ -45,6 +46,8 @@ urlpatterns = [
     path('api/core/ai/settings/', AISettingsView.as_view()),
     path('api/core/ai/models/', AIModelsView.as_view()),
     path('api/core/ai/test/', AITestView.as_view()),
+    path('api/core/mail/settings/', MailSettingsView.as_view()),
+    path('api/core/mail/test/', MailTestView.as_view()),
     path('api/core/wecom/settings/', WeComSettingsView.as_view()),
     path('api/core/wecom/test/', WeComTestView.as_view()),
     path('api/core/company/logo/', CompanyLogoView.as_view()),

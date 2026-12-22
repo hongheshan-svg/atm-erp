@@ -9,6 +9,7 @@ import ModuleTabs from '../components/ModuleTabs.vue'
 import CodingRules from '../components/CodingRules.vue'
 import DataChecks from '../components/DataChecks.vue'
 import ModulePurgePanel from '../components/ModulePurgePanel.vue'
+import MailSettingsPanel from '../components/MailSettingsPanel.vue'
 import WeComSettingsPanel from '../components/WeComSettingsPanel.vue'
 import AgentSettings from '../components/AgentSettings.vue'
 import AISettingsPanel from '../components/AISettingsPanel.vue'
@@ -79,7 +80,7 @@ function password() {
     <p><router-link to="/workbench?guide=show">再次查看岗位首任务指引</router-link></p>
     </section></template>
     <template #users><ResourcePanel v-if="can(['admin'])" resource="users" title="用户管理" /></template>
-    <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /><CompanyLogoPanel v-if="can(['admin'])" /><WeComSettingsPanel v-if="can(['admin'])" /></template>
+    <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /><CompanyLogoPanel v-if="can(['admin'])" /><WeComSettingsPanel v-if="can(['admin'])" /><MailSettingsPanel v-if="can(['admin'])" /></template>
     <template #ai><AISettingsPanel v-if="can(['admin'])" /></template>
     <template #agents><AgentSettings v-if="can(['admin'])" /></template>
     <template #codes><CodingRules v-if="can(['admin'])" /><ResourcePanel v-if="can(['admin'])" resource="codes" title="编号规则" /></template>

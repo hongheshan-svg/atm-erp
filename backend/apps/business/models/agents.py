@@ -14,6 +14,8 @@ class AgentSetting(BaseModel):
     name = models.CharField(max_length=20)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     enabled = models.BooleanField(default=False)
+    # 不涉及钱的事和已发生的银行收付直接办；关掉就只提醒。
+    auto = models.BooleanField(default=True)
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_agent_setting'
@@ -25,6 +27,7 @@ class AgentSetting(BaseModel):
 class AgentSuggestion(StatusFlow, BaseModel):
     class Status(models.TextChoices):
         OPEN = 'open', '待处理'
+        AUTO = 'auto', '助手已办'
         ADOPTED = 'adopted', '已采用'
         EDITED = 'edited', '改后采用'
         DISMISSED = 'dismissed', '不用处理'
@@ -32,7 +35,8 @@ class AgentSuggestion(StatusFlow, BaseModel):
 
     STATUS_FLOW_LABEL = '助手建议'
     STATUS_FLOW = {
-        'open': {'adopted', 'edited', 'dismissed', 'expired'},
+        'open': {'auto', 'adopted', 'edited', 'dismissed', 'expired'},
+        'auto': set(),
         'adopted': set(),
         'edited': set(),
         'dismissed': set(),

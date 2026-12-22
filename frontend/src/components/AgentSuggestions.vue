@@ -6,7 +6,7 @@ import { dateTimeText } from '../utils/datetime'
 import { message, requestKey } from '../utils/request'
 import type { Row } from '../types'
 
-// 岗位助手给本人的建议：查什么、为什么、依据哪些数据；能办的由本人点确认，系统不代发、不代批、不付款。
+// 岗位助手给本人的建议：查什么、为什么、依据哪些数据；和钱无关的、以及银行已经收付的，助手已直接办完，列在“最近办的”；没办成的写明原因。
 const data = ref<Row | null>(null)
 const busy = ref('')
 const checking = ref(false)
@@ -17,6 +17,7 @@ const keys = new Map<string, string>()
 
 const items = computed<Row[]>(() => data.value?.items || [])
 const assistants = computed<Row[]>(() => data.value?.assistants || [])
+const recent = computed<Row[]>(() => data.value?.recent || [])
 const alerts = computed<string[]>(() => data.value?.alerts || [])
 const failures = computed(() => assistants.value.filter(row => row.error))
 
@@ -93,14 +94,14 @@ onBeforeUnmount(() => { generation++ })
 <template>
   <section v-if="data?.enabled || alerts.length" class="panel agent-box" aria-labelledby="agent-heading">
     <header>
-      <h2 id="agent-heading">助手建议<template v-if="items.length">（{{ items.length }}）</template></h2>
+      <h2 id="agent-heading">岗位助手<template v-if="items.length">（{{ items.length }} 件要你处理）</template></h2>
       <el-button v-if="data?.enabled" size="small" :loading="checking" @click="check(false)">现在查一遍</el-button>
     </header>
     <el-alert v-for="text in alerts" :key="text" :title="text" type="warning" :closable="false" show-icon />
     <el-alert v-for="row in failures" :key="row.name" :title="`${row.label}：${row.error}`" type="error" :closable="false" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <p v-if="data?.enabled && !items.length" class="muted agent-empty" role="status">
-      {{ checking ? '正在查…' : '没有要处理的建议。' }}
+      {{ checking ? '正在查…' : '没有要你处理的事。' }}
     </p>
     <ul>
       <li v-for="item in items" :key="item.id">
@@ -110,6 +111,7 @@ onBeforeUnmount(() => { generation++ })
           <strong>{{ item.title }}</strong>
         </div>
         <p>{{ item.reason }}</p>
+        <p v-if="item.blocked" class="agent-blocked">{{ item.blocked }}</p>
         <details v-if="item.facts.length">
           <summary>依据的数据（{{ item.facts.length }} 条）</summary>
           <dl><template v-for="(fact, index) in item.facts" :key="index"><dt>{{ fact[0] }}</dt><dd>{{ fact[1] }}</dd></template></dl>
@@ -132,9 +134,15 @@ onBeforeUnmount(() => { generation++ })
         </form>
       </li>
     </ul>
+    <details v-if="recent.length" class="agent-recent" open>
+      <summary>助手最近 7 天办的（{{ recent.length }}）</summary>
+      <ul>
+        <li v-for="row in recent" :key="row.id"><strong>{{ row.title }}</strong><p>{{ row.detail }} <small class="muted">{{ dateTimeText(row.handled_at) }}</small></p><router-link v-if="row.link" :to="row.link">查看</router-link></li>
+      </ul>
+    </details>
     <p v-if="data?.enabled" class="muted agent-note">
       <template v-for="row in assistants" :key="row.name">{{ row.label }}{{ row.checked_at ? `上次查于 ${dateTimeText(row.checked_at)}` : '还没查过' }}。</template>
-      助手不会付款、审批、改收款账号、发工资或签合同。
+      助手不会发起新的付款、催款、审批、改收款账号、发工资或签合同。
     </p>
   </section>
 </template>
@@ -155,6 +163,10 @@ onBeforeUnmount(() => { generation++ })
 .agent-box dt { color: var(--ink-4); }
 .agent-box dd { margin: 0 0 6px; }
 .agent-box textarea { width: 100%; box-sizing: border-box; font-size: 13px; }
+.agent-blocked { color: var(--risk) !important; }
+.agent-recent { padding: 10px 20px; border-top: 1px solid var(--line-3); }
+.agent-recent ul { max-height: 320px; }
+.agent-recent li { padding: 8px 0; font-size: 13px; }
 .agent-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 6px; }
 .agent-actions .el-button { margin: 0; }
 .agent-dismiss { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }

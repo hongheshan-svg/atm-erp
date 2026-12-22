@@ -1,7 +1,7 @@
 """采购助手：缺料到下单日、催货、低库存、搁置的采购草稿。
 
-取数沿用选料下单、催货看板和安全库存的现有口径。唯一可确认执行的是按缺料生成采购草稿（不提交审批）；
-供应商和单价只取有效协议价或上次已批采购，没有依据或有几家可选时只提醒，不替人选。
+取数沿用选料下单、催货看板和安全库存的现有口径。直接办的有：缺料和补货生成采购草稿、没有价格依据的
+建询价单、发催货邮件。供应商和单价只取有效协议价或上次已批采购；选供应商、定价、提交和审批都由人做。
 """
 
 import hashlib
@@ -12,18 +12,19 @@ from django.utils import timezone
 
 from apps.core.permissions import PURCHASERS, projects_for
 
-from ...models import Partner, Project, PurchaseLine, PurchaseOrder
-from .. import bom
+from ...models import InquiryLine, Item, Project, PurchaseLine, PurchaseOrder
+from .. import bom, inquiries
 from ..common import price_text
 from ..inventory import low_stocks
 from ..procurement_rules import active_agreements
-from ..purchase_expedite import MAX_BATCH_LINES, batch_create, expedite_board
-from ..supply import draft_owner_allowed, purchase_trail
+from ..purchase_expedite import MAX_BATCH_LINES, batch_create, expedite_board, record_expedite
+from ..supply import create_purchase, draft_owner_allowed, purchase_trail
 from ..workbench import shortage_projects
 from .base import Agent, Suggestion
 
 FOLLOWED_DAYS = 3  # 这几天内跟进过的订单不再催
 STALE_DRAFT_DAYS = 3
+NO_BASIS = '没有协议价，也没有可参照的历史采购'
 
 
 def _qty(value):
@@ -70,7 +71,7 @@ def _price_basis(item_ids):
                 f'上次采购单 {line.purchase.original_po}',
             )
         else:
-            result[item_id] = '没有协议价，也没有可参照的历史采购'
+            result[item_id] = NO_BASIS
     return result
 
 
@@ -83,10 +84,20 @@ def _shortages(user, today):
                 if row['order_by'] <= today.isoformat():
                     due.append((project, row))
     basis = _price_basis({row['item'] for _, row in due})
-    orders, manual = {}, {}
+    asked = {
+        (line.inquiry.project_id, line.item_id): inquiries.code(line.inquiry)
+        for line in InquiryLine.objects.filter(
+            inquiry__status='open', inquiry__is_deleted=False, item_id__in=[row['item'] for _, row in due]
+        ).select_related('inquiry')
+    }
+    orders, manual, unpriced = {}, {}, {}
     for project, row in due:
         found = basis[row['item']]
-        if isinstance(found, str):
+        if found == NO_BASIS and (project.pk, row['item']) not in asked:
+            unpriced.setdefault(project, []).append(row)
+        elif isinstance(found, str):
+            code = asked.get((project.pk, row['item']))
+            found = f'{found}；已在询价单 {code} 里，等报价后定标' if code else found
             manual.setdefault(project, []).append((row, found))
         else:
             orders.setdefault((project, found[0]), []).append((row, found[1], found[2]))
@@ -111,7 +122,7 @@ def _shortages(user, today):
             kind='order_shortage',
             key=f'order:{project.pk}:{supplier.pk}:{_line_set(rows)}',
             title=f'{project.code} 有 {len(lines)} 项缺料该下单了：{supplier.name}',
-            reason=since(rows) + '确认后只生成采购草稿，不提交审批。',
+            reason=since(rows) + '只生成采购草稿，不提交审批。',
             facts=(
                 ('项目', f'{project.code} {project.name}'),
                 ('供应商', supplier.name),
@@ -130,6 +141,24 @@ def _shortages(user, today):
                         'lead_days': row['lead_days'],
                     }
                     for row, price, _ in lines
+                ],
+            },
+            urgent=late(rows),
+        )
+    for project, rows in unpriced.items():
+        rows = sorted(rows, key=lambda row: (row['required_date'], row['bom_line']))[:200]
+        yield Suggestion(
+            kind='inquiry',
+            key=f'inquiry:{project.pk}:{_line_set(rows)}',
+            title=f'{project.code} 有 {len(rows)} 项缺料没有价格依据，需要询价',
+            reason=since(rows) + NO_BASIS + '。',
+            facts=tuple((label(row), need(row)) for row in rows),
+            link='/purchases?section=inquiries',
+            payload={
+                'project': project.pk,
+                'title': f'{project.code} 缺料询价',
+                'lines': [
+                    {'item': row['item'], 'bom_line': row['bom_line'], 'quantity': row['shortage']} for row in rows
                 ],
             },
             urgent=late(rows),
@@ -189,26 +218,72 @@ def _chase(user, today):
                 ),
                 link='/purchases?section=expedite',
                 message=_chase_message(supplier, lines),
+                payload={
+                    'to': 'partner',
+                    'partner': supplier['supplier'],
+                    'purchase': purchase,
+                    'subject': '请确认订单发货进度',
+                    'merge': True,
+                },
                 urgent=late > 0,
             )
 
 
 def _low_stock(user):
-    for row in low_stocks(user)['results']:
+    rows = low_stocks(user)['results']
+    basis = _price_basis({row['item'] for row in rows})
+    lead = dict(Item.objects.filter(pk__in=basis).values_list('pk', 'lead_days'))
+    groups = {}
+    for row in rows:
         unit = row['unit']
+        found = basis[row['item']]
+        facts = (
+            ('安全库存', f'{_qty(row["safety_stock"])} {unit}'),
+            ('在库', f'{_qty(row["on_hand"])} {unit}'),
+            ('备库在途', f'{_qty(row["incoming"])} {unit}'),
+            ('缺口', f'{_qty(row["deficit"])} {unit}'),
+        )
+        if not isinstance(found, str):
+            groups.setdefault(found[0], []).append((row, found[1], found[2]))
+            continue
         yield Suggestion(
             kind='low_stock',
             key=f'stock:{row["item"]}',
             title=f'补货：{row["item_code"]} {row["item_name"]}',
-            reason='在库加备库在途低于安全库存。',
-            facts=(
-                ('安全库存', f'{_qty(row["safety_stock"])} {unit}'),
-                ('在库', f'{_qty(row["on_hand"])} {unit}'),
-                ('备库在途', f'{_qty(row["incoming"])} {unit}'),
-                ('缺口', f'{_qty(row["deficit"])} {unit}'),
-            ),
+            reason=f'在库加备库在途低于安全库存。{found}。',
+            facts=facts,
             link='/inventory?section=low-stock',
             urgent=Decimal(row['on_hand']) <= 0,
+        )
+    for supplier, lines in groups.items():
+        lines = sorted(lines, key=lambda line: line[0]['item'])[:MAX_BATCH_LINES]
+        ids = ','.join(str(row['item']) for row, _, _ in lines)
+        yield Suggestion(
+            kind='restock',
+            key=f'restock:{supplier.pk}:{hashlib.sha256(ids.encode()).hexdigest()[:16]}',
+            title=f'{len(lines)} 种物料低于安全库存，该补货了：{supplier.name}',
+            reason='在库加备库在途低于安全库存。只生成备库采购草稿，不提交审批。',
+            facts=tuple(
+                (
+                    f'{row["item_code"]} {row["item_name"]}',
+                    f'缺口 {_qty(row["deficit"])} {row["unit"]}，单价 {price}（{source}）',
+                )
+                for row, price, source in lines
+            ),
+            link='/inventory?section=low-stock',
+            payload={
+                'supplier': supplier.pk,
+                'lines': [
+                    {
+                        'item': row['item'],
+                        'quantity': row['deficit'],
+                        'unit_price': price,
+                        'lead_days': lead[row['item']],
+                    }
+                    for row, price, _ in lines
+                ],
+            },
+            urgent=any(Decimal(row['on_hand']) <= 0 for row, _, _ in lines),
         )
 
 
@@ -256,19 +331,24 @@ def collect(user, today):
     return [*_shortages(user, today), *_chase(user, today), *_low_stock(user), *_drafts(user, today)]
 
 
-def order_shortage(actor, key, payload):
-    """按确认时的日期填交期（今天加采购周期），走批量下单服务生成草稿；缺口、协议和权限在那里重新校验。"""
+def _dated(payload):
+    """交期按办理当天算：今天加采购周期。"""
     today = timezone.localdate()
     lines, latest = [], today
     for row in payload['lines']:
         due: date = today + timedelta(days=row['lead_days'])
         latest = max(latest, due)
         lines.append({**{k: v for k, v in row.items() if k != 'lead_days'}, 'due_date': due.isoformat()})
-    supplier = Partner.objects.get(pk=payload['supplier'])
+    return lines, latest.isoformat()
+
+
+def order_shortage(actor, key, payload):
+    """走批量下单服务生成草稿；缺口、协议和权限在那里重新校验。"""
+    lines, latest = _dated(payload)
     result = batch_create(
         actor,
         key,
-        {'supplier': supplier.pk, 'due_date': latest.isoformat(), 'note': '按采购助手建议生成', 'lines': lines},
+        {'supplier': payload['supplier'], 'due_date': latest, 'note': '采购助手按缺料生成', 'lines': lines},
     )
     codes = '、'.join(order['code'] for order in result['orders'])
     return {
@@ -277,19 +357,48 @@ def order_shortage(actor, key, payload):
     }
 
 
+def restock(actor, key, payload):
+    lines, latest = _dated(payload)
+    result = create_purchase(
+        actor,
+        key,
+        {
+            'is_stock_replenishment': True,
+            'supplier': payload['supplier'],
+            'due_date': latest,
+            'note': '采购助手按安全库存生成',
+            'lines': lines,
+        },
+    )
+    code = PurchaseOrder.objects.get(pk=result['id']).code
+    return {'detail': f'已生成备库采购草稿 {code}，请核对交期和账期后提交审批。'}
+
+
+def start_inquiry(actor, key, payload):
+    result = inquiries.create(actor, key, {**payload, 'note': '采购助手按缺料生成'})
+    return {'detail': f'已建询价单 {result["code"]}，请选供应商询价，收到报价单后上传识别。'}
+
+
+def chased(actor, key, payload, detail):
+    record_expedite(actor, key, payload['purchase'], {'note': f'采购助手{detail}'})
+
+
 AGENT = Agent(
     name='purchasing',
     label='采购助手',
-    about='缺料到下单日、逾期和快到期的订单、低于安全库存、搁置的采购草稿。缺料可确认生成采购草稿，催货消息供复制。',
+    about='直接办：缺料和低库存生成采购草稿、没有价格依据的建询价单、给供应商发催货邮件。留给人：选供应商定价、提交和审批采购单。',
     roles=frozenset({'purchaser', 'purchase_manager'}),
     kinds={
         'order_shortage': '缺料下单',
+        'inquiry': '缺料询价',
         'shortage_manual': '缺料待定供应商',
         'chase': '催货',
+        'restock': '安全库存补货',
         'low_stock': '安全库存',
         'returned_purchase': '退回修改',
         'stale_draft': '草稿搁置',
     },
     collect=collect,
-    apply={'order_shortage': order_shortage},
+    apply={'order_shortage': order_shortage, 'restock': restock, 'inquiry': start_inquiry},
+    send={'chase': chased},
 )

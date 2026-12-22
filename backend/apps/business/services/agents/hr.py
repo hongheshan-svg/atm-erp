@@ -1,4 +1,6 @@
-"""人事助手：每天查合同与试用期到期、考勤、卡住的工资表和假期余额。只读，只提醒。
+"""人事助手：每天查合同与试用期到期、考勤、卡住的工资表和假期余额。
+
+合同和试用期到期直接用企业微信通知本人；续签、转正由人定，考勤、假期余额和工资表影响发薪，只提醒负责人。
 
 标题、说明和拟好的文字里一律不写工资金额。
 """
@@ -54,6 +56,7 @@ def _lifecycle(today):
                         facts=(('部门', person.department or '未填写'), ('到期日', str(day))),
                         link='/settings?section=users',
                         message=f'{_name(person)}，你好：你的{label}到期日是 {day}。请抽空和人事确认{action}的安排，谢谢！',
+                        payload={'to': 'user', 'user': person.pk, 'subject': f'{label}到期提醒'},
                         urgent=left <= 7,
                     ),
                 )
@@ -185,7 +188,7 @@ def collect(user, today):
 AGENT = Agent(
     name='hr',
     label='人事助手',
-    about='每天查合同和试用期到期、考勤未导入或未核销、卡住的工资表和假期余额异常。只提醒，不改数据。',
+    about='直接办：合同、试用期快到期时用企业微信通知本人。留给人：续签和转正、考勤、假期余额、工资表。',
     roles=frozenset({'hr_admin'}),
     kinds={
         'contract': '合同到期',
@@ -196,4 +199,5 @@ AGENT = Agent(
         'leave_balance': '假期余额异常',
     },
     collect=collect,
+    send={'contract': None, 'probation': None},
 )

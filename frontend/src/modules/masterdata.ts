@@ -102,6 +102,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
       ),
       t('contact', '联系人', true),
       t('phone', '电话', true),
+      { ...t('email', '邮箱', true), hint: '岗位助手发催货、确认验收邮件时用。' },
       t('address', '地址', true),
       select('invoice_type', '常用发票类型', choices(partnerInvoiceTypes), true),
       t('tax_id', '纳税人识别号（税号）', true),
@@ -144,7 +145,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     // 选填文本清空后也提交空串，否则服务端按「未提交」保留原值；已编码物料的规格、图号、图档版本只读，不提交。
     prepare: data => resource === 'items'
       ? { ...data, brand: data.brand ?? '', part_type: data.part_type ?? '', purchase_url: data.purchase_url ?? '', safety_stock: data.safety_stock === '' || data.safety_stock == null ? '0' : data.safety_stock, lead_days: data.lead_days === '' || data.lead_days == null ? '0' : data.lead_days, ...(r.product_category ? {} : { specification: data.specification ?? '', drawing_number: data.drawing_number ?? '', drawing_revision: data.drawing_revision ?? '' }) }
-      : partnerPayload({ ...data, contact: data.contact ?? '', phone: data.phone ?? '', address: data.address ?? '', tax_id: data.tax_id ?? '', bank_name: data.bank_name ?? '', bank_account: data.bank_account ?? '', invoice_type: data.invoice_type ?? '' }),
+      : partnerPayload({ ...data, contact: data.contact ?? '', phone: data.phone ?? '', email: data.email ?? '', address: data.address ?? '', tax_id: data.tax_id ?? '', bank_name: data.bank_name ?? '', bank_account: data.bank_account ?? '', invoice_type: data.invoice_type ?? '' }),
     // 前后端口径一致：已按产品编码类别编码的物料，类别、规格、图号、图档版本不可覆盖；另外被 BOM、采购、库存引用后，已有的单位、规格、图档也不能改写（由服务端校验）。
     ...(resource === 'items' && r.product_category ? { notice: { type: 'info' as const, text: '该物料已按产品编码类别编码：产品编码类别、规格、图号、图档版本不能在此修改；版本升级请新增物料编码并修订 BOM。物料一旦被 BOM、采购或库存引用，已有的单位、规格、图档也不能改写。' } } : {}),
   }

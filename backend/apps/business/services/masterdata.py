@@ -211,6 +211,7 @@ def masterdata(actor, key, model, data, object_id=None):
             'kind',
             'contact',
             'phone',
+            'email',
             'address',
             'tax_id',
             'bank_name',

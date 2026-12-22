@@ -93,6 +93,8 @@ MODULE_FILES = {
     ),
     'purchases': (
         'agents',
+        'agent_auto',
+        'MailSettingsPanel',
         'run_agents',
         'AgentSuggestions',
         'AgentSettings',
@@ -238,6 +240,7 @@ MODULE_FILES = {
         'BackupStatusPanel',
         'logo',
         'WeComSettingsPanel',
+        'MailSettingsPanel',
         'wecom',
         'LoginPage',
         'SetupPage',
@@ -498,6 +501,11 @@ SHARED_PATHS = (
     (
         ('frontend/src/utils/password.ts', 'backend/apps/core/views.py', 'backend/apps/core/setup.py'),
         ('accounts',),
+    ),
+    (
+        # 发件邮箱在设置页，岗位助手用它给供应商、客户发信。
+        ('backend/apps/core/mail.py', 'backend/apps/core/tests/mail_server.py', 'backend/apps/core/tests/test_mail.py'),
+        ('accounts', 'purchases', 'projects'),
     ),
     (
         # AI 服务商设置在设置页，识别用在各导入入口和收件目录。

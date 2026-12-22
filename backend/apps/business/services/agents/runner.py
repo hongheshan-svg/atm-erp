@@ -3,27 +3,34 @@
 import hashlib
 import json
 import logging
+from datetime import timedelta
+from functools import partial
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count
 from django.http import Http404
 from django.utils import timezone
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from apps.core.actions import perform
 from apps.core.api import Conflict
+from apps.core.periods import mutation_lock
 from apps.core.permissions import ADMIN, has_role, require_role
 
 from ...models import AgentRun, AgentSetting, AgentSuggestion
 from ...serializers import ambiguous_people, person_name
 from ..common import audit, fields, identity, save, text
+from . import outbox
 from .registry import AGENTS
 
 logger = logging.getLogger(__name__)
 
 FAILED = '这次没有查完。请稍后点“现在查一遍”，仍不行请联系管理员。'
 REMIND_AGAIN_DAYS = 7  # 点了“已处理”但事情还在，过几天再提醒
+AUTO_LIMIT = 3  # 同一件事自动办过几次还没解决，就交给人
+SEND_LIMIT = 30  # 一次最多发几条，其余下次再发
+RECENT_DAYS = 7  # 工作台显示最近几天自动办的事
 HANDLED = '这条建议已经处理过了，请刷新。'
 
 
@@ -108,6 +115,63 @@ def _sync(agent, owner, today):
     return len(found)
 
 
+def _child_key(row):
+    return hashlib.sha256(f'agent-suggestion-{row.pk}'.encode()).hexdigest()
+
+
+def _reason(exc):
+    detail = exc.detail
+    while isinstance(detail, dict | list) and detail:
+        detail = next(iter(detail.values())) if isinstance(detail, dict) else detail[0]
+    return str(detail)[:200]
+
+
+def _act(agent, owner):
+    """直接办掉助手能办的事；办不成的写明原因留给负责人。返回提交后要发出的建议。"""
+    outgoing = []
+    rows = AgentSuggestion.objects.select_for_update().filter(agent=agent.name, owner=owner, status='open')
+    for row in rows.order_by('-urgent', 'id'):
+        action = agent.apply.get(row.kind)
+        sends = row.kind in agent.send
+        if not row.payload or not (action or sends):
+            continue
+        if 'sending' in row.result:
+            if outbox.interrupted(row):
+                row.result = {**row.result, 'blocked': outbox.UNSURE}
+                save(row, owner)
+            continue
+        tried = AgentSuggestion.objects.filter(agent=row.agent, kind=row.kind, key=row.key, status='auto').count()
+        problem = ''
+        if tried >= AUTO_LIMIT:
+            problem = f'已经自动办过 {tried} 次还没解决，请你跟进。'
+        elif sends:
+            problem = outbox.blocked(row.payload)
+            if not problem and len(outgoing) >= SEND_LIMIT:
+                continue
+            if not problem:
+                row.result = {'sending': timezone.now().isoformat()}
+                save(row, owner)
+                outgoing.append(row.pk)
+                continue
+        else:
+            try:
+                with transaction.atomic():
+                    result = action(owner, _child_key(row), row.payload)
+                    row.status, row.handled_at, row.result = 'auto', timezone.now(), result
+                    save(row, owner)
+                    audit(owner, 'agent.auto', row, agent=row.agent, kind=row.kind)
+                continue
+            except APIException as exc:
+                problem = f'没有办成：{_reason(exc)}'
+            except Exception:
+                logger.exception('岗位助手 %s 自动办理失败', agent.name)
+                problem = '没有办成，请到原页面处理。'
+            row.status, row.handled_at = 'open', None
+        row.result = {'blocked': problem}
+        save(row, owner)
+    return outgoing
+
+
 def _ran_today(setting, today):
     # 改过负责人或启用状态后要重新查，所以只认设置修改之后的记录。
     return AgentRun.objects.filter(
@@ -120,6 +184,8 @@ def run(name, *, force=False, today=None, wait=True, retry_failed=False):
     agent = AGENTS[name]
     today = today or timezone.localdate()
     with transaction.atomic():
+        # 与清空模块、锁定期间同一把锁，且先于行锁取得，避免互相等待。
+        mutation_lock()
         setting = AgentSetting.objects.select_for_update(skip_locked=not wait).filter(name=name, enabled=True).first()
         if setting is None:
             return None
@@ -134,6 +200,9 @@ def run(name, *, force=False, today=None, wait=True, retry_failed=False):
             # 一个助手出错只撤销它自己的写入，不影响其他助手。
             with transaction.atomic():
                 count = _sync(agent, setting.owner, today)
+                outgoing = _act(agent, setting.owner) if setting.auto else []
+                if outgoing:
+                    transaction.on_commit(partial(outbox.deliver, setting.owner, outgoing))
         except Exception:
             logger.exception('岗位助手 %s 运行失败', name)
             error = FAILED
@@ -183,6 +252,7 @@ def _row(row):
         'message': row.message,
         'urgent': row.urgent,
         'digest': row.digest,
+        'blocked': row.result.get('blocked', ''),
         'actionable': bool(row.payload) and row.kind in agent.apply,
     }
 
@@ -206,6 +276,12 @@ def mine(user):
     rows = AgentSuggestion.objects.filter(owner=user, status='open', agent__in=[s.name for s in settings]).order_by(
         '-urgent', 'agent', 'id'
     )
+    recent = AgentSuggestion.objects.filter(
+        owner=user,
+        status='auto',
+        agent__in=[s.name for s in settings],
+        handled_at__gte=timezone.now() - timedelta(days=RECENT_DAYS),
+    ).order_by('-handled_at')[:30]
     alerts = []
     if has_role(user, ADMIN):
         for setting in AgentSetting.objects.filter(enabled=True).select_related('owner'):
@@ -217,6 +293,16 @@ def mine(user):
         'due': due,
         'assistants': assistants,
         'items': [_row(row) for row in rows],
+        'recent': [
+            {
+                'id': row.pk,
+                'title': row.title,
+                'detail': row.result.get('detail', ''),
+                'link': row.link,
+                'handled_at': row.handled_at.isoformat(),
+            }
+            for row in recent
+        ],
         'alerts': alerts,
     }
 
@@ -286,8 +372,7 @@ def confirm(actor, key, pk, data):
             _fill(row, current)
             save(row, user)
             return {'done': False, 'detail': '数据已经变化，内容已更新，请核对后再确认。没有执行任何操作。'}
-        child = hashlib.sha256(f'agent-suggestion-{row.pk}'.encode()).hexdigest()
-        result = action(user, child, row.payload)
+        result = action(user, _child_key(row), row.payload)
         row.status, row.handled_at, row.result = 'adopted', timezone.now(), result
         save(row, user)
         audit(user, 'agent.confirm', row, agent=row.agent, kind=row.kind)
@@ -329,6 +414,7 @@ def _setting_row(agent, setting, users, stats, ambiguous):
         'label': agent.label,
         'about': agent.about,
         'enabled': bool(setting and setting.enabled),
+        'auto': setting.auto if setting else True,
         'owner': owner.pk if owner else None,
         'owner_name': person_name(owner, ambiguous) if owner else '',
         'problem': problem(setting, agent) if setting else '',
@@ -358,10 +444,13 @@ def save_setting(actor, key, name, data):
     agent = AGENTS.get(name)
     if agent is None:
         raise Http404
-    fields(data, {'enabled', 'owner'})
+    fields(data, {'enabled', 'owner', 'auto'})
     enabled = data.get('enabled')
     if not isinstance(enabled, bool):
         raise ValidationError({'enabled': '必须为布尔值。'})
+    auto = data.get('auto', True)
+    if not isinstance(auto, bool):
+        raise ValidationError({'auto': '必须为布尔值。'})
 
     def execute(user):
         owner = None
@@ -372,13 +461,13 @@ def save_setting(actor, key, name, data):
         if enabled and not eligible(owner, agent):
             raise ValidationError({'owner': f'启用{agent.label}前，请指定在职且岗位符合的负责人。'})
         setting = AgentSetting.objects.select_for_update().filter(name=name).first() or AgentSetting(name=name)
-        before = (setting.enabled, setting.owner_id)
-        setting.enabled, setting.owner = enabled, owner
-        if (setting.enabled, setting.owner_id) != before or setting.pk is None:
+        before = (setting.enabled, setting.owner_id, setting.auto)
+        setting.enabled, setting.owner, setting.auto = enabled, owner, auto
+        if (setting.enabled, setting.owner_id, setting.auto) != before or setting.pk is None:
             save(setting, user)
             _expire_open(name, user, keep_owner=owner if enabled else None)
-            audit(user, 'agent.setting', setting, agent=name, enabled=enabled, owner=setting.owner_id)
-        return {'name': name, 'enabled': enabled, 'owner': setting.owner_id}
+            audit(user, 'agent.setting', setting, agent=name, enabled=enabled, owner=setting.owner_id, auto=auto)
+        return {'name': name, 'enabled': enabled, 'owner': setting.owner_id, 'auto': auto}
 
     return perform(
         actor=actor,

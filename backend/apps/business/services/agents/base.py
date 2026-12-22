@@ -1,7 +1,9 @@
 """岗位助手的共用约定。
 
-助手没有自己的权限：以负责人的数据范围查，建议只给这位负责人看；负责人点确认时，用负责人本人的账号
-重新授权、重新校验并执行。付款、审批、改收款账号、发工资、签合同不得做成可执行的建议，只能提醒。
+助手没有自己的权限：以负责人的数据范围查，建议只给这位负责人看；办事时用负责人本人的账号重新授权、
+重新校验并执行。不涉及钱的事直接办（apply、send）；钱已经实际收付的，
+只把银行流水登记入账。新的付款、催款、发票、预算、工资、审批、改收款账号、选供应商定价和签合同
+不得放进 apply 或 send，只能提醒；采购只到草稿，由人提交。
 """
 
 from collections.abc import Callable, Mapping
@@ -16,7 +18,7 @@ class Suggestion:
     reason: str  # 为什么提醒，写明依据的日期、数量
     facts: tuple[tuple[str, str], ...] = ()  # 供人核对的数据，(名称, 值)
     link: str = ''  # 前端路径，去原单据处理
-    message: str = ''  # 拟好的文字（如催货消息），由人复制发出，系统不代发
+    message: str = ''  # 拟好的文字（如催货消息）
     payload: dict = field(default_factory=dict)  # 可确认执行时交给 apply 的参数，须能存为 JSON
     urgent: bool = False
     # 合并成一条的各笔单据；处理过以后又多出新的一笔，会重新提醒。
@@ -32,3 +34,5 @@ class Agent:
     kinds: Mapping[str, str]  # 事项类别 -> 中文名称
     collect: Callable  # (user, today) -> list[Suggestion]，只读，不调用 AI
     apply: Mapping[str, Callable] = field(default_factory=dict)  # 类别 -> (actor, key, payload) -> dict；没有的只提醒
+    # 要对外发的类别 -> 发出后的补记 (actor, key, payload, detail) 或 None。payload 写明 to、收件人和 subject。
+    send: Mapping[str, Callable | None] = field(default_factory=dict)

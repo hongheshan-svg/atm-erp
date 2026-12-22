@@ -316,6 +316,7 @@
   "bank_name",
   "code",
   "contact",
+  "email",
   "id",
   "invoice_type",
   "is_active",

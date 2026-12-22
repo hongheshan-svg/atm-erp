@@ -1,4 +1,7 @@
-"""财务助手：每天查逾期应收、近期应付和资金、未认领流水、缺发票和对账差异。只读，只提醒。
+"""财务助手：每天查逾期应收、近期应付和资金、未认领流水、缺发票和对账差异。
+
+钱已经实际收付的直接入账：银行流水里已有、并且只有一种对法的，走原有的认领、匹配、核销。
+还没发生的（催款、付款）和对不准的只提醒。
 
 款项口径复用经营报表和现金流预测（payment_terms.schedule、cashflow_forecast），不另算一套。
 """
@@ -10,10 +13,11 @@ from decimal import Decimal
 
 from django.db.models import Q
 from django.db.models.functions import Coalesce, TruncDate
+from rest_framework.exceptions import ValidationError
 
 from apps.core.permissions import FINANCE, has_role, projects_for
 
-from ...models import BankRecord, Entry, Project, PurchaseOrder, Reconciliation, StockMove
+from ...models import BankMatch, BankRecord, Entry, InboxEntry, Project, PurchaseOrder, Reconciliation, StockMove
 from .. import bank_suggest, cashflow_forecast, monthly
 from ..banking import with_remaining
 from ..common import RECEIPT_CREDIT_KINDS, ZERO
@@ -26,6 +30,7 @@ FACT_ROWS = 5
 DUE_DAYS = 7
 UNCLAIMED_DAYS = 5
 INVOICE_WAIT_DAYS = 30
+BANK_LIMIT = 500  # 一次最多核对几条流水；更多时随机取，几天内轮到全部
 
 
 def _money(value):
@@ -150,12 +155,59 @@ def _payables(user, today, projects):
     return rows
 
 
-def _unclaimed_bank(today):
+def _by_hand():
+    """人处理过或有疑点的流水，助手不自动入账：解除过匹配、整份撤销、标为不用处理、识别时要人核对的。"""
+    return Q(pk__in=BankMatch.objects.filter(reversal_of__isnull=False, bank__isnull=False).values('bank')) | Q(
+        pk__in=InboxEntry.objects.filter(bank__isnull=False)
+        .filter(Q(state=InboxEntry.State.HELD) | ~Q(dismissed='') | Q(file__summary__review=True))
+        .values('bank')
+    )
+
+
+def _settled_bank():
+    """银行已经收付、系统里只对得上一笔款项的流水。"""
+    context = bank_suggest.Context()
+    rows = []
+    for bank in (
+        with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False))
+        .filter(net_remaining__gt=0)
+        .exclude(_by_hand())
+        .order_by('?')[:BANK_LIMIT]
+    ):
+        found = bank_suggest.suggest(bank, context)
+        if not (found and found['action'] and found['sure']):
+            continue
+        rows.append(
+            Suggestion(
+                kind='bank_history',
+                key=f'bank:{bank.pk}',
+                title=f'{bank.date} {bank.counterparty or "无户名"} {"到账" if bank.amount > 0 else "付款"} {_money(abs(bank.amount))}',
+                reason=f'{found["label"]}。{found["basis"]}。',
+                facts=(('流水号', bank.reference), ('账户', bank.account)),
+                link='/finance?section=bank',
+                payload={'bank': bank.pk, 'action': found['action'], 'label': found['label']},
+            )
+        )
+    return sorted(rows, key=lambda row: row.payload['bank'])
+
+
+def book(actor, key, payload):
+    """按此刻的数据重新核对，还是同一种对法才入账。"""
+    bank = BankRecord.objects.select_for_update().get(pk=payload['bank'])
+    found = bank_suggest.suggest(bank)
+    if not (found and found['sure'] and (found['action'], found['label']) == (payload['action'], payload['label'])):
+        raise ValidationError('这笔流水的对应关系有变化，请到银行流水核对。')
+    matches = bank_suggest.apply(actor, key, bank, found, f'财务助手入账：{found["basis"]}'[:500])
+    return {'detail': f'已入账：{found["label"]}。有误可在银行流水里解除匹配，助手不会再动这一笔。', 'matches': matches}
+
+
+def _unclaimed_bank(today, settled=()):
     cutoff = today - timedelta(days=UNCLAIMED_DAYS)
     groups = defaultdict(list)
     for pk, name, amount, left, day in (
         with_remaining(BankRecord.objects.filter(void_reason=''))
         .filter(net_remaining__gt=0, date__lte=cutoff)
+        .exclude(pk__in=settled)
         .order_by('date', 'pk')
         .values_list('pk', 'counterparty', 'amount', 'net_remaining', 'date')
     ):
@@ -309,10 +361,12 @@ def collect(user, today):
     if not has_role(user, FINANCE):
         return []
     projects = projects_for(user, Project.objects.all(), FINANCE)
+    settled = _settled_bank()
     return [
+        *settled,
         *_overdue_receivables(user, today, projects),
         *_payables(user, today, projects),
-        *_unclaimed_bank(today),
+        *_unclaimed_bank(today, [row.payload['bank'] for row in settled]),
         *_missing_invoices(today, projects),
         *_differences(user, today, projects),
     ]
@@ -321,9 +375,10 @@ def collect(user, today):
 AGENT = Agent(
     name='finance',
     label='财务助手',
-    about='每天查逾期应收并拟好催款消息、7 天内应付与可用资金、未认领流水、缺发票和对账差异。只提醒，不动账。',
+    about='直接办：银行已经收付、只有一种对法的流水登记入账。留给人：新的付款和催款、对不准的流水、缺发票、对账差异。',
     roles=frozenset({'finance'}),
     kinds={
+        'bank_history': '流水入账',
         'overdue_receivable': '逾期应收',
         'cash_gap': '资金缺口',
         'payable_due': '到期应付',
@@ -332,4 +387,5 @@ AGENT = Agent(
         'reconciliation_diff': '对账差异',
     },
     collect=collect,
+    apply={'bank_history': book},
 )

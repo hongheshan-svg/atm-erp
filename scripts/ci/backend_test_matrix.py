@@ -11,6 +11,7 @@ TARGETS = {
         'apps.accounts.tests.test_auth',
         'apps.core.tests.test_setup',
         'apps.core.tests.test_ai',
+        'apps.core.tests.test_mail',
     ),
     'business': (
         'apps.business.tests.test_models',
@@ -94,6 +95,7 @@ TARGETS = {
         'apps.business.tests.test_partner_bank_change',
         'apps.business.tests.test_agents',
         'apps.business.tests.test_agent_purchasing',
+        'apps.business.tests.test_agent_auto',
         'apps.business.tests.test_supplier_reply',
     ),
     # 只是调度划分：整个模块都是多会话抢锁用例的放这里，CI（run_selected）不加 --parallel 串行执行。
@@ -242,6 +244,7 @@ MODULE_TESTS = {
         'p1b_eng_prints_ledger',
         'purchase_expedite',
         'agents',
+        'agent_auto',
         'agent_purchasing',
         'supplier_reply',
         'permission_scope',
@@ -349,6 +352,7 @@ MODULE_TESTS = {
     ),
     'accounts': (
         'ai',
+        'mail',
         'ux_workspace',
         'deletions',
         'module_purge',
@@ -364,6 +368,7 @@ MODULE_TESTS = {
     'reports': (
         'weekly_report',
         'agents',
+        'agent_auto',
         'erp_insights',
         'deletions',
         'module_purge',

@@ -242,6 +242,9 @@ class Company(models.Model):
     # AI 识别：服务商、地址、模型和开关，见 apps/core/ai.py；密钥单独加密保存，任何接口都不回显。
     ai_settings = models.JSONField(default=dict, blank=True)
     ai_key_encrypted = models.TextField(blank=True, default='')
+    # 公司发件邮箱，见 apps/core/mail.py；授权码单独加密保存，不回显。
+    mail_settings = models.JSONField(default=dict, blank=True)
+    mail_password_encrypted = models.TextField(blank=True, default='')
 
     class Meta:
         db_table = 'lean_company'

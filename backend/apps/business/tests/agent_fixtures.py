@@ -20,9 +20,12 @@ class AgentFixtures(BusinessFixtures):
     def today(self, days=0):
         return timezone.localdate() + timedelta(days=days)
 
-    def enable(self, name='purchasing', role='purchaser', *, enabled=True, status=200):
+    def enable(self, name='purchasing', role='purchaser', *, enabled=True, auto=False, status=200):
         return self.post(
-            'admin', f'agents/settings/{name}/', {'enabled': enabled, 'owner': self.users[role].pk}, status=status
+            'admin',
+            f'agents/settings/{name}/',
+            {'enabled': enabled, 'owner': self.users[role].pk, 'auto': auto},
+            status=status,
         )
 
     def check(self, role='purchaser', *, status=200):

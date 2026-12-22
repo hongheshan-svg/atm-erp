@@ -79,6 +79,7 @@ class Partner(BaseModel):
     kind = models.CharField(max_length=20, choices=Kind.choices)
     contact = models.CharField(max_length=80, blank=True)
     phone = models.CharField(max_length=50, blank=True)
+    email = models.EmailField(max_length=150, blank=True, default='')
     address = models.CharField(max_length=250, blank=True)
     tax_id = models.CharField(max_length=50, blank=True, default='')
     bank_name = models.CharField(max_length=150, blank=True, default='')

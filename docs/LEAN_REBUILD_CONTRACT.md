@@ -492,10 +492,11 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET/POST /api/business/field-notes/` | 现场速记拆成预填卡片；保存走任务、整改项、工时草稿原接口 |
 | `GET/POST /api/business/sales/{id}/read-requirements/`，`GET …/similar-projects/` | 整理客户技术要求；按关键词找本人可见的类似项目，看不到的金额不返回 |
 | `GET/POST /api/business/reports/weekly/` | `scope=business\|project`；`GET` 为程序稿，`POST` 请 AI 润色（须 `report_polish` 已打开） |
-| `GET /api/business/agents/suggestions/`，`POST …/{id}/confirm\|done\|dismiss/`，`POST …/agents/check/` | 岗位助手建议，仅负责人本人；`confirm` 带 `digest`，按现状重查后走原业务服务 |
-| `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, owner}`，另看运行情况和采用数量，看不到建议内容 |
+| `GET /api/business/agents/suggestions/`，`POST …/{id}/confirm\|done\|dismiss/`，`POST …/agents/check/` | 岗位助手建议，仅负责人本人；`items` 是要人处理的（`blocked` 为没办成的原因），`recent` 是最近 7 天自动办的；`confirm` 带 `digest`，按现状重查后走原业务服务 |
+| `GET/POST /api/core/mail/settings/`，`POST …/test/` | 仅管理员；公司发件邮箱，只允许 SSL 或 STARTTLS，授权码加密且不回显，换服务器或邮箱须重填；测试邮件只发给自己 |
+| `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, owner, auto}`，另看运行情况和采用数量，看不到建议内容 |
 | `POST /api/business/hr-payroll/import-tax/preview/` | 财务预览个税文件（`month`、`run_type`、`file`，可带 `mapping`），返回 `token`；`import-tax` 凭 `token` 确认，仍接受标准格式文件 |
 
 各导入预览接口（含承兑汇票、考勤、个税）可带 `mapping`（JSON：`sheet`、`header_row`、`columns`、`defaults`），响应的 `recognized` 说明列对应关系及由谁认出。确认过的对应关系存于 `lean_import_layout`，只含表头，不含业务数据，清空业务模块时保留。
 
-岗位助手没有自己的权限：以负责人的数据范围查询，确认时以负责人本人账号重新授权。可按日幂等地运行 `python manage.py run_agents`；没有定时任务时，由负责人当天首次打开工作台触发。
+岗位助手没有自己的权限：以负责人的数据范围查询，办理时以负责人本人账号重新授权并走原业务服务，每件事独立成败。对外消息在事务提交后发送，先认领再发，结果不确定的不重发。只有已发生的银行收付可以自动入账，条件与收件目录的确定匹配相同。可按日幂等地运行 `python manage.py run_agents`；没有定时任务时，由负责人当天首次打开工作台触发。

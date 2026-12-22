@@ -1,4 +1,6 @@
-"""项目助手：每天查里程碑、逾期任务、缺料、预算和交付后续。只读，只提醒。
+"""项目助手：每天查里程碑、逾期任务、缺料、预算和交付后续。
+
+催进度、催料、催整改直接在项目评论里提醒对应的同事，催验收直接给客户发邮件；预算和成本只提醒负责人。
 
 只看负责人按项目经理岗位可见的项目（项目经理限本人负责或参与，总经理全部），金额沿用同一范围。
 """
@@ -8,13 +10,15 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from apps.core.permissions import MANAGERS, has_role, projects_for
+from apps.accounts.models import User
+from apps.core.permissions import MANAGERS, has_role, projects_for, roles
 
 from ...models import Delivery, DeliveryPunchItem, Project, Task
 from ...task_milestones import AUTOMATIC, PHASES, node_label, stage_label
 from .. import budgets, finance
 from ..workbench import kitting_projects
 from .base import Agent, Suggestion
+from .notify import note, payload, tell
 
 LIMIT = 20
 FACT_ROWS = 5
@@ -33,7 +37,7 @@ def _due(task, today):
     return f'计划 {task.due_date}，' + (f'逾期 {days} 天' if days > 0 else f'还有 {-days} 天')
 
 
-def _milestones(projects, tasks, today):
+def _milestones(user, projects, tasks, today):
     phases = [kind for kind, _ in PHASES]
     labels = dict(PHASES)
     found = []
@@ -63,6 +67,12 @@ def _milestones(projects, tasks, today):
         facts = [(node_label(task), _due(task, today)) for task in risky[:FACT_ROWS]]
         facts += [(f'未完成：{task.title}', _name(task.assignee)) for task in blocking[:FACT_ROWS]]
         late = first.due_date < today
+        # 已逾期的任务由“逾期任务”一项提醒，这里只提醒还没到期但卡着节点的人。
+        waiting = [task for task in blocking if not (task.due_date and task.due_date < today)]
+        people = {p for task in waiting for p in task.assigned_people() if p.pk != user.pk}
+        body = f'{node_label(first)}{_due(first, today)}，以下任务完成后才能往下走，请尽快处理：\n' + '\n'.join(
+            f'- {task.title}（{_name(task.assignee)}）' for task in waiting[:FACT_ROWS]
+        )
         found.append(
             (
                 first.due_date,
@@ -77,6 +87,7 @@ def _milestones(projects, tasks, today):
                     ),
                     facts=tuple(facts),
                     link=f'/projects/{project.pk}?tab=tasks',
+                    payload=payload([note(project, people, body)]),
                     urgent=late,
                 ),
             )
@@ -105,18 +116,30 @@ def _overdue_tasks(user, projects, tasks, today):
         message = '\n'.join(
             [f'{_name(person)}，你好：以下任务已过计划日期，请更新进度，或回复新的完成日期和卡住的原因：', *lines]
         )
+        by_project = defaultdict(list)
+        for (day, _, project, task), line in zip(items, lines, strict=True):
+            by_project[project].append(line)
+        notes = [
+            note(
+                project,
+                [person],
+                '以下任务已过计划日期，请更新进度，或回复新的完成日期和卡住的原因：\n' + '\n'.join(rows_[:LIMIT]),
+            )
+            for project, rows_ in by_project.items()
+        ]
         rows.append(
             Suggestion(
                 kind='overdue_tasks',
                 key=f'user:{person.pk}',
                 title=f'{_name(person)} 有 {len(items)} 项任务逾期',
-                reason=f'最早的一项已逾期 {oldest} 天。可以复制下面的提醒发给对方。',
+                reason=f'最早的一项已逾期 {oldest} 天。请更新进度或计划日期。',
                 facts=tuple(
                     (f'{project.name}：{task.title}', f'逾期 {(today - day).days} 天')
                     for day, _, project, task in items[:FACT_ROWS]
                 ),
                 link=f'/projects/{items[0][2].pk}?tab=tasks',
                 message=message,
+                payload=payload(notes),
                 urgent=oldest >= 7,
                 members=tuple(str(task.pk) for _, _, _, task in items),
             )
@@ -126,7 +149,12 @@ def _overdue_tasks(user, projects, tasks, today):
 
 def _shortages(user, projects, tasks, today):
     """缺料是否影响装配：齐套与缺料口径同工作台的齐套提醒。"""
-    mine = {project.pk for project in projects}
+    mine = {project.pk: project for project in projects}
+    buyers = [
+        person
+        for person in User.objects.filter(is_active=True)
+        if person.pk != user.pk and not {'purchaser', 'purchase_manager'}.isdisjoint(roles(person))
+    ]
     found = []
     for row in kitting_projects(user):
         if row['id'] not in mine or not (row['shortage_lines'] or row['mismatch_lines']):
@@ -162,6 +190,7 @@ def _shortages(user, projects, tasks, today):
                     ),
                     link=f'/bom?project={row["id"]}&view=purchase',
                     message=message,
+                    payload=payload([note(mine[row['id']], buyers, message)]),
                     urgent=near and start <= today + timedelta(days=MILESTONE_AHEAD_DAYS),
                 ),
             )
@@ -231,13 +260,16 @@ def _acceptance(ids, today):
                     f'您好{"，" + project.customer_name if project.customer_name else ""}：我们 {delivery.shipped_date} 发出的 {delivery.quantity} 台设备，'
                     '麻烦协助确认安装调试情况和终验收时间。如有问题请直接告诉我们。谢谢！'
                 ),
+                payload={'to': 'partner', 'partner': project.customer_id, 'subject': '请协助确认设备验收'}
+                if project.customer_id
+                else {},
                 urgent=days >= 30,
             )
         )
     return rows
 
 
-def _punches(ids, today):
+def _punches(user, ids, today):
     groups = defaultdict(list)
     for punch in (
         DeliveryPunchItem.objects.filter(
@@ -263,6 +295,20 @@ def _punches(ids, today):
                     for punch, _ in items[:FACT_ROWS]
                 ),
                 link=f'/projects/{project.pk}?tab=deliveries',
+                payload=payload(
+                    [
+                        note(
+                            project,
+                            {punch.owner for punch, _ in items if punch.owner and punch.owner_id != user.pk},
+                            '以下整改项超期未关闭，请处理并登记结果：\n'
+                            + '\n'.join(
+                                f'- {punch.title}（{_name(punch.owner)}，已提出 {age} 天）'
+                                for punch, age in items[:LIMIT]
+                                if punch.owner
+                            ),
+                        )
+                    ]
+                ),
                 urgent=True,
                 members=tuple(str(punch.pk) for punch, _ in items),
             )
@@ -294,19 +340,19 @@ def collect(user, today):
     ):
         tasks[task.project_id].append(task)
     return [
-        *_milestones(projects, tasks, today),
+        *_milestones(user, projects, tasks, today),
         *_overdue_tasks(user, projects, tasks, today),
         *_shortages(user, projects, tasks, today),
         *_budgets(projects),
         *_acceptance(ids, today),
-        *_punches(ids, today),
+        *_punches(user, ids, today),
     ]
 
 
 AGENT = Agent(
     name='project',
     label='项目助手',
-    about='每天查快延期的里程碑、按人归并的逾期任务、影响装配的缺料、超预算和没验收的交付。只提醒，不改数据。',
+    about='直接办：在项目里提醒卡住里程碑、任务逾期、缺料和整改超期的同事，给客户发确认验收邮件。留给人：超预算和成本估算。',
     roles=frozenset({'manager', 'general_manager'}),
     kinds={
         'milestone_risk': '里程碑延期',
@@ -318,4 +364,6 @@ AGENT = Agent(
         'punch_overdue': '整改超期',
     },
     collect=collect,
+    apply=dict.fromkeys(('milestone_risk', 'overdue_tasks', 'assembly_shortage', 'punch_overdue'), tell),
+    send={'pending_acceptance': None},
 )

@@ -178,7 +178,8 @@ class FinanceAgentTests(AgentFixtures, TestCase):
         before = self.queries('finance', 'finance')
         for number in range(2, 6):
             add(number)
-        self.assertEqual(self.queries('finance', 'finance'), before)
+        # 每条未认领流水要查一次同笔已登记收付款，一次最多核对 500 条；其余不随数量增长。
+        self.assertEqual(self.queries('finance', 'finance'), before + 4)
 
 
 class HRAgentTests(BusinessFixtures, TestCase):
