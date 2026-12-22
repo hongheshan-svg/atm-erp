@@ -227,7 +227,7 @@ def _acceptance(ids, today):
                 facts=(('交付批次', delivery.code), ('客户', project.customer_name or '无')),
                 link=f'/projects/{project.pk}?tab=deliveries',
                 message=(
-                    f'您好，{project.customer_name}：我们 {delivery.shipped_date} 发出的 {delivery.quantity} 台设备，'
+                    f'您好{"，" + project.customer_name if project.customer_name else ""}：我们 {delivery.shipped_date} 发出的 {delivery.quantity} 台设备，'
                     '麻烦协助确认安装调试情况和终验收时间。如有问题请直接告诉我们。谢谢！'
                 ),
                 urgent=days >= 30,
