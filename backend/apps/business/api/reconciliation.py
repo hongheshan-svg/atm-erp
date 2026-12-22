@@ -19,7 +19,7 @@ from apps.core.permissions import (
 from ..bank_codes import BANKS, bank_label, masked
 from ..models import BankAccount, BankMatch, BankOffset, BankRecord, Reconciliation
 from ..serializers import person_name
-from ..services import bank_accounts, bank_import, bank_suggest, banking, reconciliation
+from ..services import bank_accounts, bank_import, bank_suggest, banking, monthly_payment, reconciliation
 from ..services.common import identity
 from .common import ImportableMixin, ImportThrottle, ReadView, key
 
@@ -166,6 +166,19 @@ class SupplierMonthlyUncheckView(PermissionMixin, APIView):
         from ..services import monthly
 
         return Response(monthly.uncheck(request.user, key(request), request.data))
+
+
+class SupplierMonthlyPaymentView(PermissionMixin, APIView):
+    """财务按已确认的月度对账登记付款，一次可以有几种付款方式。"""
+
+    read_roles = write_roles = FINANCE
+
+    def get(self, request):
+        params = request.query_params
+        return Response(monthly_payment.options(request.user, params.get('supplier'), params.get('month') or ''))
+
+    def post(self, request):
+        return Response(monthly_payment.pay(request.user, key(request), request.data))
 
 
 class SupplierStatementCompareView(PermissionMixin, APIView):
