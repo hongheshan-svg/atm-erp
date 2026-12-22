@@ -5,6 +5,7 @@ import { today } from '../forms'
 import type { Row } from '../types'
 import { allocate, byDue, cents, firstDue, sum, yuan } from '../utils/monthly-payment'
 import { money } from '../utils/money'
+import { shrinkPhoto } from '../utils/photo'
 import { message, requestKey } from '../utils/request'
 
 // 财务确认月度对账后，在这里一次登记几种付款方式。只登记已经付出去的钱，不发起付款。
@@ -15,6 +16,7 @@ const METHODS: Record<string, string> = { bank: '银行转账', bank_acceptance:
 
 const info = ref<Row | null>(null), error = ref(''), open = ref(false), busy = ref(false), formError = ref('')
 const lines = ref<Row[]>([]), amounts = ref<Record<string, string>>({}), edited = ref(false), reason = ref('')
+const canRead = ref(false), reading = ref(''), notes = ref<string[]>([])
 let alive = true, serial = 0, attempt = { body: '', key: '' }
 onBeforeUnmount(() => { alive = false })
 
@@ -26,6 +28,7 @@ async function load() {
   } catch (e) { if (alive) error.value = message(e) }
 }
 onMounted(load)
+read(`${PATH}read/`).then(status => { canRead.value = !!status?.ready && !!status.documents }).catch(() => {})
 
 const orders = computed(() => byDue(info.value?.orders || []))
 const available = computed(() => cents(info.value?.available))
@@ -48,13 +51,47 @@ const capped = (line: Row) => {
 function spread() { edited.value = false; amounts.value = allocate(orders.value, total.value) }
 function changed() { if (!edited.value) spread() }
 function add() {
-  lines.value.push({ id: ++serial, method: lines.value.length ? 'bank_acceptance' : 'bank', source: '', amount: yuan(room()), date: today(), account: '', reference: '' })
+  lines.value.push({ id: ++serial, method: lines.value.length ? 'bank_acceptance' : 'bank', source: '', amount: yuan(room()), date: today(), account: '', reference: '', warnings: [], fresh: true })
   changed()
 }
 function remove(line: Row) { lines.value = lines.value.filter(other => other !== line); changed() }
-function methodChanged(line: Row) { line.source = ''; line.account = ''; line.reference = '' }
-function sourceChanged(line: Row) { if (line.source) { line.amount = capped(line); changed() } }
+function methodChanged(line: Row) { line.fresh = false; line.source = ''; line.account = ''; line.reference = '' }
+function sourceChanged(line: Row) { line.fresh = false; if (line.source) { line.amount = capped(line); changed() } }
+/** 上传回单或票据：识别结果填成几笔，财务核对后再确认，不直接入账。 */
+async function choose(event: Event) {
+  const input = event.target as HTMLInputElement, files = [...(input.files || [])]
+  input.value = ''
+  notes.value = []
+  for (const [index, file] of files.entries()) {
+    reading.value = files.length > 1 ? `正在识别 ${index + 1}/${files.length}…` : '正在识别…'
+    try {
+      const body = new FormData()
+      body.append('supplier', String(props.supplier)); body.append('month', props.month)
+      body.append('file', await shrinkPhoto(file))
+      const result = await write(`${PATH}read/`, body, requestKey())
+      if (!alive || !open.value) break
+      fill(result, file.name)
+    } catch (e) { if (alive) notes.value.push(`${file.name}：${message(e)}`) }
+  }
+  reading.value = ''
+}
+function fill(result: Row, name: string) {
+  notes.value.push(...result.skipped.map((text: string) => `${name}：${text}`))
+  for (const found of result.lines as Row[]) {
+    const source = found.source ? String(found.source) : ''
+    if (lines.value.some(line => source ? line.source === source && (line.method === 'bank') === (found.method === 'bank') : found.reference && line.reference === found.reference)) {
+      notes.value.push(`${name}：${METHODS[found.method]} ${money(found.amount)} 已经填在下面，没有重复添加`)
+      continue
+    }
+    if (lines.value.length >= 20) { notes.value.push(`${name}：一次最多 20 笔，其余请下次登记`); break }
+    // 打开时自动带出的那一行还没动过，就用识别结果替换。
+    lines.value = lines.value.filter(line => !line.fresh)
+    lines.value.push({ id: ++serial, method: found.method, source, amount: found.amount, date: found.date, account: found.account, reference: found.reference, warnings: found.warnings, file: name, fresh: false })
+  }
+  changed()
+}
 function start() {
+  notes.value = []
   lines.value = []; reason.value = ''; formError.value = ''; edited.value = false
   attempt = { body: '', key: '' }
   add(); open.value = true
@@ -79,7 +116,7 @@ function check(): string {
 }
 
 async function submit() {
-  if (busy.value) return
+  if (busy.value || reading.value) return
   formError.value = check()
   if (formError.value) return
   const body = {
@@ -115,18 +152,25 @@ async function submit() {
     <el-button v-if="orders.length" type="primary" @click="start">登记付款</el-button>
     <el-dialog v-model="open" :title="`登记付款 · ${name} · ${month}`" width="min(860px, 96vw)" :close-on-click-modal="false">
       <p class="muted">登记已经付出去的钱，系统不会发起付款。可以分几种方式付，也可以只付一部分。</p>
+      <div v-if="canRead" class="voucher">
+        <label class="file-button">{{ reading || '上传付款凭证自动填写' }}<input type="file" multiple accept=".pdf,.docx,.ofd,image/*" :disabled="busy || !!reading" aria-label="选择付款凭证" @change="choose"></label>
+        <p class="muted">银行回单、承兑票据的截图或 PDF，可以一次选几份。整张图会发给 AI 服务商，只用来填表，凭证不会存进系统。请核对后再确认。</p>
+      </div>
+      <p v-else class="muted">管理员在“设置 → AI 识别”启用并允许识别 PDF 和照片后，可以上传付款凭证自动填写。</p>
+      <ul v-if="notes.length" class="blocked" role="status"><li v-for="(text, index) in notes" :key="index">{{ text }}</li></ul>
       <fieldset v-for="(line, index) in lines" :key="line.id" class="pay-line" :disabled="busy">
-        <legend>第 {{ index + 1 }} 笔</legend>
+        <legend>第 {{ index + 1 }} 笔<template v-if="line.file"> · {{ line.file }}</template></legend>
+        <ul v-if="line.warnings.length" class="line-warnings"><li v-for="text in line.warnings" :key="text">{{ text }}</li></ul>
         <label>付款方式<select v-model="line.method" @change="methodChanged(line)"><option v-for="(label, value) in METHODS" :key="value" :value="value">{{ label }}</option></select></label>
         <label v-if="sources(line).length" class="wide">{{ line.method === 'bank' ? '银行流水' : '票据' }}<select v-model="line.source" @change="sourceChanged(line)">
           <option value="">系统里还没有，手工填写</option>
           <option v-for="source in sources(line)" :key="source.id" :value="String(source.id)" :disabled="taken(line, source)">剩 {{ money(source.remaining) }} · {{ source.date }} · {{ source.account ? `${source.account} · ` : '' }}{{ source.reference }}</option>
         </select></label>
-        <label>金额（元）<input v-model="line.amount" inputmode="decimal" @input="changed"></label>
+        <label>金额（元）<input v-model="line.amount" inputmode="decimal" @input="line.fresh = false; changed()"></label>
         <template v-if="!line.source">
-          <label>付款日期<input v-model="line.date" type="date" :max="today()"></label>
-          <label v-if="line.method === 'bank'">付款账户<input v-model="line.account" list="supplier-payment-accounts" maxlength="100"></label>
-          <label v-if="line.method === 'bank'">银行流水号<input v-model="line.reference" maxlength="100"></label>
+          <label>付款日期<input v-model="line.date" @input="line.fresh = false" type="date" :max="today()"></label>
+          <label v-if="line.method === 'bank'">付款账户<input v-model="line.account" list="supplier-payment-accounts" maxlength="100" @input="line.fresh = false"></label>
+          <label v-if="line.method === 'bank'">银行流水号<input v-model="line.reference" maxlength="100" @input="line.fresh = false"></label>
           <label v-else-if="isBill(line.method)">票据号码<input v-model="line.reference" maxlength="100"></label>
           <label v-else>收付编号（选填）<input v-model="line.reference" maxlength="100"></label>
         </template>
@@ -145,7 +189,7 @@ async function submit() {
       <label class="reason">说明（选填）<input v-model="reason" maxlength="500" :disabled="busy" :placeholder="`不填按「${month} 月结付款」记录`"></label>
       <p class="pay-total" role="status">本次合计 <strong>{{ money(yuan(total)) }}</strong> 元，付后还欠 <strong>{{ money(yuan(available - total)) }}</strong> 元。</p>
       <el-alert v-if="formError" :title="formError" type="error" :closable="false" role="alert" />
-      <template #footer><el-button :disabled="busy" @click="open = false">取消</el-button><el-button type="primary" :loading="busy" @click="submit">确认登记</el-button></template>
+      <template #footer><el-button :disabled="busy" @click="open = false">取消</el-button><el-button type="primary" :loading="busy" :disabled="!!reading" @click="submit">确认登记</el-button></template>
     </el-dialog>
   </section>
 </template>
@@ -158,6 +202,8 @@ async function submit() {
 .pay-line label, .reason { display: flex; flex-direction: column; gap: 4px; font-size: 13px; min-width: 0; }
 .pay-line .wide { grid-column: span 2; }
 .pay-line input, .pay-line select, .reason input { width: 100%; box-sizing: border-box; min-height: 36px; }
+.voucher { margin: 8px 0 12px; }
+.line-warnings { grid-column: 1 / -1; margin: 0; padding-left: 18px; color: var(--warn); font-size: 13px; overflow-wrap: anywhere; }
 .pay-line > .el-button { justify-self: start; }
 .pay-orders { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; max-height: 320px; overflow: auto; }
 .pay-orders li { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

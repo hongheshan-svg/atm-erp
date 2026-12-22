@@ -13,12 +13,10 @@ PATH = 'reconciliations/supplier-monthly/'
 PAY = PATH + 'payment/'
 
 
-class MonthlyPaymentTests(BusinessFixtures, TestCase):
-    """两张采购单共 500 元（200 + 300），采购对账、财务确认后分几种方式付。"""
+class ConfirmedMonth:
+    """两张采购单共 500 元（200 + 300），采购已对账、财务已确认，等付款。"""
 
-    def setUp(self):
-        self.enterContext(freeze_today())
-        self.setup_business()
+    def confirmed_month(self):
         self.today = str(timezone.localdate())
         self.month = self.today[:7]
         self.first = self.received(self.active_project(), '2')
@@ -108,6 +106,13 @@ class MonthlyPaymentTests(BusinessFixtures, TestCase):
             created_by=self.users['finance'],
             **extra,
         )
+
+
+class MonthlyPaymentTests(ConfirmedMonth, BusinessFixtures, TestCase):
+    def setUp(self):
+        self.enterContext(freeze_today())
+        self.setup_business()
+        self.confirmed_month()
 
     def test_transfer_bill_and_cash_in_one_go(self):
         before = self.options()

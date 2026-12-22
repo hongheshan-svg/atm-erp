@@ -100,6 +100,7 @@ from .api.reconciliation import (
     SupplierMonthlyPaymentView,
     SupplierMonthlyUncheckView,
     SupplierMonthlyView,
+    SupplierPaymentVoucherView,
     SupplierStatementCompareView,
 )
 from .api.task_notices import TaskNoticeView
@@ -184,6 +185,7 @@ urlpatterns = [
     path('reconciliations/supplier-monthly/check/', SupplierMonthlyCheckView.as_view()),
     path('reconciliations/supplier-monthly/uncheck/', SupplierMonthlyUncheckView.as_view()),
     path('reconciliations/supplier-monthly/payment/', SupplierMonthlyPaymentView.as_view()),
+    path('reconciliations/supplier-monthly/payment/read/', SupplierPaymentVoucherView.as_view()),
     path('reconciliations/supplier-monthly/compare/', SupplierStatementCompareView.as_view()),
     path('partner-bank-changes/', PartnerBankChangeView.as_view()),
     path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),

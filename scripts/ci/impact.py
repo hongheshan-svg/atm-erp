@@ -485,6 +485,7 @@ SHARED_PATHS = (
     (
         (
             'backend/apps/business/services/monthly_payment.py',
+            'backend/apps/business/services/payment_reading.py',
             'frontend/src/components/SupplierMonthly.vue',
             'frontend/src/components/SupplierPayment.vue',
             'frontend/src/components/SupplierPayment.spec.ts',

@@ -85,3 +85,41 @@ it('没有确认过对账时不显示', async () => {
   await flushPromises()
   expect(wrapper.find('section').exists()).toBe(false)
 })
+
+const upload = async (wrapper: Panel, ...names: string[]) => {
+  const input = wrapper.get('input[type=file]')
+  Object.defineProperty(input.element, 'files', { configurable: true, value: names.map(name => new File(['x'], name, { type: 'application/pdf' })) })
+  await input.trigger('change')
+  await flushPromises()
+}
+const found = (extra = {}) => ({ method: 'bank', amount: '300.00', date: '2026-12-01', account: '6222', reference: 'F-1', warnings: [], ...extra })
+
+it('上传凭证替换空白行并填好，重复的不再添加，识别结果不会自动提交', async () => {
+  vi.mocked(read).mockImplementation(async path => path.endsWith('/read/') ? { ready: true, documents: true } : info)
+  const wrapper = await start()
+  vi.mocked(write).mockResolvedValueOnce({ lines: [found({ warnings: ['收款户名不一致'] })], skipped: [] })
+    .mockResolvedValueOnce({ lines: [found(), found({ method: 'bank_acceptance', amount: '200.00', reference: '', source: 9 })], skipped: ['银行转账 5：交易失败'] })
+    .mockRejectedValueOnce(new Error('看不清'))
+  await upload(wrapper, 'a.pdf', 'b.pdf', 'c.pdf')
+  expect(wrapper.findAll('.pay-line')).toHaveLength(2)
+  expect(wrapper.findAll('.pay-line')[0]!.text()).toContain('收款户名不一致')
+  expect((wrapper.findAll('.pay-line')[1]!.findAll('select')[1]!.element as HTMLSelectElement).value).toBe('9')
+  for (const text of ['b.pdf：银行转账 5：交易失败', '没有重复添加', 'c.pdf：', '付后还欠 0.00 元']) expect(wrapper.text()).toContain(text)
+  expect(vi.mocked(write).mock.calls.every(call => String(call[0]).endsWith('/read/'))).toBe(true)
+  await press(wrapper, '确认登记')
+  expect((vi.mocked(write).mock.calls.at(-1)![1] as any).payments).toEqual([
+    { method: 'bank', amount: '300.00', date: '2026-12-01', account: '6222', reference: 'F-1' },
+    { method: 'bank_acceptance', amount: '200.00', bill: 9 },
+  ])
+})
+
+it('手工填过的行不会被识别结果替换；AI 没启用时不显示上传', async () => {
+  const off = await start()
+  expect(off.find('input[type=file]').exists()).toBe(false)
+  vi.mocked(read).mockImplementation(async path => path.endsWith('/read/') ? { ready: true, documents: true } : info)
+  const wrapper = await start()
+  await wrapper.get('.pay-line input').setValue('50')
+  vi.mocked(write).mockResolvedValueOnce({ lines: [found()], skipped: [] })
+  await upload(wrapper, 'a.pdf')
+  expect(wrapper.findAll('.pay-line')).toHaveLength(2)
+})
