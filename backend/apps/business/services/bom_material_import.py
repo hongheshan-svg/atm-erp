@@ -535,6 +535,12 @@ def preview(actor, project, upload, *, mapping=None):
             'expected_revision': expected,
             'recognized': adapted.info if adapted else None,
         }
+    # 放在回滚之后：这时库里只有原有物料，本次试建的不会被当成“已有”。
+    from . import material_match
+
+    result['similar_hints'] = material_match.hints(
+        (line['row'], row_data(records[line['row'] - 2])) for line in result['lines'] if line.get('new_material')
+    )
     result['recognized'] = adapted.info if adapted else None
     result['note'] = (
         '预览不占用编号；自编编号原样保留，留空才在确认时自动生成。型号不会自动补全或改写。物料与BOM整批保存；完全相同或型号、品牌、单位相同的物料直接复用，同物料同单元的重复行合并数量；任一行失败全部撤销。'

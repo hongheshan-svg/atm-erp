@@ -2,6 +2,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.core import ai
 from apps.core.permissions import (
     CUSTOMER_READERS,
     ITEM_WRITERS,
@@ -22,8 +23,8 @@ from ..serializers import (
     ItemSerializer,
     PartnerSerializer,
 )
-from ..services import masterdata, partner_bank_changes
-from .common import ImportableMixin, ReadView, key
+from ..services import masterdata, material_match, partner_bank_changes, title_block
+from .common import ImportableMixin, ImportThrottle, ReadView, key
 
 
 class MasterView(ImportableMixin, ReadView):
@@ -143,8 +144,47 @@ class ItemView(MasterView):
 
     @action(detail=False, methods=['get'])
     def similar(self, request):
-        items = masterdata.similar({key: request.query_params.get(key, '')[:2000] for key in ('name', 'specification')})
-        return Response(self.get_serializer(items, many=True).data)
+        data = {key: request.query_params.get(key, '')[:2000] for key in material_match.FIELDS}
+        items = masterdata.similar(data)
+        # 写法不同但型号一致的排在前面，并标明理由；原有的名称、规格相似结果照旧列出。
+        exclude = request.query_params.get('exclude', '')
+        matches = material_match.find(data, int(exclude) if exclude.isdecimal() else None)
+        matched = {row['id'] for row in matches}
+        others = [item for item in items if item.pk not in matched]
+        rows = {
+            row['id']: row
+            for row in self.get_serializer([*Item.objects.filter(pk__in=matched), *others], many=True).data
+        }
+        return Response(
+            [{**rows[m['id']], 'match': {'verdict': m['verdict'], 'reason': m['reason']}} for m in matches]
+            + [rows[item.pk] for item in others]
+        )
+
+    @action(detail=False, methods=['get'])
+    def duplicates(self, request):
+        """疑似重复物料清单；库存和引用数按岗位显示。"""
+        return Response(material_match.duplicate_list(request.user, request.query_params))
+
+    @action(
+        detail=False,
+        methods=['get', 'post'],
+        url_path='judge-similar',
+        throttle_classes=[ImportThrottle],
+    )
+    def judge_similar(self, request):
+        """GET：AI 是否可用；POST：请 AI 看程序拿不准的候选。"""
+        if request.method == 'GET':
+            return Response(ai.status())
+        return Response(material_match.judge(request.user, request.data))
+
+    @action(
+        detail=True,
+        methods=['post'],
+        url_path='read-title-block',
+        throttle_classes=[ImportThrottle],
+    )
+    def read_title_block(self, request, pk=None):
+        return Response(title_block.read(request.user, self.get_object().pk, request.data))
 
 
 class PartnerView(MasterView):
