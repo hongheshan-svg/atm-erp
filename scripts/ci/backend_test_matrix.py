@@ -85,6 +85,9 @@ TARGETS = {
         'apps.business.tests.test_contract_reading',
         'apps.business.tests.test_ask_data',
         'apps.business.tests.test_partner_bank_change',
+        'apps.business.tests.test_agents',
+        'apps.business.tests.test_agent_purchasing',
+        'apps.business.tests.test_supplier_reply',
     ),
     # 只是调度划分：整个模块都是多会话抢锁用例的放这里，CI（run_selected）不加 --parallel 串行执行。
     # 其他模块里零散的线程化 TransactionTestCase（对账、银行导入、删除、手工编号、里程碑、采购变更、审计回归）
@@ -225,6 +228,9 @@ MODULE_TESTS = {
         'p1a_wecom_supply',
         'p1b_eng_prints_ledger',
         'purchase_expedite',
+        'agents',
+        'agent_purchasing',
+        'supplier_reply',
         'permission_scope',
     ),
     'inventory': (
@@ -339,6 +345,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'reports': (
+        'agents',
         'erp_insights',
         'deletions',
         'module_purge',

@@ -1,6 +1,13 @@
 from django.urls import path
 from rest_framework.routers import SimpleRouter
 
+from .api.agents import (
+    AgentCheckView,
+    AgentSettingsView,
+    AgentSettingView,
+    AgentSuggestionActionView,
+    AgentSuggestionView,
+)
 from .api.ask_data import AskDataView
 from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
@@ -170,6 +177,11 @@ urlpatterns = [
     path('reconciliations/supplier-monthly/uncheck/', SupplierMonthlyUncheckView.as_view()),
     path('partner-bank-changes/', PartnerBankChangeView.as_view()),
     path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),
+    path('agents/suggestions/', AgentSuggestionView.as_view()),
+    path('agents/suggestions/<int:pk>/<str:name>/', AgentSuggestionActionView.as_view()),
+    path('agents/check/', AgentCheckView.as_view()),
+    path('agents/settings/', AgentSettingsView.as_view()),
+    path('agents/settings/<str:name>/', AgentSettingView.as_view()),
     path('inbox/folders/', InboxFolderView.as_view()),
     path('inbox/folders/<int:pk>/', InboxFolderDetailView.as_view()),
     path('inbox/folders/<int:pk>/upload/', InboxUploadView.as_view()),
