@@ -469,3 +469,17 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
   - 恢复在停机下进行：先生成 pre_restore 备份，再重建 public schema、pg_restore，换入附件，然后 migrate 和 init_system，最后由 `manage.py record_restore` 直接写库登记结果。
   - 失败或中断时，用 pre_restore 备份换回；换回也失败则进入 blocked。
   - `maintenance.json` 的 phase=restore 期间，`container_runtime` 不迁移、不启动 Daphne。
+
+## 收件目录、AI 识别与收款账号核实（2026-12-22）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET/POST /api/business/inbox/folders/`，`PATCH …/{id}/` | 目录与待处理数量；新建、修改仅管理员 |
+| `POST /api/business/inbox/folders/{id}/upload/` | 一次一份文件，返回处理结果；`more` 为真时带 `since` 继续调用 `process` |
+| `GET /api/business/inbox/files/`、`entries/` | 文件及逐行去向；`entries` 默认只列要人处理的，`view=all` 列全部 |
+| `POST /api/business/inbox/files/{id}/process\|revert\|remove/` | `process` 可带 `post`、`account`、`gap_reason`、`mapping`；`revert` 必填 `reason` |
+| `POST /api/business/inbox/entries/dismiss/` | `{ids, reason}` 标为不用处理，`undo` 恢复 |
+| `GET/POST /api/core/ai/settings/`，`POST …/models/`、`…/test/` | 仅管理员；密钥只写不读，换服务商或地址须重新填写 |
+| `GET /api/business/partner-bank-changes/`，`POST …/{id}/confirm\|reject\|cancel/` | 确认、驳回仅限另一位财务或管理员并必填 `note`；撤回仅限登记人 |
+
+各导入预览接口可带 `mapping`（JSON：`sheet`、`header_row`、`columns`、`defaults`），响应的 `recognized` 说明列对应关系及由谁认出。确认过的对应关系存于 `lean_import_layout`，只含表头，不含业务数据，清空业务模块时保留。

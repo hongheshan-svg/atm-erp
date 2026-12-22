@@ -44,7 +44,7 @@ export const columns: Record<string, Column[]> = {
   ],
   partners: [
     C('code', '编码'),
-    C('name', '往来单位'),
+    { key: 'name', label: '往来单位', format: r => r.bank_change_pending ? `${r.name} · 收款账号待核实` : r.name },
     C('kind', '类型'),
     C('contact', '联系人'),
     C('phone', '电话'),
@@ -140,7 +140,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   }
   return {
     title: name, path: endpoint(resource) + r.id + '/', method: 'patch', initial: r,
-    fields: [...fields.map(f => resource === 'items' && r.product_category && ['product_category', 'specification', 'drawing_number', 'drawing_revision'].includes(f.key) ? { ...f, readonly: true, displayOnly: true } : f), { key: 'is_active', label: '启用', type: 'boolean' }],
+    fields: [...fields.map(f => resource === 'partners' && f.key === 'bank_account' && r.kind !== 'customer' ? { ...f, hint: '供应商的开户行和账号改动，要由另一位财务或管理员打电话核实后才生效；核实前仍用原账号。' } : f).map(f => resource === 'items' && r.product_category && ['product_category', 'specification', 'drawing_number', 'drawing_revision'].includes(f.key) ? { ...f, readonly: true, displayOnly: true } : f), { key: 'is_active', label: '启用', type: 'boolean' }],
     // 选填文本清空后也提交空串，否则服务端按「未提交」保留原值；已编码物料的规格、图号、图档版本只读，不提交。
     prepare: data => resource === 'items'
       ? { ...data, brand: data.brand ?? '', part_type: data.part_type ?? '', purchase_url: data.purchase_url ?? '', safety_stock: data.safety_stock === '' || data.safety_stock == null ? '0' : data.safety_stock, lead_days: data.lead_days === '' || data.lead_days == null ? '0' : data.lead_days, ...(r.product_category ? {} : { specification: data.specification ?? '', drawing_number: data.drawing_number ?? '', drawing_revision: data.drawing_revision ?? '' }) }

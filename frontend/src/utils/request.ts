@@ -6,7 +6,8 @@ export const REQUEST_TIMEOUT = 25_000
 export const TRANSFER_TIMEOUT = 5 * 60_000
 export const request = axios.create({ baseURL: '/api', timeout: REQUEST_TIMEOUT })
 // 上传附件和导入文件走 multipart，导出、模板和附件下载按 blob 接收；导入确认只带预览令牌，但服务端要逐行写入整份文件。
-const IMPORT_PATH = /import-(?:file|preview|confirm)\/$/
+// 收件目录的处理和撤销、AI 设置的测试与取模型同样要等服务端读完文件或等服务商答复。
+const IMPORT_PATH = /(?:import-(?:file|preview|confirm)|inbox\/files\/\d+\/(?:process|revert)|core\/ai\/(?:test|models))\/$/
 const transfer = (config: InternalAxiosRequestConfig) =>
   config.data instanceof FormData || config.responseType === 'blob' || IMPORT_PATH.test(config.url ?? '')
 const ACCESS = 'access_token'

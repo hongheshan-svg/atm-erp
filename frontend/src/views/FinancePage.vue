@@ -14,6 +14,7 @@ import CompanyExpensePanel from '../components/CompanyExpensePanel.vue'
 import BankBatchReviewBar from '../components/BankBatchReviewBar.vue'
 import AcceptanceBillSummary from '../components/AcceptanceBillSummary.vue'
 import VoucherPanel from '../components/VoucherPanel.vue'
+import InboxPanel from '../components/InboxPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -38,6 +39,7 @@ const tabs = computed(() => [
   { key: 'payments', label: '收付款流水', resources: ['payments'] },
   { key: 'invoices', label: '发票台账' },
   { key: 'expenses', label: '报销与公司费用' },
+  ...(can(['admin', 'finance']) ? [{ key: 'inbox', label: '收件目录' }] : []),
   ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行流水与认领', resources: ['bank-records', 'bank-accounts'] }] : []),
   ...(can(['admin', 'finance']) ? [{ key: 'bills', label: '承兑汇票', resources: ['acceptance-bills'] }] : []),
   // 凭证汇总全公司款项，与后端同一口径：财务、管理员或获授权的总经理。
@@ -64,6 +66,9 @@ const tabs = computed(() => [
           :revision="revision"
           @changed="refresh"
         />
+      </template>
+      <template #inbox>
+        <InboxPanel v-if="can(['admin', 'finance'])" :revision="revision" @changed="refresh" />
       </template>
       <template #four-flow>
         <FourFlowPanel mode="finance" :project-id="projectId" :revision="revision" />

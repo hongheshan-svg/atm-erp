@@ -1,0 +1,48 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { read, write } from '../api'
+import AISettingsPanel from './AISettingsPanel.vue'
+
+vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn() }))
+const state = {
+  enabled: true, provider: 'a', base_url: 'https://a.test/v1', model: 'm1', documents: false, tested: null, key_configured: true,
+  providers: [
+    { key: 'a', name: '甲', region: 'cn', base_url: 'https://a.test/v1', models: ['m1'], docs: '', note: '' },
+    { key: 'b', name: '乙', region: 'global', base_url: 'https://b.test/v1', models: ['m2'], docs: 'https://b.test/docs', note: '不在大陆提供' },
+    { key: 'custom', name: '自定义', region: 'custom', base_url: '', models: [], docs: '', note: '' },
+  ],
+}
+beforeEach(() => { vi.resetAllMocks(); vi.mocked(read).mockResolvedValue(state); vi.mocked(write).mockResolvedValue(state) })
+async function render() {
+  const wrapper = mount(AISettingsPanel, { global: { plugins: [ElementPlus] } })
+  await flushPromises()
+  return wrapper
+}
+
+it('说明表格只发表头样例、PDF 和照片整页发送，默认不发送整页', async () => {
+  const wrapper = await render()
+  expect(wrapper.text()).toContain('只发表头和前面约 12 行样例')
+  expect(wrapper.text()).toContain('客户名称、银行账号、金额都会传到所选的服务商')
+  expect((wrapper.findAll('input[type=checkbox]')[1]!.element as HTMLInputElement).checked).toBe(false)
+  expect(wrapper.findAll('optgroup').map(group => group.attributes('label'))).toEqual(['国内服务商', '境外服务商', '自己填写'])
+})
+
+it('换服务商带出地址和模型，并要求重新填写密钥', async () => {
+  const wrapper = await render()
+  expect(wrapper.text()).toContain('已加密保存')
+  await wrapper.get('select').setValue('b')
+  expect(wrapper.text()).not.toContain('已加密保存')
+  expect(wrapper.text()).toContain('不在大陆提供')
+  await wrapper.get('input[type=password]').setValue(' k-1 ')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', documents: false, api_key: 'k-1' }, expect.any(String))
+})
+
+it('没改密钥时不提交密钥字段', async () => {
+  const wrapper = await render()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls[0]![1]).not.toHaveProperty('api_key')
+})

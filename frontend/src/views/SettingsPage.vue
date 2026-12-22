@@ -10,6 +10,7 @@ import CodingRules from '../components/CodingRules.vue'
 import DataChecks from '../components/DataChecks.vue'
 import ModulePurgePanel from '../components/ModulePurgePanel.vue'
 import WeComSettingsPanel from '../components/WeComSettingsPanel.vue'
+import AISettingsPanel from '../components/AISettingsPanel.vue'
 import CompanyLogoPanel from '../components/CompanyLogoPanel.vue'
 import BackupStatusPanel from '../components/BackupStatusPanel.vue'
 import BackupPanel from '../components/BackupPanel.vue'
@@ -19,7 +20,7 @@ import { message } from '../utils/request'
 const tabs = computed(() => [
   ...(can(['admin']) ? [
     { key: 'users', label: '用户管理' }, { key: 'company', label: '公司资料' },
-    { key: 'codes', label: '编号规则' }, { key: 'audit', label: '操作审计' },
+    { key: 'ai', label: 'AI 识别' }, { key: 'codes', label: '编号规则' }, { key: 'audit', label: '操作审计' },
     { key: 'initialization', label: '管理员初始化' }, { key: 'data-checks', label: '历史数据核查' },
     { key: 'backup', label: '数据备份' },
   ] : []),
@@ -78,6 +79,7 @@ function password() {
     </section></template>
     <template #users><ResourcePanel v-if="can(['admin'])" resource="users" title="用户管理" /></template>
     <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /><CompanyLogoPanel v-if="can(['admin'])" /><WeComSettingsPanel v-if="can(['admin'])" /></template>
+    <template #ai><AISettingsPanel v-if="can(['admin'])" /></template>
     <template #codes><CodingRules v-if="can(['admin'])" /><ResourcePanel v-if="can(['admin'])" resource="codes" title="编号规则" /></template>
     <template #audit>
       <div v-if="can(['admin'])" class="toolbar" style="margin-bottom: 10px">

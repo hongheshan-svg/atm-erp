@@ -1,0 +1,237 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { download, read, write } from '../api'
+import { can } from '../session'
+import type { Row } from '../types'
+import { dateTimeText } from '../utils/datetime'
+import { pageSize } from '../pagination'
+import { money } from '../utils/money'
+import { message, requestKey } from '../utils/request'
+import BusinessTable from './BusinessTable.vue'
+import ImportColumns from './ImportColumns.vue'
+import InboxFolderDialog from './InboxFolderDialog.vue'
+import ListPagination from './ListPagination.vue'
+
+// 收件目录：把银行流水、发票文件拖进对应目录，系统读取、核对、入账；这里只列要人处理的。
+const props = defineProps<{ revision: number }>()
+const emit = defineEmits<{ changed: [] }>()
+const route = useRoute()
+const router = useRouter()
+const data = ref<Row | null>(null)
+const files = ref<Row>({ count: 0, results: [] })
+const entries = ref<Row>({ count: 0, results: [] })
+const filePage = ref(1)
+const entryPage = ref(1)
+const showAll = ref(false)
+const selected = ref<number[]>([])
+const busy = ref('')
+const error = ref('')
+const dragging = ref(0)
+const editing = ref(false)
+const folder = ref<Row | null>(null)
+let sequence = 0
+let stopped = false
+onBeforeUnmount(() => { stopped = true; sequence++ })
+
+const focus = computed(() => String(route.query.file || ''))
+const focused = computed<Row | null>(() => focus.value ? files.value.results.find((row: Row) => String(row.id) === focus.value) || null : null)
+const folders = computed<Row[]>(() => (data.value?.folders || []).filter((row: Row) => row.is_active || data.value?.editable))
+
+async function load() {
+  const current = ++sequence
+  try {
+    const scope = focus.value ? { file: focus.value } : {}
+    const [overview, received, rows] = await Promise.all([
+      read('/business/inbox/folders/'),
+      read('/business/inbox/files/', { ...scope, page: filePage.value, page_size: pageSize.value }),
+      read('/business/inbox/entries/', { ...scope, page: entryPage.value, page_size: pageSize.value, ...(showAll.value && focus.value ? { view: 'all' } : {}) }),
+    ])
+    if (current !== sequence) return
+    data.value = overview
+    files.value = received
+    entries.value = rows
+    selected.value = []
+  } catch (e) { if (current === sequence) error.value = message(e) }
+}
+watch([() => props.revision, focus, filePage, entryPage, showAll], load, { immediate: true })
+watch(pageSize, () => { filePage.value = entryPage.value = 1; void load() })
+// 打开一份文件时列出它的每一行；回到全部文件时只列要人处理的。
+watch(focus, value => { filePage.value = entryPage.value = 1; showAll.value = !!value }, { immediate: true, flush: 'sync' })
+function open(id: number | null) {
+  void router.replace({ query: { ...route.query, file: id === null ? undefined : String(id) } })
+}
+
+async function run(label: string, work: () => Promise<unknown>) {
+  if (busy.value) return false
+  busy.value = label
+  error.value = ''
+  try { await work(); return true } catch (e) { error.value = message(e); return false } finally { busy.value = ''; if (!stopped) { emit('changed'); await load() } }
+}
+// 大文件一次做不完，服务端返回 more 和 since，接着做到完为止。
+async function act(id: number, name: string, body: Row = {}) {
+  let row = await write(`/business/inbox/files/${id}/${name}/`, body, requestKey())
+  while (row.more && !stopped) {
+    busy.value = `正在处理 ${row.name}：已入账 ${row.posted} 行，请不要关闭页面…`
+    const { mapping: _mapping, ...rest } = body
+    row = await write(`/business/inbox/files/${id}/${name}/`, { ...rest, since: row.since }, requestKey())
+  }
+  return row
+}
+async function put(target: Row, list: FileList | null | undefined) {
+  const chosen = [...(list || [])]
+  if (!chosen.length || !target.is_active) return
+  const failed: string[] = []
+  await run('正在上传…', async () => {
+    for (const [index, file] of chosen.entries()) {
+      busy.value = `正在处理 ${file.name}（${index + 1}/${chosen.length}）…`
+      try {
+        const body = new FormData()
+        body.append('file', file)
+        const row = await write(`/business/inbox/folders/${target.id}/upload/`, body, requestKey())
+        if (row.more) await act(row.id, 'process', { since: row.since })
+      } catch (e) { failed.push(`${file.name}：${message(e)}`) }
+    }
+    if (failed.length) throw new Error(failed.join('；'))
+  })
+}
+function pick(target: Row, event: Event) {
+  const input = event.target as HTMLInputElement
+  void put(target, input.files).finally(() => { input.value = '' })
+}
+function drop(target: Row, event: DragEvent) {
+  dragging.value = 0
+  void put(target, event.dataTransfer?.files)
+}
+async function ask(title: string, text: string, label = '确定') {
+  try {
+    return (await ElMessageBox.prompt(text, title, { confirmButtonText: label, cancelButtonText: '取消', inputValidator: value => !!String(value || '').trim() || '请填写。' })).value.trim() as string
+  } catch { return '' }
+}
+async function fill(row: Row) {
+  const account = await ask('补填本方账号', '这份文件里没有本公司的银行账号，请填写它属于哪个账号。')
+  if (account) await run('正在处理…', () => act(row.id, 'process', { account }))
+}
+async function passGap(row: Row) {
+  const reason = await ask('余额接不上，仍要导入', '请先核对是否漏了前面的流水，或文件被改过。确认无误后写明依据：', '仍要导入')
+  if (reason) await run('正在处理…', () => act(row.id, 'process', { gap_reason: reason }))
+}
+const again = (row: Row, body: Row = {}) => run('正在处理…', () => act(row.id, 'process', body))
+async function post(row: Row) {
+  try { await ElMessageBox.confirm(`将入账 ${row.ready} 行。${row.review ? '这份文件有看不清或核对不上的地方，请确认已和原件比对。' : ''}入账后仍可整份撤销。`, '确认入账', { confirmButtonText: '入账', cancelButtonText: '再看看' }) } catch { return }
+  await run('正在入账…', () => act(row.id, 'process', { post: true }))
+}
+const undoing = ref<Row | null>(null)
+const undo = ref({ reason: '', void_records: false })
+async function revert() {
+  const row = undoing.value
+  if (!row || !undo.value.reason.trim()) return
+  if (await run('正在撤销…', () => act(row.id, 'revert', { reason: undo.value.reason.trim(), void_records: undo.value.void_records }))) { undoing.value = null; ElMessage.success('已撤销这份文件的入账。') }
+}
+async function remove(row: Row) {
+  try { await ElMessageBox.confirm(`移除“${row.name}”？这份文件没有登记过任何业务记录。`, '移除文件', { confirmButtonText: '移除', cancelButtonText: '取消' }) } catch { return }
+  if (await run('正在移除…', () => write(`/business/inbox/files/${row.id}/remove/`, {}, requestKey())) && focus.value) open(null)
+}
+async function dismiss() {
+  const reason = await ask('标为不用处理', `已选 ${selected.value.length} 行。流水和发票本身不变，只是不再提醒。请写明原因：`)
+  if (reason) await run('正在保存…', () => write('/business/inbox/entries/dismiss/', { ids: selected.value, reason }, requestKey()))
+}
+const restore = (row: Row) => run('正在保存…', () => write('/business/inbox/entries/dismiss/', { ids: [row.id], undo: true }, requestKey()))
+const original = (row: Row) => run('正在下载…', () => download(`/business/inbox/files/${row.id}/download/`, row.name))
+function record(row: Row) {
+  if (row.bank) return { path: '/finance', query: { section: 'bank', project: 'all', resource: 'bank-records', focus: String(row.bank) } }
+  if (row.invoice || row.flow === 'invoice') return { path: '/finance', query: { section: 'invoices' } }
+  return null
+}
+const summary = (row: Row) => [`共 ${row.rows} 行`, row.known ? `${row.known} 行以前已导入` : '', `已入账 ${row.posted}`, row.ready ? `等确认 ${row.ready}` : '', row.waiting ? `要人处理 ${row.waiting}` : ''].filter(Boolean).join(' · ')
+function edit(row: Row | null) { folder.value = row; editing.value = true }
+</script>
+
+<template>
+  <section class="inbox" aria-label="收件目录">
+    <header class="inbox-head"><p class="muted">把文件拖进对应的目录，系统会读取、核对并登记；重复的自动跳过，拿不准的列在下面等人处理。</p><el-button v-if="data?.editable" @click="edit(null)">新建目录</el-button></header>
+    <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
+    <p v-if="busy" class="inbox-busy" role="status">{{ busy }}</p>
+    <p v-if="data && !data.ai.ready" class="muted">AI 识别没有启用：目前只认已支持的网银原表、税务系统清单和确认过的格式。<router-link v-if="can(['admin'])" to="/settings?section=ai">去启用</router-link><span v-else>需要识别其他格式时，请联系管理员在设置里启用。</span></p>
+    <p v-if="data && !folders.length">还没有收件目录。{{ data.editable ? '先新建一个，例如“工行基本户流水”。' : '请联系管理员新建。' }}</p>
+    <div class="inbox-folders">
+      <article v-for="item in folders" :key="item.id" class="panel inbox-folder" :class="{ dragging: dragging === item.id, off: !item.is_active }" @dragover.prevent="dragging = item.id" @dragleave="dragging = 0" @drop.prevent="drop(item, $event)">
+        <h3>{{ item.name }}<small>{{ item.flow_label }}{{ item.is_active ? '' : ' · 已停用' }}</small></h3>
+        <p class="muted">{{ item.hint }}</p>
+        <p>{{ item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
+        <p v-if="item.waiting"><strong>{{ item.waiting }} 项要处理</strong></p>
+        <div class="toolbar"><label v-if="item.is_active" class="file-button">选择文件或拖到这里<input type="file" multiple :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="`放入${item.name}`" @change="pick(item, $event)" /></label><el-button v-if="data?.editable" text :disabled="!!busy" @click="edit(item)">设置</el-button></div>
+      </article>
+    </div>
+
+    <div v-if="focus" class="toolbar"><el-button @click="open(null)">返回全部文件</el-button></div>
+    <section v-if="focused" class="panel inbox-file" aria-label="文件处理结果">
+      <h3>{{ focused.name }}</h3>
+      <p><strong>{{ focused.status_label }}</strong><template v-if="focused.message">：{{ focused.message }}</template></p>
+      <ImportColumns v-if="focused.recognized && focused.status === 'rejected'" :recognized="focused.recognized" always submit-label="对应关系正确，开始处理" :busy="!!busy" @submit="again(focused!, { mapping: $event })" />
+      <p v-if="focused.review" class="inbox-warn">这份文件里有看不清或核对不上的地方，不会自动入账。请和原件比对后再点“入账”。</p>
+    </section>
+
+    <h3>{{ focus ? '文件' : '收到的文件' }}</h3>
+    <BusinessTable label="收到的文件" :data="files.results" empty-text="还没有收到文件">
+      <el-table-column label="文件" min-width="220"><template #default="{ row }"><router-link class="inbox-name" :to="{ query: { ...route.query, file: String(row.id) } }">{{ row.name }}</router-link><small class="inbox-sub">{{ row.folder_name }} · {{ row.uploaded_by }} · {{ dateTimeText(row.uploaded_at) }}</small></template></el-table-column>
+      <el-table-column label="结果" min-width="280"><template #default="{ row }"><strong :class="{ 'inbox-warn': row.status === 'rejected' }">{{ row.finished || row.status !== 'done' ? row.status_label : '没有处理完' }}</strong><small v-if="row.status !== 'rejected'" class="inbox-sub">{{ summary(row) }}</small><small v-if="row.message" class="inbox-sub">{{ row.message }}</small></template></el-table-column>
+      <el-table-column label="操作" min-width="230"><template #default="{ row }"><div class="inbox-actions">
+        <el-button v-if="row.ready" type="primary" size="small" :disabled="!!busy" @click="post(row)">入账 {{ row.ready }} 行</el-button>
+        <el-button v-if="row.account_required" type="primary" size="small" :disabled="!!busy" @click="fill(row)">补填账号</el-button>
+        <el-button v-else-if="row.gap" size="small" :disabled="!!busy" @click="passGap(row)">核对后仍要导入</el-button>
+        <el-button v-else-if="row.recognized && row.status === 'rejected'" type="primary" size="small" @click="open(row.id)">核对列</el-button>
+        <el-button v-if="!row.finished || row.status === 'rejected' || row.status === 'reverted' || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
+        <el-button size="small" text :disabled="!!busy" @click="original(row)">下载原件</el-button>
+        <el-button v-if="row.status === 'done' && row.posted" size="small" text type="danger" :disabled="!!busy" @click="undoing = row; undo = { reason: '', void_records: false }">整份撤销</el-button>
+        <el-button v-if="['pending', 'rejected'].includes(row.status)" size="small" text type="danger" :disabled="!!busy" @click="remove(row)">移除</el-button>
+      </div></template></el-table-column>
+    </BusinessTable>
+    <ListPagination :page="filePage" :total="files.count" @change="filePage = $event" />
+
+    <div class="inbox-head"><h3>{{ showAll && focus ? '每一行的去向' : '要人处理的' }}（{{ entries.count }}）</h3><label v-if="focus" class="inbox-check"><input v-model="showAll" type="checkbox" />显示全部行</label><el-button v-if="selected.length" :disabled="!!busy" @click="dismiss">把选中的 {{ selected.length }} 行标为不用处理</el-button></div>
+    <BusinessTable label="文件明细" :data="entries.results" empty-text="没有要处理的行">
+      <el-table-column label="" width="46"><template #default="{ row }"><input v-if="row.waiting" v-model="selected" type="checkbox" :value="row.id" :aria-label="`选择第 ${row.row} 行`" /></template></el-table-column>
+      <el-table-column label="日期" min-width="110" prop="date" />
+      <el-table-column label="对方 / 摘要" min-width="200"><template #default="{ row }">{{ row.name || '—' }}<small class="inbox-sub">{{ row.memo || row.number }}</small></template></el-table-column>
+      <el-table-column label="金额" min-width="120" align="right"><template #default="{ row }">{{ row.amount == null ? '—' : money(row.amount) }}</template></el-table-column>
+      <el-table-column label="情况" min-width="280"><template #default="{ row }"><strong>{{ row.status_label }}</strong><small class="inbox-sub">{{ row.note }}</small><small v-if="!focus" class="inbox-sub">{{ row.file_name }} 第 {{ row.row }} 行</small></template></el-table-column>
+      <el-table-column label="操作" min-width="110"><template #default="{ row }"><router-link v-if="record(row)" :to="record(row)!">{{ row.waiting ? '去处理' : '查看' }}</router-link><el-button v-if="row.dismissed" link type="primary" :disabled="!!busy" @click="restore(row)">恢复提醒</el-button></template></el-table-column>
+    </BusinessTable>
+    <ListPagination :page="entryPage" :total="entries.count" @change="entryPage = $event" />
+
+    <InboxFolderDialog v-if="data" v-model="editing" :folder="folder" :flows="data.flows" :trial="data.trial" @saved="load" />
+    <el-dialog :model-value="!!undoing" title="整份撤销入账" width="min(520px, 94vw)" @update:model-value="undoing = null">
+      <p>撤销“{{ undoing?.name }}”入账产生的匹配、收付款和发票登记；人工另外做的不受影响。</p>
+      <label class="field">原因<input v-model="undo.reason" maxlength="300" aria-label="撤销原因" /></label>
+      <label v-if="undoing?.flow === 'bank'" class="inbox-check"><input v-model="undo.void_records" type="checkbox" />银行流水也一起作废（只在传错文件时勾选；作废后同一笔不能再次导入）</label>
+      <template #footer><el-button @click="undoing = null">取消</el-button><el-button type="danger" :loading="!!busy" :disabled="!undo.reason.trim()" @click="revert">撤销入账</el-button></template>
+    </el-dialog>
+  </section>
+</template>
+
+<style scoped>
+.inbox { display: grid; gap: 12px; }
+.inbox > * { min-width: 0; margin-block: 0; }
+.inbox-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.inbox-head p, .inbox-head h3 { margin: 0; }
+.inbox-busy { padding: 8px 12px; border-radius: 8px; background: var(--brand-wash-2); }
+.inbox-folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.inbox-folder { margin: 0; border: 1px dashed var(--brand-line); }
+.inbox-folder.dragging { border-color: var(--el-color-primary); background: var(--brand-wash-2); }
+.inbox-folder.off { opacity: 0.65; }
+.inbox-folder h3 { margin: 0 0 6px; }
+.inbox-folder h3 small { margin-left: 8px; color: #64748b; font-weight: 400; }
+.inbox-folder p { margin: 6px 0; font-size: 13px; }
+.inbox-file { margin: 0; }
+.inbox-sub { display: block; color: #64748b; overflow-wrap: anywhere; }
+.inbox-name { font-weight: 600; overflow-wrap: anywhere; }
+.inbox-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.inbox-actions .el-button { margin: 0; }
+.inbox-warn { color: #a85d00; }
+.inbox-check { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.inbox-check input { width: auto; min-height: 0; flex: none; }
+.field { display: grid; gap: 4px; font-size: 13px; }
+@media (max-width: 600px) { .inbox .el-button { min-height: 40px; } }
+</style>

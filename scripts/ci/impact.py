@@ -184,7 +184,15 @@ MODULE_FILES = {
         'cashflow_forecast',
         'business-date',
     ),
-    'masterdata': ('manual-codes', 'masterdata', 'partner_bank_change', 'PartnerBankChanges', 'product-categories', 'MasterdataPage', 'revision_chain'),
+    'masterdata': (
+        'manual-codes',
+        'masterdata',
+        'partner_bank_change',
+        'PartnerBankChanges',
+        'product-categories',
+        'MasterdataPage',
+        'revision_chain',
+    ),
     'accounts': (
         'settings',
         'SettingsPage',

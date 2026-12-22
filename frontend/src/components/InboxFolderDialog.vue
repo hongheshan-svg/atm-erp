@@ -1,0 +1,60 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { write } from '../api'
+import type { Row } from '../types'
+import { message, requestKey } from '../utils/request'
+
+// 收件目录设置（管理员）：一个目录只走一种流程，自动入账默认关闭。
+const props = defineProps<{ modelValue: boolean; folder: Row | null; flows: Row[]; trial: Row }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
+const form = ref({ name: '', flow: 'bank', roles: [] as string[], account: '', auto_post: false, is_active: true })
+const busy = ref(false)
+const error = ref('')
+watch(() => props.modelValue, open => {
+  if (!open) return
+  error.value = ''
+  const row = props.folder
+  form.value = row
+    ? { name: row.name, flow: row.flow, roles: [...row.roles], account: row.account, auto_post: row.auto_post, is_active: row.is_active }
+    : { name: '', flow: props.flows[0]?.value || 'bank', roles: (props.flows[0]?.roles || []).map((role: Row) => role.value), account: '', auto_post: false, is_active: true }
+}, { immediate: true })
+const roles = computed<Row[]>(() => props.flows.find(flow => flow.value === form.value.flow)?.roles || [])
+async function save() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const data = { ...form.value, account: form.value.flow === 'bank' ? form.value.account.trim() : '', roles: form.value.roles.filter(role => roles.value.some(item => item.value === role)) }
+    await write(`/business/inbox/folders/${props.folder ? `${props.folder.id}/` : ''}`, data, requestKey(), props.folder ? 'patch' : 'post')
+    ElMessage.success('收件目录已保存。')
+    emit('saved')
+    emit('update:modelValue', false)
+  } catch (e) { error.value = message(e) } finally { busy.value = false }
+}
+</script>
+
+<template>
+  <el-dialog :model-value="modelValue" :title="folder ? '设置收件目录' : '新建收件目录'" width="min(560px, 94vw)" :close-on-click-modal="false" @update:model-value="emit('update:modelValue', $event)">
+    <form id="inbox-folder-form" class="folder-form" @submit.prevent="save">
+      <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
+      <label class="field"><span>目录名称</span><input v-model="form.name" maxlength="50" required placeholder="如：工行基本户流水" :disabled="busy" /></label>
+      <label class="field"><span>走哪个流程</span><select v-model="form.flow" :disabled="busy || !!folder?.files"><option v-for="flow in flows" :key="flow.value" :value="flow.value">{{ flow.label }}</option></select><small v-if="folder?.files" class="muted">已收过文件，不能改流程；需要时停用后另建一个。</small></label>
+      <fieldset><legend>哪些岗位可以放文件（管理员始终可以）</legend><label v-for="role in roles" :key="role.value" class="check"><input v-model="form.roles" type="checkbox" :value="role.value" :disabled="busy" /><span>{{ role.label }}</span></label></fieldset>
+      <label v-if="form.flow === 'bank'" class="field"><span>本方银行账号（选填）</span><input v-model="form.account" maxlength="40" :disabled="busy" /><small class="muted">文件里没有本方账号时用它；文件里的账号和它不一致时，整份不处理。</small></label>
+      <label class="check"><input v-model="form.auto_post" type="checkbox" :disabled="busy" /><span>能确定的自动入账</span></label>
+      <p class="muted">不勾选时只读取文件、给出建议，由财务点“入账”。建议先试用一段时间再打开。近 {{ trial.days }} 天按建议入账 {{ trial.accepted }} 笔，之后撤销 {{ trial.undone }} 笔。</p>
+      <label class="check"><input v-model="form.is_active" type="checkbox" :disabled="busy" /><span>启用这个目录</span></label>
+    </form>
+    <template #footer><el-button :disabled="busy" @click="emit('update:modelValue', false)">取消</el-button><el-button type="primary" native-type="submit" form="inbox-folder-form" :loading="busy">保存</el-button></template>
+  </el-dialog>
+</template>
+
+<style scoped>
+.folder-form { display: grid; gap: 12px; }
+.field { display: grid; gap: 4px; font-size: 13px; }
+.check { display: flex; align-items: center; gap: 8px; margin-right: 16px; }
+.check input { width: auto; min-height: 0; flex: none; }
+.folder-form fieldset { padding: 8px 12px; border: 1px solid var(--brand-line); border-radius: 8px; }
+.folder-form p { margin: 0; }
+</style>

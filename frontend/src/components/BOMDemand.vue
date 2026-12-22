@@ -26,6 +26,7 @@ import UnitTemplateDialog from './UnitTemplateDialog.vue'
 import BOMBorrowingDialog from './BOMBorrowingDialog.vue'
 import { pageSize } from '../pagination'
 import { partTypes, partTypeLabel, productCategories } from '../product-categories'
+import ImportColumns from './ImportColumns.vue'
 import ImportFeedback from './ImportFeedback.vue'
 import { importDestination, templateMismatch } from '../utils/import-context'
 import RecordDeletionDialog from './RecordDeletionDialog.vue'
@@ -454,12 +455,16 @@ async function revealImportResult() {
   // Scroll only the dialog body; the confirmation footer and surrounding page stay in place.
   body.scrollTop += result.getBoundingClientRect().top - body.getBoundingClientRect().top
 }
-async function importFile(event: Event) {
+const importSource = ref<File | null>(null)
+function importFile(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  if (!file) return
-  const generation = ++importGeneration
   input.value = ''
+  if (file) return readImport(file)
+}
+async function readImport(file: File, mapping?: Row) {
+  const generation = ++importGeneration
+  importSource.value = file
   busy.value = true
   error.value = ''
   importError.value = ''
@@ -471,6 +476,7 @@ async function importFile(event: Event) {
   try {
     const body = new FormData()
     body.append('file', file)
+    if (mapping) body.append('mapping', JSON.stringify(mapping))
     const result = await write(
       `/business/projects/${importingProject}/import-preview/`,
       body,
@@ -767,7 +773,7 @@ function saved() {
           <li v-else><strong>下载并填写模板</strong><div class="toolbar"><el-button :disabled="busy" @click="template()">下载 Excel 模板</el-button><el-button :disabled="busy" @click="template('html')">下载填写说明</el-button><details><summary>更多格式</summary><el-button :disabled="busy" @click="template('csv')">下载 CSV 模板</el-button></details></div>
             <details class="import-help"><summary>导入模板填写说明</summary><p>改现有 BOM 时，可在列表「导出 ▾」里选「可回导模板」，改数量后只给改过的行写变更说明，未改动的行会自动跳过。Excel 模板自带“填写说明”页和表头提示。产品编码类别、标准/非标可下拉选择，单位可选择或手填；缺少必填内容会标红。已有物料填写编码，后方资料可留空，名称等与系统不同时按系统资料为准并提示；新物料可填自编编码，并填写名称、完整型号和单位；编码留空时还须选择产品编码类别自动生成，有图件再填图号。型号按厂家确认原文保存，不自动补全。完全相同物料可复用；规格、品牌、单位相同而名称不同的也按同一物料复用并在预览提示（品牌栏填淘宝等购买渠道时需人工确认），多重匹配须明确编码。同物料同单元的重复行合并数量。需求、单元和申请信息按项目填写，已有 BOM 修改须填写变更说明。旧版模板仍可使用。</p></details>
           </li>
-          <li><strong>上传并检查问题</strong><label class="file-button">{{ preview ? '重新选择文件并预览' : '选择文件并预览' }}<input type="file" accept=".csv,.xlsx" :disabled="busy" @change="importFile" /></label></li>
+          <li><strong>上传并检查问题</strong><label class="file-button">{{ preview ? '重新选择文件并预览' : '选择文件并预览' }}<input type="file" accept=".csv,.xlsx,.xls,.txt,.pdf,.jpg,.jpeg,.png" :disabled="busy" @change="importFile" /></label><p class="muted">设计软件或客户给的其他格式也可以上传：启用 AI 识别后会认出每一列，核对后再导入。</p></li>
           <li><strong>核对后确认导入</strong> · 任一行失败整批不保存，修正后重新上传。</li>
         </ol>
         <p v-if="importFilename" class="import-filename">文件：{{ importFilename }}</p>
@@ -776,6 +782,7 @@ function saved() {
           <el-alert v-if="importError" :title="importError" type="error" :closable="false" role="alert" />
           <p v-if="mismatch"><router-link v-if="destination" :to="destination" @click="closeImport">前往{{ mismatch.title }}导入入口</router-link><span v-else>请联系具备相应权限的同事，在{{ mismatch.entry }}操作。</span> 切换后请重新选择文件。</p>
           <template v-if="preview">
+            <ImportColumns v-if="preview.recognized" :recognized="preview.recognized" :busy="busy" @submit="importSource && readImport(importSource, $event)" />
             <p role="status">{{ preview.can_import ? `校验通过，共 ${preview.lines.length} 条明细。请核对后确认导入。` : '校验未通过，尚未导入任何数据。请按文件行号修改后重新上传。' }}</p>
             <p v-if="preview.summary" class="bom-import-summary">新增 <strong>{{ preview.summary.create }}</strong> 行、修改 <strong>{{ preview.summary.update }}</strong> 行、不变 <strong>{{ preview.summary.unchanged }}</strong> 行<template v-if="preview.summary.unchanged">（与现有一致，跳过，不需要变更说明）</template><template v-if="preview.summary.merged">；<strong>{{ preview.summary.merged }}</strong> 行重复物料已合并数量</template><template v-if="previewBrandFills">；为 <strong>{{ previewBrandFills }}</strong> 行已有物料补填品牌</template>。</p>
             <details v-if="previewHints.length" class="bom-import-hints" open><summary>请核对 {{ previewHints.length }} 条自动处理：不影响导入；如有不对，改文件后重新上传</summary><ul><li v-for="hint in previewHints" :key="`${hint.row}-${hint.text}`">第 {{ hint.row }} 行 · {{ hint.text }}</li></ul></details>

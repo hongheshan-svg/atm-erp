@@ -389,8 +389,8 @@ def _recognised(preview, mapping):
     if not seen:
         return {}, []
     if not seen['confirmed'] and not mapping:
-        by = f'{seen["provider"]} 识别' if seen['by'] == 'ai' else '系统按表头'
-        raise _Rejected(f'第一次收到这种格式，{by}了列对应关系，请核对一次；以后同样格式自动处理', recognized=seen)
+        by = f'由{seen["provider"]}识别' if seen['by'] == 'ai' else '系统按表头'
+        raise _Rejected(f'第一次收到这种格式，{by}了每一列，请核对一次；以后同样格式自动处理', recognized=seen)
     notices = [notice['message'] for notice in seen['notices'][:5]]
     return ({'review': True} if seen['doubtful'] else {}), notices
 
@@ -719,13 +719,18 @@ def _page(params):
     return int(raw) if raw.isdigit() and 0 < int(raw) < 100000 else 1
 
 
+def _size(params, default):
+    raw = str(params.get('page_size') or default)
+    return min(int(raw), 200) if raw.isdigit() and int(raw) else default
+
+
 def files_view(user, params):
     queryset = InboxFile.objects.filter(folder__in=folders_for(user)).select_related('folder', 'created_by')
     if params.get('folder'):
         queryset = queryset.filter(folder=identity(params['folder'], 'folder'))
     if params.get('file'):
         queryset = queryset.filter(pk=identity(params['file'], 'file'))
-    page, size = _page(params), 20
+    page, size = _page(params), _size(params, 20)
     return {
         'count': queryset.count(),
         'page_size': size,
@@ -741,16 +746,16 @@ def entries_view(user, params):
             queryset = queryset.filter(**{path: identity(params[name], name)})
     if params.get('view') != 'all':
         queryset = queryset.filter(is_waiting=True)
-    page = _page(params)
-    rows = queryset.select_related('file__folder', 'bank', 'invoice__partner')[(page - 1) * PAGE : page * PAGE]
-    return {'count': queryset.count(), 'page_size': PAGE, 'results': [_entry_view(entry) for entry in rows]}
+    page, size = _page(params), _size(params, PAGE)
+    rows = queryset.select_related('file__folder', 'bank', 'invoice__partner')[(page - 1) * size : page * size]
+    return {'count': queryset.count(), 'page_size': size, 'results': [_entry_view(entry) for entry in rows]}
 
 
 def _entry_view(entry):
     bank, invoice, detail = entry.bank, entry.invoice, entry.detail
     if bank:
         shown = {'date': str(bank.date), 'name': bank.counterparty, 'amount': str(bank.amount), 'memo': bank.reason}
-        shown['memo'] = shown['memo'].partition('行；')[2] or shown['memo']
+        shown['memo'] = (shown['memo'].partition('行；')[2] or shown['memo']).strip('；; ')
     elif invoice:
         shown = {'date': str(invoice.invoice_date), 'name': invoice.partner.name, 'amount': str(invoice.amount)}
     else:

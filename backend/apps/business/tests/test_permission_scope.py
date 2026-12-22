@@ -418,6 +418,8 @@ PUBLIC = {
 NARROW_ROLE_ROUTES = {
     'hr_admin': {
         'api/business/partners/',
+        # 可维护供应商档案，要能看到并撤回自己登记的收款账号改动。
+        'api/business/partner-bank-changes/',
         'api/business/partners/export/',
         'api/business/partners/import-schema/',
         'api/business/partners/import-template/',
