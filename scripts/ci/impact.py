@@ -161,6 +161,7 @@ MODULE_FILES = {
         'InvoicePanel',
         'expenses',
         'paper_reading',
+        'tickets',
         'ExpenseClaimPanel',
         'CompanyExpensePanel',
         'monthly',
