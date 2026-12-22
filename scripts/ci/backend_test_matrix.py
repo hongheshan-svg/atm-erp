@@ -83,6 +83,8 @@ TARGETS = {
         'apps.business.tests.test_layouts',
         'apps.business.tests.test_paper_reading',
         'apps.business.tests.test_contract_reading',
+        'apps.business.tests.test_material_match',
+        'apps.business.tests.test_title_block',
         'apps.business.tests.test_ask_data',
         'apps.business.tests.test_partner_bank_change',
     ),
@@ -162,6 +164,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'bom': (
+        'material_match',
         'layouts',
         'erp_insights',
         'material_tracking',
@@ -302,6 +305,8 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'masterdata': (
+        'material_match',
+        'title_block',
         'layouts',
         'partner_bank_change',
         'ux_workspace',
