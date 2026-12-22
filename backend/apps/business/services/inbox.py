@@ -45,33 +45,36 @@ from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import ActionReceipt
 from apps.core.periods import mutation_lock
-from apps.core.permissions import ADMIN, has_role, require_role
+from apps.core.permissions import ADMIN, GENERAL_MANAGERS, has_role, require_role
 from apps.core.wecom import notify_on_commit, users_with_roles
 
 from ..models import BankMatch, BankRecord, Entry, InboxEntry, InboxFile, InboxFolder, Invoice, Project
-from . import bank_balance, bank_import, bank_suggest, banking, finance, invoices, sheets, transfers
+from . import bank_balance, bank_import, bank_suggest, banking, finance, inbox_papers, invoices, sheets, transfers
 from .common import audit, fields, identity, lookup, save, text
 from .invoice_matching import Matcher
 
-BANK, INVOICE = InboxFolder.Flow.BANK, InboxFolder.Flow.INVOICE
+Flow = InboxFolder.Flow
+BANK, INVOICE = Flow.BANK, Flow.INVOICE
 Status, State = InboxFile.Status, InboxEntry.State
 # 每种流程：本来就有录入权限的岗位（目录只能从中选），以及收哪些文件。
 FLOWS = {
     BANK: {'roles': ('finance',), 'hint': '银行流水：网银导出的原始文件；启用 AI 识别后，其他格式的对账单也可以'},
     INVOICE: {
         'roles': ('finance',),
-        'hint': '发票：税务系统导出的清单；启用 AI 识别后，其他清单、发票 PDF 和照片也可以',
+        'hint': '发票：税务系统导出的清单；启用 AI 识别后，其他清单、发票 PDF、OFD 和照片也可以',
     },
 }
 # 表格类流程：岗位沿用该资源的导入权限，文件要求沿用导入说明。
-TABLES = tuple(flow for flow in InboxFolder.Flow if flow not in FLOWS)
+TABLES = tuple(flow for flow in InboxFolder.Flow if flow not in FLOWS and flow not in inbox_papers.PAPERS)
 FLOWS |= {
     flow: {
         'roles': tuple(sorted(transfers.SCHEMAS[flow][0] - ADMIN)),
-        'hint': f'{flow.label}：系统导入模板；启用 AI 识别后，其他格式的表格、PDF 和照片也可以',
+        'hint': f'{flow.label}：系统导入模板；启用 AI 识别后，其他格式的表格、Word、PDF 和照片也可以',
     }
     for flow in TABLES
 }
+FLOWS |= inbox_papers.PAPERS
+PAPERS = inbox_papers.PAPERS
 ROLES = ADMIN | {role for flow in FLOWS.values() for role in flow['roles']}
 LOCK = 731960912
 # 一次请求最多连续入账多少秒；没做完返回 more，由页面接着调。
@@ -100,6 +103,24 @@ def _require(user, folder):
         raise PermissionDenied('你的岗位不能使用这个收件目录，请联系管理员在设置里调整。')
 
 
+def can_drop(user, folder):
+    """能不能以这个人的名义收服务器文件夹里的文件；报销票据要认本人，只能自己上传。"""
+    return folder.flow != Flow.TICKET and _allowed(user, folder)
+
+
+def _drop_view():
+    """服务器文件夹的状态和可选的人，只给管理员。"""
+    from . import inbox_drop
+
+    return {
+        'problem': inbox_drop.problem(),
+        'users': [
+            {'value': user.pk, 'label': _person(user), 'roles': sorted({user.role, *user.additional_roles})}
+            for user in User.objects.filter(is_active=True).order_by('pk')
+        ],
+    }
+
+
 def folders_for(user):
     require_role(user, ROLES)
     return [folder for folder in InboxFolder.objects.all() if _allowed(user, folder)]
@@ -107,15 +128,19 @@ def folders_for(user):
 
 def overview(user):
     """目录、每个目录待处理的数量，以及可选的流程和岗位；自动入账开关旁的试运行数据也在这里。"""
+    from . import inbox_drop
+
     folders = folders_for(user)
     waiting_rows = dict(_grouped(waiting(InboxEntry.objects.filter(file__folder__in=folders)), 'file__folder'))
-    files = InboxFile.objects.filter(folder__in=folders)
+    files = _visible(user)
     received = dict(_grouped(files, 'folder'))
     stuck = dict(_grouped(files.filter(status__in=[Status.PENDING, Status.REJECTED]), 'folder'))
     connected = dict(_grouped(files.filter(summary__balance=bank_balance.OK), 'folder'))
     names = dict(User.Role.choices)
+    admin = has_role(user, ADMIN)
     return {
-        'editable': has_role(user, ADMIN),
+        'editable': admin,
+        'drop': _drop_view() if admin else None,
         'folders': [
             {
                 'id': folder.pk,
@@ -127,9 +152,12 @@ def overview(user):
                 'account': folder.account,
                 'auto_post': folder.auto_post,
                 'is_active': folder.is_active,
+                'drop_user': folder.drop_user_id if admin else None,
+                'drop_place': inbox_drop.place(folder) if admin and folder.drop_user_id else '',
                 'suffixes': sheets.SUFFIXES,
                 'hint': FLOWS[folder.flow]['hint'],
                 'table': folder.flow in TABLES,
+                'paper': folder.flow in PAPERS,
                 'files': received.get(folder.pk, 0),
                 'waiting': waiting_rows.get(folder.pk, 0) + stuck.get(folder.pk, 0),
                 'balance_passed': connected.get(folder.pk, 0),
@@ -141,11 +169,12 @@ def overview(user):
                 'value': flow,
                 'label': flow.label,
                 'table': flow in TABLES,
+                'paper': flow in PAPERS,
                 'roles': [{'value': r, 'label': names[r]} for r in rule['roles']],
             }
             for flow, rule in FLOWS.items()
         ],
-        'trial': trial() if has_role(user, ADMIN) else None,
+        'trial': trial() if admin else None,
         'ai': ai.status(),
     }
 
@@ -173,8 +202,10 @@ def trial():
 def save_folder(actor, key, data, folder_id=None):
     """管理员新建或修改目录。已收过文件的目录不能改流程，改成另一种会让旧文件对不上号。"""
 
+    from . import inbox_drop
+
     def execute(user):
-        fields(data, {'name', 'flow', 'roles', 'account', 'auto_post', 'is_active'})
+        fields(data, {'name', 'flow', 'roles', 'account', 'auto_post', 'is_active', 'drop_user'})
         folder = InboxFolder.objects.select_for_update().get(pk=folder_id) if folder_id else InboxFolder()
         before = _settings(folder) if folder_id else None
         name = text(data, 'name', maximum=50)
@@ -198,7 +229,13 @@ def save_folder(actor, key, data, folder_id=None):
         folder.name, folder.flow, folder.roles = name, flow, sorted(set(roles))
         folder.account = bank_import.own_account(account)
         folder.auto_post, folder.is_active = flags['auto_post'], flags['is_active']
+        folder.drop_user = None
+        if data.get('drop_user'):
+            folder.drop_user = lookup(User, identity(data['drop_user'], 'drop_user'), 'drop_user', is_active=True)
+            if not can_drop(folder.drop_user, folder):
+                raise ValidationError({'drop_user': '这个人的岗位不能使用这个目录；报销票据只能本人在网页上传。'})
         save(folder, user)
+        transaction.on_commit(inbox_drop.prepare, robust=True)
         return audit(user, 'inbox.folder', folder, before=before, after=_settings(folder))
 
     return perform(
@@ -212,14 +249,17 @@ def save_folder(actor, key, data, folder_id=None):
 
 
 def _settings(folder):
-    return {name: getattr(folder, name) for name in ('name', 'flow', 'roles', 'account', 'auto_post', 'is_active')}
+    return {
+        name: getattr(folder, name)
+        for name in ('name', 'flow', 'roles', 'account', 'auto_post', 'is_active', 'drop_user_id')
+    }
 
 
 # ---- 收文件 ----
 
 
-def upload(actor, key, folder_id, file, account=''):
-    """收下一份文件并马上处理。同一份内容在一个目录里只收一次。"""
+def upload(actor, key, folder_id, file, account='', *, unattended=False):
+    """收下一份文件并马上处理。同一份内容在一个目录里只收一次。unattended：不是本人在页面上放的。"""
     folder = lookup(InboxFolder, folder_id, 'folder')
     _require(actor, folder)
     name, content = _content(folder, file)
@@ -234,6 +274,8 @@ def upload(actor, key, folder_id, file, account=''):
         if not current.is_active:
             raise Conflict('这个目录已停用，请放到其他目录。')
         same = current.files.filter(sha256=digest).select_related('created_by').first()
+        if same and not _visible(user).filter(pk=same.pk).exists():
+            raise Conflict('这份文件已经有人放进来过，请先确认是不是重复。')
         if same:
             raise Conflict(
                 f'这份文件已经在目录里了：{timezone.localtime(same.created_at):%Y-%m-%d %H:%M} 由'
@@ -258,7 +300,7 @@ def upload(actor, key, folder_id, file, account=''):
         for stored in written:
             stored.storage.delete(stored.name)
         raise
-    return process(actor, result['id'], {})
+    return process(actor, result['id'], {}, unattended=unattended)
 
 
 def _content(folder, file):
@@ -287,9 +329,22 @@ def _reopen(file):
     return ContentFile(content, name=file.original_name)
 
 
+# 只有放文件的本人和这些岗位能看：票据是个人的，合同按销售经理各管各的单。
+PRIVATE = {Flow.TICKET: ADMIN, Flow.CONTRACT: GENERAL_MANAGERS}
+
+
+def _visible(user):
+    """能看到的文件：PRIVATE 里的限本人，其他按目录的岗位。"""
+    files = InboxFile.objects.filter(folder__in=folders_for(user))
+    hidden = [flow for flow, roles in PRIVATE.items() if not has_role(user, roles)]
+    return files.exclude(~Q(created_by=user), folder__flow__in=hidden) if hidden else files
+
+
 def _file(user, file_id):
     file = lookup(InboxFile, file_id, 'file')
     _require(user, file.folder)
+    if not _visible(user).filter(pk=file.pk).exists():
+        raise PermissionDenied('这个目录里的文件只有放文件的本人能查看和处理。')
     return file
 
 
@@ -338,7 +393,7 @@ def _exclusive(folder):
             cursor.execute('SELECT pg_advisory_unlock(%s, %s)', [LOCK, folder.pk])
 
 
-def process(actor, file_id, data):
+def process(actor, file_id, data, *, unattended=False):
     """读取文件、登记、入账。一次没做完时返回 more 和 since，带着 since 再调一次接着做。
 
     post：目录没开自动入账时，由财务点「入账」传入；account：文件里没有本方账号时补填；
@@ -362,6 +417,8 @@ def process(actor, file_id, data):
                 _read_invoices(actor, file, post, asked, mapping)
             elif folder.flow in TABLES:
                 _read_table(actor, file, post, asked, mapping)
+            elif folder.flow in PAPERS:
+                _read_paper(actor, file, asked)
             elif file.status != Status.DONE:
                 _read_bank(actor, file, gap_reason, mapping)
         except _Rejected as exc:
@@ -374,7 +431,7 @@ def process(actor, file_id, data):
         if not more and file.processed_at is None:
             file.processed_at = timezone.now()
             file.save(update_fields=['processed_at', 'updated_at'])
-            _notify(actor, file)
+            _notify(actor, file, unattended)
     return {**file_views([file])[0], 'more': more, 'since': since.isoformat() if since else None}
 
 
@@ -624,6 +681,22 @@ def _read_table(actor, file, post, asked, mapping):
         raise _Rejected(_reason(exc)) from exc
 
 
+def _read_paper(actor, file, asked):
+    """合同、报价单、对账单、送货单、票据：读出内容并找到对应的单据，由人在原来的页面核对后保存。"""
+    if file.status == Status.DONE:
+        raise Conflict('这份文件已经处理过。')
+    if asked:
+        _conclude(actor, file, Status.DONE, f'由{_person(actor)}处理：{file.message}', {})
+        return
+    try:
+        found = inbox_papers.read(actor, file.folder.flow, _reopen(file))
+    except ValidationError as exc:
+        raise _Rejected(_reason(exc)) from exc
+    link = found.link + ('&' if '?' in found.link else '?') + f'inbox={file.pk}'
+    status = Status.DONE if found.finished else Status.PENDING
+    _conclude(actor, file, status, found.message, {} if found.finished else {'link': link})
+
+
 def _sample(resource, preview):
     """读出的内容，供人导入前核对；整列都空的不列，导入后不再保留。"""
     rows = [(row['row'], row['data'], row.get('status', '')) for row in preview['rows'][:200]]
@@ -735,7 +808,7 @@ def waiting(queryset):
 
 def pending_files(user):
     """还有事要做的文件：没处理成的，或有行要人处理的。"""
-    files = InboxFile.objects.filter(folder__in=folders_for(user))
+    files = _visible(user)
     rows = waiting(InboxEntry.objects.filter(file__in=files)).order_by().values('file')
     return files.filter(Q(status__in=[Status.PENDING, Status.REJECTED]) | Q(pk__in=rows))
 
@@ -783,6 +856,8 @@ def file_views(files, *, sample=False):
                 'recognized': summary.get('recognized'),
                 'review': summary.get('review', False),
                 'table': file.folder.flow in TABLES,
+                'paper': file.folder.flow in PAPERS,
+                'link': summary.get('link', '') if file.status == Status.PENDING else '',
                 **({'sample': summary.get('sample')} if sample else {}),
                 'waiting': count.get('waiting', 0),
                 'ready': count.get('ready', 0) or (summary.get('ready', 0) if file.status == Status.PENDING else 0),
@@ -803,7 +878,7 @@ def _size(params, default):
 
 
 def files_view(user, params):
-    queryset = InboxFile.objects.filter(folder__in=folders_for(user)).select_related('folder', 'created_by')
+    queryset = _visible(user).select_related('folder', 'created_by')
     if params.get('folder'):
         queryset = queryset.filter(folder=identity(params['folder'], 'folder'))
     if params.get('file'):
@@ -988,11 +1063,13 @@ def _undo(actor, entry, reason, void_records):
 # ---- 提醒 ----
 
 
-def _notify(actor, file):
-    """第一次处理完还有事要人做时，提醒能处理这个目录的其他人；放文件的人在页面上已经看到结果。"""
+def _notify(actor, file, unattended):
+    """第一次处理完还有事要人做时，提醒能处理这个目录的其他人；放文件的人在页面上已经看到结果，自动收的才提醒他。"""
     view = file_views([file])[0]
     if file.status == Status.REJECTED:
         problem = f'整份没有处理：{file.message}'
+    elif view['link']:
+        problem = file.message
     elif view['waiting'] or view['ready']:
         parts = [f'已入账 {view["posted"]} 笔']
         parts += [f'{view["ready"]} 笔等确认入账'] if view['ready'] else []
@@ -1001,8 +1078,11 @@ def _notify(actor, file):
     else:
         return
     roles = set(file.folder.roles) & set(FLOWS[file.folder.flow]['roles']) or ADMIN
+    people = [] if file.folder.flow in PRIVATE else users_with_roles(roles, exclude_ids=[actor.pk])
+    if unattended:
+        people.append(actor.pk)
     notify_on_commit(
-        users_with_roles(roles, exclude_ids=[actor.pk]),
+        people,
         f'收件目录「{file.folder.name}」有文件要处理',
         f'{file.original_name}：{problem}'[:400],
         f'/inbox?file={file.pk}',

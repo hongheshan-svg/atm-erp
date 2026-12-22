@@ -69,3 +69,18 @@ it('业务表格先看读出的内容再导入，不提供整份撤销', async (
   expect(detail.text()).not.toContain('整份撤销')
   detail.unmount()
 })
+
+it('单据给出去处理的入口，标为已处理前先确认', async () => {
+  files = [{ ...file, id: 8, name: '合同.pdf', flow: 'contract', status: 'pending', status_label: '待处理', message: '对应销售单 S1', paper: true, link: '/sales?section=orders&inbox=8', posted: 0, ready: 0 }]
+  vi.mocked(write).mockResolvedValue(files[0]!)
+  const wrapper = await render()
+  expect(wrapper.get('.inbox-actions a').attributes('href')).toBe('/sales?section=orders&inbox=8')
+  expect(wrapper.text()).not.toContain('共 3 行')
+  await wrapper.findAll('button').find(button => button.text() === '标为已处理')!.trigger('click')
+  await flushPromises()
+  expect(write).not.toHaveBeenCalled()
+  document.querySelector<HTMLButtonElement>('.el-message-box .el-button--primary')!.click()
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls[0]!.slice(0, 2)).toEqual(['/business/inbox/files/8/process/', { post: true }])
+  wrapper.unmount()
+})

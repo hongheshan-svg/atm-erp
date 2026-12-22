@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import BusinessTable from './BusinessTable.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useNarrow } from '../utils/media'
 import { ElDatePicker } from 'element-plus'
 import { download, read } from '../api'
@@ -17,7 +18,9 @@ import { money } from '../utils/money'
 // 往来单位统一走 RemoteSelect（见 modules/shared）：按输入分页搜索非客户单位，不再每次打开都整表下载。
 // 不限在用：已停用的供应商仍可能有待月结的收货和付款。
 const notCustomer = (partner: Row) => partner.kind !== 'customer'
-const supplier = ref<string | number>(), month = ref(today().slice(0, 7))
+const query = useRoute()?.query || {}
+// 从收件目录过来时带着认出的供应商和月份。
+const supplier = ref<string | number | undefined>(Number(query.supplier) || undefined), month = ref(/^\d{4}-\d\d$/.test(String(query.month)) ? String(query.month) : today().slice(0, 7))
 // 报告抬头用的供应商名称：报告本身只带 ID，查询时一并读取所选供应商资料（读不到只显示编号，不影响报告）。
 const supplierName = ref('')
 // 不选供应商时列出当月全部供应商（overview），选了供应商看该家逐单明细（data）。

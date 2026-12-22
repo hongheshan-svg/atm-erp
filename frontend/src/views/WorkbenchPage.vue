@@ -9,6 +9,7 @@ import { today } from '../forms'
 import { dateTimeText } from '../utils/datetime'
 import { can, operations, productionTaskKinds, user } from '../session'
 import AgentSuggestions from '../components/AgentSuggestions.vue'
+import MailInbox from '../components/MailInbox.vue'
 import TaskNotices from '../components/TaskNotices.vue'
 import RoleTaskGuide from '../components/RoleTaskGuide.vue'
 import ActionDialog from '../components/ActionDialog.vue'
@@ -340,6 +341,7 @@ onBeforeUnmount(() => {
       <el-alert v-if="work.approvals?.reversal_count" role="status" type="warning" show-icon :closable="false"
         :title="`待反审 ${work.approvals.reversal_count} 单 · 请到「采购 → 待反审」查看`" />
       <AgentSuggestions />
+      <MailInbox v-if="can(['admin', 'general_manager', 'sales_manager', 'purchase_manager', 'purchaser'])" />
       <ExceptionRadarPanel :data="exceptions" :wecom-enabled="wecomEnabled" />
       <div class="work-main" :class="{ 'no-priority': !priority.length }">
       <section class="panel work-priority" aria-labelledby="priority-heading">

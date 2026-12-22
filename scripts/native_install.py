@@ -75,6 +75,7 @@ def environment(config, data):
                 "SECRET_KEY", "ADMIN_PASSWORD", "ALLOWED_HOSTS", "APP_ENVIRONMENT"):
         env[key] = config[key]
     env.update(DEBUG="false", MEDIA_ROOT=str(data / "uploads"), PYTHONUNBUFFERED="1", PYTHONUTF8="1")
+    env['INBOX_DROP_ROOT'] = config.get('INBOX_DIR') or str(data / 'inbox')
     env['OTA_AGENT_TOKEN'] = config.get('OTA_AGENT_TOKEN', '')
     return env
 
@@ -194,7 +195,7 @@ def install(config, data):
     if not (ROOT / "frontend/dist/index.html").is_file():
         raise ValueError("缺少已构建前端，请使用原生发布包，或先在 frontend 执行 npm ci 和 npm run build")
     data.mkdir(parents=True, exist_ok=True)
-    for folder in ("uploads", "logs", "temp/client", "temp/proxy", "www"):
+    for folder in ("uploads", "inbox", "logs", "temp/client", "temp/proxy", "www"):
         (data / folder).mkdir(parents=True, exist_ok=True)
     python = python_path(data)
     if not python.exists():

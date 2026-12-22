@@ -361,7 +361,7 @@ class InvoiceDocumentTests(RecognitionFixtures, TestCase):
         self.answer = self.invoice(net='1000.00', tax='130.00', total='1130.00')
         misread = self.put(folder, self.text_pdf(total='1180.00'))
         self.assertEqual((misread['posted'], misread['ready']), (0, 1))
-        self.assertIn('“1130.00”在 PDF 文字里找不到', misread['message'])
+        self.assertIn('“1130.00”在文件原文里找不到', misread['message'])
         self.answer = self.invoice(number=number(8), total_words='壹仟壹佰捌拾圆整')
         words = self.put(folder, SimpleUploadedFile('照片.png', PNG))
         self.assertIn('大写金额是 1180.00，小写是 1130.00', words['message'])

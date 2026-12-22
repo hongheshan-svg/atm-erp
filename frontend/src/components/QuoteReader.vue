@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { read, write } from '../api'
 import { message, requestKey } from '../utils/request'
+import { useInboxFile } from '../utils/inbox-file'
 import { shrinkPhoto } from '../utils/photo'
 import type { Row } from '../types'
 import RemoteSelect from './RemoteSelect.vue'
@@ -9,7 +11,9 @@ import RemoteSelect from './RemoteSelect.vue'
 // 上传供应商报价单 → 对应到询价明细 → 填进原来的报价表，由采购核对后保存。
 const props = defineProps<{ inquiryId: number }>()
 const emit = defineEmits<{ fill: [supplier: Row, notice: string] }>()
-const supplier = ref<string | number>()
+const route = useRoute()
+// 从收件目录过来时带着认出的供应商。
+const supplier = ref<string | number | undefined>(route?.query.inbox && Number(route.query.supplier) ? Number(route.query.supplier) : undefined)
 const busy = ref(false)
 const error = ref('')
 const result = ref<Row | null>(null)
@@ -23,11 +27,17 @@ read(`/business/inquiries/${props.inquiryId}/read-quote/`).then(status => { aiRe
 const notCustomer = (partner: Row) => partner.kind !== 'customer'
 const priceOf = (line: Row) => line.price || (useConverted.value && line.converted) || (useAssumed.value && line.assume) || ''
 
-async function choose(event: Event) {
+const { inboxError, release, finish } = useInboxFile('quote', () => supplier.value, file => recognise(file))
+defineExpose({ finish })
+function choose(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file || !supplier.value) return
+  release()
+  void recognise(file)
+}
+async function recognise(file: File) {
   const current = ++generation
   busy.value = true
   error.value = ''
@@ -70,10 +80,11 @@ function fill() {
   <section class="quote-reader" aria-label="识别供应商报价单">
     <div class="pick">
       <label class="supplier"><span>报价供应商</span><RemoteSelect v-model="supplier" path="/business/partners/" label="报价供应商" :accept="notCustomer" commit-on-select /></label>
-      <label class="file-button">{{ busy ? '正在识别…' : '上传报价单' }}<input type="file" accept=".xlsx,.xls,.csv,.pdf,image/*" :disabled="busy || !supplier" aria-label="选择报价单文件" @change="choose" /></label>
+      <label class="file-button">{{ busy ? '正在识别…' : '上传报价单' }}<input type="file" accept=".xlsx,.xls,.csv,.pdf,.docx,.ofd,image/*" :disabled="busy || !supplier" aria-label="选择报价单文件" @change="choose" /></label>
     </div>
     <p class="muted">先选供应商，再传 Excel、CSV、PDF 或照片。PDF 和照片整页发给 AI 服务商；表格认不出表头时，把表头和前十几行发给 AI 认列。</p>
     <p v-if="!aiReady" class="muted">AI 识别没有启用，PDF 和照片用不了，请找管理员在“设置 → AI 识别”里打开。</p>
+    <el-alert v-if="inboxError" :title="inboxError" type="warning" :closable="false" role="alert" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <div v-if="result" class="result" role="status">
       <ul v-if="result.notices.length" class="warn"><li v-for="text in result.notices" :key="text">{{ text }}</li></ul>

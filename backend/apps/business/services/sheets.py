@@ -2,6 +2,7 @@
 
 按内容而不是扩展名判断格式（网银导出的 .xls 常常其实是网页或文本）。表格统一读成 {工作表名: 行}，合并单元格
 按左上角的值补齐；公式取文件里保存的计算结果。PDF 和图片只识别种类，由 ai_documents 交给 AI 抄录。
+Word 里有明细表格的按表格读，没有的和 OFD 一样只取文字，交给 AI 时发文字、不发图片。
 """
 
 import csv
@@ -17,14 +18,15 @@ import xlrd
 from openpyxl import load_workbook
 from rest_framework.exceptions import ValidationError
 
+from . import office_text
 from .bom_import import MAX_MERGED, check_xlsx
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_DOCUMENT = 10 * 1024 * 1024
 MAX_ROWS = 3000
 MAX_COLUMNS = 60
-TABLE, PDF, IMAGE = 'table', 'pdf', 'image'
-SUFFIXES = ('.xlsx', '.xls', '.csv', '.txt', '.pdf', '.jpg', '.jpeg', '.png')
+TABLE, PDF, IMAGE, TEXT = 'table', 'pdf', 'image', 'text'
+SUFFIXES = ('.xlsx', '.xls', '.csv', '.txt', '.pdf', '.jpg', '.jpeg', '.png', '.docx', '.ofd')
 UNREADABLE = '文件打不开，可能已损坏或设了密码。请重新导出，或另存为 XLSX 后再上传。'
 
 
@@ -37,6 +39,9 @@ class Source:
     sheets: dict = field(default_factory=dict)
     # {工作表名: {(行, 列)}}，从 0 起：竖着合并的单元格里，由第一行补给下面各行的格子。金额、数量不能这样重复计。
     copies: dict = field(default_factory=dict)
+
+    # Word、OFD 每页的文字；带表格的 Word 两样都有。
+    pages: list = field(default_factory=list)
 
     @property
     def sha(self):
@@ -79,10 +84,6 @@ def _xlsx(content, copies):
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         names = set(archive.namelist())
     if 'xl/workbook.xml' not in names:
-        if 'OFD.xml' in names:
-            raise _error('暂不支持 OFD，请在税务平台或开票软件里下载 PDF 格式后上传。')
-        if 'word/document.xml' in names:
-            raise _error('暂不支持 Word 文档，请另存为 PDF 后上传。')
         raise _error('这是压缩包，请解压后上传里面的文件。')
     check_xlsx(content, MAX_COLUMNS, MAX_ROWS, saved_values=True)
     workbook = load_workbook(io.BytesIO(content), data_only=True, keep_links=False)
@@ -233,6 +234,31 @@ def _text(content, copies):
     return {'文本': rows}
 
 
+def is_text(upload):
+    """是不是只能当文字读的 OFD。"""
+    upload.seek(0)
+    try:
+        with zipfile.ZipFile(upload) as archive:
+            return 'OFD.xml' in archive.namelist()
+    except (zipfile.BadZipFile, OSError):
+        return False
+    finally:
+        upload.seek(0)
+
+
+def _office(name, content):
+    """Word 和 OFD；不是这两种返回 None。"""
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        names = set(archive.namelist())
+    if 'OFD.xml' in names:
+        return Source(name, content, TEXT, pages=office_text.ofd(content))
+    if 'word/document.xml' in names:
+        text, tables, copies = office_text.docx(content)
+        tables = {title: _trim(rows) for title, rows in tables.items()}
+        return Source(name, content, TABLE if tables else TEXT, sheets=tables, copies=copies, pages=[text])
+    return None
+
+
 def read(upload):
     if upload is None or not hasattr(upload, 'read'):
         raise _error('请选择要上传的文件。')
@@ -261,8 +287,12 @@ def read(upload):
     copies = {}
     try:
         if head.startswith(b'PK'):
+            if found := _office(name, content):
+                return found
             sheets = _xlsx(content, copies)
         elif head.startswith(b'\xd0\xcf\x11\xe0'):
+            if name.lower().endswith('.doc'):
+                raise _error('不支持旧版 Word（.doc），请用 Word 打开后另存为 .docx。')
             sheets = _xls(content, copies)
         else:
             sheets = _text(content, copies)

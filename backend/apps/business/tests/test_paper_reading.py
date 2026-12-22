@@ -57,7 +57,7 @@ class TicketTests(RecognitionFixtures, TestCase):
         self.answer = {'tickets': [ticket(amount='93.50')]}
         file = SimpleUploadedFile('票.pdf', pdf(['Invoice 26319000000000000001', 'Total 39.50 yuan']))
         found = self.upload(self.url, file, role='member')['tickets'][0]
-        self.assertIn('“93.50”在 PDF 文字里找不到', found['warnings'])
+        self.assertIn('“93.50”在文件原文里找不到', found['warnings'])
 
     def test_same_invoice_in_two_claims_warns_applicant_and_approver(self):
         body = {

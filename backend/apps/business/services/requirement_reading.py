@@ -71,10 +71,13 @@ def _source(data, upload):
     if note:
         raise ValidationError({'text': '文件和粘贴文字请分两次整理。'})
     source = sheets.read(upload)
-    if source.kind == sheets.TABLE:
-        raise ValidationError({'file': '请上传 PDF 或 JPG、PNG 照片；表格内容请复制后粘贴。'})
+    if source.kind == sheets.TABLE and not source.pages:
+        raise ValidationError({'file': '请上传 PDF、Word 或 JPG、PNG 照片；表格内容请复制后粘贴。'})
     if not ai.status()['documents']:
         raise ValidationError({'file': '管理员还没有允许把文件发给 AI 服务商，请改为粘贴文字。'})
+    if source.pages:
+        original = '\n'.join(source.pages)
+        return f'客户技术要求：\n{original}', [], original, source.name
     pages = ai_documents.pages(source)
     original = None if any(page.scanned for page in pages) else '\n'.join(page.text for page in pages)
     return (

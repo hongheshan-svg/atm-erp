@@ -14,10 +14,10 @@ describe('固定岗位与权限并集', () => {
     manager: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'inbox', 'hr', 'masterdata', 'settings'],
     sales_manager: ['workbench', 'sales', 'inbox', 'hr', 'masterdata', 'settings'],
     purchaser: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'inbox', 'hr', 'masterdata', 'settings'],
-    warehouse: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'hr', 'masterdata', 'settings'],
+    warehouse: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'inbox', 'hr', 'masterdata', 'settings'],
     finance: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'inbox', 'hr', 'masterdata', 'settings'],
     hr_admin: ['workbench', 'inbox', 'hr', 'masterdata', 'settings'],
-    member: ['workbench', 'projects', 'bom', 'tracking', 'hr', 'masterdata', 'settings'],
+    member: ['workbench', 'projects', 'bom', 'tracking', 'inbox', 'hr', 'masterdata', 'settings'],
   }
   for (const [role, pages] of Object.entries(oldNavigation)) it(`岗位 ${role} 菜单保持准确`, () => {
     user.value = { roles: [role] }

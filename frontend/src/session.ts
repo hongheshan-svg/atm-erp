@@ -108,5 +108,5 @@ export function logout() {
   }
 }
 
-// 收件目录：各流程本来就有录入权限的岗位，与后端 services/inbox.py 的 ROLES 一致；仓库和普通成员没有可用的流程。
-export const inboxUser = () => can(['admin', 'finance', 'general_manager', 'manager', 'sales_manager', 'purchase_manager', 'purchaser', 'production_manager', 'mechanical_engineer', 'electrical_engineer', 'hr_admin'])
+// 收件目录：各流程本来就有录入权限的岗位，与后端 services/inbox.py 的 ROLES 一致；报销票据人人能放。
+export const inboxUser = () => can(['admin', 'finance', 'general_manager', 'manager', 'sales_manager', 'purchase_manager', 'purchaser', 'production_manager', 'mechanical_engineer', 'electrical_engineer', 'hr_admin', 'warehouse', 'member'])

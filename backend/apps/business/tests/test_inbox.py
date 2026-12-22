@@ -224,7 +224,7 @@ class InboxBankTests(InboxFixtures, TestCase):
         swapped = self.put(invoices, bank_file([('2026-09-01', '10000', '客户')]))
         self.assertEqual(swapped['status'], 'rejected')
         self.assertEqual((BankRecord.objects.count(), Invoice.objects.count(), InboxEntry.objects.count()), (0, 0, 0))
-        self.assertIn('只收 .xlsx', str(self.put(folder, SimpleUploadedFile('a.docx', b'PK'), status=400)))
+        self.assertIn('只收 .xlsx', str(self.put(folder, SimpleUploadedFile('a.dwg', b'PK'), status=400)))
         scan = self.put(folder, SimpleUploadedFile('a.pdf', b'%PDF-1.4'))
         self.assertIn('要靠 AI 识别，目前没有启用', scan['message'])
         self.act(scan['id'], 'remove')
@@ -622,4 +622,5 @@ class InboxTableTests(InboxFixtures, TestCase):
         self.folder('bank')
         view = self.get('purchaser', 'inbox/folders/')
         self.assertEqual((view['folders'], view['trial']), ([], None))
-        self.get('warehouse', 'inbox/folders/', status=403)
+        # 报销票据人人能放，所以都能打开收件目录，但看不到别的岗位的目录。
+        self.assertEqual(self.get('warehouse', 'inbox/folders/')['folders'], [])

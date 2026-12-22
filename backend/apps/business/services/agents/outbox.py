@@ -13,6 +13,7 @@ from apps.core import mail, wecom
 from apps.core.models import Company
 
 from ...models import AgentSuggestion, Partner
+from .. import mailroom
 from ..common import audit, save
 from .registry import AGENTS
 
@@ -28,7 +29,13 @@ def blocked(payload):
         partner = Partner.objects.filter(pk=payload['partner'], is_active=True).first()
         if partner is None or not partner.email:
             return '没有自动发出：客户与供应商档案里没有填邮箱。'
-        return '' if mail.ready() else '没有自动发出：还没有启用公司发件邮箱（设置 → 公司资料）。'
+        if not mail.ready():
+            return '没有自动发出：还没有启用公司发件邮箱（设置 → 公司资料）。'
+        # 对方已经回信、还没人看：先看回信，别再催。发货、质保这类通知不受影响。
+        letter = None if payload.get('notice') else mailroom.unread_from(partner)
+        if letter:
+            return f'没有自动发出：{partner.name} {timezone.localdate(letter.received_at)} 有来信还没处理，请先看来信。'
+        return ''
     user = get_user_model().objects.filter(pk=payload['user'], is_active=True).first()
     if user is None or not user.wecom_userid:
         return '没有自动发出：对方账号没有绑定企业微信。'
@@ -52,7 +59,7 @@ def _merged(messages):
     )
 
 
-def _finish(rows, owner, *, detail='', problem='', unsure=False):
+def _finish(rows, owner, *, detail='', problem='', unsure=False, number=''):
     for row in rows:
         with transaction.atomic():
             row = AgentSuggestion.objects.select_for_update().get(pk=row.pk)
@@ -65,6 +72,8 @@ def _finish(rows, owner, *, detail='', problem='', unsure=False):
                 save(row, owner)
                 continue
             row.status, row.handled_at, row.result = 'auto', timezone.now(), {'detail': detail}
+            if number:
+                row.result['message_id'] = number
             save(row, owner)
             audit(owner, 'agent.auto', row, agent=row.agent, kind=row.kind)
         after = AGENTS[row.agent].send[row.kind]
@@ -98,7 +107,7 @@ def _mail(owner, rows):
             partner = Partner.objects.get(pk=partner_id)
             subject = group[0].payload['subject']
             try:
-                mail.send(
+                number = mail.send(
                     backend, partner.email, subject, _merged([row.message for row in group]) + sign(group[0].payload)
                 )
             except mail.NotSent as exc:
@@ -113,7 +122,7 @@ def _mail(owner, rows):
                     problem='没有自动发出：邮件服务器断开，下次再试。',
                 )
             else:
-                _finish(group, owner, detail=f'已发邮件给 {partner.name}（{partner.email}）。')
+                _finish(group, owner, detail=f'已发邮件给 {partner.name}（{partner.email}）。', number=number)
     finally:
         try:
             backend.close()

@@ -174,11 +174,12 @@ MODULES = (
     {
         'key': 'partners',
         'label': '基础资料 · 往来单位',
-        'description': '客户与供应商主数据（含已停用和软删除历史，清空后编码可重新使用）',
+        'description': '客户与供应商主数据、来信及附件（含已停用和软删除历史，清空后编码可重新使用）',
         'cascades': ('projects', 'sales', 'purchases'),
         'document_field': None,
         'tables': (
             ('partner_bank_changes', '收款账号变更登记', models.PartnerBankChange),
+            ('mail_messages', '客户和供应商来信', models.MailMessage),
             ('partners', '往来单位', models.Partner),
         ),
     },
@@ -420,6 +421,12 @@ def purge(actor, key, data):
         if 'finance' in cleared:
             # 收件目录的原文件和附件在同一个存储里，记录删掉后一并清理。
             file_names += list(models.InboxFile.objects.exclude(file='').values_list('file', flat=True))
+        if 'partners' in cleared:
+            file_names += [
+                item['file']
+                for items in models.MailMessage.all_objects.values_list('attachments', flat=True)
+                for item in items
+            ]
         storage = models.Document._meta.get_field('file').storage
 
         deleted_counts = {m: 0 for m in expanded}
@@ -611,6 +618,7 @@ def purge(actor, key, data):
 
             if 'partners' in cleared:
                 record_delete('partners', '收款账号变更登记', _delete_table(cursor, models.PartnerBankChange))
+                record_delete('partners', '客户和供应商来信', _delete_table(cursor, models.MailMessage))
                 record_delete('partners', '往来单位', _delete_table(cursor, models.Partner))
 
         total_deleted = sum(deleted_counts.values())

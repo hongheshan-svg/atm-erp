@@ -181,6 +181,7 @@ MODULE_FILES = {
         'InboxPanel',
         'InboxPage',
         'InboxFolderDialog',
+        'inbox_drop',
         'bank_balance',
         'InvoiceMatchDialog',
         'InvoicePanel',
@@ -462,6 +463,7 @@ SHARED_PATHS = (
             # 认列、读表和 PDF/图片识别：各导入入口共用。
             'backend/apps/business/services/layouts.py',
             'backend/apps/business/services/sheets.py',
+            'backend/apps/business/services/office_text.py',
             'backend/apps/business/services/ai_documents.py',
             'backend/apps/business/services/pdf_worker.py',
             'frontend/src/components/ImportColumns.vue',
@@ -503,9 +505,31 @@ SHARED_PATHS = (
         ('accounts',),
     ),
     (
-        # 发件邮箱在设置页，岗位助手用它给供应商、客户发信。
-        ('backend/apps/core/mail.py', 'backend/apps/core/tests/mail_server.py', 'backend/apps/core/tests/test_mail.py'),
-        ('accounts', 'purchases', 'projects'),
+        # 公司邮箱在设置页，岗位助手用它给供应商、客户发信；来信列在工作台。
+        (
+            'backend/apps/core/mail.py',
+            'backend/apps/core/mailbox.py',
+            'backend/apps/core/tests/mail_server.py',
+            'backend/apps/core/tests/imap_server.py',
+            'backend/apps/core/tests/test_mail.py',
+            'backend/apps/business/services/mailroom.py',
+            'backend/apps/business/api/mailroom.py',
+            'backend/apps/business/models/mailroom.py',
+            'backend/apps/business/tests/test_mailroom.py',
+            'frontend/src/components/MailInbox.vue',
+            'frontend/src/components/MailInbox.spec.ts',
+        ),
+        ('accounts', 'sales', 'purchases', 'projects', 'finance'),
+    ),
+    (
+        # 收件目录里的单据交给各模块原来的识别入口。
+        (
+            'backend/apps/business/services/inbox_papers.py',
+            'backend/apps/business/tests/test_inbox_papers.py',
+            'frontend/src/utils/inbox-file.ts',
+            'frontend/src/utils/inbox-file.spec.ts',
+        ),
+        ('sales', 'purchases', 'inventory', 'finance', 'hr'),
     ),
     (
         # AI 服务商设置在设置页，识别用在各导入入口和收件目录。

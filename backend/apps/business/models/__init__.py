@@ -32,6 +32,7 @@ from .hr import (
 )
 from .inbox import InboxEntry, InboxFile, InboxFolder
 from .inventory import IssueSlip, ReservationRelease, Stock, StockMove, StockReversal, StocktakeBatch, StocktakeLine
+from .mailroom import MailMessage
 from .masterdata import Item, Partner, PartnerBankChange, PriceAgreement, UnitTemplate, UnitTemplateLine
 from .procurement import (
     Inquiry,
@@ -108,6 +109,7 @@ __all__ = [
     'UnitTemplateLine',
     'PartnerBankChange',
     'InboxFolder',
+    'MailMessage',
     'InboxFile',
     'InboxEntry',
     'AgentSetting',

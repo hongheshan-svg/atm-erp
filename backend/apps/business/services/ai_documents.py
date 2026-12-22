@@ -1,6 +1,6 @@
 """PDF 和图片：交给 AI 逐字抄录，再由程序核对抄得对不对。
 
-带文字的 PDF 可以逐个核对数字；扫描件和照片没有文字可比，一律提示对照原件，自动入账的目录也不会直接入账。
+Word、OFD 只发文字，不发图片。带文字的 PDF、Word、OFD 可以逐个核对数字；扫描件和照片没有文字可比，一律提示对照原件，自动入账的目录也不会直接入账。
 """
 
 import base64
@@ -102,6 +102,19 @@ class Page:
     text: str = ''
 
     @property
+    def shown(self):
+        """发给 AI 的图片；Word、OFD 没有图片，只发文字。"""
+        return [(self.mime, self.image)] if self.image else []
+
+    def describe(self, number, count):
+        head = f'第 {number} 页，共 {count} 页。'
+        return (
+            head
+            if self.image
+            else f'{head}这一页没有图片，下面是从文件里直接读出的文字，按同样的要求处理：\n{self.text}'
+        )
+
+    @property
     def scanned(self):
         return len(re.sub(r'\s', '', self.text)) < 20
 
@@ -118,6 +131,8 @@ class Transcript:
 def pages(source):
     if source.kind == sheets.IMAGE:
         return [Page(source.content, source.mime)]
+    if source.pages:
+        return [Page(b'', '', text) for text in source.pages]
     try:
         result = subprocess.run(
             [sys.executable, str(Path(__file__).with_name('pdf_worker.py')), str(MAX_PAGES)],
@@ -138,9 +153,13 @@ def _ask(source, rules, schema, *, actor, purpose):
     """同一份文件短时间内重新上传（改对应关系、补账号）不重复花钱，也不会两次抄得不一样。"""
     state = ai.status()
     if not state['ready']:
-        raise _error('PDF 和图片要靠 AI 识别，目前没有启用。请管理员在“设置 → AI 识别”里选择服务商，或改用表格文件。')
+        raise _error(
+            'PDF、Word、OFD 和图片要靠 AI 识别，目前没有启用。请管理员在“设置 → AI 识别”里选择服务商，或改用表格文件。'
+        )
     if not state['documents']:
-        raise _error('PDF 和图片只能整页发给 AI 服务商，管理员还没有允许。请在“设置 → AI 识别”里打开，或改用表格文件。')
+        raise _error(
+            'PDF、Word、OFD 和图片只能整页发给 AI 服务商，管理员还没有允许。请在“设置 → AI 识别”里打开，或改用表格文件。'
+        )
     config = ai.current()
     key = f'ai:document:{purpose}:{source.sha}:{config.provider.key}:{config.model}'
     found = cache.get(key)
@@ -149,12 +168,12 @@ def _ask(source, rules, schema, *, actor, purpose):
         try:
             found = ai.ask(
                 rules,
-                [f'第 {number} 页，共 {len(parts)} 页。' for number in range(1, len(parts) + 1)],
+                [page.describe(number, len(parts)) for number, page in enumerate(parts, 1)],
                 schema,
                 actor=actor,
                 purpose=purpose,
                 source=source.name,
-                images=[[(page.mime, page.image)] for page in parts],
+                images=[page.shown for page in parts],
             )
         except ai.AIError as exc:
             raise _error(exc.message) from exc
@@ -186,7 +205,7 @@ def _doubt(page, values):
         return ''
     text = page.text.translate(WIDE)
     missing = [str(value) for value in values if len(re.findall(r'\d', str(value))) > 1 and not _printed(value, text)]
-    return f'“{missing[0]}”在 PDF 文字里找不到' if missing else ''
+    return f'“{missing[0]}”在文件原文里找不到' if missing else ''
 
 
 def grid(source, actor):

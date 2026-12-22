@@ -75,6 +75,7 @@ from .api.inventory import (
     StockView,
 )
 from .api.invoices import InvoiceAttachView, InvoiceImportView, InvoiceMatchView, InvoiceView, InvoiceVoidView
+from .api.mailroom import MailActionView, MailAttachmentView, MailFetchView, MailView
 from .api.masterdata import ItemView, PartnerBankChangeView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
 from .api.module_purge import ModulePurgeView
@@ -189,6 +190,10 @@ urlpatterns = [
     path('agents/check/', AgentCheckView.as_view()),
     path('agents/settings/', AgentSettingsView.as_view()),
     path('agents/settings/<str:name>/', AgentSettingView.as_view()),
+    path('mail/', MailView.as_view()),
+    path('mail/fetch/', MailFetchView.as_view()),
+    path('mail/<int:pk>/attachments/<int:index>/', MailAttachmentView.as_view()),
+    path('mail/<int:pk>/<str:name>/', MailActionView.as_view()),
     path('inbox/folders/', InboxFolderView.as_view()),
     path('inbox/folders/<int:pk>/', InboxFolderDetailView.as_view()),
     path('inbox/folders/<int:pk>/upload/', InboxUploadView.as_view()),

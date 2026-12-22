@@ -26,7 +26,7 @@ it('测试失败时显示原因', async () => {
   vi.mocked(write).mockResolvedValue({ sent: false, detail: '连不上邮件服务器。' })
   const wrapper = mount(MailSettingsPanel, { global: { plugins: [ElementPlus] } })
   await flushPromises()
-  await wrapper.findAll('button').find(b => b.text().includes('测试邮件'))!.trigger('click')
+  await wrapper.findAll('button').find(b => b.text().includes('测试收发'))!.trigger('click')
   await flushPromises()
   expect(wrapper.get('[role="alert"]').text()).toContain('连不上')
 })

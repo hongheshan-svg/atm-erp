@@ -28,7 +28,7 @@ const knownAccounts = ref<string[]>([])
 const ai = ref<Row>({ ready: false, documents: false, name: '' })
 const accept = computed(() => {
   const base = billImport.value ? ['.csv', '.xls', '.xlsx'] : bankImport.value ? ['.xls', '.xlsx'] : ['.csv', '.xlsx']
-  return [...new Set([...base, ...(ai.value.ready ? ['.xls', '.xlsx', '.csv', '.txt'] : []), ...(ai.value.documents ? ['.pdf', '.jpg', '.jpeg', '.png'] : [])])].join(',')
+  return [...new Set([...base, ...(ai.value.ready ? ['.xls', '.xlsx', '.csv', '.txt'] : []), ...(ai.value.documents ? ['.pdf', '.docx', '.ofd', '.jpg', '.jpeg', '.png'] : [])])].join(',')
 })
 const lastFile = ref<File | null>(null)
 const feedbackStart = ref<HTMLElement>()

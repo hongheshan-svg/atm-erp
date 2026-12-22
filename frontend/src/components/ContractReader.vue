@@ -5,6 +5,7 @@ import { read, write } from '../api'
 import { actionCommand, createCommand } from '../business'
 import { message, requestKey } from '../utils/request'
 import { money } from '../utils/money'
+import { useInboxFile } from '../utils/inbox-file'
 import { shrinkPhoto } from '../utils/photo'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
@@ -43,8 +44,11 @@ function choose(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file) void recognise(file)
+  if (!file) return
+  release()
+  void recognise(file)
 }
+const { inboxError, release, finish } = useInboxFile('contract', () => available.value, recognise)
 
 async function run(work: () => Promise<void>) {
   busy.value = true
@@ -100,6 +104,7 @@ async function saved(result?: Row) {
   const file = original
   if (!current?.id || !file) return
   contract.value = null
+  void finish()
   try {
     const body = new FormData()
     body.append('sale', String(current.id))
@@ -113,8 +118,9 @@ async function saved(result?: Row) {
 
 <template>
   <section v-if="available" class="contract-reader" aria-label="识别合同">
-    <label class="file-button">{{ busy && !contract ? '正在识别…' : '上传签署的合同' }}<input type="file" accept="image/*,.pdf" :disabled="busy" aria-label="选择合同 PDF 或照片" @change="choose" /></label>
+    <label class="file-button">{{ busy && !contract ? '正在识别…' : '上传签署的合同' }}<input type="file" accept="image/*,.pdf,.docx,.ofd" :disabled="busy" aria-label="选择合同 PDF 或照片" @change="choose" /></label>
     <span class="muted">系统读出金额和付款节点，找到对应的销售单，核对后签约。多页合同请合成一个 PDF，最多 10 页。</span>
+    <el-alert v-if="inboxError" :title="inboxError" type="warning" :closable="false" role="alert" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <div v-if="contract" class="contract-result" role="status">
       <p><strong>{{ contract.buyer || '没有读出买方' }}</strong><template v-if="contract.contract_number"> · 合同 {{ contract.contract_number }}</template><template v-if="contract.total"> · {{ money(contract.total) }} 元</template><template v-if="contract.date"> · {{ contract.date }} 签订</template> · {{ contract.milestones.length }} 笔付款</p>

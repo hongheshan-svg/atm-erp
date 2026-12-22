@@ -16,7 +16,11 @@ logger = logging.getLogger(__name__)
 INTERVAL = 300
 FIRST_WAIT = 60  # 启动后先让网页和健康检查正常
 LOCK = 731960914
-TASKS = ('apps.business.services.agents.runner.daily',)
+TASKS = (
+    'apps.business.services.inbox_drop.scan',
+    'apps.business.services.mailroom.collect',
+    'apps.business.services.agents.runner.daily',
+)
 
 
 def tick():

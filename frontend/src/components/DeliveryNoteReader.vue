@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { read, write } from '../api'
 import { actionCommand } from '../business'
 import { message, requestKey } from '../utils/request'
+import { useInboxFile } from '../utils/inbox-file'
 import { shrinkPhoto } from '../utils/photo'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
@@ -22,11 +23,16 @@ let generation = 0
 onBeforeUnmount(() => { generation++ })
 read('/business/purchases/read-delivery/').then(status => { available.value = !!status?.ready && !!status.documents }).catch(() => {})
 
-async function choose(event: Event) {
+const { inboxError, release, finish } = useInboxFile('delivery', () => available.value, file => recognise(file))
+function choose(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  release()
+  void recognise(file)
+}
+async function recognise(file: File) {
   const current = ++generation
   busy.value = true
   error.value = ''
@@ -77,6 +83,7 @@ async function saved() {
   emit('changed')
   if (!purchase || !file) return
   done.value.push(purchase.id)
+  void finish()
   try {
     const body = new FormData()
     body.append('purchase', String(purchase.id))
@@ -90,8 +97,9 @@ async function saved() {
 
 <template>
   <section v-if="available" class="delivery-note" aria-label="识别送货单">
-    <label class="file-button">{{ busy && !note ? '正在识别…' : '拍照 / 上传送货单' }}<input type="file" accept="image/*,.pdf" :disabled="busy" aria-label="选择送货单照片或 PDF" @change="choose" /></label>
+    <label class="file-button">{{ busy && !note ? '正在识别…' : '拍照 / 上传送货单' }}<input type="file" accept="image/*,.pdf,.docx,.ofd" :disabled="busy" aria-label="选择送货单照片或 PDF" @change="choose" /></label>
     <span class="muted">系统找出对应的采购单并填好数量，核对后再入库。</span>
+    <el-alert v-if="inboxError" :title="inboxError" type="warning" :closable="false" role="alert" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <div v-if="note" class="delivery-result" role="status">
       <p><strong>{{ note.supplier || '没有读出送货单位' }}</strong><template v-if="note.number"> · 送货单号 {{ note.number }}</template><template v-if="note.date"> · {{ note.date }}</template> · 共 {{ note.rows.length }} 行</p>

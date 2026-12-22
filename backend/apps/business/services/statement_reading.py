@@ -281,14 +281,8 @@ def _compare_pair(row, other, money):
     return [_difference(kinds[0], row, other, details) | {'kinds': kinds}] if kinds else []
 
 
-def compare(actor, data, upload):
-    require_role(actor, PURCHASE_MONEY_READERS)
-    supplier = identity(data.get('supplier'), 'supplier')
-    month = str(data.get('month') or '')
-    start, end = monthly.bounds(month)
-    partner = get_object_or_404(Partner.all_objects, pk=supplier)
-    ours = _ours(monthly.detail_rows(actor, supplier, month))
-    read = documents.read(
+def read_file(actor, upload):
+    return documents.read(
         upload,
         columns=COLUMNS,
         title='供应商月度对账单',
@@ -299,6 +293,22 @@ def compare(actor, data, upload):
         actor=actor,
         limit=MAX_LINES,
     )
+
+
+def month_of(read):
+    """明细日期全在同一个月才算认出月份；跨月的由人选。"""
+    months = {day[:7] for day in (_theirs(row)['date'] for row in read.rows) if day}
+    return months.pop() if len(months) == 1 else ''
+
+
+def compare(actor, data, upload, read=None):
+    require_role(actor, PURCHASE_MONEY_READERS)
+    supplier = identity(data.get('supplier'), 'supplier')
+    month = str(data.get('month') or '')
+    start, end = monthly.bounds(month)
+    partner = get_object_or_404(Partner.all_objects, pk=supplier)
+    ours = _ours(monthly.detail_rows(actor, supplier, month))
+    read = read or read_file(actor, upload)
     head, notices, skipped = read.head, [], list(read.skipped)
     theirs = []
     for raw in read.rows:
@@ -375,6 +385,7 @@ def compare(actor, data, upload):
         'supplier_read': name,
         'month': month,
         'through': str(end),
+        'complete': complete and not read.scanned and not any(row.get('doubt') for row in read.rows),
         'by': read.by,
         'provider': read.provider,
         'their_rows': len(theirs),

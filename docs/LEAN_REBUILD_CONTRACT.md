@@ -493,10 +493,14 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET/POST /api/business/sales/{id}/read-requirements/`，`GET …/similar-projects/` | 整理客户技术要求；按关键词找本人可见的类似项目，看不到的金额不返回 |
 | `GET/POST /api/business/reports/weekly/` | `scope=business\|project`；`GET` 为程序稿，`POST` 请 AI 润色（须 `report_polish` 已打开） |
 | `GET /api/business/agents/suggestions/`，`POST …/{id}/confirm\|done\|dismiss/`，`POST …/agents/check/` | 岗位助手建议，仅负责人本人；`items` 是要人处理的（`blocked` 为没办成的原因），`recent` 是最近 7 天自动办的；`confirm` 带 `digest`，按现状重查后走原业务服务 |
-| `GET/POST /api/core/mail/settings/`，`POST …/test/` | 仅管理员；公司发件邮箱，只允许 SSL 或 STARTTLS，授权码加密且不回显，换服务器或邮箱须重填；测试邮件只发给自己 |
+| `GET/POST /api/core/mail/settings/`，`POST …/test/` | 仅管理员；公司邮箱：发信只允许 SSL 或 STARTTLS，授权码加密且不回显，换服务器或邮箱须重填；测试邮件只发给自己；`receive`、`imap_host`、`imap_port` 为收信，只用 SSL |
+| `GET /api/business/mail/`，`POST …/fetch/`、`…/{id}/done\|file/`，`GET …/{id}/attachments/{n}/` | 来信（管理员、总经理、采购、销售经理）；`handled=1` 列已处理的；`file` 带 `{folder, attachment}` 把附件放进收件目录 |
+| `GET /api/core/ai/usage/` | 仅管理员；按月的 AI 用量和费用 |
 | `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, owner, auto}`，另看运行情况和采用数量，看不到建议内容 |
 | `POST /api/business/hr-payroll/import-tax/preview/` | 财务预览个税文件（`month`、`run_type`、`file`，可带 `mapping`），返回 `token`；`import-tax` 凭 `token` 确认，仍接受标准格式文件 |
 
 各导入预览接口（含承兑汇票、考勤、个税）可带 `mapping`（JSON：`sheet`、`header_row`、`columns`、`defaults`），响应的 `recognized` 说明列对应关系及由谁认出。确认过的对应关系存于 `lean_import_layout`，只含表头，不含业务数据，清空业务模块时保留。
 
-岗位助手没有自己的权限：以负责人的数据范围查询，办理时以负责人本人账号重新授权并走原业务服务，每件事独立成败。对外消息在事务提交后发送，先认领再发，结果不确定的不重发。只有已发生的银行收付可以自动入账，条件与收件目录的确定匹配相同。可按日幂等地运行 `python manage.py run_agents`；没有定时任务时，由负责人当天首次打开工作台触发。
+岗位助手没有自己的权限：以负责人的数据范围查询，办理时以负责人本人账号重新授权并走原业务服务，每件事独立成败。对外消息在事务提交后发送，先认领再发，结果不确定的不重发。只有已发生的银行收付可以自动入账，条件与收件目录的确定匹配相同。应用进程内的后台巡查每 5 分钟一轮：收服务器文件夹、收信，并在工作日 8:30 后运行当天还没运行的助手；`BACKGROUND_TASKS=0` 关闭。也可按日幂等地运行 `python manage.py run_agents`。
+
+单据类目录（`contract`、`quote`、`statement`、`delivery`、`ticket`）只读取并返回 `link`，不写业务记录；`process` 带 `post` 表示标为已处理。报销票据只对放文件的本人和管理员可见，合同只对本人、总经理和管理员可见。服务器文件夹由 `INBOX_DROP_ROOT` 指定，以目录的 `drop_user` 名义走同一个 `upload`，不处理链接和正在写入的文件。来信只保存回复本系统的和发件人是往来单位的，只读打开邮箱，不触发任何业务动作。

@@ -46,6 +46,7 @@ services:
       SECRET_KEY: ${LEAN_SECRET_KEY:?Set LEAN_SECRET_KEY}
       ADMIN_PASSWORD: ${LEAN_ADMIN_PASSWORD:-}
       ALLOWED_HOSTS: ${LEAN_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      INBOX_DROP_ROOT: /app/inbox
       DB_HOST: postgres
       DB_NAME: atm_erp_lean
       DB_USER: atm_erp_lean
@@ -59,6 +60,8 @@ services:
     volumes:
       - lean_uploads:/app/uploads
       - lean_runtime:/app/runtime
+      # 收件目录的服务器文件夹；LEAN_INBOX_DIR 可改成服务器上的共享文件夹（须让容器用户 10001 可读写）。
+      - ${LEAN_INBOX_DIR:-lean_inbox}:/app/inbox
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -72,4 +75,5 @@ volumes:
   # 不随镜像替换；禁止用 docker compose down -v 升级或修复服务。
   lean_postgres:
   lean_uploads:
+  lean_inbox:
   lean_runtime:

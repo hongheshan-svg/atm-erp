@@ -33,3 +33,4 @@ REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'] = {  # noqa: F405
     'user': None,
 }
 BACKGROUND_TASKS = False
+INBOX_DROP_ROOT = ''

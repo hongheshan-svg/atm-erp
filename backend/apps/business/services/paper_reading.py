@@ -84,8 +84,8 @@ DELIVERY_SCHEMA = _object(DELIVERY_HEAD, lines={'type': 'array', 'items': _objec
 
 def _source(upload):
     source = sheets.read(upload)
-    if source.kind == sheets.TABLE:
-        raise ValidationError({'file': '请上传 PDF 或 JPG、PNG 照片。'})
+    if source.kind == sheets.TABLE and not source.pages:
+        raise ValidationError({'file': '请上传 PDF、Word、OFD 或 JPG、PNG 照片。'})
     return source
 
 

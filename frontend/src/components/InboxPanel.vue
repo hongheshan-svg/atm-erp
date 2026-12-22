@@ -123,6 +123,10 @@ async function post(row: Row) {
   try { await ElMessageBox.confirm(`将${word} ${row.ready} 行。${row.review ? '这份文件有看不清或核对不上的地方，请确认已和原件比对。' : ''}${row.table ? '导入后要更正，请到对应模块里逐条修改。' : '入账后仍可整份撤销。'}`, `确认${word}`, { confirmButtonText: word, cancelButtonText: '再看看' }) } catch { return }
   await run(`正在${word}…`, () => act(row.id, 'process', { post: true }))
 }
+async function finish(row: Row) {
+  try { await ElMessageBox.confirm(`“${row.name}”不再提醒。系统里不会因此登记任何内容，请确认已经另外办好或不用办。`, '标为已处理', { confirmButtonText: '标为已处理', cancelButtonText: '取消' }) } catch { return }
+  await run('正在保存…', () => act(row.id, 'process', { post: true }))
+}
 const undoing = ref<Row | null>(null)
 const undo = ref({ reason: '', void_records: false })
 async function revert() {
@@ -151,7 +155,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
 
 <template>
   <section class="inbox" aria-label="收件目录">
-    <header class="inbox-head"><p class="muted">把文件拖进对应的目录，系统会读取、核对并登记；重复的自动跳过，拿不准的列在下面等人处理。</p><el-button v-if="data?.editable" @click="edit(null)">新建目录</el-button></header>
+    <header class="inbox-head"><p class="muted">把文件拖进对应的目录，系统会读取、核对并登记；重复的自动跳过，拿不准的列在下面等人处理。合同、报价单、送货单和票据读出后点“去处理”，核对后保存。</p><el-button v-if="data?.editable" @click="edit(null)">新建目录</el-button></header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <p v-if="busy" class="inbox-busy" role="status">{{ busy }}</p>
     <p v-if="data && !data.ai.ready" class="muted">AI 识别没有启用：目前只认已支持的网银原表、税务系统清单和确认过的格式。<router-link v-if="can(['admin'])" to="/settings?section=ai">去启用</router-link><span v-else>需要识别其他格式时，请联系管理员在设置里启用。</span></p>
@@ -160,7 +164,8 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
       <article v-for="item in folders" :key="item.id" class="panel inbox-folder" :class="{ dragging: dragging === item.id, off: !item.is_active }" @dragover.prevent="dragging = item.id" @dragleave="dragging = 0" @drop.prevent="drop(item, $event)">
         <h3>{{ item.name }}<small>{{ item.flow_label }}{{ item.is_active ? '' : ' · 已停用' }}</small></h3>
         <p class="muted">{{ item.hint }}</p>
-        <p>{{ item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
+        <p>{{ item.paper ? '读出后由人核对保存' : item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
+        <p v-if="item.drop_user && data?.drop && !data.drop.problem" class="muted">服务器文件夹：{{ item.drop_place }}</p>
         <p v-if="item.waiting"><strong>{{ item.waiting }} 项要处理</strong></p>
         <div class="toolbar"><label v-if="item.is_active" class="file-button">选择文件或拖到这里<input type="file" multiple :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="`放入${item.name}`" @change="pick(item, $event)" /></label><el-button v-if="data?.editable" text :disabled="!!busy" @click="edit(item)">设置</el-button></div>
       </article>
@@ -182,10 +187,12 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
     <h3>{{ focus ? '文件' : '收到的文件' }}</h3>
     <BusinessTable label="收到的文件" :data="files.results" empty-text="还没有收到文件">
       <el-table-column label="文件" min-width="220"><template #default="{ row }"><router-link class="inbox-name" :to="{ query: { ...route.query, file: String(row.id) } }">{{ row.name }}</router-link><small class="inbox-sub">{{ row.folder_name }} · {{ row.uploaded_by }} · {{ dateTimeText(row.uploaded_at) }}</small></template></el-table-column>
-      <el-table-column label="结果" min-width="280"><template #default="{ row }"><strong :class="{ 'inbox-warn': row.status === 'rejected' }">{{ row.finished || row.status !== 'done' ? row.status_label : '没有处理完' }}</strong><small v-if="row.status !== 'rejected'" class="inbox-sub">{{ summary(row) }}</small><small v-if="row.message" class="inbox-sub">{{ row.message }}</small></template></el-table-column>
+      <el-table-column label="结果" min-width="280"><template #default="{ row }"><strong :class="{ 'inbox-warn': row.status === 'rejected' }">{{ row.finished || row.status !== 'done' ? row.status_label : '没有处理完' }}</strong><small v-if="row.status !== 'rejected' && !row.paper" class="inbox-sub">{{ summary(row) }}</small><small v-if="row.message" class="inbox-sub">{{ row.message }}</small></template></el-table-column>
       <el-table-column label="操作" min-width="230"><template #default="{ row }"><div class="inbox-actions">
         <el-button v-if="row.ready && row.table && !focus" type="primary" size="small" @click="open(row.id)">查看并导入</el-button>
         <el-button v-else-if="row.ready" type="primary" size="small" :disabled="!!busy" @click="post(row)">{{ row.table ? '导入' : '入账' }} {{ row.ready }} 行</el-button>
+        <router-link v-if="row.link" class="el-button el-button--primary el-button--small" :to="row.link">去处理</router-link>
+        <el-button v-if="row.link" size="small" :disabled="!!busy" @click="finish(row)">标为已处理</el-button>
         <el-button v-if="row.account_required" type="primary" size="small" :disabled="!!busy" @click="fill(row)">补填账号</el-button>
         <el-button v-else-if="row.gap" size="small" :disabled="!!busy" @click="passGap(row)">核对后仍要导入</el-button>
         <el-button v-else-if="row.recognized && row.status === 'rejected'" type="primary" size="small" @click="open(row.id)">核对列</el-button>
@@ -197,7 +204,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
     </BusinessTable>
     <ListPagination :page="filePage" :total="files.count" @change="filePage = $event" />
 
-    <template v-if="!focused?.table">
+    <template v-if="!focused?.table && !focused?.paper">
     <div class="inbox-head"><h3>{{ showAll && focus ? '每一行的去向' : '要人处理的' }}（{{ entries.count }}）</h3><label v-if="focus" class="inbox-check"><input v-model="showAll" type="checkbox" />显示全部行</label><el-button v-if="selected.length" :disabled="!!busy" @click="dismiss">把选中的 {{ selected.length }} 行标为不用处理</el-button></div>
     <BusinessTable label="文件明细" :data="entries.results" empty-text="没有要处理的行">
       <el-table-column label="" width="46"><template #default="{ row }"><input v-if="row.waiting" v-model="selected" type="checkbox" :value="row.id" :aria-label="`选择第 ${row.row} 行`" /></template></el-table-column>
@@ -210,7 +217,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
     <ListPagination :page="entryPage" :total="entries.count" @change="entryPage = $event" />
     </template>
 
-    <InboxFolderDialog v-if="data" v-model="editing" :folder="folder" :flows="data.flows" :trial="data.trial" @saved="load" />
+    <InboxFolderDialog v-if="data" v-model="editing" :folder="folder" :flows="data.flows" :trial="data.trial" :drop="data.drop" @saved="load" />
     <el-dialog :model-value="!!undoing" title="整份撤销入账" width="min(520px, 94vw)" @update:model-value="undoing = null">
       <p>撤销“{{ undoing?.name }}”入账产生的匹配、收付款和发票登记；人工另外做的不受影响。</p>
       <label class="field">原因<input v-model="undo.reason" maxlength="300" aria-label="撤销原因" /></label>

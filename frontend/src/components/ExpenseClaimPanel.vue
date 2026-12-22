@@ -9,6 +9,7 @@ import { pageSize } from '../pagination'
 import { can, operations } from '../session'
 import { useNarrow } from '../utils/media'
 import { money } from '../utils/money'
+import { useInboxFile } from '../utils/inbox-file'
 import { shrinkPhoto } from '../utils/photo'
 import { message, requestKey } from '../utils/request'
 import type { Command, Field, Row } from '../types'
@@ -138,6 +139,11 @@ async function readTickets(event: Event) {
   const files = Array.from(input.files || [])
   input.value = ''
   if (!files.length) return
+  release()
+  await readFiles(files)
+}
+const { inboxError, release, finish } = useInboxFile('ticket', () => !props.projectId, file => readFiles([file]))
+async function readFiles(files: File[]) {
   error.value = ''
   const tickets: Row[] = [], failed: string[] = [], tokens: string[] = []
   for (const [index, file] of files.entries()) {
@@ -301,6 +307,7 @@ function closeCommand() {
 async function onSaved(result?: Row) {
   const files = ticketFiles
   ticketFiles = []
+  if (files.length) void finish()
   ElMessage.success('报销单状态已更新。')
   emit('changed')
   const failed: string[] = []
@@ -333,7 +340,7 @@ void load()
         </p>
       </div>
       <div class="toolbar">
-        <label v-if="canRead" class="file-button">{{ reading || '拍票识别' }}<input type="file" multiple accept="image/*,.pdf" :disabled="!!reading" aria-label="选择票据照片或 PDF" @change="readTickets" /></label>
+        <label v-if="canRead" class="file-button">{{ reading || '拍票识别' }}<input type="file" multiple accept="image/*,.pdf,.docx,.ofd" :disabled="!!reading" aria-label="选择票据照片或 PDF" @change="readTickets" /></label>
         <el-button type="primary" @click="openCreate()">发起报销</el-button>
         <el-button :loading="busy" @click="load">刷新</el-button>
       </div>
@@ -357,6 +364,7 @@ void load()
       <el-button native-type="submit" :loading="busy">查询</el-button>
     </form>
 
+    <el-alert v-if="inboxError" :title="inboxError" type="warning" :closable="false" role="alert" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <p v-if="busy && !rows.length" role="status">正在加载报销单…</p>
     <p v-else-if="!rows.length && !error" class="muted" role="status">当前暂无报销单记录。</p>

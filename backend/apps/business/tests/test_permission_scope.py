@@ -463,6 +463,7 @@ NARROW_ROLE_ROUTES = {
         'api/business/inbox/entries/',
         'api/business/inbox/files/',
         'api/business/inbox/folders/',
+        'api/business/mail/',
         'api/business/sales/read-contract/',
         'api/business/deliveries/ledger/',
         'api/business/documents/',

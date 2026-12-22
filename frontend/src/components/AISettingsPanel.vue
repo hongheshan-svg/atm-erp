@@ -112,9 +112,9 @@ onMounted(() => { void load(); void loadUsage() })
       <fieldset class="ai-scope">
         <legend>发给服务商的内容</legend>
         <p><strong>表格（Excel、CSV）：</strong>只发表头和前面约 12 行样例，金额由系统从原文件直接读取。考勤和个税表格发送前会遮掉数字和已登记员工的姓名、账号。</p>
-        <p><strong>PDF 和照片（包括送货单、报销票据、签署的合同）：</strong>整页发送，数字也由 AI 读出。页面上的客户名称、银行账号、金额都会传到所选的服务商；考勤、个税的 PDF 和照片还包括员工姓名和收入，不会遮盖。带文字的 PDF 会用原文核对数字；扫描件和照片没有原文可核对，不会自动入账，要等人确认。</p>
+        <p><strong>PDF 和照片（包括送货单、报销票据、签署的合同）：</strong>整页发送，数字也由 AI 读出。页面上的客户名称、银行账号、金额都会传到所选的服务商；考勤、个税的 PDF 和照片还包括员工姓名和收入，不会遮盖。带文字的 PDF 会用原文核对数字；扫描件和照片没有原文可核对，不会自动入账，要等人确认。Word 和 OFD 发送里面的全部文字，不发图片，用原文核对数字。</p>
         <p><strong>问数据：</strong>只发送提问的文字和系统里的字段名称，不发送业务数据；问题里写到的客户、项目名称会一起发出。启用后所有岗位都能用，各自只能查到有权看的数据。</p>
-        <label class="ai-check"><input v-model="form.documents" type="checkbox" :disabled="!!busy" /><span>允许把 PDF 和照片整页发给服务商（不勾选时，表格识别照常可用）</span></label>
+        <label class="ai-check"><input v-model="form.documents" type="checkbox" :disabled="!!busy" /><span>允许把 PDF、照片、Word 和 OFD 的内容整页发给服务商（不勾选时，表格识别照常可用）</span></label>
         <p><strong>周报润色：</strong>默认关闭。周报不用 AI 也能生成和复制。开启后，点“AI 润色”会把项目名称、客户名称、金额和日期发给所选的服务商；名称先换成代号再发送，金额和日期照原样发送。</p>
         <label class="ai-check"><input v-model="form.report_polish" type="checkbox" aria-label="允许 AI 润色周报" :disabled="!!busy" /><span>允许 AI 润色经营周报和项目周报（会发送项目名称、客户名称和金额）</span></label>
       </fieldset>

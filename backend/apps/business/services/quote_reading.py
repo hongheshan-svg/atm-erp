@@ -13,7 +13,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
-from apps.core.permissions import PURCHASERS, require_project, require_role
+from apps.core.permissions import PURCHASERS, require_project, require_role, scoped_project_ids
 
 from ..models import Inquiry, InquiryQuote, Partner
 from ..models.fields import UNIT_PRICE_PLACES
@@ -235,16 +235,8 @@ def _lines(read, inquiry_lines):
     return basis, result, unmatched, missing
 
 
-def read_quote(actor, inquiry_id, data, upload):
-    require_role(actor, PURCHASERS)
-    inquiry = get_object_or_404(Inquiry.objects.select_related('project'), pk=inquiry_id)
-    require_project(actor, inquiry.project, PURCHASERS)
-    if inquiry.status != 'open':
-        raise Conflict('这张询价单已定标或取消，不能再登记报价。')
-    supplier = lookup(
-        Partner, identity(data.get('supplier'), 'supplier'), 'supplier', is_active=True, kind__in=['supplier', 'both']
-    )
-    read = documents.read(
+def read_file(actor, upload):
+    return documents.read(
         upload,
         columns=COLUMNS,
         title='供应商报价单',
@@ -255,6 +247,33 @@ def read_quote(actor, inquiry_id, data, upload):
         actor=actor,
         limit=MAX_LINES,
     )
+
+
+def open_inquiries(actor, read):
+    """还在询价、和报价单对得上的询价单，对上行数多的在前：[(询价单, 对上几行, 共几行)]。"""
+    inquiries = Inquiry.objects.filter(status='open').order_by('-pk')
+    allowed = scoped_project_ids(actor, PURCHASERS)
+    if allowed is not None:
+        inquiries = inquiries.filter(project__in=allowed)
+    found = []
+    for inquiry in inquiries.prefetch_related('lines__item')[:100]:
+        lines = list(inquiry.lines.all())
+        hits = sum(bool(_match(row, lines)[0]) for row in read.rows)
+        if hits:
+            found.append((inquiry, hits, len(lines)))
+    return sorted(found, key=lambda row: -row[1])
+
+
+def read_quote(actor, inquiry_id, data, upload):
+    require_role(actor, PURCHASERS)
+    inquiry = get_object_or_404(Inquiry.objects.select_related('project'), pk=inquiry_id)
+    require_project(actor, inquiry.project, PURCHASERS)
+    if inquiry.status != 'open':
+        raise Conflict('这张询价单已定标或取消，不能再登记报价。')
+    supplier = lookup(
+        Partner, identity(data.get('supplier'), 'supplier'), 'supplier', is_active=True, kind__in=['supplier', 'both']
+    )
+    read = read_file(actor, upload)
     if not any(row.get('unit_price') for row in read.rows):
         raise ValidationError({'file': '没有读到单价，请确认这是报价单，或点“登记报价”手工填写。'})
     inquiry_lines = list(inquiry.lines.select_related('item').order_by('pk'))

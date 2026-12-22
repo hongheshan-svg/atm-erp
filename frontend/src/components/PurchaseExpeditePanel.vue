@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { read, write } from '../api'
 import { buyer } from '../modules/shared'
@@ -32,10 +33,26 @@ const followError = ref('')
 const replyReady = ref(false)
 const replySupplier = ref<Row | null>(null)
 const replySaved = ref<number[]>([])
-if (buyer()) read('/business/purchases/read-reply/').then(status => { replyReady.value = !!status?.ready }).catch(() => {})
+if (buyer()) read('/business/purchases/read-reply/').then(status => { replyReady.value = !!status?.ready; if (data.value) void openMail() }).catch(() => {})
 function openReply(supplier: Row) {
   replySaved.value = []
   replySupplier.value = supplier
+}
+// 从来信点“识别交期回复”过来：带着信的正文打开识别框。
+const route = useRoute()
+const replyText = ref('')
+let openedMail = ''
+async function openMail() {
+  const id = String(route?.query.mail || '')
+  if (!id || id === openedMail || !replyReady.value) return
+  openedMail = id
+  try {
+    const letter = (await read('/business/mail/', { id })).results[0]
+    const supplier = letter && suppliers.value.find(row => row.supplier === letter.partner)
+    if (!supplier) { error.value = '这家供应商在当前范围内没有未到货的采购单。'; return }
+    replyText.value = letter.text
+    openReply(supplier)
+  } catch (e) { error.value = message(e) }
 }
 function followReply(row: Row) {
   openFollowUp(row)
@@ -52,7 +69,7 @@ async function load() {
     if (props.projectId) params.project = props.projectId
     if (search.value.trim()) params.search = search.value.trim()
     const result = await read('/business/purchases/expedite/', params)
-    if (current === generation) data.value = result
+    if (current === generation) { data.value = result; void openMail() }
   } catch (e) {
     if (current === generation) error.value = message(e)
   } finally {
@@ -212,7 +229,7 @@ async function copyChaseList(supplier: Row) {
       </article>
     </div>
 
-    <SupplierReplyReader :supplier="replySupplier" :saved="replySaved" @close="replySupplier = null" @follow="followReply" />
+    <SupplierReplyReader :supplier="replySupplier" :initial="replyText" :saved="replySaved" @close="replySupplier = null; replyText = ''" @follow="followReply" />
 
     <el-dialog :model-value="Boolean(followDialog)" title="登记供应商催货跟进" width="min(520px, 94vw)" @close="followDialog = null">
       <template v-if="followDialog">

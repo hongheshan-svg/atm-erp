@@ -774,7 +774,7 @@ function saved() {
           <li v-else><strong>下载并填写模板</strong><div class="toolbar"><el-button :disabled="busy" @click="template()">下载 Excel 模板</el-button><el-button :disabled="busy" @click="template('html')">下载填写说明</el-button><details><summary>更多格式</summary><el-button :disabled="busy" @click="template('csv')">下载 CSV 模板</el-button></details></div>
             <details class="import-help"><summary>导入模板填写说明</summary><p>改现有 BOM 时，可在列表「导出 ▾」里选「可回导模板」，改数量后只给改过的行写变更说明，未改动的行会自动跳过。Excel 模板自带“填写说明”页和表头提示。产品编码类别、标准/非标可下拉选择，单位可选择或手填；缺少必填内容会标红。已有物料填写编码，后方资料可留空，名称等与系统不同时按系统资料为准并提示；新物料可填自编编码，并填写名称、完整型号和单位；编码留空时还须选择产品编码类别自动生成，有图件再填图号。型号按厂家确认原文保存，不自动补全。完全相同物料可复用；规格、品牌、单位相同而名称不同的也按同一物料复用并在预览提示（品牌栏填淘宝等购买渠道时需人工确认），多重匹配须明确编码。同物料同单元的重复行合并数量。需求、单元和申请信息按项目填写，已有 BOM 修改须填写变更说明。旧版模板仍可使用。</p></details>
           </li>
-          <li><strong>上传并检查问题</strong><label class="file-button">{{ preview ? '重新选择文件并预览' : '选择文件并预览' }}<input type="file" accept=".csv,.xlsx,.xls,.txt,.pdf,.jpg,.jpeg,.png" :disabled="busy" @change="importFile" /></label><p class="muted">设计软件或客户给的其他格式也可以上传：启用 AI 识别后会认出每一列，核对后再导入。</p></li>
+          <li><strong>上传并检查问题</strong><label class="file-button">{{ preview ? '重新选择文件并预览' : '选择文件并预览' }}<input type="file" accept=".csv,.xlsx,.xls,.txt,.pdf,.docx,.jpg,.jpeg,.png" :disabled="busy" @change="importFile" /></label><p class="muted">设计软件或客户给的其他格式也可以上传：启用 AI 识别后会认出每一列，核对后再导入。</p></li>
           <li><strong>核对后确认导入</strong> · 任一行失败整批不保存，修正后重新上传。</li>
         </ol>
         <p v-if="importFilename" class="import-filename">文件：{{ importFilename }}</p>

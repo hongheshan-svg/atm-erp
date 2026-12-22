@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { read, write } from '../api'
 import { message, requestKey } from '../utils/request'
+import { useInboxFile } from '../utils/inbox-file'
 import { shrinkPhoto } from '../utils/photo'
 import { money } from '../utils/money'
 import type { Row } from '../types'
@@ -22,11 +23,16 @@ const kinds: Record<string, string> = {
 const title = (row: Row) => (row.kinds || [row.kind]).map((kind: string) => kinds[kind]).join('、')
 const facts = (side: Row) => `${side.date || '无日期'} ${side.order || side.number || ''} ${side.label} · 数量 ${side.quantity ?? '?'} · 单价 ${side.unit_price ?? '?'} · 金额 ${side.amount ?? '?'}`
 
-async function choose(event: Event) {
+const { inboxId, inboxError, release, finish } = useInboxFile('statement', () => props.supplier, file => recognise(file))
+function choose(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  release()
+  void recognise(file)
+}
+async function recognise(file: File) {
   const current = ++generation
   busy.value = true
   error.value = ''
@@ -48,11 +54,13 @@ async function choose(event: Event) {
 
 <template>
   <section class="statement-compare" aria-label="比对供应商对账单">
-    <label class="file-button">{{ busy ? '正在比对…' : '上传供应商对账单比对' }}<input type="file" accept=".xlsx,.xls,.csv,.pdf,image/*" :disabled="busy" aria-label="选择供应商对账单文件" @change="choose" /></label>
+    <label class="file-button">{{ busy ? '正在比对…' : '上传供应商对账单比对' }}<input type="file" accept=".xlsx,.xls,.csv,.pdf,.docx,.ofd,image/*" :disabled="busy" aria-label="选择供应商对账单文件" @change="choose" /></label>
     <p class="muted">和本月收货、退货逐行比，只列差异，不改对账。PDF 和照片整页发给 AI 服务商；表格认不出表头时，把表头和前十几行发给 AI 认列。</p>
     <p v-if="!aiReady" class="muted">AI 识别没有启用，PDF 和照片用不了，请找管理员在“设置 → AI 识别”里打开。</p>
+    <el-alert v-if="inboxError" :title="inboxError" type="warning" :closable="false" role="alert" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <div v-if="result" role="status">
+      <el-button v-if="inboxId" size="small" @click="finish">核对完了，把收件目录里的这份标为已处理</el-button>
       <p><strong>对上 {{ result.matched }} 笔，差异 {{ result.differences.length }} 处。</strong>
         我方合计 {{ money(result.ours_total) }}<template v-if="result.theirs_total != null">，对方合计 {{ money(result.theirs_total) }}，差额（对方－我方）{{ money(result.difference) }}</template><template v-else>，对方合计没有计算</template>。</p>
       <ul v-if="result.notices.length" class="warn"><li v-for="text in result.notices" :key="text">{{ text }}</li></ul>

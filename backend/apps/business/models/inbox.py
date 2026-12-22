@@ -1,5 +1,6 @@
 """收件目录：目录设置、收到的文件，以及文件里每一行最后变成了哪条业务记录。"""
 
+from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.db.models import Q
@@ -22,6 +23,12 @@ class InboxFolder(BaseModel):
         PURCHASES = 'purchases', '采购单（草稿）'
         TASKS = 'tasks', '项目任务'
         ENTRIES = 'entries', '项目费用'
+        # 单据类：读出内容、找到对应的单据，由人在原来的页面核对后保存。
+        CONTRACT = 'contract', '销售合同'
+        QUOTE = 'quote', '供应商报价单'
+        STATEMENT = 'statement', '供应商对账单'
+        DELIVERY = 'delivery', '送货单'
+        TICKET = 'ticket', '报销票据'
 
     name = models.CharField(max_length=50)
     flow = models.CharField(max_length=20, choices=Flow.choices)
@@ -32,6 +39,8 @@ class InboxFolder(BaseModel):
     # 关闭时只读取文件、给出建议，由财务点一下入账；打开后能确定的直接入账。
     auto_post = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
+    # 服务器文件夹里的文件以谁的名义收下；为空表示这个目录只能在网页上传。
+    drop_user = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_inbox_folder'

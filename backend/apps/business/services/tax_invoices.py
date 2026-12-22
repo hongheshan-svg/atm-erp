@@ -364,6 +364,9 @@ def _from_documents(source, actor):
 def recognise(actor, upload, columns, mapping):
     """返回 (转换结果, 认列结果)。税务原表直接转换；系统模板两项都为 None，由通用导入处理。"""
     keys = [key for _, key in columns]
+    if sheets.is_text(upload):
+        tables, adapted = _from_documents(sheets.read(upload), actor)
+        return convert(upload, keys, tables), adapted
     found = None if mapping else convert(upload, keys)
     if found is not None:
         return found, None

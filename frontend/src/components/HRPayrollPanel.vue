@@ -511,7 +511,7 @@ void loadPayroll()
         <el-alert type="info" :closable="false" show-icon title="请先点击「导出税前申报表」交给自然人电子税务局算税，将算出的当月个税填回「当月个税」列后在此上传（支持 XLSX/CSV）；管理员启用 AI 识别后，也可以直接上传税务系统导出的明细。" />
         <label class="hrp-file-field">
           <span>选择个税文件</span>
-          <input type="file" accept=".xlsx,.xls,.csv,.txt,.pdf,.jpg,.jpeg,.png" :disabled="taxBusy" aria-label="选择个税文件" @change="onTaxFileChange" />
+          <input type="file" accept=".xlsx,.xls,.csv,.txt,.pdf,.docx,.jpg,.jpeg,.png" :disabled="taxBusy" aria-label="选择个税文件" @change="onTaxFileChange" />
         </label>
         <el-alert v-if="taxError" :title="taxError" type="error" :closable="false" show-icon role="alert" />
         <p v-if="taxBusy && !taxPreview" role="status">正在读取文件…</p>

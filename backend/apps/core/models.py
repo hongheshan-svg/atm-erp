@@ -245,6 +245,8 @@ class Company(models.Model):
     # 公司发件邮箱，见 apps/core/mail.py；授权码单独加密保存，不回显。
     mail_settings = models.JSONField(default=dict, blank=True)
     mail_password_encrypted = models.TextField(blank=True, default='')
+    # 收信进度：看到收件箱的哪一封了，见 apps/core/mailbox.py。
+    mail_state = models.JSONField(default=dict, blank=True)
 
     class Meta:
         db_table = 'lean_company'

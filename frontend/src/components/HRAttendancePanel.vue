@@ -326,7 +326,7 @@ void load()
         </div>
         <label class="hra-file-field">
           <span>选择考勤文件</span>
-          <input type="file" accept=".xlsx,.xls,.csv,.txt,.pdf,.jpg,.jpeg,.png" aria-label="选择企微考勤文件" @change="onFileChange" />
+          <input type="file" accept=".xlsx,.xls,.csv,.txt,.pdf,.docx,.jpg,.jpeg,.png" aria-label="选择企微考勤文件" @change="onFileChange" />
         </label>
         <el-alert v-if="importError" :title="importError" type="error" :closable="false" show-icon role="alert" />
 

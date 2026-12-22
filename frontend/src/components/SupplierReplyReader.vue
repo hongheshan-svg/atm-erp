@@ -6,7 +6,7 @@ import { quantityText as qty } from '../utils/quantity'
 import type { Row } from '../types'
 
 // 粘贴供应商回复 → AI 抄录交期 → 程序对应到未到货明细 → 预填原来的跟进表单，由人保存。
-const props = defineProps<{ supplier: Row | null; saved: number[] }>()
+const props = defineProps<{ supplier: Row | null; saved: number[]; initial?: string }>()
 const emit = defineEmits<{ close: []; follow: [row: Row] }>()
 
 const text = ref('')
@@ -17,7 +17,7 @@ let generation = 0
 
 watch(() => props.supplier?.supplier, () => {
   generation++
-  text.value = ''
+  text.value = props.initial || ''
   result.value = null
   error.value = ''
   busy.value = false

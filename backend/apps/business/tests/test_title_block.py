@@ -70,7 +70,7 @@ class TitleBlockTests(RecognitionFixtures, TestCase):
         self.assertEqual(result['fill'], {})
         notices = '；'.join(result['notices'])
         self.assertIn('版本：有看不清的字', notices)
-        self.assertIn('“ATM-999”在 PDF 文字里找不到', notices)
+        self.assertIn('“ATM-999”在文件原文里找不到', notices)
 
     def test_refusals(self):
         self.answer = block()

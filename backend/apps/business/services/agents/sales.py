@@ -183,7 +183,7 @@ def _deliveries(sales, today):
                 f'{sale.customer.contact or sale.customer.name}您好：\n“{sale.name}”的 {delivery.quantity} 台设备已于 '
                 f'{delivery.shipped_date} 发出。{logistics}\n请安排接收；到货时如有外观破损，请先拍照再签收并告诉我们。谢谢！'
             ),
-            payload=_letter(sale, f'“{sale.name}”已发货', times=1),
+            payload=_letter(sale, f'“{sale.name}”已发货', times=1, notice=True),
         )
     for delivery in rows.filter(warranty_until__range=(today, today + timedelta(days=WARRANTY_DAYS))):
         sale = owners[delivery.project_id]
@@ -198,7 +198,7 @@ def _deliveries(sales, today):
                 f'{sale.customer.contact or sale.customer.name}您好：\n“{sale.name}”的 {delivery.quantity} 台设备质保期到 '
                 f'{delivery.warranty_until} 为止。使用中如有没解决的问题，请在到期前告诉我们，我们安排处理。谢谢！'
             ),
-            payload=_letter(sale, f'“{sale.name}”质保即将到期', times=1),
+            payload=_letter(sale, f'“{sale.name}”质保即将到期', times=1, notice=True),
         )
 
 

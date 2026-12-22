@@ -1,11 +1,11 @@
-"""公司发件邮箱：岗位助手给供应商、客户发不涉及钱的邮件（催货、确认验收）。
+"""公司邮箱：岗位助手给供应商、客户发不涉及钱的邮件（催货、确认验收）；收信见 mailbox.py。
 
 授权码加密保存，不回显；只允许加密连接。发送结果分三种：发出、没发出（可以再发）、不确定（不自动重发）。
 """
 
 import smtplib
 import ssl
-from email.utils import formataddr
+from email.utils import formataddr, make_msgid
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import EmailMessage
@@ -42,6 +42,9 @@ def _config(company=None):
         'security': saved.get('security', 'ssl'),
         'address': saved.get('address', ''),
         'sender': saved.get('sender', ''),
+        'receive': bool(saved.get('receive')),
+        'imap_host': saved.get('imap_host', ''),
+        'imap_port': saved.get('imap_port', 993),
         'password': decrypt_secret(company.mail_password_encrypted, 'mail', '发件邮箱授权码') if company else '',
     }
 
@@ -69,7 +72,18 @@ def clean_address(value, field='email'):
 def update_settings(actor, key, data):
     if not isinstance(data, dict):
         raise ValidationError('请提交 JSON 对象。')
-    extra = set(data) - {'enabled', 'host', 'port', 'security', 'address', 'sender', 'password'}
+    extra = set(data) - {
+        'enabled',
+        'host',
+        'port',
+        'security',
+        'address',
+        'sender',
+        'receive',
+        'imap_host',
+        'imap_port',
+        'password',
+    }
     if extra:
         raise ValidationError({field: '不支持的字段。' for field in sorted(extra)})
 
@@ -78,22 +92,25 @@ def update_settings(actor, key, data):
         if company is None:
             raise ValidationError('公司资料尚未初始化，请先完成公司资料。')
         saved = _config(company)
-        config = {k: data.get(k, saved[k]) for k in ('enabled', 'host', 'port', 'security', 'address', 'sender')}
-        if not isinstance(config['enabled'], bool):
-            raise ValidationError({'enabled': '必须为布尔值。'})
-        for name, label in (('host', '服务器地址'), ('sender', '发件人名称')):
+        config = {k: data.get(k, saved[k]) for k in saved if k != 'password'}
+        for name in ('enabled', 'receive'):
+            if not isinstance(config[name], bool):
+                raise ValidationError({name: '必须为布尔值。'})
+        for name, label in (('host', '服务器地址'), ('imap_host', '收信服务器地址'), ('sender', '发件人名称')):
             config[name] = str(config[name] or '').strip()
             if len(config[name]) > 150 or any(ord(c) < 32 for c in config[name]):
                 raise ValidationError({name: f'{label}格式不正确。'})
-        if type(config['port']) is not int or not 1 <= config['port'] <= 65535:
-            raise ValidationError({'port': '端口须为 1 到 65535 的整数。'})
+        for name in ('port', 'imap_port'):
+            if type(config[name]) is not int or not 1 <= config[name] <= 65535:
+                raise ValidationError({name: '端口须为 1 到 65535 的整数。'})
         if config['security'] not in SECURITY:
             raise ValidationError({'security': '请选择 SSL 或 STARTTLS。'})
         config['address'] = clean_address(config['address'], 'address')
         password = data.get('password') or ''
         if not isinstance(password, str) or len(password) > 200:
             raise ValidationError({'password': '授权码格式不正确。'})
-        moved = (config['host'], config['address']) != (saved['host'], saved['address'])
+        places = ('host', 'imap_host', 'address')
+        moved = any(config[name] != saved[name] for name in places)
         if password:
             company.mail_password_encrypted = encrypt_secret(password.strip(), 'mail')
         elif moved:
@@ -102,12 +119,14 @@ def update_settings(actor, key, data):
         company.mail_settings = config
         if config['enabled'] and not (config['host'] and config['address'] and _config(company)['password']):
             raise ValidationError('启用前请填写服务器地址、发件邮箱和授权码；换了服务器或邮箱须重新填写授权码。')
+        if config['receive'] and not (config['imap_host'] and config['address'] and _config(company)['password']):
+            raise ValidationError('开启收信前请填写收信服务器地址、邮箱和授权码；换了服务器或邮箱须重新填写授权码。')
         company.save(update_fields=['mail_settings', 'mail_password_encrypted'])
         AuditLog.objects.create(
             actor=user,
             operation='company.mail',
             resource=f'company:{company.pk}',
-            detail={'enabled': config['enabled'], 'secret_changed': bool(password)},
+            detail={'enabled': config['enabled'], 'receive': config['receive'], 'secret_changed': bool(password)},
         )
         return settings_snapshot(company)
 
@@ -145,13 +164,16 @@ def connect():
 
 
 def send(backend, to, subject, body):
+    """返回信的编号，对方回信时凭它认出回的是哪一封。"""
     config = _config()
+    number = make_msgid(domain=config['address'].rpartition('@')[2] or None)
     message = EmailMessage(
         ' '.join(subject.split())[:200],
         body,
         formataddr((config['sender'], config['address'])),
         [to],
         connection=backend,
+        headers={'Message-ID': number},
     )
     try:
         message.send()
@@ -161,6 +183,7 @@ def send(backend, to, subject, body):
         raise NotSent('邮件服务器拒收，请检查对方邮箱地址') from exc
     except OSError as exc:
         raise Uncertain from exc
+    return number
 
 
 class MailSettingsView(PermissionMixin, APIView):
@@ -177,8 +200,18 @@ class MailTestView(PermissionMixin, APIView):
     read_roles = write_roles = ADMIN
 
     def post(self, request):
-        """只发给发件邮箱自己。"""
-        address = _config()['address']
+        """只发给发件邮箱自己；开了收信的顺便试收信。"""
+        from . import mailbox
+
+        config = _config()
+        address = config['address']
+        if config['receive']:
+            try:
+                mailbox.check()
+            except mailbox.MailboxError as exc:
+                return Response({'sent': False, 'detail': f'{exc}。'})
+            if not config['enabled']:
+                return Response({'sent': True, 'detail': '可以收信。'})
         try:
             backend = connect()
             try:
@@ -189,4 +222,6 @@ class MailTestView(PermissionMixin, APIView):
             return Response({'sent': False, 'detail': f'{exc}。'})
         except Uncertain:
             return Response({'sent': False, 'detail': '发送途中连接断开，请到邮箱里看是否收到。'})
-        return Response({'sent': True, 'detail': f'测试邮件已发到 {address}。'})
+        return Response(
+            {'sent': True, 'detail': f'测试邮件已发到 {address}。{"收信也正常。" if config["receive"] else ""}'}
+        )
