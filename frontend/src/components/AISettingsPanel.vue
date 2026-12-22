@@ -92,7 +92,8 @@ onMounted(load)
       <fieldset class="ai-scope">
         <legend>发给服务商的内容</legend>
         <p><strong>表格（Excel、CSV）：</strong>只发表头和前面约 12 行样例，金额由系统从原文件直接读取。考勤和个税表格发送前会遮掉数字和已登记员工的姓名、账号。</p>
-        <p><strong>PDF 和照片（包括送货单、报销票据）：</strong>整页发送，数字也由 AI 读出。页面上的客户名称、银行账号、金额都会传到所选的服务商；考勤、个税的 PDF 和照片还包括员工姓名和收入，不会遮盖。带文字的 PDF 会用原文核对数字；扫描件和照片没有原文可核对，不会自动入账，要等人确认。</p>
+        <p><strong>PDF 和照片（包括送货单、报销票据、签署的合同）：</strong>整页发送，数字也由 AI 读出。页面上的客户名称、银行账号、金额都会传到所选的服务商；考勤、个税的 PDF 和照片还包括员工姓名和收入，不会遮盖。带文字的 PDF 会用原文核对数字；扫描件和照片没有原文可核对，不会自动入账，要等人确认。</p>
+        <p><strong>问数据：</strong>只发送提问的文字和系统里的字段名称，不发送业务数据；问题里写到的客户、项目名称会一起发出。启用后所有岗位都能用，各自只能查到有权看的数据。</p>
         <label class="ai-check"><input v-model="form.documents" type="checkbox" :disabled="!!busy" /><span>允许把 PDF 和照片整页发给服务商（不勾选时，表格识别照常可用）</span></label>
       </fieldset>
       <div class="toolbar">
