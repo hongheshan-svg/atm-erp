@@ -6,8 +6,9 @@ import ModuleTabs from '../components/ModuleTabs.vue'
 import ResourcePanel from '../components/ResourcePanel.vue'
 import EquipmentLedgerPanel from '../components/EquipmentLedgerPanel.vue'
 import ProjectGanttPanel from '../components/ProjectGanttPanel.vue'
+import FieldNotes from '../components/FieldNotes.vue'
 import TimeDraftPanel from '../components/TimeDraftPanel.vue'
-import { user } from '../session'
+import { operations, user } from '../session'
 import { labels } from '../modules/shared'
 // 任务和工时以前只能从单个项目里进，工作台的「我的待办」点进来也只是一张项目列表。
 const tabs = [
@@ -28,6 +29,7 @@ const taskParams = computed(() => supervised.value ? { supervisor: user.value?.i
 </script>
 <template>
   <ModulePage title="项目" v-slot="{ revision, refresh }">
+    <FieldNotes v-if="operations()" @changed="refresh" />
     <ModuleTabs :tabs="tabs" storage-key="projects">
       <template #projects
         ><ResourcePanel resource="projects" title="项目列表" :revision="revision" @changed="refresh"

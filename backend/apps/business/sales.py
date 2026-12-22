@@ -3,7 +3,7 @@ from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.decorators import action
-from rest_framework.parsers import MultiPartParser
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 
 from apps.core import ai
@@ -13,6 +13,7 @@ from apps.core.permissions import (
     SALES_READERS,
     has_role,
     project_read_allowed,
+    require_role,
     sales_for,
 )
 from apps.core.views import company_header
@@ -20,7 +21,16 @@ from apps.core.views import company_header
 from .api.common import ImportableMixin, ImportThrottle, ReadView, key
 from .models import Project, SalesOrder
 from .serializers import PersonNameField
-from .services import amendments, contract_reading, customer_reconciliation, finance, progress, sales
+from .services import (
+    amendments,
+    contract_reading,
+    customer_reconciliation,
+    finance,
+    progress,
+    requirement_reading,
+    sales,
+    similar_projects,
+)
 
 # 签约时合同额、原签约额均取自报价，三者都等于项目合同金额，按项目金额范围一起隐藏。
 SALE_AMOUNTS = (
@@ -191,6 +201,29 @@ class SalesView(ImportableMixin, ReadView):
         if request.method == 'GET':
             return Response(ai.status())
         return Response(contract_reading.read_contract(request.user, request.FILES.get('file')))
+
+    @action(
+        detail=True,
+        methods=['get', 'post'],
+        url_path='read-requirements',
+        parser_classes=[JSONParser, MultiPartParser],
+        throttle_classes=[ImportThrottle],
+    )
+    def read_requirements(self, request, pk=None):
+        """整理客户技术要求；不写入，确认后仍走编辑销售或修改需求说明。"""
+        require_role(request.user, SALES)
+        sale = self.get_object()
+        if request.method == 'GET':
+            requirement_reading.check_sale(request.user, sale)
+            return Response(ai.status())
+        return Response(requirement_reading.read(request.user, sale, request.data, request.FILES.get('file')))
+
+    @action(detail=True, methods=['get'], url_path='similar-projects')
+    def similar_projects_view(self, request, pk=None):
+        require_role(request.user, SALES)
+        sale = self.get_object()
+        requirement_reading.check_sale(request.user, sale)
+        return Response(similar_projects.search(request.user, sale, request.query_params.get('keywords')))
 
     @action(detail=False, methods=['get'], url_path='customer-reconciliation')
     def customer_reconciliation_view(self, request):

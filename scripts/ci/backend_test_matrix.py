@@ -86,6 +86,8 @@ TARGETS = {
         'apps.business.tests.test_paper_reading',
         'apps.business.tests.test_contract_reading',
         'apps.business.tests.test_supplier_documents',
+        'apps.business.tests.test_field_notes',
+        'apps.business.tests.test_requirement_reading',
         'apps.business.tests.test_ask_data',
         'apps.business.tests.test_partner_bank_change',
     ),
@@ -106,6 +108,7 @@ TARGETS = {
 MODULE_TESTS = {
     'sales': (
         'contract_reading',
+        'requirement_reading',
         'ux_workspace',
         'erp_insights',
         'document_preview',
@@ -132,6 +135,7 @@ MODULE_TESTS = {
     'projects': (
         'weekly_report',
         'agent_checks',
+        'field_notes',
         'ux_workspace',
         'procurement_controls',
         'erp_insights',

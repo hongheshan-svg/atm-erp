@@ -20,6 +20,7 @@ from .api.expenses import (
     ExpenseProjectSuggestionView,
     ExpenseTicketView,
 )
+from .api.field_notes import FieldNoteView
 from .api.finance import EntryView, PaymentView
 from .api.hr import HRRequestView
 from .api.hr_settlement import (
@@ -191,6 +192,7 @@ urlpatterns = [
     path('company-expenses/', CompanyExpenseView.as_view()),
     path('company-expenses/<int:expense_id>/cancel/', CompanyExpenseCancelView.as_view()),
     path('ask/', AskDataView.as_view()),
+    path('field-notes/', FieldNoteView.as_view()),
     path('expense-claims/', ExpenseClaimView.as_view()),
     path('expense-claims/read-ticket/', ExpenseTicketView.as_view()),
     path('expense-claims/suggest-project/', ExpenseProjectSuggestionView.as_view()),
