@@ -187,7 +187,7 @@ MODULE_FILES = {
     'masterdata': (
         'manual-codes',
         'masterdata',
-        'partner_bank_change',
+        'partner_bank_changes',
         'PartnerBankChanges',
         'product-categories',
         'MasterdataPage',
