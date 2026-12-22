@@ -7,6 +7,7 @@ import { quantityText as qty } from '../utils/quantity'
 import { message, requestKey } from '../utils/request'
 import type { Row } from '../types'
 import BusinessTable from './BusinessTable.vue'
+import SupplierReplyReader from './SupplierReplyReader.vue'
 
 const props = defineProps<{ projectId?: number; revision?: number }>()
 
@@ -26,6 +27,21 @@ const followNote = ref('')
 const followDueDate = ref('')
 const followSaving = ref(false)
 const followError = ref('')
+
+// 粘贴供应商回复：AI 启用时才显示入口；保存仍走下面的跟进表单。
+const replyReady = ref(false)
+const replySupplier = ref<Row | null>(null)
+const replySaved = ref<number[]>([])
+if (buyer()) read('/business/purchases/read-reply/').then(status => { replyReady.value = !!status?.ready }).catch(() => {})
+function openReply(supplier: Row) {
+  replySaved.value = []
+  replySupplier.value = supplier
+}
+function followReply(row: Row) {
+  openFollowUp(row)
+  followNote.value = String(row.note || '')
+  if (row.new_date) followDueDate.value = String(row.new_date)
+}
 
 async function load() {
   const current = ++generation
@@ -70,6 +86,7 @@ async function submitFollowUp() {
     }
     await write(`/business/purchases/${line.purchase}/expedite/`, payload, requestKey())
     ElMessage.success('已登记催货跟进记录。')
+    replySaved.value.push(Number(line.id))
     followDialog.value = null
     await load()
   } catch (e) {
@@ -145,6 +162,7 @@ async function copyChaseList(supplier: Row) {
             <span v-if="sup.overdue_lines > 0" class="expedite-pill is-risk">已逾期 {{ sup.overdue_lines }} 行</span>
             <span v-else-if="sup.due_3d_lines > 0" class="expedite-pill is-warn">3 天内到期 {{ sup.due_3d_lines }} 行</span>
             <el-button size="small" @click="copyChaseList(sup)">复制催货清单</el-button>
+            <el-button v-if="replyReady && canFollowUp" size="small" @click="openReply(sup)">粘贴供应商回复</el-button>
           </div>
         </header>
 
@@ -193,6 +211,8 @@ async function copyChaseList(supplier: Row) {
         </BusinessTable>
       </article>
     </div>
+
+    <SupplierReplyReader :supplier="replySupplier" :saved="replySaved" @close="replySupplier = null" @follow="followReply" />
 
     <el-dialog :model-value="Boolean(followDialog)" title="登记供应商催货跟进" width="min(520px, 94vw)" @close="followDialog = null">
       <template v-if="followDialog">

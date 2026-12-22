@@ -74,6 +74,16 @@ class PurchasingAgentTests(AgentFixtures, TestCase):
         row.refresh_from_db()
         self.assertEqual(row.status, 'expired')
 
+    def test_dismissed_shortage_returns_only_when_another_line_goes_short(self):
+        project, _ = self.shortage(days=-1)
+        self.check()
+        self.act(self.suggestion('shortage_manual'), 'dismiss')
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.shortage(project, item=Item.objects.create(code='I9', name='联轴器'))
+        self.check()
+        self.assertEqual(self.kinds(), ['shortage_manual'])
+
     def test_low_stock_reminder(self):
         item = Item.objects.create(code='SAFE-1', name='接近开关', safety_stock=Decimal('10'), unit='个')
         Stock.objects.create(item=item, location='A1', quantity=Decimal('4'))

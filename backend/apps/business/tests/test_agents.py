@@ -76,7 +76,38 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
         self.assertEqual(self.suggestion('chase').reason, '逾期 2 天')
         self.assertEqual(AgentSuggestion.objects.get(key='k2').status, 'expired')
 
-    def test_dismissed_stays_away_until_urgent_or_really_changed(self):
+    def test_same_key_in_two_kinds_are_two_things(self):
+        self.enable()
+        with collecting('purchasing', reminder(), reminder(kind='low_stock')):
+            self.check()
+        self.assertEqual(AgentSuggestion.objects.filter(status='open').count(), 2)
+
+    def test_day_counts_changing_never_bring_a_dismissed_suggestion_back(self):
+        self.enable()
+        first = reminder(
+            title='已过 3 天未到', reason='逾期 3 天', facts=(('逾期', '3 天'),), message='已逾期 3 天', urgent=True
+        )
+        next_day = replace(
+            first, title='已过 4 天未到', reason='逾期 4 天', facts=(('逾期', '4 天'),), message='已逾期 4 天'
+        )
+        with collecting('purchasing', first):
+            self.check()
+        self.act(self.suggestion('chase'), 'dismiss')
+        with collecting('purchasing', next_day):
+            self.check()
+        self.assertEqual(self.mine()['items'], [])
+        self.assertEqual(AgentSuggestion.objects.get().status, 'dismissed')
+
+    def test_open_suggestion_is_only_refreshed_from_day_to_day(self):
+        self.enable()
+        with collecting('purchasing', reminder(title='已过 3 天')):
+            self.check()
+        with collecting('purchasing', reminder(title='已过 4 天')):
+            self.check()
+        row = self.suggestion('chase')
+        self.assertEqual((row.title, AgentSuggestion.objects.count()), ('已过 4 天', 1))
+
+    def test_dismissed_returns_once_when_urgent_or_after_it_went_away(self):
         self.enable()
         first = reminder(facts=(('数量', '5'),))
         with collecting('purchasing', first):
@@ -88,18 +119,20 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
         with collecting('purchasing', replace(first, urgent=True)):
             self.check()
         self.act(self.suggestion('chase'), 'dismiss')
+        # 紧急状态来回变、数据变化都不再提醒。
+        with collecting('purchasing', first):
+            self.check()
         with collecting('purchasing', replace(first, urgent=True, facts=(('数量', '8'),))):
             self.check()
-        self.assertEqual(len(self.mine()['items']), 1)
-        self.act(self.suggestion('chase'), 'done')
+        self.assertEqual(self.mine()['items'], [])
         # 条件消失过，再出现就是新的事。
         with collecting('purchasing'):
             self.check()
-        with collecting('purchasing', replace(first, urgent=True, facts=(('数量', '8'),))):
+        with collecting('purchasing', first):
             self.check()
-        self.assertEqual(len(self.mine()['items']), 1)
+        self.act(self.suggestion('chase'), 'done')
         counts = next(a for a in self.get('admin', 'agents/settings/')['agents'] if a['name'] == 'purchasing')['stats']
-        self.assertEqual((counts['dismissed'], counts['adopted'], counts['open']), (2, 1, 1))
+        self.assertEqual((counts['dismissed'], counts['adopted'], counts['open']), (2, 1, 0))
 
     def test_leaving_or_moving_owner_stops_the_agent_and_warns_admin(self):
         self.enable()

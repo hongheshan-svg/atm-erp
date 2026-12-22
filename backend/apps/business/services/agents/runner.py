@@ -44,10 +44,8 @@ def problem(setting, agent):
 
 
 def fingerprint(item):
-    # 原因和消息里会带“已逾期几天”这类天天变的文字，不参与比较。
-    raw = json.dumps(
-        [item.kind, item.title, [list(row) for row in item.facts], item.payload], ensure_ascii=False, sort_keys=True
-    )
+    # 只认要执行的内容。标题、原因、数据和消息里常带“已过几天”，天天在变，不能用来判断是不是新的事。
+    raw = json.dumps([item.kind, item.payload], ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -73,18 +71,19 @@ def _expire_open(agent_name, actor, *, keep_owner=None):
 
 def _sync(agent, owner, today):
     # 先锁住还在跟踪的记录再查：查的过程中负责人点了处理，不会被旧结果盖掉。
+    # 同一件事按 (类别, key) 认：同一家供应商、同一个项目在不同类别下各是各的事。
     live = {
-        row.key: row
+        (row.kind, row.key): row
         for row in AgentSuggestion.objects.select_for_update()
         .filter(agent=agent.name, owner=owner, settled=False)
         .order_by('id')
     }
-    found = {item.key: item for item in agent.collect(owner, today)}
+    found = {(item.kind, item.key): item for item in agent.collect(owner, today)}
     for key, item in found.items():
         row = live.get(key)
         if row is not None and row.status != 'open':
-            # 处理过的不再提醒，除非变得紧急或内容实质变化。
-            if not (item.urgent and not row.urgent) and row.digest == fingerprint(item):
+            # 处理过的不再提醒，除非从不紧急变为紧急；事情消失后再发生会是新记录。
+            if row.urgent or not item.urgent:
                 continue
             _close(row, owner)
             row = None
@@ -265,10 +264,12 @@ def confirm(actor, key, pk, data):
         if data.get('digest') != row.digest:
             raise Conflict('建议内容已经更新，请刷新后重新核对。')
         # 确认前按现在的数据再查一次：业务已经变了就不照旧参数执行。
-        current = next((item for item in agent.collect(user, timezone.localdate()) if item.key == row.key), None)
+        current = next(
+            (s for s in agent.collect(user, timezone.localdate()) if (s.kind, s.key) == (row.kind, row.key)), None
+        )
         if current is None:
             _close(row, user, 'expired')
-            return {'done': False, 'detail': '情况已经变化，这条建议已失效，没有执行任何操作。'}
+            return {'done': False, 'detail': '情况已经变化，这条建议已失效，没有执行任何操作。请点“现在查一遍”。'}
         if fingerprint(current) != row.digest:
             _fill(row, current)
             save(row, user)

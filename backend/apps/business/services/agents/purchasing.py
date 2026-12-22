@@ -4,6 +4,7 @@
 供应商和单价只取有效协议价或上次已批采购，没有依据或有几家可选时只提醒，不替人选。
 """
 
+import hashlib
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -27,6 +28,12 @@ STALE_DRAFT_DAYS = 3
 
 def _qty(value):
     return f'{Decimal(value).normalize():f}'
+
+
+def _line_set(rows):
+    """这张单子缺的是哪几行：多了新的缺料行算新的事，单纯天数变化不算。"""
+    ids = ','.join(str(pk) for pk in sorted(row['bom_line'] for row in rows))
+    return hashlib.sha256(ids.encode()).hexdigest()[:16]
 
 
 def _price_basis(item_ids):
@@ -102,7 +109,7 @@ def _shortages(user, today):
         rows = [row for row, _, _ in lines]
         yield Suggestion(
             kind='order_shortage',
-            key=f'order:{project.pk}:{supplier.pk}',
+            key=f'order:{project.pk}:{supplier.pk}:{_line_set(rows)}',
             title=f'{project.code} 有 {len(lines)} 项缺料该下单了：{supplier.name}',
             reason=since(rows) + '确认后只生成采购草稿，不提交审批。',
             facts=(
@@ -131,7 +138,7 @@ def _shortages(user, today):
         rows = [row for row, _ in lines]
         yield Suggestion(
             kind='shortage_manual',
-            key=f'shortage:{project.pk}',
+            key=f'shortage:{project.pk}:{_line_set(rows)}',
             title=f'{project.code} 有 {len(lines)} 项缺料该下单了，需要你定供应商和单价',
             reason=since(rows) + '系统没有足够依据，不代选供应商。',
             facts=tuple((label(row), f'{need(row)}；{why}') for row, why in lines),
@@ -158,34 +165,32 @@ def _chase_message(supplier, lines):
 
 
 def _chase(user, today):
+    # 按采购单一条：跟进记录是记在单上的，别的订单逾期不会被这张单的“不用处理”盖住。
     recent = (today - timedelta(days=FOLLOWED_DAYS)).isoformat()
     for supplier in expedite_board(user, {'scope': '3d'})['suppliers']:
-        lines = []
+        orders = {}
         for line in supplier['lines']:
             note = line['latest_note']
             # 已到货待检的部分不用再催。
             waiting = Decimal(line['open_quantity']) - Decimal(line['pending_quantity'])
             if waiting > 0 and not (note and note['date'][:10] > recent):
-                lines.append((line, waiting))
-        if not lines:
-            continue
-        late = sum(line['overdue'] for line, _ in lines)
-        yield Suggestion(
-            kind='chase',
-            key=f'chase:{supplier["supplier"]}',
-            title=f'催货：{supplier["supplier_name"]} {len(lines)} 行',
-            reason=f'已逾期 {late} 行，3 天内到期 {len(lines) - late} 行，最近 {FOLLOWED_DAYS} 天没有跟进记录。',
-            facts=tuple(
-                (
-                    f'{line["purchase_code"]} {line["item_name"]}',
-                    f'未到 {_qty(waiting)} {line["unit"]}，交期 {line["due_date"]}',
-                )
-                for line, waiting in lines
-            ),
-            link='/purchases?section=expedite',
-            message=_chase_message(supplier, lines),
-            urgent=late > 0,
-        )
+                orders.setdefault(line['purchase'], []).append((line, waiting))
+        for purchase, lines in orders.items():
+            late = sum(line['overdue'] for line, _ in lines)
+            code = lines[0][0]['purchase_code']
+            yield Suggestion(
+                kind='chase',
+                key=f'chase:{purchase}',
+                title=f'催货：{supplier["supplier_name"]} {code}（{len(lines)} 行）',
+                reason=f'已逾期 {late} 行，3 天内到期 {len(lines) - late} 行，最近 {FOLLOWED_DAYS} 天没有跟进记录。',
+                facts=tuple(
+                    (line['item_name'], f'未到 {_qty(waiting)} {line["unit"]}，交期 {line["due_date"]}')
+                    for line, waiting in lines
+                ),
+                link='/purchases?section=expedite',
+                message=_chase_message(supplier, lines),
+                urgent=late > 0,
+            )
 
 
 def _low_stock(user):

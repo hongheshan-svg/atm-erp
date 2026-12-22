@@ -8,6 +8,7 @@ import { read, write } from '../api'
 import { today } from '../forms'
 import { dateTimeText } from '../utils/datetime'
 import { can, operations, productionTaskKinds, user } from '../session'
+import AgentSuggestions from '../components/AgentSuggestions.vue'
 import TaskNotices from '../components/TaskNotices.vue'
 import RoleTaskGuide from '../components/RoleTaskGuide.vue'
 import ActionDialog from '../components/ActionDialog.vue'
@@ -338,6 +339,7 @@ onBeforeUnmount(() => {
       <section v-if="metrics.length" class="work-overview" aria-label="待办概览"><div v-for="metric in metrics" :key="metric.label" class="work-metric" :class="metric.value ? `tone-${metric.tone}` : ''"><span>{{ metric.label }}</span><strong>{{ metric.value }}</strong><small>{{ metric.note }}</small></div></section>
       <el-alert v-if="work.approvals?.reversal_count" role="status" type="warning" show-icon :closable="false"
         :title="`待反审 ${work.approvals.reversal_count} 单 · 请到「采购 → 待反审」查看`" />
+      <AgentSuggestions />
       <ExceptionRadarPanel :data="exceptions" :wecom-enabled="wecomEnabled" />
       <div class="work-main" :class="{ 'no-priority': !priority.length }">
       <section class="panel work-priority" aria-labelledby="priority-heading">

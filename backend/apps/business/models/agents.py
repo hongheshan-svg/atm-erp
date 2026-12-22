@@ -50,10 +50,10 @@ class AgentSuggestion(StatusFlow, BaseModel):
     message = models.TextField(blank=True, default='')
     payload = models.JSONField(default=dict, blank=True)
     urgent = models.BooleanField(default=False)
-    # 类别、标题、依据和执行参数的指纹：判断内容是否实质变化，也用来确认执行的就是人看到的那一版。
+    # 类别和执行参数的指纹：用来确认执行的就是人看到的那一版。
     digest = models.CharField(max_length=64)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.OPEN)
-    # 这件事已经不存在了（条件消失或换成了新的一条）：以后再出现算新的事。
+    # 这件事已经不存在了（条件消失或升级成了新的一条）：以后再出现算新的事。
     settled = models.BooleanField(default=False)
     handled_reason = models.CharField(max_length=500, blank=True, default='')
     handled_at = models.DateTimeField(null=True, blank=True)
@@ -63,7 +63,7 @@ class AgentSuggestion(StatusFlow, BaseModel):
         db_table = 'lean_agent_suggestion'
         constraints = [
             models.UniqueConstraint(
-                fields=['owner', 'agent', 'key'],
+                fields=['owner', 'agent', 'kind', 'key'],
                 condition=Q(status='open', is_deleted=False),
                 name='lean_agent_suggestion_open',
             )
