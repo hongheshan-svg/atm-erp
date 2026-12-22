@@ -27,6 +27,7 @@ import BOMBorrowingDialog from './BOMBorrowingDialog.vue'
 import { pageSize } from '../pagination'
 import { partTypes, partTypeLabel, productCategories } from '../product-categories'
 import ImportColumns from './ImportColumns.vue'
+import SimilarHints from './SimilarHints.vue'
 import ImportFeedback from './ImportFeedback.vue'
 import { importDestination, templateMismatch } from '../utils/import-context'
 import RecordDeletionDialog from './RecordDeletionDialog.vue'
@@ -787,6 +788,7 @@ function saved() {
             <p v-if="preview.summary" class="bom-import-summary">新增 <strong>{{ preview.summary.create }}</strong> 行、修改 <strong>{{ preview.summary.update }}</strong> 行、不变 <strong>{{ preview.summary.unchanged }}</strong> 行<template v-if="preview.summary.unchanged">（与现有一致，跳过，不需要变更说明）</template><template v-if="preview.summary.merged">；<strong>{{ preview.summary.merged }}</strong> 行重复物料已合并数量</template><template v-if="previewBrandFills">；为 <strong>{{ previewBrandFills }}</strong> 行已有物料补填品牌</template>。</p>
             <details v-if="previewHints.length" class="bom-import-hints" open><summary>请核对 {{ previewHints.length }} 条自动处理：不影响导入；如有不对，改文件后重新上传</summary><ul><li v-for="hint in previewHints" :key="`${hint.row}-${hint.text}`">第 {{ hint.row }} 行 · {{ hint.text }}</li></ul></details>
             <details v-if="preview.untouched?.length" class="bom-import-untouched"><summary>文件中未出现的现有行 {{ preview.untouched.length }} 条：导入不会移除这些行，需移除请在列表行尾「操作」里移除</summary><ul><li v-for="line in preview.untouched" :key="`${line.item_code}-${line.assembly_unit}`">{{ line.assembly_unit || '未分单元' }} · {{ line.item_code }} {{ line.item_name }} · {{ qty(line.quantity) }}</li></ul></details>
+            <SimilarHints :hints="preview.similar_hints || []" note="不影响导入；要用已有的，请在文件的物料编码列填它的编码后重新上传。" />
             <ImportFeedback :rows="previewRows" :columns="[{ key: 'item_name', label: '物料名称' }, ...importColumns, { key: 'brand', label: '品牌' }, { key: 'specification', label: '规格' }]" :errors="preview.errors || []" :error-file="preview.error_file" :busy="busy" />
           </template>
         </div>

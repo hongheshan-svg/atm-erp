@@ -65,6 +65,7 @@ MODULE_FILES = {
         'ProjectProgress',
     ),
     'bom': (
+        'material_match',
         'bom',
         'engineering',
         'bom_export',
@@ -208,6 +209,11 @@ MODULE_FILES = {
         'business-date',
     ),
     'masterdata': (
+        'material_match',
+        'title_block',
+        'SimilarHints',
+        'DuplicateItems',
+        'TitleBlockReader',
         'manual-codes',
         'masterdata',
         'partner_bank_changes',

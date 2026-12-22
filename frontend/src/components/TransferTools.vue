@@ -7,6 +7,7 @@ import { message, requestKey } from '../utils/request'
 import type { Column, Row } from '../types'
 import ImportFeedback from './ImportFeedback.vue'
 import ImportColumns from './ImportColumns.vue'
+import SimilarHints from './SimilarHints.vue'
 import { exportFilename, importDestination, importResultDestination, importTitles, scopedImportProject, templateMismatch } from '../utils/import-context'
 
 const props = withDefaults(defineProps<{ resource: string; path: string; params?: Row; exportPath?: string; tableColumns?: Column[]; allowImport?: boolean; projectId?: number }>(), { allowImport: true })
@@ -289,6 +290,7 @@ async function confirm() {
         <p v-if="preview.summary">{{ billImport ? '收票' : '收入' }} {{ preview.summary.income_count }} 笔 / {{ preview.summary.income }} 元；{{ billImport ? '付票' : '支出' }} {{ preview.summary.expense_count }} 笔 / {{ preview.summary.expense }} 元。{{ preview.summary.check }}</p>
         <!-- 银行导入：与已删除记录为同一笔的行照常跳过，这里说明原记录去向。 -->
         <div v-if="preview.notices?.length" class="import-notices"><p v-for="notice in preview.notices" :key="notice.row">{{ notice.message }}</p></div>
+        <SimilarHints :hints="preview.similar_hints || []" note="不影响导入；要用已有的，请从文件里删掉这一行后重新上传。" />
         <ImportFeedback :rows="(preview.rows || []).map((row: Row) => ({ ...row, data: { ...row.data, status: row.status } }))" :columns="hasStatus ? [{ key: 'status', label: '导入状态' }, ...(preview.columns || [])] : (preview.columns || [])" :errors="preview.errors || []" :error-file="preview.error_file" :busy="busy" />
       </template>
       <template #footer><el-button :disabled="busy" @click="opened = false">关闭</el-button><router-link v-if="result && resultDestination" class="el-button el-button--primary" :to="resultDestination" @click="opened = false">{{ hasResultRecord ? (Number(resultData?.count) > 1 ? '查看首条导入记录' : '查看导入记录') : '关闭并查看列表' }}</router-link><el-button v-else-if="result" type="primary" @click="opened = false">关闭并查看列表</el-button><el-button v-else type="primary" :disabled="busy || !preview?.can_import || (!!preview?.duplicate_import && !allowDuplicate) || nothingNew" :loading="busy" @click="confirm">确认导入</el-button></template>

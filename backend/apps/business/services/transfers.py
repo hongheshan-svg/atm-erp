@@ -59,6 +59,7 @@ from . import (
     invoices,
     layouts,
     masterdata,
+    material_match,
     projects,
     reconciliation,
     sales,
@@ -1234,8 +1235,14 @@ def preview(actor, resource, upload, *, mapping=None):
         if not errors
         else None
     )
+    similar = (
+        material_match.hints((record['row'], record['data']) for record in display_records)
+        if resource == 'items'
+        else []
+    )
     return feedback(
         {
+            'similar_hints': similar,
             'count': len(records) + len(excluded),
             'rows': display_records,
             'row_count': len(display_records),
