@@ -1,0 +1,378 @@
+"""岗位助手的运行与处理：查一遍、留下建议，负责人确认后交给原业务服务。"""
+
+import hashlib
+import json
+import logging
+
+from django.contrib.auth import get_user_model
+from django.db import transaction
+from django.db.models import Count
+from django.http import Http404
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from apps.core.actions import perform
+from apps.core.api import Conflict
+from apps.core.permissions import ADMIN, has_role, require_role
+
+from ...models import AgentRun, AgentSetting, AgentSuggestion
+from ...serializers import ambiguous_people, person_name
+from ..common import audit, fields, identity, save, text
+from .registry import AGENTS
+
+logger = logging.getLogger(__name__)
+
+FAILED = '这次没有查完。请稍后点“现在查一遍”，仍不行请联系管理员。'
+HANDLED = '这条建议已经处理过了，请刷新。'
+
+
+def eligible(user, agent):
+    return user is not None and user.is_active and has_role(user, agent.roles)
+
+
+def problem(setting, agent):
+    """已启用的助手为什么不能运行；能运行返回空串。"""
+    if not setting.enabled:
+        return ''
+    if setting.owner is None:
+        return '还没有指定负责人'
+    if not setting.owner.is_active:
+        return '负责人已停用或离职'
+    if not has_role(setting.owner, agent.roles):
+        return '负责人已换岗，不在可负责的岗位'
+    return ''
+
+
+def fingerprint(item):
+    # 只认要执行的内容。标题、原因、数据和消息里常带“已过几天”，天天在变，不能用来判断是不是新的事。
+    raw = json.dumps([item.kind, item.payload], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _fill(row, item):
+    row.kind, row.key, row.title, row.reason = item.kind, item.key, item.title[:300], item.reason
+    row.facts = [[str(name), str(value)] for name, value in item.facts]
+    row.link, row.message, row.payload, row.urgent = item.link[:300], item.message, item.payload, item.urgent
+    row.digest = fingerprint(item)
+
+
+def _close(row, actor, status=None):
+    if status:
+        row.status, row.handled_at = status, timezone.now()
+    row.settled = True
+    save(row, actor)
+
+
+def _expire_open(agent_name, actor, *, keep_owner=None):
+    rows = AgentSuggestion.objects.select_for_update().filter(agent=agent_name, settled=False)
+    for row in rows.exclude(owner=keep_owner) if keep_owner else rows:
+        _close(row, actor, 'expired' if row.status == 'open' else None)
+
+
+def _sync(agent, owner, today):
+    # 先锁住还在跟踪的记录再查：查的过程中负责人点了处理，不会被旧结果盖掉。
+    # 同一件事按 (类别, key) 认：同一家供应商、同一个项目在不同类别下各是各的事。
+    live = {
+        (row.kind, row.key): row
+        for row in AgentSuggestion.objects.select_for_update()
+        .filter(agent=agent.name, owner=owner, settled=False)
+        .order_by('id')
+    }
+    found = {(item.kind, item.key): item for item in agent.collect(owner, today)}
+    for key, item in found.items():
+        row = live.get(key)
+        if row is not None and row.status != 'open':
+            # 处理过的不再提醒，除非从不紧急变为紧急；事情消失后再发生会是新记录。
+            if row.urgent or not item.urgent:
+                continue
+            _close(row, owner)
+            row = None
+        row = row or AgentSuggestion(agent=agent.name, owner=owner)
+        _fill(row, item)
+        save(row, owner)
+    for key, row in live.items():
+        if key not in found:
+            _close(row, owner, 'expired' if row.status == 'open' else None)
+    return len(found)
+
+
+def _ran_today(setting, today):
+    # 改过负责人或启用状态后要重新查，所以只认设置修改之后的记录。
+    return AgentRun.objects.filter(
+        agent=setting.name, owner=setting.owner_id, day=today, created_at__gt=setting.updated_at
+    )
+
+
+def run(name, *, force=False, today=None, wait=True, retry_failed=False):
+    """查一个助手。返回本次运行记录；停用、负责人不合格、今天已查过或别人正在查时返回 None。"""
+    agent = AGENTS[name]
+    today = today or timezone.localdate()
+    with transaction.atomic():
+        setting = AgentSetting.objects.select_for_update(skip_locked=not wait).filter(name=name, enabled=True).first()
+        if setting is None:
+            return None
+        if not eligible(setting.owner, agent):
+            _expire_open(name, None)
+            return None
+        ran = _ran_today(setting, today)
+        if not force and (ran.filter(error='') if retry_failed else ran).exists():
+            return None
+        started, count, error = timezone.now(), 0, ''
+        try:
+            # 一个助手出错只撤销它自己的写入，不影响其他助手。
+            with transaction.atomic():
+                count = _sync(agent, setting.owner, today)
+        except Exception:
+            logger.exception('岗位助手 %s 运行失败', name)
+            error = FAILED
+        record = AgentRun(
+            agent=name,
+            owner=setting.owner,
+            day=today,
+            started_at=started,
+            finished_at=timezone.now(),
+            count=count,
+            error=error,
+        )
+        save(record, setting.owner)
+        return record
+
+
+def run_all(*, force=False):
+    results = []
+    for name, agent in AGENTS.items():
+        record = run(name, force=force, retry_failed=True)
+        if record is None:
+            outcome = '跳过（未启用、负责人不合格或今天已查过）'
+        else:
+            outcome = record.error or f'查到 {record.count} 条'
+        results.append((agent.label, outcome))
+    return results
+
+
+def _mine(user):
+    """user 负责且现在能运行的助手。"""
+    settings = AgentSetting.objects.filter(enabled=True, owner=user).select_related('owner')
+    return [s for s in settings if s.name in AGENTS and eligible(s.owner, AGENTS[s.name])]
+
+
+def _row(row):
+    agent = AGENTS[row.agent]
+    return {
+        'id': row.pk,
+        'agent': row.agent,
+        'agent_label': agent.label,
+        'kind': row.kind,
+        'kind_label': agent.kinds.get(row.kind, ''),
+        'title': row.title,
+        'reason': row.reason,
+        'facts': row.facts,
+        'link': row.link,
+        'message': row.message,
+        'urgent': row.urgent,
+        'digest': row.digest,
+        'actionable': bool(row.payload) and row.kind in agent.apply,
+    }
+
+
+def mine(user):
+    """工作台区块：只给本人负责的建议；管理员另外看到哪个助手停摆了。"""
+    today = timezone.localdate()
+    settings = _mine(user)
+    assistants, due = [], False
+    for setting in settings:
+        last = AgentRun.objects.filter(agent=setting.name, owner=user).order_by('-id').first()
+        due = due or not _ran_today(setting, today).exists()
+        assistants.append(
+            {
+                'name': setting.name,
+                'label': AGENTS[setting.name].label,
+                'checked_at': last.finished_at.isoformat() if last else None,
+                'error': last.error if last else '',
+            }
+        )
+    rows = AgentSuggestion.objects.filter(owner=user, status='open', agent__in=[s.name for s in settings]).order_by(
+        '-urgent', 'agent', 'id'
+    )
+    alerts = []
+    if has_role(user, ADMIN):
+        for setting in AgentSetting.objects.filter(enabled=True).select_related('owner'):
+            reason = setting.name in AGENTS and problem(setting, AGENTS[setting.name])
+            if reason:
+                alerts.append(f'{AGENTS[setting.name].label}已停止运行：{reason}。请到“设置 → 岗位助手”重新指定。')
+    return {
+        'enabled': bool(settings),
+        'due': due,
+        'assistants': assistants,
+        'items': [_row(row) for row in rows],
+        'alerts': alerts,
+    }
+
+
+def check(actor, key, data):
+    """负责人查自己的助手：auto 为打开工作台时的当日首查，不等别人；否则是“现在查一遍”。"""
+    fields(data, {'auto'})
+    auto = data.get('auto', False)
+    if not isinstance(auto, bool):
+        raise ValidationError({'auto': '必须为布尔值。'})
+
+    def authorize(user):
+        if not _mine(user):
+            raise PermissionDenied('你没有负责中的岗位助手。')
+
+    def execute(user):
+        records = [run(s.name, force=not auto, wait=not auto) for s in _mine(user)]
+        return {'checked': sum(record is not None for record in records)}
+
+    return perform(actor=actor, key=key, operation='agent.check', payload=data, authorize=authorize, execute=execute)
+
+
+def _handle(actor, key, operation, pk, data, execute):
+    pk = identity(pk, 'suggestion')
+
+    def authorize(user):
+        row = AgentSuggestion.objects.filter(pk=pk, owner=user).first()
+        if row is None:
+            raise Http404
+        if row.agent not in {setting.name for setting in _mine(user)}:
+            raise PermissionDenied('你已不是这个助手的负责人。')
+
+    def run_locked(user):
+        row = AgentSuggestion.objects.select_for_update().get(pk=pk)
+        if row.status != 'open':
+            raise Conflict(HANDLED)
+        return execute(user, row)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation=operation,
+        payload={'suggestion': pk, 'data': data},
+        authorize=authorize,
+        execute=run_locked,
+    )
+
+
+def confirm(actor, key, pk, data):
+    fields(data, {'digest'})
+
+    def execute(user, row):
+        agent = AGENTS[row.agent]
+        action = agent.apply.get(row.kind)
+        if not action or not row.payload:
+            raise ValidationError('这条建议只作提醒，请到原页面处理。')
+        if data.get('digest') != row.digest:
+            raise Conflict('建议内容已经更新，请刷新后重新核对。')
+        # 确认前按现在的数据再查一次：业务已经变了就不照旧参数执行。
+        current = next(
+            (s for s in agent.collect(user, timezone.localdate()) if (s.kind, s.key) == (row.kind, row.key)), None
+        )
+        if current is None:
+            _close(row, user, 'expired')
+            return {'done': False, 'detail': '情况已经变化，这条建议已失效，没有执行任何操作。请点“现在查一遍”。'}
+        if fingerprint(current) != row.digest:
+            _fill(row, current)
+            save(row, user)
+            return {'done': False, 'detail': '数据已经变化，内容已更新，请核对后再确认。没有执行任何操作。'}
+        child = hashlib.sha256(f'agent-suggestion-{row.pk}'.encode()).hexdigest()
+        result = action(user, child, row.payload)
+        row.status, row.handled_at, row.result = 'adopted', timezone.now(), result
+        save(row, user)
+        audit(user, 'agent.confirm', row, agent=row.agent, kind=row.kind)
+        return {'done': True, 'detail': result.get('detail') or '已按建议办理。', 'result': result}
+
+    return _handle(actor, key, 'agent.confirm', pk, data, execute)
+
+
+def done(actor, key, pk, data):
+    """负责人自己办完了：只提醒的记“已采用”，本可一键执行、改由本人处理的记“改后采用”。"""
+    fields(data, set())
+
+    def execute(user, row):
+        actionable = bool(row.payload) and row.kind in AGENTS[row.agent].apply
+        row.status, row.handled_at = 'edited' if actionable else 'adopted', timezone.now()
+        save(row, user)
+        return {'done': True, 'detail': '已记为处理完。'}
+
+    return _handle(actor, key, 'agent.done', pk, data, execute)
+
+
+def dismiss(actor, key, pk, data):
+    fields(data, {'reason'})
+    reason = text(data, 'reason', default='')
+
+    def execute(user, row):
+        row.status, row.handled_at, row.handled_reason = 'dismissed', timezone.now(), reason
+        save(row, user)
+        return {'done': True, 'detail': '以后不再提醒，除非情况变紧急或有实质变化。'}
+
+    return _handle(actor, key, 'agent.dismiss', pk, data, execute)
+
+
+def _setting_row(agent, setting, users, stats, ambiguous):
+    last = AgentRun.objects.filter(agent=agent.name).order_by('-id').first()
+    owner = setting.owner if setting else None
+    return {
+        'name': agent.name,
+        'label': agent.label,
+        'about': agent.about,
+        'enabled': bool(setting and setting.enabled),
+        'owner': owner.pk if owner else None,
+        'owner_name': person_name(owner, ambiguous) if owner else '',
+        'problem': problem(setting, agent) if setting else '',
+        'candidates': [{'id': u.pk, 'name': person_name(u, ambiguous)} for u in users if eligible(u, agent)],
+        'last_run': {'finished_at': last.finished_at.isoformat(), 'count': last.count, 'error': last.error}
+        if last
+        else None,
+        'stats': {status: stats.get((agent.name, status), 0) for status in AgentSuggestion.Status.values},
+    }
+
+
+def settings_view(user):
+    """管理员看运行情况和采用数量，不看建议内容，也不能替负责人处理。"""
+    require_role(user, ADMIN)
+    settings = {s.name: s for s in AgentSetting.objects.select_related('owner')}
+    users = list(get_user_model().objects.filter(is_active=True).order_by('pk'))
+    stats = {
+        (row['agent'], row['status']): row['total']
+        for row in AgentSuggestion.objects.values('agent', 'status').annotate(total=Count('pk')).order_by()
+    }
+    ambiguous = ambiguous_people()
+    rows = [_setting_row(agent, settings.get(name), users, stats, ambiguous) for name, agent in AGENTS.items()]
+    return {'agents': rows}
+
+
+def save_setting(actor, key, name, data):
+    agent = AGENTS.get(name)
+    if agent is None:
+        raise Http404
+    fields(data, {'enabled', 'owner'})
+    enabled = data.get('enabled')
+    if not isinstance(enabled, bool):
+        raise ValidationError({'enabled': '必须为布尔值。'})
+
+    def execute(user):
+        owner = None
+        if data.get('owner') not in (None, ''):
+            owner = get_user_model().objects.filter(pk=identity(data['owner'], 'owner')).first()
+            if owner is None:
+                raise ValidationError({'owner': '没有这个账号。'})
+        if enabled and not eligible(owner, agent):
+            raise ValidationError({'owner': f'启用{agent.label}前，请指定在职且岗位符合的负责人。'})
+        setting = AgentSetting.objects.select_for_update().filter(name=name).first() or AgentSetting(name=name)
+        before = (setting.enabled, setting.owner_id)
+        setting.enabled, setting.owner = enabled, owner
+        if (setting.enabled, setting.owner_id) != before or setting.pk is None:
+            save(setting, user)
+            _expire_open(name, user, keep_owner=owner if enabled else None)
+            audit(user, 'agent.setting', setting, agent=name, enabled=enabled, owner=setting.owner_id)
+        return {'name': name, 'enabled': enabled, 'owner': setting.owner_id}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='agent.setting',
+        payload={'agent': name, **data},
+        authorize=lambda user: require_role(user, ADMIN),
+        execute=execute,
+    )

@@ -36,6 +36,7 @@ from ..services import (
     purchase_amend,
     purchase_changes,
     purchase_reversals,
+    supplier_reply,
     supply,
     unapprove,
 )
@@ -120,6 +121,13 @@ class PurchaseView(ImportableMixin, ReadView):
         if request.method == 'GET':
             return Response(ai.status())
         return Response(paper_reading.read_delivery(request.user, request.FILES.get('file')))
+
+    @action(detail=False, methods=['get', 'post'], url_path='read-reply', throttle_classes=[ImportThrottle])
+    def read_reply(self, request):
+        """识别粘贴的供应商回复，返回对应明细和建议交期；不写入，仍由采购在跟进表单里保存。"""
+        if request.method == 'GET':
+            return Response(ai.status())
+        return Response(supplier_reply.read_reply(request.user, request.data))
 
     @action(detail=True, methods=['get', 'post'])
     def warranty(self, request, pk=None):

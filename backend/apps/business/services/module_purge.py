@@ -36,7 +36,11 @@ PRESERVED = (
     '员工账号与角色权限',
     '编号规则与当前序号',
     '系统升级任务与操作审计日志',
+    '岗位助手的开关与负责人',
 )
+# 岗位助手的建议和运行记录是从业务数据抄出来的派生内容：清空任何模块都一并清掉，下次运行按现状重新查。
+DERIVED_MODELS = (models.AgentSuggestion, models.AgentRun)
+PRESERVED_MODELS = (models.AgentSetting,)
 
 # 9 个核心业务模块：覆盖 business 应用全部业务模型，互不重叠。
 # cascades 列出受强外键约束、必须随当前模块一并清空的直接下游模块。
@@ -450,6 +454,9 @@ def purge(actor, key, data):
                 table_counts[label] = table_counts.get(label, 0) + count
 
         with connection.cursor() as cursor:
+            for model in DERIVED_MODELS:
+                _delete_table(cursor, model)
+
             if 'finance' in cleared:
                 docs = _delete_documents(cursor, 'expense_claim_id')
                 deleted_documents += docs

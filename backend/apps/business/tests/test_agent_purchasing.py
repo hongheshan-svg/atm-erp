@@ -1,0 +1,113 @@
+"""采购助手：缺料下单、催货、低库存和搁置草稿。"""
+
+from decimal import Decimal
+
+from django.test import TestCase
+
+from apps.business.models import AgentSuggestion, Item, Partner, PurchaseOrder, Stock
+
+from .agent_fixtures import AgentFixtures
+
+
+class PurchasingAgentTests(AgentFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.enable()
+
+    def kinds(self):
+        return sorted(AgentSuggestion.objects.filter(status='open').values_list('kind', flat=True))
+
+    def test_shortage_due_today_drafts_a_purchase_without_submitting(self):
+        self.item.lead_days = 10
+        self.item.save()
+        project, _ = self.shortage(days=10)
+        self.agreement()
+        self.check()
+        row = self.suggestion('order_shortage')
+        self.assertFalse(row.urgent)
+        self.assertIn('有效协议价', str(row.facts))
+        result = self.act(row, 'confirm')
+        order = PurchaseOrder.objects.get(pk=result['result']['orders'][0]['id'])
+        self.assertEqual((order.status, order.due_date), ('draft', self.today(10)))
+        self.assertEqual(
+            list(order.lines.values_list('quantity', 'unit_price')), [(Decimal('5.000'), Decimal('88.0000'))]
+        )
+        # 草稿已计入在途，不再重复建议。
+        self.check()
+        self.assertEqual(self.kinds(), [])
+
+    def test_not_yet_at_the_latest_order_date(self):
+        self.shortage(days=5)
+        self.agreement()
+        self.check()
+        self.assertEqual(self.kinds(), [])
+
+    def test_history_is_a_basis_but_no_basis_or_two_agreements_only_reminds(self):
+        other = Partner.objects.create(code='S2', name='第二供应商', kind='supplier')
+        project, _ = self.shortage(days=-1)
+        self.check()
+        row = self.suggestion('shortage_manual')
+        self.assertEqual((row.payload, row.urgent), ({}, True))
+        self.order(self.active_project(), status='received', price='12.0000', received_quantity=Decimal('5'))
+        self.check()
+        self.assertIn('上次采购单 PO-T1', str(self.suggestion('order_shortage').facts))
+        self.agreement()
+        self.agreement(supplier=other)
+        self.check()
+        self.assertIn('2 家供应商', str(self.suggestion('shortage_manual').facts))
+        self.assertFalse(AgentSuggestion.objects.filter(kind='order_shortage', status='open').exists())
+
+    def test_chase_message_has_no_money_and_respects_recent_followups(self):
+        project = self.active_project()
+        purchase = self.order(project, due=-2)
+        self.check()
+        row = self.suggestion('chase')
+        self.assertTrue(row.urgent)
+        self.assertIn('PO-T1', row.message)
+        self.assertIn('已逾期 2 天', row.message)
+        for text in (row.message, str(row.facts), row.reason):
+            self.assertNotIn('987', text)
+            self.assertNotIn('4938', text)
+            self.assertNotIn('单价', text)
+        self.post('purchaser', f'purchases/{purchase.pk}/expedite/', {'note': '已联系'})
+        self.check()
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'expired')
+
+    def test_dismissed_shortage_returns_only_when_another_line_goes_short(self):
+        project, _ = self.shortage(days=-1)
+        self.check()
+        self.act(self.suggestion('shortage_manual'), 'dismiss')
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.shortage(project, item=Item.objects.create(code='I9', name='联轴器'))
+        self.check()
+        self.assertEqual(self.kinds(), ['shortage_manual'])
+
+    def test_low_stock_reminder(self):
+        item = Item.objects.create(code='SAFE-1', name='接近开关', safety_stock=Decimal('10'), unit='个')
+        Stock.objects.create(item=item, location='A1', quantity=Decimal('4'))
+        self.check()
+        row = self.suggestion('low_stock')
+        self.assertIn(['缺口', '6 个'], row.facts)
+        self.assertEqual(row.payload, {})
+
+    def test_returned_and_stale_drafts(self):
+        project = self.active_project()
+        returned = self.purchase(project, approve=False, over_bom_reason='备件')
+        self.post('manager', f'purchases/{returned.pk}/reject/', {'reason': '数量不对'})
+        stale = self.order(project, code='PO-STALE', status='draft', item=Item.objects.create(code='I2', name='线缆'))
+        self.order(project, code='PO-NEW', status='draft', item=Item.objects.create(code='I3', name='接头'))
+        PurchaseOrder.objects.filter(pk=stale.pk).update(updated_at=self.today(-5).isoformat() + 'T08:00:00+08:00')
+        self.check()
+        self.assertEqual(self.kinds(), ['returned_purchase', 'stale_draft'])
+        self.assertIn('数量不对', str(self.suggestion('returned_purchase').facts))
+
+    def test_another_purchasers_draft_is_not_listed(self):
+        project = self.active_project()
+        draft = self.order(project, status='draft')
+        PurchaseOrder.objects.filter(pk=draft.pk).update(
+            created_by=self.users['purchase_manager'], updated_at=self.today(-5).isoformat() + 'T08:00:00+08:00'
+        )
+        self.check()
+        self.assertEqual(self.kinds(), [])

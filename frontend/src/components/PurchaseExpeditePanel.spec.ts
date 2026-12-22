@@ -75,3 +75,30 @@ it('按供应商展示催货看板并支持切换范围和提交催货跟进', a
   expect(write).toHaveBeenCalledWith('/business/purchases/50/expedite/', { note: '已电话确认，明日发出' }, expect.any(String))
   wrapper.unmount()
 })
+
+it('粘贴供应商回复后预填原来的跟进表单，仍由人保存', async () => {
+  user.value = { roles: ['purchaser'] }
+  const line = { id: 101, purchase: 50, purchase_code: 'PO-1', item_name: '气缸', open_quantity: '5', unit: '支', due_date: '2026-12-03' }
+  vi.mocked(read).mockImplementation(async url => url === '/business/purchases/read-reply/'
+    ? { ready: true }
+    : { summary: {}, suppliers: [{ supplier: 42, supplier_name: '甲供应商', total_lines: 1, lines: [line] }] })
+  vi.mocked(write).mockResolvedValue({ alerts: [], unmatched: [], rows: [{ ...line, new_date: '2027-01-05', note: '供应商回复：下月初', warnings: [], milestones: [] }] })
+  const wrapper = mount(PurchaseExpeditePanel, {
+    global: { plugins: [ElementPlus], stubs: { RouterLink: { template: '<a><slot /></a>' }, ElDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot /><slot name="footer" /></div>' } } },
+  })
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '粘贴供应商回复')!.trigger('click')
+  await wrapper.get('textarea[aria-label="供应商回复内容"]').setValue('气缸下月初发')
+  await wrapper.findAll('button').find(b => b.text() === '识别')!.trigger('click')
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '填入跟进')!.trigger('click')
+  await flushPromises()
+  expect((wrapper.get('textarea[aria-label="催货跟进说明"]').element as HTMLTextAreaElement).value).toBe('供应商回复：下月初')
+  expect((wrapper.get('input[aria-label="新承诺交期"]').element as HTMLInputElement).value).toBe('2027-01-05')
+  expect(write).toHaveBeenCalledTimes(1)
+  vi.mocked(write).mockResolvedValue({})
+  await wrapper.findAll('button').find(b => b.text() === '保存跟进')!.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenLastCalledWith('/business/purchases/50/expedite/', { note: '供应商回复：下月初', line: 101, due_date: '2027-01-05' }, expect.any(String))
+  wrapper.unmount()
+})
