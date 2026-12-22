@@ -73,6 +73,7 @@ from .api.module_purge import ModulePurgeView
 from .api.procurement import (
     InquiryActionView,
     InquiryDetailView,
+    InquiryQuoteReadView,
     InquiryView,
     PriceAgreementRemoveView,
     PriceAgreementView,
@@ -89,6 +90,7 @@ from .api.reconciliation import (
     SupplierMonthlyCheckView,
     SupplierMonthlyUncheckView,
     SupplierMonthlyView,
+    SupplierStatementCompareView,
 )
 from .api.task_notices import TaskNoticeView
 from .api.unit_templates import (
@@ -162,12 +164,14 @@ urlpatterns = [
     path('supplier-scorecard/', SupplierScorecardView.as_view()),
     path('inquiries/', InquiryView.as_view()),
     path('inquiries/<int:pk>/', InquiryDetailView.as_view()),
+    path('inquiries/<int:pk>/read-quote/', InquiryQuoteReadView.as_view()),
     path('inquiries/<int:pk>/<str:name>/', InquiryActionView.as_view()),
     path('price-agreements/', PriceAgreementView.as_view()),
     path('price-agreements/<int:pk>/remove/', PriceAgreementRemoveView.as_view()),
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     path('reconciliations/supplier-monthly/check/', SupplierMonthlyCheckView.as_view()),
     path('reconciliations/supplier-monthly/uncheck/', SupplierMonthlyUncheckView.as_view()),
+    path('reconciliations/supplier-monthly/compare/', SupplierStatementCompareView.as_view()),
     path('partner-bank-changes/', PartnerBankChangeView.as_view()),
     path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),
     path('inbox/folders/', InboxFolderView.as_view()),

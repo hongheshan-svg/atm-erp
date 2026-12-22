@@ -9,6 +9,7 @@ import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
 import RemoteSelect from './RemoteSelect.vue'
 import StatusBadge from './StatusBadge.vue'
+import SupplierStatementCompare from './SupplierStatementCompare.vue'
 import { can } from '../session'
 import { today } from '../forms'
 import { dateTimeText } from '../utils/datetime'
@@ -206,6 +207,7 @@ function saved(result: Row) {
         <el-button v-if="canCheck() && data.rows.length && data.statement && data.statement.status !== 'confirmed'" type="primary" plain @click="check(detailRow, supplierName || `供应商 #${data.supplier}`)">{{ data.statement.status === 'changed' ? '重新对账' : '对账' }}</el-button>
         <el-button v-if="canConfirm() && data.rows.length && data.statement?.status === 'confirmed'" type="primary" @click="confirm">确认月度对账</el-button>
       </div>
+      <SupplierStatementCompare :key="`${data.supplier}:${data.month}`" :supplier="data.supplier" :month="data.month" />
       <section v-if="data.po_totals?.length" aria-label="跨项目 PO 汇总">
         <h3>跨项目 PO 汇总</h3>
         <ul class="monthly-cards">
