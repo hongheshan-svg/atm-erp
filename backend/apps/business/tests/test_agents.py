@@ -223,3 +223,24 @@ class ConcurrentConfirmTests(AgentFixtures, ConcurrencyHelpers, TransactionTestC
         results = self.together([('purchaser', url, {'digest': row.digest})] * 2)
         self.assertEqual(sorted(status for status, _ in results), [200, 409])
         self.assertEqual(PurchaseOrder.objects.count(), 1)
+
+
+class AgentPurgeTests(AgentFixtures, TestCase):
+    def test_module_purge_drops_copied_suggestions_but_keeps_the_settings(self):
+        self.setup_business()
+        self.enable()
+        self.shortage()
+        self.check()
+        admin = self.users['admin']
+        admin.set_password('admin-password-123')
+        admin.save()
+        data = {
+            'modules': ['finance'],
+            'confirmed_modules': ['finance'],
+            'reason': '清空试用数据',
+            'confirm_text': '确认清空',
+            'password': 'admin-password-123',
+        }
+        self.post('admin', 'module-purge/', data)
+        self.assertEqual((AgentSuggestion.all_objects.count(), AgentRun.all_objects.count()), (0, 0))
+        self.assertTrue(AgentSetting.objects.get().enabled)

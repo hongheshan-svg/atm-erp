@@ -36,16 +36,20 @@ PRESERVED = (
     '员工账号与角色权限',
     '编号规则与当前序号',
     '系统升级任务与操作审计日志',
+    '岗位助手的开关与负责人',
 )
+# 岗位助手的建议和运行记录是从业务数据抄出来的派生内容：清空任何模块都一并清掉，下次运行按现状重新查。
+DERIVED_MODELS = (models.AgentSuggestion, models.AgentRun)
+PRESERVED_MODELS = (models.AgentSetting,)
 
-# 9 个核心业务模块加岗位助手：覆盖 business 应用全部业务模型，互不重叠。
+# 9 个核心业务模块：覆盖 business 应用全部业务模型，互不重叠。
 # cascades 列出受强外键约束、必须随当前模块一并清空的直接下游模块。
 MODULES = (
     {
         'key': 'hr',
         'label': '人力行政',
         'description': '企微月度考勤导入核对、年假额度、调休调账、员工薪资方案、月度工资表、历史审批申请及附件',
-        'cascades': ('agents',),
+        'cascades': (),
         'document_field': 'hr_request_id',
         'tables': (
             ('hr_payroll_items', '月度工资明细', models.HRPayrollItem),
@@ -73,7 +77,7 @@ MODULES = (
         'key': 'projects',
         'label': '项目执行',
         'description': '项目、项目成员、任务与协办人、任务提醒、工时、交付记录及归属项目的附件',
-        'cascades': ('sales', 'bom', 'purchases', 'inventory', 'finance', 'agents'),
+        'cascades': ('sales', 'bom', 'purchases', 'inventory', 'finance'),
         'document_field': 'project_id',
         'tables': (
             ('task_notices', '任务提醒', models.TaskNotice),
@@ -103,7 +107,7 @@ MODULES = (
         'key': 'purchases',
         'label': '采购',
         'description': '采购单、采购明细、询价比价单、供应商协议价、归档采购合同版本及归属采购单的附件',
-        'cascades': ('inventory', 'finance', 'agents'),
+        'cascades': ('inventory', 'finance'),
         'document_field': 'purchase_id',
         'tables': (
             ('inquiry_quotes', '询价报价', models.InquiryQuote),
@@ -119,7 +123,7 @@ MODULES = (
         'key': 'inventory',
         'label': '库存',
         'description': '库存余额、库存流水、领料单与采购质保记录',
-        'cascades': ('agents',),
+        'cascades': (),
         'document_field': None,
         'tables': (
             ('purchase_warranties', '采购质保记录', models.PurchaseWarranty),
@@ -136,7 +140,7 @@ MODULES = (
         'key': 'finance',
         'label': '收付款',
         'description': '应收应付与费用、收付款流水、补录凭证、业务对账单、发票台账、员工报销单及附件、公司费用、承兑汇票、银行流水、本公司银行账户及收件目录',
-        'cascades': ('agents',),
+        'cascades': (),
         'document_field': 'expense_claim_id',
         'tables': (
             ('bill_matches', '承兑汇票核销', models.BillMatch),
@@ -176,18 +180,6 @@ MODULES = (
         'tables': (
             ('partner_bank_changes', '收款账号变更登记', models.PartnerBankChange),
             ('partners', '往来单位', models.Partner),
-        ),
-    },
-    {
-        'key': 'agents',
-        'label': '岗位助手',
-        'description': '岗位助手的负责人设置、给出的建议和运行记录（建议里抄有业务数据，清空业务模块时一并清空）',
-        'cascades': (),
-        'document_field': None,
-        'tables': (
-            ('agent_suggestions', '助手建议', models.AgentSuggestion),
-            ('agent_runs', '助手运行记录', models.AgentRun),
-            ('agent_settings', '助手设置', models.AgentSetting),
         ),
     },
 )
@@ -462,13 +454,8 @@ def purge(actor, key, data):
                 table_counts[label] = table_counts.get(label, 0) + count
 
         with connection.cursor() as cursor:
-            if 'agents' in cleared:
-                for label, model in (
-                    ('助手建议', models.AgentSuggestion),
-                    ('助手运行记录', models.AgentRun),
-                    ('助手设置', models.AgentSetting),
-                ):
-                    record_delete('agents', label, _delete_table(cursor, model))
+            for model in DERIVED_MODELS:
+                _delete_table(cursor, model)
 
             if 'finance' in cleared:
                 docs = _delete_documents(cursor, 'expense_claim_id')
