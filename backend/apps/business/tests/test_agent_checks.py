@@ -68,7 +68,12 @@ class AgentFixtures(BusinessFixtures):
 
     def receivable(self, project, amount, days, **values):
         return Entry.objects.create(
-            project=project, kind='receivable', title='内部备注-勿外传', amount=amount, due_date=self.ago(days), **values
+            project=project,
+            kind='receivable',
+            title='内部备注-勿外传',
+            amount=amount,
+            due_date=self.ago(days),
+            **values,
         )
 
 
@@ -159,7 +164,12 @@ class FinanceAgentTests(AgentFixtures, TestCase):
             customer = Partner.objects.create(code=f'CX{number}', name=f'虚构客户{number}', kind='customer')
             self.receivable(self.project(f'线{number}', customer=customer), '100', 10)
             BankRecord.objects.create(
-                amount='1', date=self.ago(10), account='A', reference=f'N{number}', counterparty=f'方{number}', reason='x'
+                amount='1',
+                date=self.ago(10),
+                account='A',
+                reference=f'N{number}',
+                counterparty=f'方{number}',
+                reason='x',
             )
 
         add(1)
@@ -252,9 +262,7 @@ class ProjectAgentTests(AgentFixtures, TestCase):
         entry_project = self.project(
             '产线乙', due_date=self.ago(1), budget_materials='0', budget_labor='0', budget_expenses='0'
         )
-        Entry.objects.create(
-            project=entry_project, kind='expense', title='差旅', amount='50', due_date=self.today
-        )
+        Entry.objects.create(project=entry_project, kind='expense', title='差旅', amount='50', due_date=self.today)
         delivery = Delivery.objects.create(code='DEL-1', project=project, quantity=2, shipped_date=self.ago(20))
         punch = DeliveryPunchItem.objects.create(delivery=delivery, title='防护罩松动')
         DeliveryPunchItem.objects.filter(pk=punch.pk).update(created_at=timezone.now() - timedelta(days=20))

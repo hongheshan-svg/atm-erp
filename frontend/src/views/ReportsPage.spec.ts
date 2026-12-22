@@ -173,3 +173,16 @@ describe('经营报表', () => {
     wrapper.unmount()
   })
 })
+
+describe('经营周报入口', () => {
+  it('管理员和获授权经理可见，未授权经理不可见', async () => {
+    vi.mocked(read).mockResolvedValue(payload)
+    for (const [profile, shown] of [[{ role: 'admin' }, true], [{ role: 'manager', management_reports: true }, true], [{ role: 'manager' }, false]] as const) {
+      user.value = profile
+      const wrapper = mountPage(tableStubs)
+      await flushPromises()
+      expect(wrapper.findComponent({ name: 'WeeklyReport' }).exists()).toBe(shown)
+      wrapper.unmount()
+    }
+  })
+})

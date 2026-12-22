@@ -126,6 +126,7 @@ def _business(user, today, names):
     )
     paid = dict(
         Payment.objects.filter(date__range=(start, end))
+        .order_by()
         .values('entry__kind')
         .annotate(total=Sum('amount'))
         .values_list('entry__kind', 'total')

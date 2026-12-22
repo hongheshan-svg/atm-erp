@@ -37,7 +37,7 @@ it('换服务商带出地址和模型，并要求重新填写密钥', async () =
   await wrapper.get('input[type=password]').setValue(' k-1 ')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', documents: false, api_key: 'k-1' }, expect.any(String))
+  expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', documents: false, report_polish: false, api_key: 'k-1' }, expect.any(String))
 })
 
 it('没改密钥时不提交密钥字段', async () => {
@@ -45,4 +45,15 @@ it('没改密钥时不提交密钥字段', async () => {
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(vi.mocked(write).mock.calls[0]![1]).not.toHaveProperty('api_key')
+})
+
+it('周报润色默认关闭，开关旁写明发送内容，勾选后随设置保存', async () => {
+  const wrapper = await render()
+  const box = wrapper.get('input[aria-label="允许 AI 润色周报"]')
+  expect((box.element as HTMLInputElement).checked).toBe(false)
+  expect(wrapper.text()).toContain('会发送项目名称、客户名称和金额')
+  await box.setValue(true)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/core/ai/settings/', expect.objectContaining({ report_polish: true }), expect.any(String))
 })

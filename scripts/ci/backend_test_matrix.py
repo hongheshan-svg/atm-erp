@@ -42,6 +42,8 @@ TARGETS = {
         'apps.business.tests.test_permission_queries',
         'apps.business.tests.test_workbench',
         'apps.business.tests.test_reports',
+        'apps.business.tests.test_weekly_report',
+        'apps.business.tests.test_agent_checks',
         'apps.business.tests.test_transfers',
         'apps.business.tests.test_bom_selection',
         'apps.business.tests.test_bom_revision',
@@ -127,6 +129,8 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'projects': (
+        'weekly_report',
+        'agent_checks',
         'ux_workspace',
         'procurement_controls',
         'erp_insights',
@@ -259,6 +263,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'finance': (
+        'agent_checks',
         'ask_data',
         'paper_reading',
         'inbox',
@@ -339,6 +344,7 @@ MODULE_TESTS = {
         'p2_search_gantt_warehouse_ops',
     ),
     'reports': (
+        'weekly_report',
         'erp_insights',
         'deletions',
         'module_purge',
@@ -360,6 +366,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'hr': (
+        'agent_checks',
         'paper_reading',
         'layouts',
         'hr',
