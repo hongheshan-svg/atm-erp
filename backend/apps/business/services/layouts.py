@@ -402,7 +402,11 @@ def adapt(actor, target, title, columns, upload, *, mapping=None, original=None,
     samples = [next((_cell(row[n])[:40] for row in rows[index + 1 :] if _cell(row[n])), '') for n in range(len(header))]
     info = {
         'by': by,
-        'provider': ai.status()['name'] if by == 'ai' or source.kind != sheets.TABLE else '',
+        'provider': ai.status()['document_name']
+        if source.kind != sheets.TABLE
+        else ai.status()['name']
+        if by == 'ai'
+        else '',
         'confirmed': layout.confirmed,
         'sheet': sheet,
         'header_row': index + 1,

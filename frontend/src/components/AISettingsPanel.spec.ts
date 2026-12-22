@@ -39,7 +39,7 @@ it('换服务商带出地址和模型，并要求重新填写密钥', async () =
   await wrapper.get('input[type=password]').setValue(' k-1 ')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', documents: false, report_polish: false, price_in: '', price_out: '', monthly_limit: '', api_key: 'k-1' }, expect.any(String))
+  expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', document: null, documents: false, report_polish: false, price_in: '', price_out: '', monthly_limit: '', api_key: 'k-1' }, expect.any(String))
 })
 
 it('没改密钥时不提交密钥字段', async () => {
@@ -71,4 +71,30 @@ it('显示本月用量和估算费用，到上限时说明已暂停；单价和�
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(write).toHaveBeenCalledWith('/core/ai/settings/', expect.objectContaining({ price_in: '2.5', monthly_limit: '' }), expect.any(String))
+})
+
+it('文件识别可以另选服务商；同一地址沿用密钥，换了地址要另填', async () => {
+  const wrapper = await render()
+  await wrapper.get('input[aria-label="文件识别另选模型"]').setValue(true)
+  const provider = wrapper.get('select[aria-label="文件识别服务商"]')
+  await provider.setValue('a')
+  expect(wrapper.text()).toContain('留空就沿用上面的')
+  await provider.setValue('b')
+  expect(wrapper.text()).not.toContain('留空就沿用上面的')
+  await wrapper.get('input[aria-label="文件识别模型"]').setValue(' see-1 ')
+  await wrapper.get('input[aria-label="文件识别密钥"]').setValue('k-2')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/core/ai/settings/', expect.objectContaining({ model: 'm1', document: { provider: 'b', base_url: 'https://b.test/v1', model: 'see-1', price_in: '', price_out: '', api_key: 'k-2' } }), expect.any(String))
+})
+
+it('取消另选后提交空值，恢复用同一个模型', async () => {
+  vi.mocked(read).mockImplementation(async path => path.endsWith('usage/') ? usage : { ...state, document: { provider: 'b', base_url: 'https://b.test/v1', model: 'see-1', price_in: '', price_out: '', key_configured: true } })
+  const wrapper = await render()
+  const box = wrapper.get('input[aria-label="文件识别另选模型"]')
+  expect((box.element as HTMLInputElement).checked).toBe(true)
+  await box.setValue(false)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/core/ai/settings/', expect.objectContaining({ document: null }), expect.any(String))
 })

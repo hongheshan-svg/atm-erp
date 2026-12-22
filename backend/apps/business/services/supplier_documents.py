@@ -248,7 +248,7 @@ def _document(source, rules, head_fields, line_fields, purpose, actor):
     head['currency'] = foreign(
         head.get('currency'), head.get('price_header'), head.get('tax_text'), *(row.get('unit_price') for row in rows)
     )
-    return Read(rows, head, 'document', any(page.scanned for page in parts), ai.status()['name'])
+    return Read(rows, head, 'document', any(page.scanned for page in parts), ai.status()['document_name'])
 
 
 def read(upload, *, columns, title, rules, head_fields, line_fields, purpose, actor, limit):

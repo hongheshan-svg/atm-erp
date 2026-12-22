@@ -160,7 +160,7 @@ def _ask(source, rules, schema, *, actor, purpose):
         raise _error(
             'PDF、Word、OFD 和图片只能整页发给 AI 服务商，管理员还没有允许。请在“设置 → AI 识别”里打开，或改用表格文件。'
         )
-    config = ai.current()
+    config = ai.current(document=True)
     key = f'ai:document:{purpose}:{source.sha}:{config.provider.key}:{config.model}'
     found = cache.get(key)
     parts = pages(source)
@@ -174,6 +174,7 @@ def _ask(source, rules, schema, *, actor, purpose):
                 purpose=purpose,
                 source=source.name,
                 images=[page.shown for page in parts],
+                document=True,
             )
         except ai.AIError as exc:
             raise _error(exc.message) from exc

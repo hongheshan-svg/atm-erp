@@ -351,7 +351,7 @@ def _from_documents(source, actor):
     headers = list(rows[0])
     info = {
         'by': 'ai',
-        'provider': ai.status()['name'],
+        'provider': ai.status()['document_name'],
         'confirmed': True,
         'columns': [],
         'notices': notices,

@@ -116,6 +116,7 @@ def read(actor, sale, data, upload=None):
             purpose='requirements',
             source=name,
             images=[images] if images else None,
+            document=bool(name),
         )[0]
     except ai.AIError as exc:
         raise ValidationError(exc.message) from exc

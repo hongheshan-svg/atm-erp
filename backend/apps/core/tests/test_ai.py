@@ -30,6 +30,9 @@ GOOD = {'name': '甲', 'rows': [1, 2], 'note': None}
 class AIFixtures(TestCase):
     def setUp(self):
         cache.clear()
+        pause = patch.object(ai, 'PAUSE', 0)
+        pause.start()
+        self.addCleanup(pause.stop)
         self.admin = User.objects.create_user('ai-admin', password='test-pass', role='admin')
         self.finance = User.objects.create_user('ai-finance', password='test-pass', role='finance')
         Company.objects.get_or_create(pk=1, defaults={'name': '测试公司'})
@@ -347,7 +350,7 @@ class AICallTests(AIFixtures):
             ((200, claude_reply('{', 'max_tokens')), '没有输出完', 1),
             ((200, claude_reply('', 'schema_enforcement_failed')), '不符合要求的格式', 2),
             ((401, {'type': 'error', 'error': {'type': 'authentication_error', 'message': 'x'}}), '不认可密钥', 1),
-            ((529, {'type': 'error', 'error': {'type': 'overloaded_error', 'message': 'x'}}), '暂时不可用', 1),
+            ((529, {'type': 'error', 'error': {'type': 'overloaded_error', 'message': 'x'}}), '暂时不可用', 2),
         )
         for reply, words, calls in cases:
             with self.subTest(words=words), FakeAI(lambda body, path, reply=reply: reply) as server:
@@ -368,6 +371,118 @@ class AICallTests(AIFixtures):
         self.assertEqual([row['name'] for row in answers], questions)
         self.assertEqual(AuditLog.objects.filter(operation='ai.ask').count(), 1)
         self.assertEqual(AuditLog.objects.get(operation='ai.ask').detail['tokens_in'], 99)
+
+
+class AIRetryTests(AIFixtures):
+    def test_a_busy_provider_is_asked_once_more(self):
+        for status in (429, 503):
+            replies = [(status, {'error': {'message': 'busy'}}), GOOD]
+            with self.subTest(status=status), FakeAI(lambda body, path, replies=replies: replies.pop(0)) as server:
+                configure(f'{server.url}/v1')
+                self.assertEqual(self.ask(), GOOD)
+                self.assertEqual(len(server.requests), 2)
+
+    def test_a_wrong_key_is_not_asked_again(self):
+        with FakeAI(lambda body, path: (401, {'error': {'message': 'no'}})) as server:
+            configure(f'{server.url}/v1')
+            with self.assertRaises(ai.AIError):
+                self.ask()
+            self.assertEqual(len(server.requests), 1)
+
+    def test_tokens_of_unusable_answers_are_counted(self):
+        for reply in (openai_reply('{', 'length'), openai_reply('', 'content_filter')):
+            with FakeAI(lambda body, path, reply=reply: (200, reply)) as server:
+                configure(f'{server.url}/v1')
+                with self.assertRaises(ai.AIError):
+                    self.ask()
+        with FakeAI(lambda body, path: (200, claude_reply('{', 'max_tokens'))) as server:
+            configure(server.url, provider='anthropic', model='claude-opus-5-6')
+            with self.assertRaises(ai.AIError):
+                self.ask()
+        used = [log.detail['tokens_in'] for log in AuditLog.objects.filter(operation='ai.ask').order_by('pk')]
+        self.assertEqual(used, [11, 11, 21])
+
+
+class AIDocumentModelTests(AIFixtures):
+    PHOTO = [[('image/png', b'png-bytes')]]
+
+    def document(self, url, **extra):
+        return {'provider': 'custom', 'base_url': url, 'model': 'see-1', **extra}
+
+    def test_whole_files_go_only_to_the_model_chosen_for_them(self):
+        with FakeAI(lambda body, path: GOOD) as main, FakeAI(lambda body, path: GOOD) as other:
+            configure(f'{main.url}/v1')
+            response = self.save(
+                {
+                    'price_in': '1',
+                    'price_out': '1',
+                    'document': self.document(f'{other.url}/v1', api_key='sk-files', price_in='1000', price_out='1000'),
+                }
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertTrue(response.data['document']['key_configured'])
+            self.ask()
+            self.ask(images=self.PHOTO)
+            self.ask(document=True)
+            self.assertEqual((len(main.requests), len(other.requests)), (1, 2))
+            self.assertEqual(other.requests[0]['headers']['Authorization'], 'Bearer sk-files')
+            self.assertEqual(other.requests[0]['body']['model'], 'see-1')
+            self.assertEqual(main.requests[0]['headers']['Authorization'], 'Bearer sk-test-secret')
+        costs = list(AuditLog.objects.filter(operation='ai.ask').order_by('pk').values_list('detail__cost', flat=True))
+        self.assertEqual(costs, ['0.0000', '0.0180', '0.0180'])
+        for text in (
+            json.dumps(response.data),
+            json.dumps(list(AuditLog.objects.values('detail')), default=str),
+            json.dumps(list(ActionReceipt.objects.values('result', 'fingerprint')), default=str),
+        ):
+            self.assertNotIn('sk-files', text)
+
+    def test_the_main_key_is_shared_only_with_the_same_address(self):
+        with FakeAI(lambda body, path: GOOD) as server:
+            configure(f'{server.url}/v1')
+            response = self.save({'document': self.document(f'{server.url}/v1')}, key='same')
+            self.assertEqual(response.status_code, 200, response.data)
+            self.ask(images=self.PHOTO)
+            self.assertEqual(server.requests[0]['headers']['Authorization'], 'Bearer sk-test-secret')
+        document = {'provider': 'moonshot', 'model': 'see-1'}
+        response = self.save({'document': document}, key='elsewhere')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('请填写密钥', str(response.data))
+        self.assertEqual(self.save({'document': {**document, 'api_key': 'sk-files'}}, key='own').status_code, 200)
+        # 文件识别换地址后，原来那把密钥也不跟过去。
+        moved = {**document, 'base_url': 'https://elsewhere.example.com/v1'}
+        self.assertEqual(self.save({'document': moved}, key='moved').status_code, 400)
+        response = self.client_for(self.admin).post('/api/core/ai/models/', {**moved, 'document': True}, format='json')
+        self.assertIn('请先填写密钥', str(response.data))
+        # 改其他设置不影响；取消另选时密钥一并清除。
+        self.assertEqual(self.save({'documents': False}, key='keep').data['document']['model'], 'see-1')
+        self.assertIsNone(self.save({'document': None}, key='off').data['document'])
+        self.assertEqual(Company.objects.get(pk=1).ai_document_key_encrypted, '')
+
+    def test_a_limit_needs_both_prices_and_bad_input_names_the_part(self):
+        configure('https://a.example.com/v1')
+        document = self.document('https://b.example.com/v1', api_key='sk-files')
+        prices = {'price_in': '1', 'price_out': '1', 'monthly_limit': '10'}
+        response = self.save({**prices, 'document': document}, key='a')
+        self.assertIn('文件识别模型的也要填', str(response.data))
+        document |= {'price_in': '2', 'price_out': '3'}
+        self.assertEqual(self.save({**prices, 'document': document}, key='b').status_code, 200)
+        for number, bad in enumerate(({'model': ''}, {'provider': 'x'}, {'price_in': '-1'}, {'secret': 1})):
+            response = self.save({'document': {**document, **bad}}, key=f'bad{number}')
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('文件识别模型', str(response.data))
+
+    def test_the_connection_test_checks_each_model_for_its_own_work(self):
+        with FakeAI(lambda body, path: {'answer': '数量'}) as main:
+            with FakeAI(lambda body, path: {'answer': '4827'}) as other:
+                configure(f'{main.url}/v1')
+                self.save({'document': self.document(f'{other.url}/v1', api_key='sk-files')})
+                result = self.client_for(self.admin).post('/api/core/ai/test/', {}, format='json').data
+                self.assertEqual((result['text'], result['vision'], result['error']), (True, True, ''))
+                self.assertEqual((len(main.requests), len(other.requests)), (1, 1))
+            result = self.client_for(self.admin).post('/api/core/ai/test/', {}, format='json').data
+        self.assertEqual((result['text'], result['vision']), (True, False))
+        self.assertIn('文件识别模型：连接不上', result['error'])
 
 
 class AIConnectionTestTests(AIFixtures):

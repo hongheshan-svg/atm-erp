@@ -123,7 +123,7 @@ const drop = (card: Row) => { cards.value = cards.value.filter(item => item !== 
         <textarea v-model="text" rows="4" maxlength="2000" aria-label="现场情况" placeholder="例如：A 线昨天接线干了三个半小时；下周三让老王复查护罩。手机上可以点键盘的麦克风说话。" :disabled="busy" />
         <label v-if="status.documents" class="field-photo">附一张照片（选填）<input type="file" accept="image/*" aria-label="现场照片" :disabled="busy" @change="choosePhoto" /></label>
         <el-button type="primary" native-type="submit" :loading="busy" :disabled="!text.trim() && !photo">整理成条目</el-button>
-        <p class="muted">这段话和照片会发给 {{ status.name }} 整理；项目、人员名单不发送。整理后逐条核对，点“保存”才会写入。</p>
+        <p class="muted">这段话和照片会发给 {{ photo ? status.document_name || status.name : status.name }} 整理；项目、人员名单不发送。整理后逐条核对，点“保存”才会写入。</p>
       </form>
       <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
       <p v-for="notice in notices" :key="notice" class="field-warn">{{ notice }}</p>

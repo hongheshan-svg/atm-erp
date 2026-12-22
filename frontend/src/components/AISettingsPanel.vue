@@ -13,6 +13,9 @@ const regions: [string, string][] = [['cn', '国内服务商'], ['global', '境�
 const saved = ref<Row | null>(null)
 const form = ref({ enabled: false, provider: '', base_url: '', model: '', documents: false, report_polish: false, price_in: '', price_out: '', monthly_limit: '', api_key: '' })
 const models = ref<string[]>([])
+// 整页文件（PDF、照片、Word、OFD）可以另选一个模型；不选就和上面用同一个。
+const other = ref({ on: false, provider: '', base_url: '', model: '', price_in: '', price_out: '', api_key: '' })
+const otherModels = ref<string[]>([])
 const busy = ref('')
 const error = ref('')
 const note = ref('')
@@ -26,13 +29,33 @@ const provider = computed(() => providers.value.find(item => item.key === form.v
 // 换了服务商或地址，原来的密钥不会发给新地址，要重新填写。
 const samePlace = computed(() => form.value.provider === saved.value?.provider && form.value.base_url.trim() === saved.value?.base_url)
 const keyKept = computed(() => samePlace.value && saved.value?.key_configured)
+const otherProvider = computed(() => providers.value.find(item => item.key === other.value.provider))
+const otherKeyKept = computed(() => !!saved.value?.document?.key_configured && other.value.provider === saved.value.document.provider && other.value.base_url.trim() === saved.value.document.base_url)
+// 服务商和地址都与主设置相同，留空就沿用主设置的密钥。
+const otherKeyShared = computed(() => !!other.value.provider && other.value.provider === form.value.provider && other.value.base_url.trim() === form.value.base_url.trim())
+const otherSuggestions = computed(() => otherModels.value.length ? otherModels.value : otherProvider.value?.models || [])
+const otherDirty = computed(() => {
+  const before = saved.value?.document
+  if (other.value.on !== !!before) return true
+  return other.value.on && (!!other.value.api_key || ['provider', 'base_url', 'model', 'price_in', 'price_out'].some(name => (other.value as Row)[name] !== (before[name] || '')))
+})
 const suggestions = computed(() => models.value.length ? models.value : provider.value?.models || [])
-const dirty = computed(() => !!saved.value && (!samePlace.value || !!form.value.api_key || ['enabled', 'model', 'documents', 'report_polish', 'price_in', 'price_out', 'monthly_limit'].some(name => ((form.value as Row)[name] || '') !== (saved.value![name] || ''))))
+const dirty = computed(() => !!saved.value && (otherDirty.value || !samePlace.value || !!form.value.api_key || ['enabled', 'model', 'documents', 'report_polish', 'price_in', 'price_out', 'monthly_limit'].some(name => ((form.value as Row)[name] || '') !== (saved.value![name] || ''))))
 const tested = computed(() => saved.value?.tested)
 
 function apply(data: Row) {
   saved.value = data
   form.value = { enabled: data.enabled, provider: data.provider, base_url: data.base_url, model: data.model, documents: data.documents, report_polish: !!data.report_polish, price_in: data.price_in || '', price_out: data.price_out || '', monthly_limit: data.monthly_limit || '', api_key: '' }
+  const whole = data.document
+  other.value = { on: !!whole, provider: whole?.provider || '', base_url: whole?.base_url || '', model: whole?.model || '', price_in: whole?.price_in || '', price_out: whole?.price_out || '', api_key: '' }
+}
+function chooseOther() {
+  Object.assign(other.value, { base_url: otherProvider.value?.base_url || '', model: '', price_in: '', price_out: '', api_key: '' })
+  otherModels.value = []
+}
+function documentBody() {
+  const { on, api_key, ...body } = other.value
+  return on ? { ...body, base_url: body.base_url.trim(), model: body.model.trim(), ...(api_key.trim() ? { api_key: api_key.trim() } : {}) } : null
 }
 function choose() {
   form.value.base_url = provider.value?.base_url || ''
@@ -49,7 +72,7 @@ async function run(name: string, work: () => Promise<void>) {
 const load = () => run('load', async () => apply(await read('/core/ai/settings/')))
 const save = () => run('save', async () => {
   const { api_key, ...body } = form.value
-  apply(await write('/core/ai/settings/', { ...body, base_url: body.base_url.trim(), model: body.model.trim(), ...(api_key.trim() ? { api_key: api_key.trim() } : {}) }, requestKey()))
+  apply(await write('/core/ai/settings/', { ...body, base_url: body.base_url.trim(), model: body.model.trim(), document: documentBody(), ...(api_key.trim() ? { api_key: api_key.trim() } : {}) }, requestKey()))
   ElMessage.success('AI 识别设置已保存。')
 })
 const clearKey = () => run('clear', async () => {
@@ -60,6 +83,11 @@ const fetchModels = () => run('models', async () => {
   const data = await write('/core/ai/models/', { provider: form.value.provider, base_url: form.value.base_url.trim(), ...(form.value.api_key.trim() ? { api_key: form.value.api_key.trim() } : {}) }, requestKey())
   models.value = data.models
   note.value = `取到 ${data.models.length} 个模型，可在“模型”里选择。要识别 PDF 和照片，请选能看图的模型。`
+})
+const fetchOtherModels = () => run('other-models', async () => {
+  const { provider, base_url, api_key } = documentBody()!
+  otherModels.value = (await write('/core/ai/models/', { document: true, provider, base_url, ...(api_key ? { api_key } : {}) }, requestKey())).models
+  note.value = `取到 ${otherModels.value.length} 个模型，请选能看图的模型。`
 })
 const test = () => run('test', async () => {
   const result = await write('/core/ai/test/', {}, requestKey())
@@ -110,6 +138,28 @@ onMounted(() => { void load(); void loadUsage() })
       </div>
       <p v-if="provider && (provider.note || provider.docs)" class="muted">{{ provider.note }} <a v-if="provider.docs" :href="provider.docs" target="_blank" rel="noopener noreferrer">查看该服务商的接口说明</a></p>
       <fieldset class="ai-scope">
+        <legend>PDF 和照片用哪个模型</legend>
+        <label class="ai-check"><input v-model="other.on" type="checkbox" aria-label="文件识别另选模型" :disabled="!!busy" /><span>PDF、照片、Word 和 OFD 另选一个模型（不勾选就用上面的模型）</span></label>
+        <p class="muted">上面的模型不能看图，或者想让简单的表格用便宜的模型时再选。勾选后，这些文件只发给下面选的服务商。</p>
+        <template v-if="other.on">
+          <div class="ai-grid">
+            <label class="field"><span>服务商</span>
+              <select v-model="other.provider" aria-label="文件识别服务商" required :disabled="!!busy" @change="chooseOther">
+                <option value="" disabled>请选择</option>
+                <optgroup v-for="group in groups" :key="group.label" :label="group.label"><option v-for="item in group.items" :key="item.key" :value="item.key">{{ item.name }}</option></optgroup>
+              </select>
+            </label>
+            <label class="field"><span>接口地址</span><input v-model="other.base_url" aria-label="文件识别接口地址" placeholder="https://" :disabled="!!busy || !other.provider" /></label>
+            <label class="field"><span>模型（要能看图）</span><input v-model="other.model" aria-label="文件识别模型" list="ai-document-models" required placeholder="选择或填写模型名称" :disabled="!!busy || !other.provider" /><datalist id="ai-document-models"><option v-for="name in otherSuggestions" :key="name" :value="name" /></datalist></label>
+            <label class="field"><span>密钥（API Key）{{ otherKeyKept ? '：已加密保存，留空不修改' : otherKeyShared ? '：留空就沿用上面的' : '' }}</span><input v-model="other.api_key" type="password" aria-label="文件识别密钥" autocomplete="new-password" :placeholder="otherKeyKept ? '••••••••' : ''" :disabled="!!busy || !other.provider" /></label>
+            <label class="field"><span>输入单价（元／百万 token）</span><input v-model.trim="other.price_in" aria-label="文件识别输入单价" inputmode="decimal" placeholder="选填" :disabled="!!busy" /></label>
+            <label class="field"><span>输出单价（元／百万 token）</span><input v-model.trim="other.price_out" aria-label="文件识别输出单价" inputmode="decimal" placeholder="选填" :disabled="!!busy" /></label>
+          </div>
+          <p v-if="otherProvider?.note || otherProvider?.docs" class="muted">{{ otherProvider.note }} <a v-if="otherProvider.docs" :href="otherProvider.docs" target="_blank" rel="noopener noreferrer">查看该服务商的接口说明</a></p>
+          <el-button :loading="busy === 'other-models'" :disabled="!!busy || !other.provider" @click="fetchOtherModels">获取模型列表</el-button>
+        </template>
+      </fieldset>
+      <fieldset class="ai-scope">
         <legend>发给服务商的内容</legend>
         <p><strong>表格（Excel、CSV）：</strong>只发表头和前面约 12 行样例，金额由系统从原文件直接读取。考勤和个税表格发送前会遮掉数字和已登记员工的姓名、账号。</p>
         <p><strong>PDF 和照片（包括送货单、报销票据、签署的合同）：</strong>整页发送，数字也由 AI 读出。页面上的客户名称、银行账号、金额都会传到所选的服务商；考勤、个税的 PDF 和照片还包括员工姓名和收入，不会遮盖。带文字的 PDF 会用原文核对数字；扫描件和照片没有原文可核对，不会自动入账，要等人确认。Word 和 OFD 发送里面的全部文字，不发图片，用原文核对数字。</p>
@@ -133,7 +183,7 @@ onMounted(() => { void load(); void loadUsage() })
         <el-button :loading="busy === 'test'" :disabled="!!busy || dirty || !saved.key_configured && saved.provider !== 'custom'" :title="dirty ? '请先保存' : ''" @click="test">测试连接</el-button>
         <el-button v-if="saved.key_configured" text type="danger" :disabled="!!busy" @click="clearKey">清除密钥</el-button>
       </div>
-      <p v-if="tested" role="status">上次测试 {{ dateTimeText(tested.at) }}：表格识别{{ tested.text ? '可用' : '不可用' }}，PDF 和照片识别{{ tested.vision ? '可用' : '不可用（该模型可能不能看图）' }}。</p>
+      <p v-if="tested" role="status">上次测试 {{ dateTimeText(tested.at) }}：表格识别{{ tested.text ? '可用' : '不可用' }}，PDF 和照片识别{{ tested.vision ? '可用' : '不可用（该模型可能不能看图）' }}<template v-if="tested.document_model && tested.document_model !== tested.model">（{{ tested.document_model }}）</template>。</p>
     </form>
     <section class="ai-usage" aria-label="AI 用量">
       <header><h3>用量</h3><label>月份 <select v-model="month" @change="loadUsage"><option v-for="value in months" :key="value" :value="value">{{ value }}</option></select></label></header>

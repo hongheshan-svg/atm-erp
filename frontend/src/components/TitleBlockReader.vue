@@ -64,7 +64,7 @@ function saved() { result.value = null; emit('saved') }
     <template v-if="readable.length">
       <p v-if="!ready" class="muted">识别图纸标题栏需要 AI。请管理员在“设置 → AI 识别”里启用，并允许发送整页。</p>
       <template v-else>
-        <p class="muted">识别标题栏会把整页图纸发给 AI（{{ ai.name }}）。识别结果不会自动保存。</p>
+        <p class="muted">识别标题栏会把整页图纸发给 AI（{{ ai.document_name || ai.name }}）。识别结果不会自动保存。</p>
         <el-button v-for="file in readable" :key="file.id" class="title-block-file" :disabled="busy" @click="recognise(file)">识别标题栏：{{ file.original_name }}</el-button>
       </template>
     </template>

@@ -107,7 +107,7 @@ const search = () => run(async current => {
         <label v-if="status.documents">上传客户资料（PDF 或照片，最多 10 页）<input type="file" accept="image/*,.pdf,.docx,.ofd" aria-label="客户资料文件" :disabled="busy" @change="chooseFile" /></label>
         <textarea v-if="!file" v-model="text" rows="4" :maxlength="LIMIT" aria-label="客户要求文字" placeholder="或把客户发来的文字粘贴到这里" :disabled="busy" />
         <el-button type="primary" native-type="submit" :loading="busy" :disabled="!file && !text.trim()">整理要求</el-button>
-        <p class="muted">文件或文字会整份发给 {{ status.name }}（含其中写的客户名称和金额）；历史项目不发送。</p>
+        <p class="muted">文件或文字会整份发给 {{ file ? status.document_name || status.name : status.name }}（含其中写的客户名称和金额）；历史项目不发送。</p>
       </form>
       <p v-else-if="status" class="muted">还没有启用 AI，请联系管理员。下面仍可按关键词找类似项目。</p>
 

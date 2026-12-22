@@ -16,7 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 TIMEOUT = 120
 TOTAL = 270  # 一次识别（几页、重试加在一起）的总时长；反向代理 300 秒断开，要在那之前给出答复
 MAX_RESPONSE = 8 * 1024 * 1024
+PAUSE = 3  # 服务商繁忙或连接中断时，隔几秒再试一次
 OPENAI, ANTHROPIC = 'openai', 'anthropic'
 CLOSED = '官方支持的地区不含中国大陆、香港和澳门。'
 
@@ -267,6 +268,14 @@ class AIError(Exception):
         return self
 
 
+class _Again(AIError):
+    """服务商繁忙、连接中断或回答残缺，马上再试一次多半就好；wait 为先等几秒。"""
+
+    def __init__(self, message, detail='', wait=0):
+        super().__init__(message, detail)
+        self.wait = wait
+
+
 class _Refused(AIError):
     """服务商不接受这次请求的写法（400 / 422），可以换一种输出格式再试。"""
 
@@ -277,39 +286,54 @@ class Config:
     base_url: str
     model: str
     key: str
+    prices: dict = field(default_factory=dict, compare=False)
 
 
 def _company():
     return Company.objects.filter(pk=1).first() or Company()
 
 
-def _key(company):
-    return decrypt_secret(company.ai_key_encrypted, 'ai', 'AI 服务商密钥')
+def _key(company, document=False):
+    stored = company.ai_document_key_encrypted if document else company.ai_key_encrypted
+    return decrypt_secret(stored, 'ai', 'AI 服务商密钥')
 
 
-def _configured(company):
-    """填写完整时返回调用配置；没有启用也可以拿来测试。"""
-    saved = company.ai_settings or {}
+def _configured(company, document=False):
+    """填写完整时返回调用配置；没有启用也可以拿来测试。
+
+    document：整页文件（PDF、照片、Word、OFD）用的配置。没有另选时和其他识别用同一个；
+    另选的地址和主设置相同时可以不填密钥，沿用主设置的，密钥仍只发往原来的地址。
+    """
+    main = company.ai_settings or {}
+    own = main.get('document') if document else None
+    saved = own or main
     provider = PROVIDERS.get(saved.get('provider'))
-    key = _key(company)
+    key = _key(company, document=bool(own))
+    if own and not key and _place(own) == _place(main):
+        key = _key(company)
     if not provider or not saved.get('base_url') or not saved.get('model') or not (key or provider.key == 'custom'):
         return None
-    return Config(provider, saved['base_url'], saved['model'], key)
+    return Config(provider, saved['base_url'], saved['model'], key, {name: saved.get(name, '') for name in PRICES})
 
 
-def current(company=None):
+def _place(saved):
+    return saved.get('provider'), saved.get('base_url')
+
+
+def current(company=None, document=False):
     company = company or _company()
-    return _configured(company) if (company.ai_settings or {}).get('enabled') else None
+    return _configured(company, document) if (company.ai_settings or {}).get('enabled') else None
 
 
 def status(company=None):
     """给业务页面用：现在能不能识别、能不能交 PDF 和图片、内容会发给谁。"""
     company = company or _company()
-    config = current(company)
+    config, whole = current(company), current(company, document=True)
     return {
         'ready': bool(config),
-        'documents': bool(config and company.ai_settings.get('documents')),
+        'documents': bool(config and whole and company.ai_settings.get('documents')),
         'name': config.provider.name if config else '',
+        'document_name': whole.provider.name if whole else '',
     }
 
 
@@ -327,6 +351,7 @@ PURPOSES = {
     'supplier-statement': '识别供应商对账单',
     'delivery-note': '识别送货单',
     'expense-ticket': '识别报销票据',
+    'payment-voucher': '识别付款凭证',
     'sales-contract': '核对销售合同',
     'material-match': '判断相似物料',
     'title-block': '识别图纸标题栏',
@@ -334,6 +359,7 @@ PURPOSES = {
     'test': '连接测试',
 }
 MILLION = Decimal(1_000_000)
+PRICES = ('price_in', 'price_out')
 AMOUNTS = {'price_in': '输入单价', 'price_out': '输出单价', 'monthly_limit': '每月上限'}
 
 
@@ -352,6 +378,11 @@ def _cost(saved, tokens_in, tokens_out):
         return None
     total = tokens_in * Decimal(saved['price_in']) + tokens_out * Decimal(saved['price_out'])
     return (total / MILLION).quantize(Decimal('0.0001'))
+
+
+def _priced(saved):
+    """主设置和另选的文件识别模型都填了单价，费用才算得全。"""
+    return all(part.get(name) for part in (saved, saved.get('document') or saved) for name in PRICES)
 
 
 def _month_logs(day=None):
@@ -410,7 +441,7 @@ def usage(month=''):
     limit = saved.get('monthly_limit', '')
     return {
         'month': day.strftime('%Y-%m'),
-        'priced': bool(saved.get('price_in') and saved.get('price_out')),
+        'priced': _priced(saved),
         'unpriced_calls': logs.filter(detail__tokens_in__gt=0).exclude(detail__has_key='cost').count(),
         'limit': limit,
         'reached': bool(limit) and total['cost'] >= Decimal(limit),
@@ -461,6 +492,10 @@ def settings_snapshot(company=None):
         **{name: saved.get(name, '') for name in AMOUNTS},
         'tested': saved.get('tested'),
         'key_configured': bool(_key(company)),
+        # 没有另选时为 None：整页文件和其他识别用同一个模型。
+        'document': {**saved['document'], 'key_configured': bool(_key(company, document=True))}
+        if saved.get('document')
+        else None,
         'providers': [
             {
                 'key': provider.key,
@@ -494,6 +529,32 @@ def _text_field(data, name, label, limit):
     return value
 
 
+def _document(data, saved):
+    """整页文件另选的模型；返回 (设置, 新密钥, 原密钥还能不能用)。"""
+    if not isinstance(data, dict) or set(data) - {'provider', 'base_url', 'model', 'api_key', *PRICES}:
+        raise ValidationError({'document': '文件识别模型的设置格式不对。'})
+    try:
+        provider, base_url, same_place = _choice(data, saved)
+        model = _text_field(data, 'model', '模型名称', 200)
+        if not model:
+            raise ValidationError({'model': '请填写模型名称。'})
+        return (
+            {
+                'provider': provider.key,
+                'base_url': base_url,
+                'model': model,
+                **{name: _amount(data.get(name), name) for name in PRICES},
+            },
+            _text_field(data, 'api_key', '密钥', 1000),
+            same_place,
+        )
+    except ValidationError as exc:
+        reason = next(iter(exc.detail.values()))
+        raise ValidationError(
+            {'document': f'文件识别模型：{reason[0] if isinstance(reason, list) else reason}'}
+        ) from exc
+
+
 def update_settings(actor, key, data):
     if not isinstance(data, dict):
         raise ValidationError('请提交 JSON 对象。')
@@ -506,6 +567,7 @@ def update_settings(actor, key, data):
         'report_polish',
         'api_key',
         'clear_key',
+        'document',
         *AMOUNTS,
     }
     unknown = set(data) - allowed
@@ -517,6 +579,8 @@ def update_settings(actor, key, data):
     api_key = _text_field(data, 'api_key', '密钥', 1000)
     # 幂等回执不保存明文密钥，只记有没有更新。
     payload = {**receipt_data(data), **({'api_key': '<updated>'} if api_key else {})}
+    if isinstance(data.get('document'), dict) and data['document'].get('api_key'):
+        payload['document'] = {**payload['document'], 'api_key': '<updated>'}
 
     def execute(user):
         company = Company.objects.select_for_update().filter(pk=1).first()
@@ -530,6 +594,23 @@ def update_settings(actor, key, data):
         elif data.get('clear_key') or not same_place:
             company.ai_key_encrypted = ''
         unchanged = same_place and model == saved.get('model') and not api_key
+        document = saved.get('document')
+        if data.get('clear_key'):
+            company.ai_document_key_encrypted = ''
+        if 'document' in data:
+            document, document_key, document_same = (
+                _document(data['document'], document or {}) if data['document'] else (None, '', False)
+            )
+            if document_key:
+                company.ai_document_key_encrypted = encrypt_secret(document_key, 'ai')
+            elif not document_same:
+                company.ai_document_key_encrypted = ''
+            before = saved.get('document') or {}
+            unchanged = (
+                unchanged
+                and not document_key
+                and (_place(document or {}), (document or {}).get('model')) == (_place(before), before.get('model'))
+            )
         company.ai_settings = {
             'enabled': data.get('enabled', bool(saved.get('enabled'))),
             'provider': provider.key,
@@ -539,17 +620,28 @@ def update_settings(actor, key, data):
             # 周报润色会把项目名称、客户名称和金额发出去，单独开关，默认关闭。
             'report_polish': data.get('report_polish', bool(saved.get('report_polish'))),
             **{name: _amount(data.get(name, saved.get(name)), name) for name in AMOUNTS},
+            'document': document,
             'tested': saved.get('tested') if unchanged else None,
         }
-        if company.ai_settings['monthly_limit'] and not _cost(company.ai_settings, 1_000_000, 1_000_000):
-            raise ValidationError({'monthly_limit': '设每月上限前，请先填写输入和输出单价，否则算不出费用。'})
+        if company.ai_settings['monthly_limit'] and not _priced(company.ai_settings):
+            raise ValidationError(
+                {
+                    'monthly_limit': '设每月上限前，请先填写输入和输出单价'
+                    + ('（文件识别模型的也要填）' if document else '')
+                    + '，否则算不出费用。'
+                }
+            )
         if company.ai_settings['enabled'] and not _configured(company):
             raise ValidationError(
                 '启用前请填写模型名称和密钥。'
                 if same_place or not saved.get('provider')
                 else '换了服务商或地址，请重新填写密钥：原来的密钥不会发给新地址。'
             )
-        company.save(update_fields=['ai_settings', 'ai_key_encrypted'])
+        if company.ai_settings['enabled'] and not _configured(company, document=True):
+            raise ValidationError(
+                {'document': '文件识别模型：请填写密钥。只有服务商和地址都与上面相同时，才能沿用上面的密钥。'}
+            )
+        company.save(update_fields=['ai_settings', 'ai_key_encrypted', 'ai_document_key_encrypted'])
         AuditLog.objects.create(
             actor=user,
             operation='company.ai',
@@ -558,7 +650,7 @@ def update_settings(actor, key, data):
                 'fields': sorted(set(data)),
                 **{
                     name: company.ai_settings[name]
-                    for name in ('enabled', 'provider', 'model', 'documents', 'report_polish', *AMOUNTS)
+                    for name in ('enabled', 'provider', 'model', 'documents', 'report_polish', 'document', *AMOUNTS)
                 },
             },
         )
@@ -594,12 +686,12 @@ def _failure(status_code, detail):
     if status_code == 413:
         return AIError('文件内容太大，AI 服务商不接收，请拆成小一些的文件。', detail)
     if status_code == 429:
-        return AIError('AI 服务商限制了调用次数或额度已用完，请稍后再试。', detail)
+        return _Again('AI 服务商限制了调用次数或额度已用完，请稍后再试。', detail, PAUSE)
     if status_code in {400, 422}:
         return _Refused('AI 服务商没有接受这次请求，可能是模型不支持图片，或模型名称不对。', detail)
     if 300 <= status_code < 400:
         return AIError('AI 接口地址发生跳转，已停止发送；请管理员填写跳转后的正式地址。', detail)
-    return AIError('AI 服务商暂时不可用，请稍后再试。', detail)
+    return _Again('AI 服务商暂时不可用，请稍后再试。', detail, PAUSE)
 
 
 def _hide(text, key):
@@ -651,12 +743,14 @@ def _http(config, path, body=None, timeout=TIMEOUT):
         reason = getattr(exc, 'reason', exc)
         if isinstance(reason, TimeoutError):
             raise AIError(f'AI 服务商在 {timeout:.0f} 秒内没有回答，请稍后再试。') from None
-        raise AIError('连接不上 AI 服务商，请检查服务器能否访问外网和接口地址。', str(reason)[:300]) from None
+        raise _Again('连接不上 AI 服务商，请检查服务器能否访问外网和接口地址。', str(reason)[:300], PAUSE) from None
     try:
         return json.loads(b''.join(chunks))
     except ValueError:
         raise AIError('AI 接口返回的不是 JSON，地址可能不对。') from None
 
+
+GARBLED = 'AI 的回答不符合要求的格式，请重试；多次出现请管理员换一个模型。'
 
 # 依次尝试：按结构输出 → 只保证是 JSON → 不带格式参数。各家支持程度不同，记住能用的那一种。
 MODES = ('json_schema', 'json_object', 'text')
@@ -708,15 +802,16 @@ def _openai_answer(result):
         message = choice['message']
     except (KeyError, IndexError, TypeError):
         raise AIError('AI 接口返回的格式不对，地址可能不是兼容 OpenAI 的接口。') from None
+    usage = result.get('usage') or {}
+    used = usage.get('prompt_tokens') or 0, usage.get('completion_tokens') or 0
     if choice.get('finish_reason') == 'length':
-        raise AIError('内容太多，AI 没有输出完，请拆成小一些的文件。')
+        raise AIError('内容太多，AI 没有输出完，请拆成小一些的文件。').after(*used)
     if choice.get('finish_reason') == 'content_filter' or message.get('refusal'):
-        raise AIError('AI 服务商拒绝处理这份内容。', str(message.get('refusal') or '')[:300])
+        raise AIError('AI 服务商拒绝处理这份内容。', str(message.get('refusal') or '')[:300]).after(*used)
     text = message.get('content') or ''
     if isinstance(text, list):
         text = ''.join(part.get('text', '') for part in text if isinstance(part, dict))
-    usage = result.get('usage') or {}
-    return text, usage.get('prompt_tokens'), usage.get('completion_tokens')
+    return text, *used
 
 
 def _claude(config, system, content, images, schema, timeout):
@@ -766,17 +861,20 @@ def _claude(config, system, content, images, schema, timeout):
     except anthropic.APITimeoutError:
         raise AIError(f'AI 服务商在 {timeout:.0f} 秒内没有回答，请稍后再试。') from None
     except anthropic.APIConnectionError as exc:
-        raise AIError('连接不上 AI 服务商，请检查服务器能否访问外网和接口地址。', _hide(exc, config.key)) from None
+        raise _Again(
+            '连接不上 AI 服务商，请检查服务器能否访问外网和接口地址。', _hide(exc, config.key), PAUSE
+        ) from None
     except anthropic.APIStatusError as exc:
         raise _failure(exc.status_code, _hide(exc.message, config.key)) from None
+    used = response.usage.input_tokens, response.usage.output_tokens
     if response.stop_reason == 'refusal':
-        raise AIError('AI 服务商拒绝处理这份内容。')
+        raise AIError('AI 服务商拒绝处理这份内容。').after(*used)
     if response.stop_reason == 'max_tokens':
-        raise AIError('内容太多，AI 没有输出完，请拆成小一些的文件。')
+        raise AIError('内容太多，AI 没有输出完，请拆成小一些的文件。').after(*used)
     if response.stop_reason != 'end_turn':
-        raise ValueError(response.stop_reason)
+        raise _Again(GARBLED, response.stop_reason).after(*used)
     text = next((block.text for block in reversed(response.content) if block.type == 'text'), '')
-    return text, response.usage.input_tokens, response.usage.output_tokens
+    return text, *used
 
 
 EMPTY = {'array': list, 'object': dict, 'string': str, 'integer': int, 'number': int, 'boolean': bool}
@@ -839,14 +937,17 @@ def _call(config, system, content, images, schema, timeout, until):
         try:
             text, tokens_in, tokens_out = send(config, system, content, images, schema, min(timeout, left))
             # 答非所问的那一次也要付钱，一并计入。
-            used_in, used_out = used_in + (tokens_in or 0), used_out + (tokens_out or 0)
+            used_in, used_out = used_in + tokens_in, used_out + tokens_out
             return _parsed(text, schema), used_in, used_out
         except ValueError:
-            # 偶尔答非所问，再问一次通常就好；仍不行说明这个模型不适合。
-            if attempt == 2:
-                raise AIError('AI 的回答不符合要求的格式，请重试；多次出现请管理员换一个模型。').after(
-                    used_in, used_out
-                ) from None
+            failed = _Again(GARBLED)
+        except AIError as exc:
+            used_in, used_out = used_in + exc.tokens[0], used_out + exc.tokens[1]
+            failed = exc
+        # 只再试一次；密钥不对、余额不足、超时等再试也没用的，直接说明原因。
+        if attempt == 2 or not isinstance(failed, _Again):
+            raise failed.after(used_in, used_out) from None
+        time.sleep(failed.wait)
 
 
 def _outcome(job):
@@ -856,12 +957,15 @@ def _outcome(job):
         return exc
 
 
-def ask(system, contents, schema, *, actor, purpose, source='', images=None, timeout=TIMEOUT, config=None):
+def ask(
+    system, contents, schema, *, actor, purpose, source='', images=None, timeout=TIMEOUT, config=None, document=False
+):
     """问一次或同时问多次，按顺序返回结果；contents 为文字列表，images 为与之对应的图片列表。
 
+    带图片或 document=True（整份文件的文字）时，用管理员为文件识别选的模型。
     每次提问都写审计：谁、为哪个文件、发给哪家、用了多少。不记录发送的内容。
     """
-    config = config or current()
+    config = config or current(document=document or any(images or ()))
     if not config:
         raise AIError('还没有启用 AI 识别，请管理员在“设置 → AI 识别”里选择服务商。')
     images = images or [()] * len(contents)
@@ -897,7 +1001,7 @@ def ask(system, contents, schema, *, actor, purpose, source='', images=None, tim
         raise
     finally:
         detail['seconds'] = round(time.monotonic() - started, 1)
-        cost = _cost(saved, detail.get('tokens_in', 0), detail.get('tokens_out', 0))
+        cost = _cost(config.prices, detail.get('tokens_in', 0), detail.get('tokens_out', 0))
         if cost is not None:
             detail['cost'] = str(cost)
         AuditLog.objects.create(actor=actor, operation='ai.ask', resource=f'ai:{purpose}', detail=detail)
@@ -951,16 +1055,23 @@ def _answer_schema():
 
 def test_connection(actor):
     company = _company()
-    config = _configured(company)
-    if not config:
+    config, whole = _configured(company), _configured(company, document=True)
+    if not config or not whole:
         raise ValidationError('请先填写服务商、模型名称和密钥并保存。')
     started = time.monotonic()
-    result = {'at': timezone.now().isoformat(), 'model': config.model, 'text': False, 'vision': False, 'error': ''}
+    result = {
+        'at': timezone.now().isoformat(),
+        'model': config.model,
+        'document_model': whole.model,
+        'text': False,
+        'vision': False,
+        'error': '',
+    }
     questions = (
-        ('text', '把“客户名称、数量、单价”中的第二个词原样填进 answer。', None, '数量'),
-        ('vision', '图片里写着一个四位数字，把它填进 answer。', [[('image/png', VISION_SAMPLE)]], VISION_ANSWER),
+        ('text', '把“客户名称、数量、单价”中的第二个词原样填进 answer。', None, '数量', config),
+        ('vision', '图片里写着一个四位数字，把它填进 answer。', [[('image/png', VISION_SAMPLE)]], VISION_ANSWER, whole),
     )
-    for name, question, images, expected in questions:
+    for name, question, images, expected, used in questions:
         try:
             answer = ask(
                 '你是连接测试程序，按要求回答。',
@@ -970,20 +1081,25 @@ def test_connection(actor):
                 purpose='test',
                 images=images,
                 timeout=60,
-                config=config,
+                config=used,
             )[0]['answer']
             result[name] = expected in answer
             if not result[name] and name == 'text':
                 result['error'] = f'接口能连上，但回答不对：{answer[:50]}'
         except AIError as exc:
+            reason = exc.message + (f'（服务商返回：{exc.detail}）' if exc.detail else '')
             if name == 'text':
-                result['error'] = exc.message + (f'（服务商返回：{exc.detail}）' if exc.detail else '')
-                break
+                result['error'] = reason
+                if whole == config:
+                    break
+            elif whole != config:
+                # 另选的模型连不上，要说清是哪一个；同一个模型看不了图只是能力问题，不算出错。
+                result['error'] = '；'.join(filter(None, (result['error'], f'文件识别模型：{reason}')))
     result['seconds'] = round(time.monotonic() - started, 1)
     with transaction.atomic():
         company = Company.objects.select_for_update().get(pk=1)
         # 测试期间别人改了设置，这次的结果就不属于新设置。
-        if _configured(company) == config:
+        if (_configured(company), _configured(company, document=True)) == (config, whole):
             company.ai_settings = {**company.ai_settings, 'tested': result}
             company.save(update_fields=['ai_settings'])
     return result
@@ -1014,8 +1130,14 @@ class AIModelsView(PermissionMixin, APIView):
     def post(self, request):
         data = request.data if isinstance(request.data, dict) else {}
         company = _company()
-        provider, base_url, same_place = _choice(data, company.ai_settings or {})
-        key = _text_field(data, 'api_key', '密钥', 1000) or (_key(company) if same_place else '')
+        saved = company.ai_settings or {}
+        own = (saved.get('document') or {}) if data.get('document') is True else saved
+        provider, base_url, same_place = _choice(data, own)
+        key = _text_field(data, 'api_key', '密钥', 1000)
+        if not key and same_place:
+            key = _key(company, document=own is not saved)
+        if not key and (provider.key, base_url) == _place(saved):
+            key = _key(company)
         if not key and provider.key != 'custom':
             raise ValidationError({'api_key': '请先填写密钥。'})
         try:

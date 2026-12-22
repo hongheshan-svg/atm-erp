@@ -265,7 +265,7 @@ async function confirm() {
       </template>
       <el-button v-else-if="!bankImport" :loading="busy" @click="openImport">加载字段说明</el-button>
       <div class="toolbar"><el-button v-if="!bankImport" :disabled="busy || !layout" @click="file(true)">下载模板</el-button><el-button v-if="!bankImport" :disabled="busy || !layout" @click="guide">下载填写说明</el-button><label class="file-button">{{ preview ? '重新选择文件并预览' : '选择文件并预览' }}<input type="file" :accept="accept" :disabled="busy || (!bankImport && !layout)" @change="upload" /></label><details v-if="!bankImport"><summary>更多格式</summary><el-button :disabled="busy || !layout" @click="file(true, 'csv')">下载 CSV 模板</el-button></details></div>
-      <p v-if="ai.ready && !billImport" class="muted">也可以直接上传其他格式的文件，由 AI（{{ ai.name }}）认出每一列，核对后再导入。{{ ai.documents ? '支持表格、PDF 和照片；PDF 和照片会整页发给该服务商。' : '目前只发送表头和前几行；PDF 和照片需要管理员另外允许。' }}</p>
+      <p v-if="ai.ready && !billImport" class="muted">也可以直接上传其他格式的文件，由 AI（{{ ai.name }}）认出每一列，核对后再导入。{{ ai.documents ? '支持表格、PDF 和照片；PDF 和照片会整页发给' + (ai.document_name || ai.name) + '。' : '目前只发送表头和前几行；PDF 和照片需要管理员另外允许。' }}</p>
       <div ref="feedbackStart" class="import-feedback-start" aria-live="polite">
       <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
       <p v-if="mismatch"><router-link v-if="destination" :to="destination" @click="opened = false">前往{{ mismatch.title }}导入入口</router-link><span v-else>请联系具备相应权限的同事，在{{ mismatch.entry }}操作。</span> 切换入口后请核对导入对象，并重新选择文件。</p>
