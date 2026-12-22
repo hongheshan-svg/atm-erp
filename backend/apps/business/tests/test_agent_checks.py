@@ -37,6 +37,7 @@ class AgentFixtures(BusinessFixtures):
         self.setup_business()
         self.enterContext(freeze_today())
         self.today = timezone.localdate()
+        self.week = f'week:{self.today - timedelta(days=self.today.weekday())}'
 
     def ago(self, days):
         return self.today - timedelta(days=days)
@@ -109,10 +110,10 @@ class FinanceAgentTests(AgentFixtures, TestCase):
         due = found[('payable_due', f'supplier:{self.supplier.pk}')]
         self.assertIn(('本供应商到期合计', '¥500.00'), due.facts)
         self.assertIn(('账户可用资金', '¥100.00'), due.facts)
-        gap = found[('cash_gap', 'next7')]
+        gap = found[('cash_gap', self.week)]
         self.assertIn(('缺口', '¥400.00'), gap.facts)
         BankAccount.objects.update(opening_balance='100000')
-        self.assertNotIn(('cash_gap', 'next7'), self.collect('finance', 'finance'))
+        self.assertNotIn(('cash_gap', self.week), self.collect('finance', 'finance'))
 
     def test_old_unclaimed_bank_lines_missing_invoices_and_differences(self):
         def bank(reference, days, amount='300'):
@@ -189,6 +190,7 @@ class HRAgentTests(BusinessFixtures, TestCase):
         self.setup_business()
         self.enterContext(freeze_today('2026-12-22'))
         self.today = timezone.localdate()
+        self.week = f'week:{self.today - timedelta(days=self.today.weekday())}'
 
     def person(self, username, **values):
         return User.objects.create_user(username=username, role='member', **values)

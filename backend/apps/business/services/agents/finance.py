@@ -3,6 +3,7 @@
 款项口径复用经营报表和现金流预测（payment_terms.schedule、cashflow_forecast），不另算一套。
 """
 
+import hashlib
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
@@ -81,6 +82,7 @@ def _overdue_receivables(user, today, projects):
                 link=f'/projects/{first.project_id}?tab=finance' if len(items) == 1 else '/finance?section=entries',
                 message=message,
                 urgent=days >= 30,
+                members=tuple(str(entry.pk) for entry, _ in items),
             )
         )
     return rows
@@ -120,6 +122,7 @@ def _payables(user, today, projects):
                 facts=_more(facts, len(items)),
                 link='/finance?section=entries',
                 urgent=first < today,
+                members=tuple(f'{entry.pk}:{day}' for entry, day, _ in items),
             )
         )
     if cash is not None:
@@ -131,7 +134,7 @@ def _payables(user, today, projects):
                 0,
                 Suggestion(
                     kind='cash_gap',
-                    key='next7',
+                    key=f'week:{today - timedelta(days=today.weekday())}',
                     title=f'账户可用资金不够付 {DUE_DAYS} 天内的支出',
                     reason=f'按现金流预测，到 {week["end_date"]} 要付的钱超过账户余额（不含还没到账的回款）。',
                     facts=(
@@ -150,33 +153,36 @@ def _payables(user, today, projects):
 def _unclaimed_bank(today):
     cutoff = today - timedelta(days=UNCLAIMED_DAYS)
     groups = defaultdict(list)
-    for name, amount, left, day in (
+    for pk, name, amount, left, day in (
         with_remaining(BankRecord.objects.filter(void_reason=''))
         .filter(net_remaining__gt=0, date__lte=cutoff)
         .order_by('date', 'pk')
-        .values_list('counterparty', 'amount', 'net_remaining', 'date')
+        .values_list('pk', 'counterparty', 'amount', 'net_remaining', 'date')
     ):
-        groups[(name, amount > 0)].append((day, left))
+        groups[(name, amount > 0)].append((day, left, pk))
     context = bank_suggest.Context()
     rows = []
     for (name, incoming), items in sorted(groups.items(), key=lambda pair: (pair[1][0][0], pair[0]))[:LIMIT]:
         first = items[0][0]
-        total = sum((left for _, left in items), ZERO)
+        total = sum((left for _, left, _ in items), ZERO)
         word = '到账' if incoming else '付款'
         partner, basis = context.partner_for(name, incoming)
         hint = f'{basis}，可以到银行流水里按建议认领。' if partner else '户名没对上往来单位，需要人工确认是哪笔业务。'
         rows.append(
             Suggestion(
                 kind='unclaimed_bank',
-                key=f'{"in" if incoming else "out"}:{bank_suggest.normalize(name)}',
+                # 户名可能很长，取摘要当标识。
+                key=f'{"in" if incoming else "out"}:'
+                + hashlib.sha256(bank_suggest.normalize(name).encode()).hexdigest()[:32],
                 title=f'{name or "无户名"} 的{word}还没认领',
                 reason=f'{len(items)} 笔超过 {UNCLAIMED_DAYS} 天没认领，最早 {first}。{hint}',
                 facts=_more(
-                    [('未认领合计', _money(total)), *((str(day), _money(left)) for day, left in items[:FACT_ROWS])],
+                    [('未认领合计', _money(total)), *((str(day), _money(left)) for day, left, _ in items[:FACT_ROWS])],
                     len(items),
                 ),
                 link='/finance?section=bank',
                 urgent=(today - first).days >= 30,
+                members=tuple(str(pk) for _, _, pk in items),
             )
         )
     return rows
@@ -247,6 +253,7 @@ def _missing_invoices(today, projects):
                 link='/finance?section=invoices',
                 message=message,
                 urgent=(today - first).days >= 60,
+                members=tuple(str(order.pk) for _, order, _ in items),
             )
         )
     return rows

@@ -50,6 +50,7 @@ class AgentSuggestion(StatusFlow, BaseModel):
     message = models.TextField(blank=True, default='')
     payload = models.JSONField(default=dict, blank=True)
     urgent = models.BooleanField(default=False)
+    members = models.JSONField(default=list, blank=True)
     # 类别和执行参数的指纹：用来确认执行的就是人看到的那一版。
     digest = models.CharField(max_length=64)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.OPEN)

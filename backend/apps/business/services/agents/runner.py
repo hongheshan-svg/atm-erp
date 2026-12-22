@@ -23,6 +23,7 @@ from .registry import AGENTS
 logger = logging.getLogger(__name__)
 
 FAILED = '这次没有查完。请稍后点“现在查一遍”，仍不行请联系管理员。'
+REMIND_AGAIN_DAYS = 7  # 点了“已处理”但事情还在，过几天再提醒
 HANDLED = '这条建议已经处理过了，请刷新。'
 
 
@@ -53,6 +54,7 @@ def _fill(row, item):
     row.kind, row.key, row.title, row.reason = item.kind, item.key, item.title[:300], item.reason
     row.facts = [[str(name), str(value)] for name, value in item.facts]
     row.link, row.message, row.payload, row.urgent = item.link[:300], item.message, item.payload, item.urgent
+    row.members = list(item.members)
     row.digest = fingerprint(item)
 
 
@@ -69,6 +71,16 @@ def _expire_open(agent_name, actor, *, keep_owner=None):
         _close(row, actor, 'expired' if row.status == 'open' else None)
 
 
+def _stays_handled(row, item, today):
+    """处理过的不再提醒，除非变紧急、多了新的单据，或说已处理却过了几天还没解决。"""
+    if item.urgent and not row.urgent:
+        return False
+    if set(item.members) - set(row.members):
+        return False
+    waited = (today - timezone.localdate(row.handled_at)).days
+    return row.status == 'dismissed' or waited < REMIND_AGAIN_DAYS
+
+
 def _sync(agent, owner, today):
     # 先锁住还在跟踪的记录再查：查的过程中负责人点了处理，不会被旧结果盖掉。
     # 同一件事按 (类别, key) 认：同一家供应商、同一个项目在不同类别下各是各的事。
@@ -82,8 +94,8 @@ def _sync(agent, owner, today):
     for key, item in found.items():
         row = live.get(key)
         if row is not None and row.status != 'open':
-            # 处理过的不再提醒，除非从不紧急变为紧急；事情消失后再发生会是新记录。
-            if row.urgent or not item.urgent:
+            # 事情消失后再发生会是新记录。
+            if _stays_handled(row, item, today):
                 continue
             _close(row, owner)
             row = None
@@ -292,7 +304,7 @@ def done(actor, key, pk, data):
         actionable = bool(row.payload) and row.kind in AGENTS[row.agent].apply
         row.status, row.handled_at = 'edited' if actionable else 'adopted', timezone.now()
         save(row, user)
-        return {'done': True, 'detail': '已记为处理完。'}
+        return {'done': True, 'detail': f'已记为处理完；{REMIND_AGAIN_DAYS} 天后还没解决会再提醒。'}
 
     return _handle(actor, key, 'agent.done', pk, data, execute)
 
@@ -304,7 +316,7 @@ def dismiss(actor, key, pk, data):
     def execute(user, row):
         row.status, row.handled_at, row.handled_reason = 'dismissed', timezone.now(), reason
         save(row, user)
-        return {'done': True, 'detail': '以后不再提醒，除非情况变紧急或有实质变化。'}
+        return {'done': True, 'detail': '以后不再提醒，除非变紧急或多了新的单据。'}
 
     return _handle(actor, key, 'agent.dismiss', pk, data, execute)
 

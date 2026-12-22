@@ -78,6 +78,7 @@ class Migration(migrations.Migration):
                 ('message', models.TextField(blank=True, default='')),
                 ('payload', models.JSONField(blank=True, default=dict)),
                 ('urgent', models.BooleanField(default=False)),
+                ('members', models.JSONField(blank=True, default=list)),
                 ('digest', models.CharField(max_length=64)),
                 ('status', models.CharField(choices=[('open', '待处理'), ('adopted', '已采用'), ('edited', '改后采用'), ('dismissed', '不用处理'), ('expired', '已失效')], default='open', max_length=10)),
                 ('settled', models.BooleanField(default=False)),

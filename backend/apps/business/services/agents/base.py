@@ -19,6 +19,8 @@ class Suggestion:
     message: str = ''  # 拟好的文字（如催货消息），由人复制发出，系统不代发
     payload: dict = field(default_factory=dict)  # 可确认执行时交给 apply 的参数，须能存为 JSON
     urgent: bool = False
+    # 合并成一条的各笔单据；处理过以后又多出新的一笔，会重新提醒。
+    members: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

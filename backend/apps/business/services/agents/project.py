@@ -118,6 +118,7 @@ def _overdue_tasks(user, projects, tasks, today):
                 link=f'/projects/{items[0][2].pk}?tab=tasks',
                 message=message,
                 urgent=oldest >= 7,
+                members=tuple(str(task.pk) for _, _, _, task in items),
             )
         )
     return rows
@@ -263,6 +264,7 @@ def _punches(ids, today):
                 ),
                 link=f'/projects/{project.pk}?tab=deliveries',
                 urgent=True,
+                members=tuple(str(punch.pk) for punch, _ in items),
             )
         )
     return rows

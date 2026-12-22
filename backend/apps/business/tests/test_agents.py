@@ -1,10 +1,12 @@
 """岗位助手框架：负责人、数据范围、去重失效、确认执行和运行隔离。"""
 
 from dataclasses import replace
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.core.management import call_command
 from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.business.models import AgentRun, AgentSetting, AgentSuggestion, PurchaseOrder
@@ -62,7 +64,7 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
             self.act(row, 'confirm', role, status=404)
         # 管理员看得到数量，看不到内容。
         overview = self.get('admin', 'agents/settings/')
-        self.assertNotIn('提醒', str(overview))
+        self.assertNotIn(row.reason, str(overview))
         stats = next(a for a in overview['agents'] if a['name'] == 'purchasing')
         self.assertEqual((stats['stats']['open'], stats['last_run']['count']), (1, 1))
 
@@ -133,6 +135,29 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
         self.act(self.suggestion('chase'), 'done')
         counts = next(a for a in self.get('admin', 'agents/settings/')['agents'] if a['name'] == 'purchasing')['stats']
         self.assertEqual((counts['dismissed'], counts['adopted'], counts['open']), (2, 1, 0))
+
+    def test_new_document_under_a_dismissed_group_is_reported(self):
+        self.enable()
+        with collecting('purchasing', reminder(members=('1', '2'), urgent=True)):
+            self.check()
+        self.act(self.suggestion('chase'), 'dismiss')
+        with collecting('purchasing', reminder(members=('2',), urgent=True)):
+            self.check()
+        self.assertEqual(self.mine()['items'], [])
+        with collecting('purchasing', reminder(members=('2', '3'), urgent=True)):
+            self.check()
+        self.assertEqual(len(self.mine()['items']), 1)
+
+    def test_handled_but_unresolved_is_reported_again_after_a_week(self):
+        self.enable()
+        with collecting('purchasing', reminder()):
+            self.check()
+            row = self.suggestion('chase')
+            self.act(row, 'done')
+            for days, shown in ((6, 0), (7, 1)):
+                AgentSuggestion.objects.filter(pk=row.pk).update(handled_at=timezone.now() - timedelta(days=days))
+                self.check()
+                self.assertEqual(len(self.mine()['items']), shown)
 
     def test_leaving_or_moving_owner_stops_the_agent_and_warns_admin(self):
         self.enable()
