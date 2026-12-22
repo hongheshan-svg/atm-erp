@@ -6,6 +6,7 @@ from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
 from .api.data_checks import DataCheckView
 from .api.deletions import DeletionView
+from .api.field_notes import FieldNoteView
 from .api.execution import DeliveryView, TaskView, TimeView
 from .api.expenses import (
     CompanyExpenseCancelView,
@@ -185,6 +186,7 @@ urlpatterns = [
     path('company-expenses/', CompanyExpenseView.as_view()),
     path('company-expenses/<int:expense_id>/cancel/', CompanyExpenseCancelView.as_view()),
     path('ask/', AskDataView.as_view()),
+    path('field-notes/', FieldNoteView.as_view()),
     path('expense-claims/', ExpenseClaimView.as_view()),
     path('expense-claims/read-ticket/', ExpenseTicketView.as_view()),
     path('expense-claims/suggest-project/', ExpenseProjectSuggestionView.as_view()),

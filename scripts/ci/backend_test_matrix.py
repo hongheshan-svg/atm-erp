@@ -83,6 +83,8 @@ TARGETS = {
         'apps.business.tests.test_layouts',
         'apps.business.tests.test_paper_reading',
         'apps.business.tests.test_contract_reading',
+        'apps.business.tests.test_field_notes',
+        'apps.business.tests.test_requirement_reading',
         'apps.business.tests.test_ask_data',
         'apps.business.tests.test_partner_bank_change',
     ),
