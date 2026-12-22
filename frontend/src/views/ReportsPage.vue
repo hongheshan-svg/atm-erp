@@ -15,6 +15,8 @@ import ReportAttention from '../components/ReportAttention.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import ReportCharts from '../components/ReportCharts.vue'
 import CashflowForecastPanel from '../components/CashflowForecastPanel.vue'
+import WeeklyReport from '../components/WeeklyReport.vue'
+import { reports } from '../session'
 
 const data = ref<Row | null>(null)
 // 逾期账龄是全公司口径，与项目筛选无关：只在进入页面和点「刷新」时取，筛选不重复计算。
@@ -75,7 +77,7 @@ watch(pageSize, () => load())
 <template>
   <header class="page-heading">
     <div><p class="eyebrow">经营全景 / 项目累计</p><h1>经营报表</h1><p class="muted">从合同、成本和收付款看经营进度，定位需要跟进的项目。</p></div>
-    <div class="toolbar"><TransferTools resource="reports" path="/business/reports/" export-path="/business/reports/" :params="exportFilters" /><el-button :loading="loading" @click="refresh">刷新</el-button></div>
+    <div class="toolbar"><WeeklyReport v-if="reports()" scope="business" /><TransferTools resource="reports" path="/business/reports/" export-path="/business/reports/" :params="exportFilters" /><el-button :loading="loading" @click="refresh">刷新</el-button></div>
   </header>
   <section class="panel report-filters">
     <form @submit.prevent="filter">

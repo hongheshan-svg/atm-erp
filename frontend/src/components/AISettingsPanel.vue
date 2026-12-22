@@ -11,7 +11,7 @@ type Provider = { key: string; name: string; region: string; base_url: string; m
 const regions: [string, string][] = [['cn', '国内服务商'], ['global', '境外服务商'], ['custom', '自己填写']]
 
 const saved = ref<Row | null>(null)
-const form = ref({ enabled: false, provider: '', base_url: '', model: '', documents: false, api_key: '' })
+const form = ref({ enabled: false, provider: '', base_url: '', model: '', documents: false, report_polish: false, api_key: '' })
 const models = ref<string[]>([])
 const busy = ref('')
 const error = ref('')
@@ -27,12 +27,12 @@ const provider = computed(() => providers.value.find(item => item.key === form.v
 const samePlace = computed(() => form.value.provider === saved.value?.provider && form.value.base_url.trim() === saved.value?.base_url)
 const keyKept = computed(() => samePlace.value && saved.value?.key_configured)
 const suggestions = computed(() => models.value.length ? models.value : provider.value?.models || [])
-const dirty = computed(() => !!saved.value && (!samePlace.value || !!form.value.api_key || ['enabled', 'model', 'documents'].some(name => (form.value as Row)[name] !== saved.value![name])))
+const dirty = computed(() => !!saved.value && (!samePlace.value || !!form.value.api_key || ['enabled', 'model', 'documents', 'report_polish'].some(name => (form.value as Row)[name] !== saved.value![name])))
 const tested = computed(() => saved.value?.tested)
 
 function apply(data: Row) {
   saved.value = data
-  form.value = { enabled: data.enabled, provider: data.provider, base_url: data.base_url, model: data.model, documents: data.documents, api_key: '' }
+  form.value = { enabled: data.enabled, provider: data.provider, base_url: data.base_url, model: data.model, documents: data.documents, report_polish: !!data.report_polish, api_key: '' }
 }
 function choose() {
   form.value.base_url = provider.value?.base_url || ''
@@ -95,6 +95,8 @@ onMounted(load)
         <p><strong>PDF 和照片（包括送货单、报销票据、签署的合同）：</strong>整页发送，数字也由 AI 读出。页面上的客户名称、银行账号、金额都会传到所选的服务商；考勤、个税的 PDF 和照片还包括员工姓名和收入，不会遮盖。带文字的 PDF 会用原文核对数字；扫描件和照片没有原文可核对，不会自动入账，要等人确认。</p>
         <p><strong>问数据：</strong>只发送提问的文字和系统里的字段名称，不发送业务数据；问题里写到的客户、项目名称会一起发出。启用后所有岗位都能用，各自只能查到有权看的数据。</p>
         <label class="ai-check"><input v-model="form.documents" type="checkbox" :disabled="!!busy" /><span>允许把 PDF 和照片整页发给服务商（不勾选时，表格识别照常可用）</span></label>
+        <p><strong>周报润色：</strong>默认关闭。周报不用 AI 也能生成和复制。开启后，点“AI 润色”会把项目名称、客户名称、金额和日期发给所选的服务商；名称先换成代号再发送，金额和日期照原样发送。</p>
+        <label class="ai-check"><input v-model="form.report_polish" type="checkbox" aria-label="允许 AI 润色周报" :disabled="!!busy" /><span>允许 AI 润色经营周报和项目周报（会发送项目名称、客户名称和金额）</span></label>
       </fieldset>
       <div class="toolbar">
         <el-button type="primary" native-type="submit" :loading="busy === 'save'" :disabled="!!busy || !form.provider">保存</el-button>

@@ -225,3 +225,14 @@ it('经理兼仓管打开非参与项目时，隐藏金额与收付款/成本页
   expect(wrapper.findComponent({ name: 'BudgetPanel' }).exists()).toBe(false)
   wrapper.unmount()
 })
+
+it('项目经理在项目页看到本项目周报入口，其他岗位看不到', async () => {
+  user.value = { id: 1, role: 'member' } as any
+  const member = await render()
+  expect(member.findComponent({ name: 'WeeklyReport' }).exists()).toBe(false)
+  member.unmount()
+  user.value = { id: 2, role: 'manager' } as any
+  const lead = await render()
+  expect(lead.findComponent({ name: 'WeeklyReport' }).props()).toMatchObject({ scope: 'project', projectId: 7 })
+  lead.unmount()
+})
