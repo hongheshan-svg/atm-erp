@@ -597,6 +597,9 @@ class InboxTableTests(InboxFixtures, TestCase):
         result = self.put(folder, self.items('甲阀', '乙阀'), role='purchaser')
         self.assertEqual((result['status'], result['ready'], result['table']), ('pending', 2, True), result)
         self.assertFalse(Item.objects.filter(name='甲阀').exists())
+        sample = self.get('purchaser', 'inbox/files/', {'file': result['id']})['results'][0]['sample']
+        self.assertIn('甲阀', sample['rows'][0]['values'])
+        self.assertNotIn('sample', self.get('purchaser', 'inbox/files/')['results'][0])
         self.act(result['id'], role='finance', status=403)
         done = self.act(result['id'], data={'post': True}, role='purchaser')
         self.assertEqual((done['status'], done['posted'], done['ready']), ('done', 2, 0), done)

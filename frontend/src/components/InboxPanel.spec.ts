@@ -56,3 +56,16 @@ it('第一次见到的格式核对列后带着对应关系重新处理', async (
   expect(write).toHaveBeenCalledWith('/business/inbox/files/7/process/', { mapping: { sheet: 'S', header_row: 1, columns: { date: [0] }, defaults: {} } }, expect.any(String))
   wrapper.unmount()
 })
+
+it('业务表格先看读出的内容再导入，不提供整份撤销', async () => {
+  files = [{ ...file, flow: 'items', table: true, status: 'pending', status_label: '待处理', posted: 0, ready: 2, rows: 2, sample: { columns: ['物料名称'], rows: [{ row: 2, status: '', values: ['甲阀'] }] } }]
+  const list = await render()
+  expect(list.text()).toContain('查看并导入')
+  expect(list.text()).not.toContain('导入 2 行')
+  list.unmount()
+  const detail = await render('&file=7')
+  expect(detail.get('.inbox-sample').text()).toContain('甲阀')
+  expect(detail.text()).toContain('导入 2 行')
+  expect(detail.text()).not.toContain('整份撤销')
+  detail.unmount()
+})

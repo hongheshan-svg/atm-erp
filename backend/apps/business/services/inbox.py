@@ -612,7 +612,7 @@ def _read_table(actor, file, post, asked, mapping):
         notes.append('相同内容以前导入过，没有重复导入')
     if ready and not (asked or (post and not review)):
         waiting_note = f'读出 {ready} 行，核对无误后点「导入」'
-        summary.update(ready=ready, **({'mapping': mapping} if mapping else {}))
+        summary.update(ready=ready, sample=_sample(resource, preview), **({'mapping': mapping} if mapping else {}))
         _conclude(actor, file, Status.PENDING, '；'.join([waiting_note, *notes]), summary)
         return
     try:
@@ -622,6 +622,21 @@ def _read_table(actor, file, post, asked, mapping):
             _conclude(actor, file, Status.DONE, '；'.join(notes), summary, imported=summary.get('imported', 0))
     except APIException as exc:
         raise _Rejected(_reason(exc)) from exc
+
+
+def _sample(resource, preview):
+    """读出的内容，供人导入前核对；整列都空的不列，导入后不再保留。"""
+    rows = [(row['row'], row['data'], row.get('status', '')) for row in preview['rows'][:200]]
+    columns = [
+        (label, key) for label, key in transfers.SCHEMAS[resource][1] if any(data.get(key) for _, data, _ in rows)
+    ]
+    return {
+        'columns': [label for label, _ in columns],
+        'rows': [
+            {'row': line, 'status': status, 'values': [str(data.get(key) or '')[:100] for _, key in columns]}
+            for line, data, status in rows
+        ],
+    }
 
 
 def _held(entry):
@@ -731,7 +746,7 @@ def waiting_files(user):
     return [{**view, 'title': f'{view["folder_name"]} · {view["name"]}'} for view in file_views(list(files[:200]))]
 
 
-def file_views(files):
+def file_views(files, *, sample=False):
     counts = {
         row['file']: row
         for row in _annotated(InboxEntry.objects.filter(file__in=files))
@@ -768,6 +783,7 @@ def file_views(files):
                 'recognized': summary.get('recognized'),
                 'review': summary.get('review', False),
                 'table': file.folder.flow in TABLES,
+                **({'sample': summary.get('sample')} if sample else {}),
                 'waiting': count.get('waiting', 0),
                 'ready': count.get('ready', 0) or (summary.get('ready', 0) if file.status == Status.PENDING else 0),
                 'posted': count.get('posted', 0) or summary.get('imported', 0),
@@ -796,7 +812,7 @@ def files_view(user, params):
     return {
         'count': queryset.count(),
         'page_size': size,
-        'results': file_views(list(queryset[(page - 1) * size : page * size])),
+        'results': file_views(list(queryset[(page - 1) * size : page * size]), sample=bool(params.get('file'))),
     }
 
 

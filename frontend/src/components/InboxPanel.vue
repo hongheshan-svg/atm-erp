@@ -171,6 +171,11 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
       <h3>{{ focused.name }}</h3>
       <p><strong>{{ focused.status_label }}</strong><template v-if="focused.message">：{{ focused.message }}</template></p>
       <ImportColumns v-if="focused.recognized && focused.status === 'rejected'" :recognized="focused.recognized" always submit-label="对应关系正确，开始处理" :busy="!!busy" @submit="again(focused!, { mapping: $event })" />
+      <div v-if="focused.sample" class="inbox-sample" tabindex="0" role="region" aria-label="读出的内容">
+        <table><thead><tr><th>行</th><th v-for="name in focused.sample.columns" :key="name">{{ name }}</th></tr></thead>
+          <tbody><tr v-for="line in focused.sample.rows" :key="line.row"><td>{{ line.row }}<small v-if="line.status" class="inbox-sub">{{ line.status }}</small></td><td v-for="(value, index) in line.values" :key="index">{{ value || '—' }}</td></tr></tbody></table>
+      </div>
+      <p v-if="focused.sample && focused.rows > focused.sample.rows.length" class="muted">只列出前 {{ focused.sample.rows.length }} 行，共 {{ focused.rows }} 行。</p>
       <p v-if="focused.review" class="inbox-warn">这份文件里有看不清或核对不上的地方，不会自动入账。请和原件比对后再确认。</p>
     </section>
 
@@ -179,7 +184,8 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
       <el-table-column label="文件" min-width="220"><template #default="{ row }"><router-link class="inbox-name" :to="{ query: { ...route.query, file: String(row.id) } }">{{ row.name }}</router-link><small class="inbox-sub">{{ row.folder_name }} · {{ row.uploaded_by }} · {{ dateTimeText(row.uploaded_at) }}</small></template></el-table-column>
       <el-table-column label="结果" min-width="280"><template #default="{ row }"><strong :class="{ 'inbox-warn': row.status === 'rejected' }">{{ row.finished || row.status !== 'done' ? row.status_label : '没有处理完' }}</strong><small v-if="row.status !== 'rejected'" class="inbox-sub">{{ summary(row) }}</small><small v-if="row.message" class="inbox-sub">{{ row.message }}</small></template></el-table-column>
       <el-table-column label="操作" min-width="230"><template #default="{ row }"><div class="inbox-actions">
-        <el-button v-if="row.ready" type="primary" size="small" :disabled="!!busy" @click="post(row)">{{ row.table ? '导入' : '入账' }} {{ row.ready }} 行</el-button>
+        <el-button v-if="row.ready && row.table && !focus" type="primary" size="small" @click="open(row.id)">查看并导入</el-button>
+        <el-button v-else-if="row.ready" type="primary" size="small" :disabled="!!busy" @click="post(row)">{{ row.table ? '导入' : '入账' }} {{ row.ready }} 行</el-button>
         <el-button v-if="row.account_required" type="primary" size="small" :disabled="!!busy" @click="fill(row)">补填账号</el-button>
         <el-button v-else-if="row.gap" size="small" :disabled="!!busy" @click="passGap(row)">核对后仍要导入</el-button>
         <el-button v-else-if="row.recognized && row.status === 'rejected'" type="primary" size="small" @click="open(row.id)">核对列</el-button>
@@ -191,6 +197,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
     </BusinessTable>
     <ListPagination :page="filePage" :total="files.count" @change="filePage = $event" />
 
+    <template v-if="!focused?.table">
     <div class="inbox-head"><h3>{{ showAll && focus ? '每一行的去向' : '要人处理的' }}（{{ entries.count }}）</h3><label v-if="focus" class="inbox-check"><input v-model="showAll" type="checkbox" />显示全部行</label><el-button v-if="selected.length" :disabled="!!busy" @click="dismiss">把选中的 {{ selected.length }} 行标为不用处理</el-button></div>
     <BusinessTable label="文件明细" :data="entries.results" empty-text="没有要处理的行">
       <el-table-column label="" width="46"><template #default="{ row }"><input v-if="row.waiting" v-model="selected" type="checkbox" :value="row.id" :aria-label="`选择第 ${row.row} 行`" /></template></el-table-column>
@@ -201,6 +208,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
       <el-table-column label="操作" min-width="110"><template #default="{ row }"><router-link v-if="record(row)" :to="record(row)!">{{ row.waiting ? '去处理' : '查看' }}</router-link><el-button v-if="row.dismissed" link type="primary" :disabled="!!busy" @click="restore(row)">恢复提醒</el-button></template></el-table-column>
     </BusinessTable>
     <ListPagination :page="entryPage" :total="entries.count" @change="entryPage = $event" />
+    </template>
 
     <InboxFolderDialog v-if="data" v-model="editing" :folder="folder" :flows="data.flows" :trial="data.trial" @saved="load" />
     <el-dialog :model-value="!!undoing" title="整份撤销入账" width="min(520px, 94vw)" @update:model-value="undoing = null">
@@ -226,6 +234,10 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
 .inbox-folder h3 small { margin-left: 8px; color: #64748b; font-weight: 400; }
 .inbox-folder p { margin: 6px 0; font-size: 13px; }
 .inbox-file { margin: 0; }
+.inbox-sample { max-height: 50vh; overflow: auto; border: 1px solid var(--surface-border); border-radius: 8px; }
+.inbox-sample table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.inbox-sample th, .inbox-sample td { padding: 8px 10px; border-bottom: 1px solid var(--surface-border); text-align: left; white-space: nowrap; }
+.inbox-sample th { position: sticky; top: 0; background: var(--brand-wash-2); }
 .inbox-sub { display: block; color: #64748b; overflow-wrap: anywhere; }
 .inbox-name { font-weight: 600; overflow-wrap: anywhere; }
 .inbox-actions { display: flex; flex-wrap: wrap; gap: 6px; }
