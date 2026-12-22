@@ -6,6 +6,7 @@ from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 
+from apps.core import ai
 from apps.core.permissions import (
     OPERATION_ROLES,
     PermissionMixin,
@@ -145,7 +146,7 @@ class ImportableMixin:
 
     @action(detail=False, methods=['get'], url_path='import-schema')
     def import_schema(self, request):
-        return Response(transfers.layout(request.user, request.path.split('/')[-3]))
+        return Response({**transfers.layout(request.user, request.path.split('/')[-3]), 'ai': ai.status()})
 
     @action(
         detail=False,
@@ -155,9 +156,16 @@ class ImportableMixin:
         throttle_classes=[ImportThrottle],
     )
     def import_file(self, request):
-        if set(request.data) != {'file'} or len(request.FILES.getlist('file')) != 1:
+        if set(request.data) - {'file', 'mapping'} or len(request.FILES.getlist('file')) != 1:
             raise ValidationError('请上传一个表格文件。')
-        return Response(transfers.preview(request.user, request.path.split('/')[-3], request.FILES['file']))
+        return Response(
+            transfers.preview(
+                request.user,
+                request.path.split('/')[-3],
+                request.FILES['file'],
+                mapping=request.data.get('mapping'),
+            )
+        )
 
     @action(detail=False, methods=['post'], url_path='import-confirm', throttle_classes=[ImportThrottle])
     def import_confirm(self, request):

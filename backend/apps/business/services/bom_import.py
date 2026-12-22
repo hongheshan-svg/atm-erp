@@ -39,6 +39,10 @@ HEADERS = PREVIOUS_HEADERS + ['需求日期', '申请日期', '申请人']
 REVISION_HEADERS = HEADERS + ['替换原编码']
 
 
+class UnknownFormat(ValidationError):
+    """不是系统模板。启用 AI 识别后改由 layouts 认列；没有启用时就是原来的报错。"""
+
+
 def read_file(upload, headers=None, legacy_headers=None, *, return_headers=False):
     if headers is None:
         legacy_headers = [REVISION_HEADERS, PREVIOUS_HEADERS, LEGACY_HEADERS, LEGACY_HEADERS[:3]]
@@ -59,9 +63,9 @@ def read_file(upload, headers=None, legacy_headers=None, *, return_headers=False
         elif extension == '.xlsx':
             result = read_xlsx(content, max(len(headers), len(BOM_COLUMNS)))
         else:
-            raise ValidationError({'file': '仅支持 UTF-8 CSV 或 XLSX。'})
+            raise UnknownFormat({'file': '仅支持 UTF-8 CSV 或 XLSX。'})
     except (UnicodeDecodeError, csv.Error) as exc:
-        raise ValidationError({'file': '文件损坏、编码不正确或不是受支持的表格。'}) from exc
+        raise UnknownFormat({'file': '文件损坏、编码不正确或不是受支持的表格。'}) from exc
     except (
         # XLSX 是 ZIP 包：部件压缩数据损坏、截断或加密时，解包会抛出这些底层异常。
         zipfile.BadZipFile,
@@ -81,7 +85,7 @@ def read_file(upload, headers=None, legacy_headers=None, *, return_headers=False
         NotImplementedError,
         OSError,
     ) as exc:
-        raise ValidationError(
+        raise UnknownFormat(
             {'file': '表格损坏、加密或格式不支持，请用 Excel 重新另存为 XLSX（不设密码）或下载模板后重新导入。'}
         ) from exc
     if not result:
@@ -104,7 +108,7 @@ def read_file(upload, headers=None, legacy_headers=None, *, return_headers=False
                     'template_hint': hint,
                 }
             )
-        raise ValidationError(
+        raise UnknownFormat(
             {
                 'file': '这个文件的表头与当前导入入口不一致。请先确认要导入的是项目、项目任务还是BOM等资料；'
                 '在对应入口重新下载模板，只把业务数据按列粘贴为值，保留新模板表头。表头必须依次为：'
@@ -147,7 +151,7 @@ def sheet_rows(sheet, columns, max_rows):
     result = []
     for cells in sheet.iter_rows(max_row=max_rows + 1, max_col=columns + 1):
         if any(cell.data_type == 'f' for cell in cells):
-            raise ValidationError({'file': '导入不接受公式，请粘贴为值后再导入。'})
+            raise UnknownFormat({'file': '导入不接受公式，请粘贴为值后再导入。'})
         result.append([cell.value for cell in cells])
     while result and all(value in (None, '') for value in result[-1]):
         result.pop()
@@ -180,7 +184,7 @@ def check_xlsx(content, columns, max_rows, *, saved_values=False):
                         column = re.match(r'[A-Z]+', cell.get('r', ''))
                         parts = {child.tag.rsplit('}', 1)[-1] for child in cell}
                         if column and column.group() not in allowed and parts & {'v', 'is', 'f'}:
-                            raise ValidationError({'file': f'表格只能包含{columns}列。'})
+                            raise UnknownFormat({'file': f'表格只能包含{columns}列。'})
                         if saved_values and 'f' in parts and 'v' not in parts:
                             raise ValidationError(
                                 {
@@ -202,7 +206,7 @@ def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
         elif set(workbook.sheetnames) == {'数据', GUIDE_SHEET} and workbook[GUIDE_SHEET]['A1'].value == GUIDE_MARKER:
             sheet = workbook['数据']
         else:
-            raise ValidationError({'file': '请只保留一个数据工作表；可附带系统模板自带的“填写说明”页。'})
+            raise UnknownFormat({'file': '请只保留一个数据工作表；可附带系统模板自带的“填写说明”页。'})
         return sheet_rows(sheet, columns, max_rows)
     finally:
         workbook.close()

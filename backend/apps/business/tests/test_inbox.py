@@ -223,7 +223,10 @@ class InboxBankTests(InboxFixtures, TestCase):
         swapped = self.put(invoices, bank_file([('2026-09-01', '10000', '客户')]))
         self.assertEqual(swapped['status'], 'rejected')
         self.assertEqual((BankRecord.objects.count(), Invoice.objects.count(), InboxEntry.objects.count()), (0, 0, 0))
-        self.assertIn('只收 .xlsx、.xls 文件', str(self.put(folder, SimpleUploadedFile('a.pdf', b'%PDF'), status=400)))
+        self.assertIn('只收 .xlsx', str(self.put(folder, SimpleUploadedFile('a.docx', b'PK'), status=400)))
+        scan = self.put(folder, SimpleUploadedFile('a.pdf', b'%PDF-1.4'))
+        self.assertIn('要靠 AI 识别，目前没有启用', scan['message'])
+        self.act(scan['id'], 'remove')
         # 没处理成的算待处理，移除后同一份内容可以重新放。
         waiting = {row['id']: row['waiting'] for row in self.get('finance', 'inbox/folders/')['folders']}
         self.assertEqual((waiting[folder], waiting[invoices]), (1, 1))
@@ -418,7 +421,7 @@ class InboxBankTests(InboxFixtures, TestCase):
             users, title, description, path = notify.call_args.args
             self.assertEqual((users, title), ([other.pk], '收件目录「工行流水」有文件要处理'))
             self.assertIn('1 笔等确认入账，1 笔要人处理', description)
-            self.assertEqual(path, f'/finance?tab=inbox&file={file}')
+            self.assertEqual(path, f'/finance?section=inbox&file={file}')
             # 全部对上的文件不打扰人。
             notify.reset_mock()
             self.act(file, data={'post': True})

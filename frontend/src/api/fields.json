@@ -312,6 +312,7 @@
  "/business/partners/": [
   "address",
   "bank_account",
+  "bank_change_pending",
   "bank_name",
   "code",
   "contact",

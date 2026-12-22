@@ -18,6 +18,7 @@ from apps.core.permissions import (
 )
 
 from ..models import Item, Partner, comparison_expression
+from . import partner_bank_changes
 from .common import (
     audit,
     fields,
@@ -245,6 +246,12 @@ def masterdata(actor, key, model, data, object_id=None):
             # 管理员停用归档的资料不在列表里；直接改回启用会得到一条在用却看不到的资料。
             if not visible_rows(model.objects.filter(pk=obj.pk)).exists():
                 raise Conflict('该资料已移入“已删除记录”，请先由管理员在已删除记录中恢复，再编辑或启用。')
+        # 收款账号要不要等人核实、电话有没有改过，都和保存前的档案比。
+        before = (
+            {field: getattr(obj, field) for field in ('kind', 'contact', 'phone', 'bank_name', 'bank_account')}
+            if model is Partner and object_id
+            else None
+        )
         category = ''
         if model is Item:
             category = data.get('product_category', obj.product_category)
@@ -380,10 +387,13 @@ def masterdata(actor, key, model, data, object_id=None):
                             'duplicate_reason': f'名称、规格、品牌、单位和类别与现有物料 {", ".join(item.code for item in repeated[:10])} 相同或相似（已忽略空格及全角差异）。请核对厂家完整型号后优先复用；确需独立编码请在基础资料中说明差异原因。'
                         }
                     )
+        change = partner_bank_changes.hold(obj, before, user) if model is Partner else None
         save(obj, user)
-        return audit(
-            user, f'{model._meta.model_name}.save', obj, fields=sorted(data), duplicate_reason=duplicate_reason
+        extra = {'phone_before': before['phone']} if before and before['phone'] != obj.phone else {}
+        result = audit(
+            user, f'{model._meta.model_name}.save', obj, fields=sorted(data), duplicate_reason=duplicate_reason, **extra
         )
+        return {**result, 'bank_change': partner_bank_changes.register(change, user).pk} if change else result
 
     return perform(
         actor=actor,

@@ -38,6 +38,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from apps.accounts.models import User
+from apps.core import ai
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import ActionReceipt
@@ -46,8 +47,7 @@ from apps.core.permissions import ADMIN, has_role, require_role
 from apps.core.wecom import notify_on_commit, users_with_roles
 
 from ..models import BankMatch, BankRecord, Entry, InboxEntry, InboxFile, InboxFolder, Invoice, Project
-from . import bank_balance, bank_import, bank_suggest, banking, finance, invoices, transfers
-from .bom_import import MAX_BYTES
+from . import bank_balance, bank_import, bank_suggest, banking, finance, invoices, sheets, transfers
 from .common import audit, fields, identity, lookup, save, text
 from .invoice_matching import Matcher
 
@@ -55,8 +55,11 @@ BANK, INVOICE = InboxFolder.Flow.BANK, InboxFolder.Flow.INVOICE
 Status, State = InboxFile.Status, InboxEntry.State
 # 每种流程：本来就有录入权限的岗位（目录只能从中选），以及收哪些文件。
 FLOWS = {
-    BANK: {'roles': ('finance',), 'suffixes': ('.xlsx', '.xls'), 'hint': '银行网银导出的原始流水，不要改动表头和行'},
-    INVOICE: {'roles': ('finance',), 'suffixes': ('.xlsx', '.csv'), 'hint': '税务系统导出的全量发票查询结果'},
+    BANK: {'roles': ('finance',), 'hint': '银行流水：网银导出的原始文件；启用 AI 识别后，其他格式的对账单也可以'},
+    INVOICE: {
+        'roles': ('finance',),
+        'hint': '发票：税务系统导出的清单；启用 AI 识别后，其他清单、发票 PDF 和照片也可以',
+    },
 }
 ROLES = ADMIN | {role for flow in FLOWS.values() for role in flow['roles']}
 LOCK = 731960912
@@ -113,7 +116,7 @@ def overview(user):
                 'account': folder.account,
                 'auto_post': folder.auto_post,
                 'is_active': folder.is_active,
-                'suffixes': FLOWS[folder.flow]['suffixes'],
+                'suffixes': sheets.SUFFIXES,
                 'hint': FLOWS[folder.flow]['hint'],
                 'files': received.get(folder.pk, 0),
                 'waiting': waiting_rows.get(folder.pk, 0) + stuck.get(folder.pk, 0),
@@ -126,6 +129,7 @@ def overview(user):
             for flow, rule in FLOWS.items()
         ],
         'trial': trial(),
+        'ai': ai.status(),
     }
 
 
@@ -246,14 +250,11 @@ def _content(folder, file):
     name = Path(str(file.name).replace('\\', '/')).name
     if not name or len(name) > 250 or any(ord(char) < 32 for char in name):
         raise ValidationError({'file': '文件名无效或超过 250 字符。'})
-    suffixes = FLOWS[folder.flow]['suffixes']
-    if Path(name).suffix.lower() not in suffixes:
-        raise ValidationError(
-            {'file': f'「{folder.name}」只收 {"、".join(suffixes)} 文件：{FLOWS[folder.flow]["hint"]}。'}
-        )
-    content = file.read(MAX_BYTES + 1)
-    if not content or len(content) > MAX_BYTES:
-        raise ValidationError({'file': '文件不能为空，也不能超过 5 MB。'})
+    if Path(name).suffix.lower() not in sheets.SUFFIXES:
+        raise ValidationError({'file': f'只收 {"、".join(sheets.SUFFIXES)} 文件。{FLOWS[folder.flow]["hint"]}。'})
+    content = file.read(sheets.MAX_DOCUMENT + 1)
+    if not content or len(content) > sheets.MAX_DOCUMENT:
+        raise ValidationError({'file': '文件不能为空，也不能超过 10 MB。'})
     return name, content
 
 
@@ -324,32 +325,33 @@ def process(actor, file_id, data):
     """读取文件、登记、入账。一次没做完时返回 more 和 since，带着 since 再调一次接着做。
 
     post：目录没开自动入账时，由财务点「入账」传入；account：文件里没有本方账号时补填；
-    gap_reason：余额接不上、人工核对后仍要导入时写明的依据。
+    gap_reason：余额接不上、人工核对后仍要导入时写明的依据；mapping：第一次见到的格式，由人核对过的列对应关系。
     """
-    fields(data, {'post', 'since', 'account', 'gap_reason'})
+    fields(data, {'post', 'since', 'account', 'gap_reason', 'mapping'})
     if not isinstance(data.get('post', False), bool):
         raise ValidationError({'post': '请选择是否入账。'})
     gap_reason = text(data, 'gap_reason', default='')
     since = _since(data)
     file = _file(actor, file_id)
     folder, more = file.folder, False
-    post = folder.auto_post or data.get('post', False)
+    asked = data.get('post', False)
+    post, mapping = folder.auto_post or asked, data.get('mapping')
     with _exclusive(folder):
         file.refresh_from_db(fields=['status', 'account', 'summary', 'processed_at'])
         if data.get('account'):
             file.account = bank_import.own_account(text(data, 'account', maximum=40))
         try:
             if folder.flow == INVOICE:
-                _read_invoices(actor, file, post)
+                _read_invoices(actor, file, post, asked, mapping)
             elif file.status != Status.DONE:
-                _read_bank(actor, file, gap_reason)
+                _read_bank(actor, file, gap_reason, mapping)
         except _Rejected as exc:
             if file.status not in {Status.PENDING, Status.REJECTED}:
                 raise Conflict(exc.message) from exc
             _conclude(actor, file, Status.REJECTED, exc.message, exc.flags)
         else:
             since = since or timezone.now()
-            more = folder.flow == BANK and _post_bank(actor, file, post, since)
+            more = folder.flow == BANK and _post_bank(actor, file, post, since, asked)
         if not more and file.processed_at is None:
             file.processed_at = timezone.now()
             file.save(update_fields=['processed_at', 'updated_at'])
@@ -381,7 +383,19 @@ def _errors(errors):
     return f'{shown}；共 {len(errors)} 处' if len(errors) > 5 else shown
 
 
-def _read_bank(actor, file, gap_reason):
+def _recognised(preview, mapping):
+    """这份文件是不是靠认列或 AI 读的。第一次见到的格式要有人核对列对应，之后同样的表头自动处理。"""
+    seen = preview.get('recognized')
+    if not seen:
+        return {}, []
+    if not seen['confirmed'] and not mapping:
+        by = f'{seen["provider"]} 识别' if seen['by'] == 'ai' else '系统按表头'
+        raise _Rejected(f'第一次收到这种格式，{by}了列对应关系，请核对一次；以后同样格式自动处理', recognized=seen)
+    notices = [notice['message'] for notice in seen['notices'][:5]]
+    return ({'review': True} if seen['doubtful'] else {}), notices
+
+
+def _read_bank(actor, file, gap_reason, mapping):
     """读取流水、核对余额、登记新流水。撤销过的文件流水都在，只把撤销的行放回待处理。"""
     if file.status == Status.REVERTED:
         with transaction.atomic():
@@ -389,10 +403,13 @@ def _read_bank(actor, file, gap_reason):
             _conclude(actor, file, Status.DONE, '', file.summary)
         return
     try:
-        preview = bank_import.preview(actor, _reopen(file), manual_account=file.account or file.folder.account)
+        preview = bank_import.preview(
+            actor, _reopen(file), manual_account=file.account or file.folder.account, mapping=mapping
+        )
     except ValidationError as exc:
         missing = isinstance(exc.detail, dict) and 'account_required' in exc.detail
         raise _Rejected(_reason(exc), **({'account_required': True} if missing else {})) from exc
+    review, seen = _recognised(preview, mapping)
     if preview['errors']:
         raise _Rejected(_errors(preview['errors']))
     records = preview['rows']
@@ -403,8 +420,8 @@ def _read_bank(actor, file, gap_reason):
             raise _Rejected(f'余额接不上，整份没有导入：{message}', gap=True)
         file.gap_reason = gap_reason
         message = f'余额接不上，由{_person(actor)}核对后导入：{gap_reason}'
-    summary = {'rows': len(records), 'known': len(records) - len(fresh), 'balance': balance}
-    notices = [notice['message'].rstrip('。') for notice in preview['notices'][:3]]
+    summary = {'rows': len(records), 'known': len(records) - len(fresh), 'balance': balance, **review}
+    notices = [*(notice['message'].rstrip('。') for notice in preview['notices'][:3]), *seen]
     try:
         with transaction.atomic():
             newest = BankRecord.all_objects.aggregate(top=Max('pk'))['top'] or 0
@@ -429,7 +446,7 @@ def _read_bank(actor, file, gap_reason):
         raise _Rejected(_reason(exc)) from exc
 
 
-def _post_bank(actor, file, post, since):
+def _post_bank(actor, file, post, since, asked):
     """逐笔入账，超过时间没做完返回 True。
 
     开了自动入账的目录，以前的文件里没对上的也一起再试：客户、供应商或对账单可能是后来才补齐的。
@@ -443,7 +460,8 @@ def _post_bank(actor, file, post, since):
     for index, entry in enumerate(list(rows.select_related('bank', 'file__folder').order_by(first, 'pk'))):
         if index and time.monotonic() > deadline:
             return True
-        _try_bank(actor, entry, ctx, post)
+        # 有看不清或核对不上的地方，自动入账的目录也要等人点一下。
+        _try_bank(actor, entry, ctx, asked or (post and not entry.file.summary.get('review')))
     return False
 
 
@@ -513,12 +531,14 @@ def _recheck(message):
     return '台账中该发票仍有效' in message or '已在台账登记，但' in message
 
 
-def _read_invoices(actor, file, post):
+def _read_invoices(actor, file, post, asked, mapping):
     """读取发票并逐行给出结果；post 为真时登记能登记的。重新处理时再读一遍原件，补建的往来单位随之生效。"""
     try:
-        preview = transfers.preview(actor, 'invoices', _reopen(file))
+        preview = transfers.preview(actor, 'invoices', _reopen(file), mapping=mapping)
     except ValidationError as exc:
         raise _Rejected(_reason(exc)) from exc
+    review, seen = _recognised(preview, mapping)
+    post = asked or (post and not review)
     if preview['errors']:
         raise _Rejected(_errors(preview['errors']))
     verdicts = {row['row']: row for row in preview['duplicate_rows']}
@@ -536,8 +556,10 @@ def _read_invoices(actor, file, post):
                 order = [row['row'] for row in preview['rows'] if row['row'] not in skipped]
                 created = dict(zip(order, result['results'], strict=True))
             known = _invoice_entries(actor, file, preview['rows'], verdicts, again, created, entries)
-            summary = {'rows': len(preview['rows']), 'known': known}
-            message = (preview['source_notice'] or '').partition('注意：')[2]
+            summary = {'rows': len(preview['rows']), 'known': known, **review}
+            message = '；'.join(
+                part for part in ((preview['source_notice'] or '').partition('注意：')[2], *seen) if part
+            )
             _conclude(actor, file, Status.DONE, message, summary, rows=summary['rows'], imported=len(created))
     except APIException as exc:
         raise _Rejected(_reason(exc)) from exc
@@ -644,6 +666,12 @@ def pending_files(user):
     return files.filter(Q(status__in=[Status.PENDING, Status.REJECTED]) | Q(pk__in=rows))
 
 
+def waiting_files(user):
+    """工作台卡片：还要人处理的收件文件。"""
+    files = pending_files(user).filter(folder__is_active=True).select_related('folder', 'created_by').order_by('pk')
+    return [{**view, 'title': f'{view["folder_name"]} · {view["name"]}'} for view in file_views(list(files[:200]))]
+
+
 def file_views(files):
     counts = {
         row['file']: row
@@ -678,6 +706,8 @@ def file_views(files):
                 'balance': summary.get('balance', ''),
                 'account_required': summary.get('account_required', False),
                 'gap': summary.get('gap', False),
+                'recognized': summary.get('recognized'),
+                'review': summary.get('review', False),
                 **{name: count.get(name, 0) for name in ('waiting', 'ready', 'posted')},
             }
         )
@@ -890,7 +920,7 @@ def _notify(actor, file):
         users_with_roles(roles, exclude_ids=[actor.pk]),
         f'收件目录「{file.folder.name}」有文件要处理',
         f'{file.original_name}：{problem}'[:400],
-        f'/finance?tab=inbox&file={file.pk}',
+        f'/finance?section=inbox&file={file.pk}',
     )
 
 

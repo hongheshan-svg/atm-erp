@@ -822,7 +822,7 @@ class BankImportTests(BusinessFixtures, TestCase):
         self.assertEqual(self.confirm(ok.data['token']), {'count': 2, 'skipped': 0})
         self.assertEqual(
             self.clients['finance'].get('/api/business/bank-records/accounts/').data,
-            {'accounts': ['10873000000431255']},
+            {'accounts': ['10873000000431255'], 'ai': {'ready': False, 'documents': False, 'name': ''}},
         )
 
         # 原文件已自带账号时，手工填写不一致账号必须被拦截（以原文件为准）

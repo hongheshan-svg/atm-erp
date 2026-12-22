@@ -64,7 +64,7 @@ from .api.inventory import (
     StockView,
 )
 from .api.invoices import InvoiceAttachView, InvoiceImportView, InvoiceMatchView, InvoiceView, InvoiceVoidView
-from .api.masterdata import ItemView, PartnerView
+from .api.masterdata import ItemView, PartnerBankChangeView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
 from .api.module_purge import ModulePurgeView
 from .api.procurement import (
@@ -165,6 +165,8 @@ urlpatterns = [
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     path('reconciliations/supplier-monthly/check/', SupplierMonthlyCheckView.as_view()),
     path('reconciliations/supplier-monthly/uncheck/', SupplierMonthlyUncheckView.as_view()),
+    path('partner-bank-changes/', PartnerBankChangeView.as_view()),
+    path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),
     path('inbox/folders/', InboxFolderView.as_view()),
     path('inbox/folders/<int:pk>/', InboxFolderDetailView.as_view()),
     path('inbox/folders/<int:pk>/upload/', InboxUploadView.as_view()),

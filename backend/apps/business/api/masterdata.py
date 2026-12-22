@@ -1,5 +1,6 @@
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.core.permissions import (
     CUSTOMER_READERS,
@@ -8,6 +9,7 @@ from apps.core.permissions import (
     PURCHASE_MONEY_READERS,
     PURCHASERS,
     SUPPLIER_READERS,
+    PermissionMixin,
     partners_for,
     require_role,
 )
@@ -20,7 +22,7 @@ from ..serializers import (
     ItemSerializer,
     PartnerSerializer,
 )
-from ..services import masterdata
+from ..services import masterdata, partner_bank_changes
 from .common import ImportableMixin, ReadView, key
 
 
@@ -154,4 +156,18 @@ class PartnerView(MasterView):
     sortable = {'code': 'code', 'name': 'name', 'kind': 'kind', 'contact': 'contact', 'is_active': 'is_active'}
 
     def get_queryset(self):
-        return partners_for(self.request.user, super().get_queryset())
+        return partner_bank_changes.with_pending(partners_for(self.request.user, super().get_queryset()))
+
+
+class PartnerBankChangeView(PermissionMixin, APIView):
+    """供应商收款账号改动：查看待核实的，确认、驳回或撤回。"""
+
+    read_roles = write_roles = partner_bank_changes.READERS
+
+    def get(self, request):
+        return Response({'results': partner_bank_changes.listed(request.user, request.query_params)})
+
+    def post(self, request, pk, name):
+        if name not in {'confirm', 'reject', 'cancel'}:
+            return Response({'detail': '不支持的操作。'}, status=404)
+        return Response(partner_bank_changes.decide(request.user, key(request), pk, name, request.data))

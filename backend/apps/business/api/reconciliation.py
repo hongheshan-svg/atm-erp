@@ -6,6 +6,7 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.core import ai
 from apps.core.permissions import (
     FINANCE,
     MANAGERS,
@@ -399,18 +400,23 @@ class BankView(ReadView):
             .distinct()
             .order_by('account')
         )
-        return Response({'accounts': values})
+        return Response({'accounts': values, 'ai': ai.status()})
 
     @action(detail=False, methods=['post'], url_path='import-file', parser_classes=[MultiPartParser])
     def import_file(self, request):
         if (
             'file' not in request.FILES
-            or not set(request.data).issubset({'file', 'account'})
+            or not set(request.data).issubset({'file', 'account', 'mapping'})
             or len(request.FILES.getlist('file')) != 1
         ):
             raise ValidationError('请上传一个银行流水文件。')
         return Response(
-            bank_import.preview(request.user, request.FILES['file'], manual_account=request.data.get('account', ''))
+            bank_import.preview(
+                request.user,
+                request.FILES['file'],
+                manual_account=request.data.get('account', ''),
+                mapping=request.data.get('mapping'),
+            )
         )
 
     @action(detail=False, methods=['post'], url_path='import-confirm')

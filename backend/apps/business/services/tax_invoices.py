@@ -14,10 +14,12 @@ from pathlib import Path
 
 from rest_framework.exceptions import ValidationError
 
+from apps.core import ai
 from apps.core.models import Company
 
 from ..models import Invoice, Partner
-from .bom_import import MAX_BYTES, read_xlsx
+from . import ai_documents, layouts, sheets
+from .bom_import import MAX_BYTES, UnknownFormat, read_file, read_xlsx
 from .invoice_matching import Matcher
 
 BASE_SHEET = '发票基础信息'
@@ -303,16 +305,112 @@ def _unregistrable(row, direction, number, raw_number, net, tax, total):
     return ''
 
 
-def convert(upload, keys):
+# 认列用：外来开票清单、台账对到税务原表的这些列，再走同一套方向、往来单位和作废红字判断。
+FOREIGN_COLUMNS = [
+    {'key': '发票号码', 'label': '发票号码', 'required': '必填', 'hint': '数电发票号码为 20 位'},
+    {'key': '开票日期', 'label': '开票日期', 'required': '必填'},
+    {'key': '销方名称', 'label': '销方名称', 'required': '必填', 'hint': '开票的一方，也叫销售方、卖方'},
+    {'key': '销方识别号', 'label': '销方税号'},
+    {'key': '购买方名称', 'label': '购买方名称', 'required': '必填', 'hint': '收票的一方，也叫购方、买方、客户'},
+    {'key': '购方识别号', 'label': '购方税号'},
+    {'key': '金额', 'label': '不含税金额', 'required': '必填', 'hint': '未税金额，不是价税合计'},
+    {'key': '税额', 'label': '税额', 'required': '必填'},
+    {'key': '价税合计', 'label': '价税合计', 'hint': '含税总金额'},
+    {'key': '发票票种', 'label': '发票种类'},
+    {'key': '发票状态', 'label': '发票状态', 'hint': '正常、作废、红冲等'},
+    {'key': '备注', 'label': '备注'},
+]
+
+
+def _plain_number(value):
+    return re.sub(r'[,，¥￥\s]', '', value)
+
+
+def _from_documents(source, actor):
+    """PDF、照片里的发票排成税务原表的行；第几张发票就是第几行。"""
+    rows, notices, scanned = [], [], False
+    for number, (page, row, doubt) in enumerate(ai_documents.invoices(source, actor), 2):
+        rows.append(
+            {
+                '发票代码': row['code'],
+                '发票号码': row['number'],
+                '开票日期': row['date'],
+                '销方名称': row['seller_name'],
+                '销方识别号': row['seller_tax_id'],
+                '购买方名称': row['buyer_name'],
+                '购方识别号': row['buyer_tax_id'],
+                '金额': _plain_number(row['net']),
+                '税额': _plain_number(row['tax']) or '0',
+                '价税合计': _plain_number(row['total']),
+                '发票票种': row['type'],
+                '备注': row['note'],
+            }
+        )
+        if doubt:
+            notices.append({'row': number, 'message': f'第 {page} 页发票 {row["number"]}：{doubt}'})
+    headers = list(rows[0])
+    info = {
+        'by': 'ai',
+        'provider': ai.status()['name'],
+        'confirmed': True,
+        'columns': [],
+        'notices': notices,
+        'doubtful': bool(notices),
+    }
+    table = [headers, *([row[name] for name in headers] for row in rows)]
+    return {'识别结果': table}, layouts.Adapted([], info, None, True)
+
+
+def recognise(actor, upload, columns, mapping):
+    """返回 (转换结果, 认列结果)。税务原表直接转换；系统模板两项都为 None，由通用导入处理。"""
+    keys = [key for _, key in columns]
+    found = None if mapping else convert(upload, keys)
+    if found is not None:
+        return found, None
+    upload.seek(0)
+    head = upload.read(8)
+    upload.seek(0)
+    if head.startswith((b'%PDF-', b'\xff\xd8\xff', b'\x89PNG')):
+        tables, adapted = _from_documents(sheets.read(upload), actor)
+        return convert(upload, keys, tables), adapted
+    if not mapping:
+        try:
+            read_file(upload, [label for label, _ in columns], template_variants(), return_headers=True)
+            return None, None
+        except UnknownFormat as exc:
+            original = exc
+        except ValidationError:
+            # 模板用错入口、行数超限等，由通用导入给出原来的提示。
+            return None, None
+        finally:
+            upload.seek(0)
+    else:
+        original = None
+    adapted = layouts.adapt(
+        actor, 'tax-invoices', '发票清单', FOREIGN_COLUMNS, upload, mapping=mapping, original=original
+    )
+    names = [column['key'] for column in FOREIGN_COLUMNS]
+    return convert(upload, keys, {adapted.info['sheet']: [names, *adapted.padded(names)]}), adapted
+
+
+def template_variants():
+    from .transfers import accepted_schemas
+
+    return [[label for label, _ in variant] for variant in accepted_schemas('invoices')]
+
+
+def convert(upload, keys, tables=None):
     """识别税务原表并转成发票导入行；不是税务原表返回 None。
 
     返回 {'records': [{'row', 'data', 'reason', 'matches'}], 'message'}，reason 非空的行只展示、不导入。
     """
-    sheets = _sheets(upload)
-    tables = {title: _table(rows) for title, rows in sheets.items()}
+    given = tables
+    pages = tables or _sheets(upload)
+    tables = {title: _table(rows) for title, rows in pages.items()}
     tables = {title: rows for title, rows in tables.items() if rows is not None}
     if not tables:
         return None
+    recognised = pages is given
     details, detail_sheet, sheet, source = [], None, None, []
     for title, rows in tables.items():
         rows = [(number, row) for number, row in rows if _is_invoice(row)]
@@ -325,7 +423,7 @@ def convert(upload, keys):
     if source is None:
         source = _merge(details)
     numbers = {_text(_number(row)) for _, row in source} - {''}
-    _check_own_pages(sheets, sheet, numbers)
+    _check_own_pages(pages, sheet, numbers)
     # 税务原表自带两页发票；在其中一页删了行、另一页没删时，说明实际读的是哪一页。
     mismatch = ''
     if details and sheet != detail_sheet:
@@ -408,7 +506,7 @@ def convert(upload, keys):
     skipped = len(records) - usable
     return {
         'records': records,
-        'message': f'已识别为税务系统导出的发票清单，按{place}读取 {len(records)} 张发票：'
+        'message': f'已识别为{"发票清单" if recognised else "税务系统导出的发票清单"}，按{place}读取 {len(records)} 张发票：'
         f'销项 {counts["output"]} 张、进项 {counts["input"]} 张可登记，价税合计 {amount:.2f} 元；自动关联单据 {counts["linked"]} 张'
         + (f'；另有 {skipped} 张不登记，原因见下方。' if skipped else '。')
         + mismatch,

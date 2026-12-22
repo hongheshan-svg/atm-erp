@@ -20,8 +20,8 @@ from apps.core.periods import check_record
 from apps.core.permissions import FINANCE, require_role
 
 from ..models import BankRecord
-from . import bank_identity, banking, deletions
-from .bom_import import MAX_BYTES, message, read_xlsx
+from . import bank_identity, banking, deletions, layouts
+from .bom_import import MAX_BYTES, UnknownFormat, message, read_xlsx
 from .common import audit, save
 
 ICBC = [
@@ -103,8 +103,10 @@ NBCB = [
     '用途',
     '摘要',
 ]
-SUPPORTED_BANKS = {'ICBC', 'HXB', 'CMB', 'CCB', 'ABC', 'NBCB'}
-BANKS_WITH_REF = {'HXB', 'CMB', 'CCB', 'ABC', 'NBCB'}
+# OTHER：不是上面几家的网银原表，由 layouts 认列读入。
+OTHER = 'OTHER'
+SUPPORTED_BANKS = {'ICBC', 'HXB', 'CMB', 'CCB', 'ABC', 'NBCB', OTHER}
+BANKS_WITH_REF = {'HXB', 'CMB', 'CCB', 'ABC', 'NBCB', OTHER}
 BANK_LABELS = {
     'ICBC': '工商银行',
     'HXB': '华夏银行',
@@ -112,10 +114,31 @@ BANK_LABELS = {
     'CCB': '建设银行',
     'ABC': '农业银行',
     'NBCB': '宁波银行',
+    OTHER: '其他格式的银行',
 }
+FOREIGN_COLUMNS = [
+    {'key': 'date', 'label': '交易日期', 'required': '必填', 'hint': '日期和时间在同一列时也对应这里'},
+    {'key': 'time', 'label': '交易时间', 'hint': '单独一列的时间'},
+    {'key': 'incoming', 'label': '收入金额', 'hint': '贷方发生额、转入、存入'},
+    {'key': 'outgoing', 'label': '支出金额', 'hint': '借方发生额、转出、支取'},
+    {'key': 'amount', 'label': '交易金额', 'hint': '收入支出合在一列时用；分两列时不要用'},
+    {'key': 'direction', 'label': '收支方向', 'hint': '借贷标志、收/支，与交易金额配合使用'},
+    {'key': 'balance', 'label': '余额', 'required': '必填', 'hint': '交易后的账户余额'},
+    {'key': 'reference', 'label': '银行流水号', 'hint': '每笔不同的交易流水号；凭证号、序号不算'},
+    {'key': 'counterparty', 'label': '对方户名'},
+    {'key': 'counterparty_account', 'label': '对方账号'},
+    {'key': 'own_account', 'label': '本方账号', 'hint': '本公司自己的账号，不是对方的'},
+    {'key': 'details', 'label': '摘要和用途', 'hint': '可以多列：摘要、用途、附言、备注'},
+]
+INCOMING, OUTGOING = {'贷', '贷方', '收', '收入', '转入', '存入', '入账', 'C', 'CR', '+'}, {
+    '借', '借方', '支', '支出', '转出', '支取', '出账', 'D', 'DR', '-',
+}  # fmt: skip
 MAX_COLS = 22
 BANK_MAX_ROWS = 3000
 FOOTER_PREFIXES = ('合计', '汇总', '总计', '共', '打印时间', '制表时间', '查询时间')
+UNKNOWN_BANK = (
+    '未识别支持的银行原始表头（支持工行、华夏、招行、建行、农行、宁波银行），请勿删除标题、汇总或调整列顺序。'
+)
 UNKNOWN = '原流水未提供户名（待核实）'
 LOCKED_SKIP = '已登记（锁账期内保留原记录，跳过）'
 IMPORTED_SKIP = '已导入（跳过）'
@@ -152,7 +175,7 @@ def read(upload):
             book = xlrd.open_workbook(file_contents=content, on_demand=True)
             try:
                 if book.nsheets != 1:
-                    raise ValidationError('请保留一个工作表。')
+                    raise UnknownFormat('请保留一个工作表。')
                 sheet = book.sheet_by_index(0)
                 if sheet.nrows > BANK_MAX_ROWS or sheet.ncols > MAX_COLS:
                     raise ValidationError(f'表格最多 {BANK_MAX_ROWS} 行、{MAX_COLS} 列。')
@@ -160,11 +183,11 @@ def read(upload):
             finally:
                 book.release_resources()
         else:
-            raise ValidationError('仅支持 XLSX / XLS 原始银行流水。')
+            raise UnknownFormat('仅支持 XLSX / XLS 原始银行流水。')
     except ValidationError:
         raise
     except Exception as exc:
-        raise ValidationError('表格损坏、加密或格式不支持，请重新导出。') from exc
+        raise UnknownFormat('表格损坏、加密或格式不支持，请重新导出。') from exc
     rows = [(row + [''] * MAX_COLS)[:MAX_COLS] for row in rows]
     return content, rows
 
@@ -234,6 +257,18 @@ def manual_suspect(record, queryset):
     )
 
 
+def same_in_other_format(one, other):
+    """同一笔交易从网银原表和其他格式各导入一次：账户、日期、金额已相同，再比余额和时间。
+
+    两边都是网银原表时按原有标识判断，不走这里。
+    """
+    if OTHER not in {one['bank'], other['bank']} or amount(one['balance']) != amount(other['balance']):
+        return False
+    times = {source['timestamp'][11:] for source in (one, other)}
+    # 对账单、PDF 常常只有日期没有时间。
+    return len(times) == 1 or '00:00:00' in times
+
+
 def existing(record, *, lock=False):
     data = record['data']
     queryset = BankRecord.objects.select_for_update() if lock else BankRecord.objects.all()
@@ -263,6 +298,9 @@ def existing(record, *, lock=False):
                 raise ValidationError(
                     f'第 {record["row"]} 行：已有同账户、日期和金额的导入记录原始证据不足，请先核对原记录。'
                 ) from exc
+            if prior != record['fingerprint'] and same_in_other_format(found.source, record['source']):
+                matches.append(found)
+                continue
             if prior != record['fingerprint']:
                 if found.import_fingerprint == record['fingerprint'] or found.reference in {
                     data['reference'],
@@ -555,8 +593,92 @@ def _detect_extra_bank(rows, headers):
     return None, None, None
 
 
-def parse(upload, *, manual_account=''):
-    content, rows = read(upload)
+def _foreign_rows(adapted):
+    """把认列结果排成 _detect_extra_bank 那样的列，后面的逐行校验、去重和余额核对都是同一套。"""
+    found = {column['key'] for column in adapted.info['columns'] if column['source']} | set(adapted.info['defaults'])
+    if not {'date', 'balance'} <= found or not ({'incoming', 'outgoing'} <= found or 'amount' in found):
+        raise ValidationError('没有对应上交易日期、余额，以及收入和支出（或交易金额），请核对列对应关系。')
+    split = {'incoming', 'outgoing'} <= found
+    # 有的银行把支出写成负数：整列都不是正数时按支出理解。
+    spent = [amount(data.get('outgoing')) for _, data in adapted.rows if data.get('outgoing')] if split else []
+    flip = bool(spent) and all(value <= 0 for value in spent)
+    rows, problems = {}, {}
+    for line, data in adapted.rows:
+        try:
+            if split:
+                incoming, outgoing = amount(data.get('incoming')), amount(data.get('outgoing'))
+                outgoing = -outgoing if flip else outgoing
+            else:
+                value, word = amount(data.get('amount')), string(data.get('direction')).upper()
+                if word and word not in INCOMING | OUTGOING:
+                    raise ValidationError(f'看不懂收支方向“{word}”。')
+                # 没有方向列时看正负号；有方向列时金额一般不带符号。
+                value = (abs(value) if word in INCOMING else -abs(value)) if word else value
+                incoming, outgoing = max(value, 0), max(-value, 0)
+        except ValidationError as exc:
+            problems[line] = message(exc.detail)
+            continue
+        rows[line] = [
+            data.get('date', ''),
+            data.get('time', ''),
+            str(incoming),
+            str(outgoing),
+            data.get('balance', ''),
+            data.get('reference', ''),
+            data.get('counterparty', ''),
+            data.get('counterparty_account', ''),
+            data.get('details', ''),
+        ]
+    if 'direction' not in found and not split and all(string(row[3]) == '0' for row in rows.values()):
+        raise ValidationError('交易金额没有正负号，也没有对应收支方向，分不清收入和支出。')
+    return rows, problems
+
+
+FOREIGN_MAP = dict(date=0, time=1, incoming=2, outgoing=3, balance=4, ref=5, name=6, cp_acct=7, details=[8])
+
+
+def _foreign_account(adapted, manual_account):
+    own = {re.sub(r'\s', '', string(data.get('own_account'))) for _, data in adapted.rows} - {''}
+    if len(own) > 1:
+        raise ValidationError('文件里有多个本方账号，请按账户分开导出。')
+    detected = own_account(own.pop()) if own else _extract_metadata_account(adapted.above)
+    return _resolve_account(detected, manual_account, OTHER)
+
+
+def parse(upload, *, manual_account='', actor=None, mapping=None):
+    records, errors, summary, notices, _ = _parse(upload, manual_account, actor, mapping)
+    return records, errors, summary, notices
+
+
+def _adapt(actor, upload, mapping, original):
+    upload.seek(0)
+    return layouts.adapt(actor, 'bank', '银行流水', FOREIGN_COLUMNS, upload, mapping=mapping, original=original)
+
+
+def _parse(upload, manual_account, actor, mapping):
+    adapted = None
+    try:
+        if mapping:
+            adapted = _adapt(actor, upload, mapping, None)
+            content, rows = b'', []
+        else:
+            content, rows = read(upload)
+            known = [[string(v) for v in row] for row in rows]
+            if (
+                actor
+                and _detect_icbc(known) is None
+                and _detect_hxb(known) is None
+                and not _detect_extra_bank(rows, known)[0]
+            ):
+                raise UnknownFormat(UNKNOWN_BANK)
+    except UnknownFormat as exc:
+        if actor is None:
+            raise
+        adapted = _adapt(actor, upload, None, exc)
+    if adapted:
+        upload.seek(0)
+        content, rows = upload.read(), []
+    problems = {}
     sha = hashlib.sha256(content).hexdigest()
     headers = [[string(v) for v in row] for row in rows]
     cleaned_manual = own_account(manual_account)
@@ -565,7 +687,11 @@ def parse(upload, *, manual_account=''):
     hxb_summary_row = 6
     icbc_idx = _detect_icbc(headers)
     hxb_idx = _detect_hxb(headers) if icbc_idx is None else None
-    if icbc_idx is not None:
+    if adapted:
+        bank, start, col_map = OTHER, 0, FOREIGN_MAP
+        account = _foreign_account(adapted, cleaned_manual)
+        numbered, problems = _foreign_rows(adapted)
+    elif icbc_idx is not None:
         bank, start = 'ICBC', icbc_idx + 1
         detected_account = _extract_icbc_account(rows[start:])
         account = _resolve_account(detected_account, cleaned_manual, bank)
@@ -576,15 +702,15 @@ def parse(upload, *, manual_account=''):
     else:
         bank, start, col_map = _detect_extra_bank(rows, headers)
         if not bank:
-            raise ValidationError(
-                '未识别支持的银行原始表头（支持工行、华夏、招行、建行、农行、宁波银行），请勿删除标题、汇总或调整列顺序。'
-            )
+            raise UnknownFormat(UNKNOWN_BANK)
         detected_account = _extract_metadata_account(rows[: start - 1])
         account = _resolve_account(detected_account, cleaned_manual, bank)
     records, errors, fingerprints, matched = [], [], set(), []
+    errors.extend({'row': line, 'message': text} for line, text in sorted(problems.items()))
     income = expense = Decimal('0.00')
     income_count = expense_count = 0
-    for index, row in enumerate(rows[start:], start + 1):
+    lines = numbered.items() if adapted else enumerate(rows[start:], start + 1)
+    for index, row in lines:
         if not any(string(v) for v in row):
             continue
         if col_map is not None:
@@ -724,14 +850,23 @@ def parse(upload, *, manual_account=''):
             summary['check'] = '收入、支出总额和笔数与银行表头汇总一致。'
         except (ValidationError, ValueError, TypeError):
             errors.append({'row': hxb_summary_row, 'message': '明细与银行表头汇总不一致，整批禁止导入。'})
-    return records, errors, summary, deleted_matches(matched)
+    return records, errors, summary, deleted_matches(matched), adapted
 
 
-def preview(actor, upload, *, manual_account=''):
+def preview(actor, upload, *, manual_account='', mapping=None):
     require_role(actor, FINANCE)
-    records, errors, summary, notices = parse(upload, manual_account=manual_account)
+    records, errors, summary, notices, adapted = _parse(upload, manual_account, actor, mapping)
     token = (
-        signing.dumps({'actor': actor.pk, 'records': records, 'nonce': str(uuid4())}, salt='bank-import', compress=True)
+        signing.dumps(
+            {
+                'actor': actor.pk,
+                'records': records,
+                'nonce': str(uuid4()),
+                **({'layout': adapted.layout} if adapted else {}),
+            },
+            salt='bank-import',
+            compress=True,
+        )
         if not errors
         else None
     )
@@ -756,6 +891,7 @@ def preview(actor, upload, *, manual_account=''):
         summary=summary,
         can_import=not errors,
         token=token,
+        recognized=adapted.info if adapted else None,
     )
 
 
@@ -811,7 +947,7 @@ def confirm(actor, token):
             created += 1
         return dict(count=created, skipped=skipped)
 
-    return perform(
+    result = perform(
         actor=actor,
         key='bank-import-batch:' + batch['nonce'],
         operation='bank.import',
@@ -819,3 +955,5 @@ def confirm(actor, token):
         authorize=lambda user: require_role(user, FINANCE),
         execute=execute,
     )
+    layouts.confirm(actor, batch.get('layout'))
+    return result

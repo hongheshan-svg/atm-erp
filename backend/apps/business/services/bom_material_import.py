@@ -18,10 +18,10 @@ from apps.core.models import CodeRule
 from apps.core.permissions import BOM_WRITERS, require_project
 
 from ..models import BOMLine, Item
-from . import bom, bom_import, masterdata
+from . import bom, bom_import, layouts, masterdata
 from .common import audit, project_action
 from .import_feedback import feedback
-from .import_guides import BOM_COLUMNS
+from .import_guides import BOM_COLUMNS, guide
 
 MATERIAL_FIELDS = (
     'name',
@@ -440,9 +440,26 @@ def resolve(actor, project, records, expected, *, collect_errors=False):
     return result
 
 
-def preview(actor, project, upload):
-    require_project(actor, project, BOM_WRITERS)
-    headers, records = bom_import.read_file(
+def recognise(actor, upload, mapping, original):
+    """设计软件导出的明细、供应商清单等：先认列，再按系统模板的列顺序排好。"""
+    fields = guide('bom', BOM_COLUMNS)['columns']
+    return layouts.adapt(actor, 'bom', '物料清单（BOM）', fields, upload, mapping=mapping, original=original)
+
+
+def read(actor, upload, mapping):
+    """返回 (表头, 行, 认列结果)；系统模板的认列结果为 None。"""
+    if mapping:
+        adapted = recognise(actor, upload, mapping, None)
+        return HEADERS, adapted.padded([key for _, key in BOM_COLUMNS]), adapted
+    try:
+        return (*_read_template(upload), None)
+    except bom_import.UnknownFormat as exc:
+        adapted = recognise(actor, upload, None, exc)
+        return HEADERS, adapted.padded([key for _, key in BOM_COLUMNS]), adapted
+
+
+def _read_template(upload):
+    return bom_import.read_file(
         upload,
         HEADERS,
         [
@@ -454,6 +471,13 @@ def preview(actor, project, upload):
         ],
         return_headers=True,
     )
+
+
+def preview(actor, project, upload, *, mapping=None):
+    require_project(actor, project, BOM_WRITERS)
+    headers, records, adapted = read(actor, upload, mapping)
+    if len(records) > 1000:
+        raise ValidationError({'file': '一次最多导入 1000 行。'})
     if headers in PREVIOUS_HEADERS:
         # 旧模板补上缺少的末尾列；带问题标注的回传文件也换成新表头。
         missing = len(HEADERS) - len(headers)
@@ -509,7 +533,9 @@ def preview(actor, project, upload):
             'lines': [],
             'errors': [{'message': bom_import.message(exc.detail)}],
             'expected_revision': expected,
+            'recognized': adapted.info if adapted else None,
         }
+    result['recognized'] = adapted.info if adapted else None
     result['note'] = (
         '预览不占用编号；自编编号原样保留，留空才在确认时自动生成。型号不会自动补全或改写。物料与BOM整批保存；完全相同或型号、品牌、单位相同的物料直接复用，同物料同单元的重复行合并数量；任一行失败全部撤销。'
     )
@@ -519,7 +545,13 @@ def preview(actor, project, upload):
             line.pop('item', None)
     if result['can_import']:
         result['token'] = signing.dumps(
-            {'actor': actor.pk, 'project': project.pk, 'revision': expected, 'records': records},
+            {
+                'actor': actor.pk,
+                'project': project.pk,
+                'revision': expected,
+                'records': records,
+                'layout': adapted.layout if adapted else None,
+            },
             salt=SALT,
             compress=True,
         )
@@ -586,7 +618,7 @@ def confirm(actor, project, data):
         save_remarks(user, locked, result['lines'])
         return {**saved, 'revision': bom.revision(locked), 'lines': result['lines'], 'changes': changes}
 
-    return project_action(
+    result = project_action(
         actor,
         'bom-import-' + hashlib.sha256(data['token'].encode()).hexdigest(),
         'bom.import.confirm',
@@ -595,3 +627,5 @@ def confirm(actor, project, data):
         BOM_WRITERS,
         execute,
     )
+    layouts.confirm(actor, payload.get('layout'))
+    return result

@@ -57,6 +57,7 @@ from . import (
     finance,
     inventory,
     invoices,
+    layouts,
     masterdata,
     projects,
     reconciliation,
@@ -64,7 +65,7 @@ from . import (
     supply,
     tax_invoices,
 )
-from .bom_import import message, read_file
+from .bom_import import UnknownFormat, message, read_file
 from .common import day, identity, number, purchase_price, rounded
 from .import_dedup import (
     DUPLICATE_MESSAGE,
@@ -837,14 +838,25 @@ def accepted_schemas(resource):
     ]
 
 
-def parse(actor, resource, upload, *, with_source=False):
+def parse(actor, resource, upload, *, with_source=False, mapping=None):
+    """返回 (明细, 表头, 原始行, 字段, 认列结果)；系统模板的认列结果为 None。"""
     columns = schema(actor, resource)
     records = []
     variants = accepted_schemas(resource)
     headers = [label for label, _ in columns]
-    actual_headers, rows = read_file(
-        upload, headers, [[label for label, _ in variant] for variant in variants], return_headers=True
-    )
+    adapted = None
+    try:
+        if mapping:
+            raise UnknownFormat({'file': '请重新选择文件。'})
+        actual_headers, rows = read_file(
+            upload, headers, [[label for label, _ in variant] for variant in variants], return_headers=True
+        )
+    except UnknownFormat as exc:
+        fields = layout(actor, resource)['columns']
+        adapted = layouts.adapt(actor, resource, RESOURCES[resource][0], fields, upload, mapping=mapping, original=exc)
+        actual_headers, rows = headers, adapted.padded([key for _, key in columns])
+        if len(rows) > 1000:
+            raise ValidationError({'file': '一次最多导入 1000 行。'}) from None
     source_columns = next(variant for variant in variants if [label for label, _ in variant] == actual_headers)
     for index, row in enumerate(rows, 2):
         if not any(value not in (None, '') for value in row):
@@ -860,7 +872,7 @@ def parse(actor, resource, upload, *, with_source=False):
         records.append({'row': index, 'data': {key: raw.get(key, '') for _, key in columns}})
     if not records:
         raise ValidationError('文件没有可导入明细。请在“数据”页第2行起填写真实业务数据；“填写说明”页和示例不参与导入。')
-    return (records, actual_headers, rows, source_columns) if with_source else records
+    return (records, actual_headers, rows, source_columns, adapted) if with_source else records
 
 
 def executable_records(resource, records):
@@ -1122,9 +1134,11 @@ def expand_errors(resource, errors, display_records):
     return expanded
 
 
-def preview(actor, resource, upload):
+def preview(actor, resource, upload, *, mapping=None):
     columns = schema(actor, resource)
-    tax = tax_invoices.convert(upload, [key for _, key in columns]) if resource == 'invoices' else None
+    adapted = tax = None
+    if resource == 'invoices':
+        tax, adapted = tax_invoices.recognise(actor, upload, columns, mapping)
     excluded = {}
     if tax is not None:
         # 税务原表先转成本模板的行；不能登记的行只展示原因，不进入试跑和凭据。
@@ -1134,7 +1148,9 @@ def preview(actor, resource, upload):
         by_row = {record['row']: list(record['data'].values()) for record in display_records}
         source_rows = [[] if row in excluded else by_row.get(row, []) for row in range(2, max(by_row) + 1)]
     else:
-        display_records, headers, source_rows, source_columns = parse(actor, resource, upload, with_source=True)
+        display_records, headers, source_rows, source_columns, adapted = parse(
+            actor, resource, upload, with_source=True, mapping=mapping
+        )
     records = executable_records(resource, [record for record in display_records if record['row'] not in excluded])
     rows = {}
     if resource in ROW_DEDUP:
@@ -1200,6 +1216,7 @@ def preview(actor, resource, upload):
                 'resource': resource,
                 'records': records,
                 'nonce': str(uuid4()),
+                'layout': adapted.layout if adapted else None,
                 'excluded': [{'row': row, 'message': reason} for row, reason in sorted(excluded.items())],
                 'source': {
                     'headers': headers,
@@ -1237,6 +1254,7 @@ def preview(actor, resource, upload):
             ],
             'source_notice': tax['message'] if tax else '',
             'note': NOTES[resource],
+            'recognized': adapted.info if adapted else None,
             'duplicate_import': {'message': DUPLICATE_MESSAGE} if duplicate else None,
         },
         headers,
@@ -1364,12 +1382,15 @@ def confirm(actor, resource, token, *, allow_duplicate=False, confirm_rows=(), k
         )
 
     if key is None:
-        return confirm_token(actor)
-    return perform(
-        actor=actor,
-        key=key,
-        operation='import.request.' + resource,
-        payload=receipt_payload(digest),
-        authorize=authorize,
-        execute=confirm_token,
-    )
+        result = confirm_token(actor)
+    else:
+        result = perform(
+            actor=actor,
+            key=key,
+            operation='import.request.' + resource,
+            payload=receipt_payload(digest),
+            authorize=authorize,
+            execute=confirm_token,
+        )
+    layouts.confirm(actor, batch.get('layout'))
+    return result

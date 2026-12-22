@@ -135,12 +135,15 @@ MODULES = (
     {
         'key': 'finance',
         'label': '收付款',
-        'description': '应收应付与费用、收付款流水、补录凭证、业务对账单、发票台账、员工报销单及附件、公司费用、承兑汇票、银行流水及本公司银行账户',
+        'description': '应收应付与费用、收付款流水、补录凭证、业务对账单、发票台账、员工报销单及附件、公司费用、承兑汇票、银行流水、本公司银行账户及收件目录',
         'cascades': (),
         'document_field': 'expense_claim_id',
         'tables': (
             ('bill_matches', '承兑汇票核销', models.BillMatch),
             ('acceptance_bills', '承兑汇票', models.AcceptanceBill),
+            ('inbox_entries', '收件目录处理明细', models.InboxEntry),
+            ('inbox_files', '收件目录收到的文件', models.InboxFile),
+            ('inbox_folders', '收件目录设置', models.InboxFolder),
             ('bank_matches', '银行匹配', models.BankMatch),
             ('bank_offsets', '银行退回登记', models.BankOffset),
             ('bank_records', '银行流水', models.BankRecord),
@@ -170,7 +173,10 @@ MODULES = (
         'description': '客户与供应商主数据（含已停用和软删除历史，清空后编码可重新使用）',
         'cascades': ('projects', 'sales', 'purchases'),
         'document_field': None,
-        'tables': (('partners', '往来单位', models.Partner),),
+        'tables': (
+            ('partner_bank_changes', '收款账号变更登记', models.PartnerBankChange),
+            ('partners', '往来单位', models.Partner),
+        ),
     },
 )
 MODULE_MAP = {item['key']: item for item in MODULES}
@@ -407,6 +413,9 @@ def purge(actor, key, data):
             if doc_filter
             else []
         )
+        if 'finance' in cleared:
+            # 收件目录的原文件和附件在同一个存储里，记录删掉后一并清理。
+            file_names += list(models.InboxFile.objects.exclude(file='').values_list('file', flat=True))
         storage = models.Document._meta.get_field('file').storage
 
         deleted_counts = {m: 0 for m in expanded}
@@ -446,6 +455,9 @@ def purge(actor, key, data):
                 deleted_documents += docs
                 record_delete('finance', '报销单附件', docs)
                 for label, model in (
+                    ('收件目录处理明细', models.InboxEntry),
+                    ('收件目录收到的文件', models.InboxFile),
+                    ('收件目录设置', models.InboxFolder),
                     ('承兑汇票核销', models.BillMatch),
                     ('承兑汇票', models.AcceptanceBill),
                     ('银行匹配', models.BankMatch),
@@ -591,6 +603,7 @@ def purge(actor, key, data):
                 record_delete('items', '物料', _delete_table(cursor, models.Item))
 
             if 'partners' in cleared:
+                record_delete('partners', '收款账号变更登记', _delete_table(cursor, models.PartnerBankChange))
                 record_delete('partners', '往来单位', _delete_table(cursor, models.Partner))
 
         total_deleted = sum(deleted_counts.values())

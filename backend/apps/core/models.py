@@ -413,3 +413,24 @@ class Comment(models.Model):
         db_table = 'lean_comment'
         ordering = ['id']
         indexes = [models.Index(fields=['resource', 'id'], name='lean_comment_resource')]
+
+
+class ImportLayout(models.Model):
+    """记住一种外来表格的列对应关系：同样表头的文件下次直接用，不再问 AI。
+
+    人确认导入成功后 confirmed 才为真；收件目录只对确认过的格式自动处理。只存表头文字，不存业务数据。
+    """
+
+    target = models.CharField(max_length=40)
+    signature = models.CharField(max_length=64)
+    # {字段: [从 0 起的列号]}
+    columns = models.JSONField(default=dict)
+    headers = models.JSONField(default=list)
+    source = models.CharField(max_length=10)
+    confirmed = models.BooleanField(default=False)
+    confirmed_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lean_import_layout'
+        constraints = [models.UniqueConstraint(fields=['target', 'signature'], name='lean_import_layout_unique')]

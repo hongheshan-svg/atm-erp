@@ -152,6 +152,10 @@ MODULE_FILES = {
         'invoices',
         'tax_invoices',
         'invoice_matching',
+        'inbox',
+        'InboxPanel',
+        'InboxFolderDialog',
+        'bank_balance',
         'InvoiceMatchDialog',
         'InvoicePanel',
         'expenses',
@@ -180,7 +184,7 @@ MODULE_FILES = {
         'cashflow_forecast',
         'business-date',
     ),
-    'masterdata': ('manual-codes', 'masterdata', 'product-categories', 'MasterdataPage', 'revision_chain'),
+    'masterdata': ('manual-codes', 'masterdata', 'partner_bank_change', 'PartnerBankChanges', 'product-categories', 'MasterdataPage', 'revision_chain'),
     'accounts': (
         'settings',
         'SettingsPage',
@@ -395,6 +399,13 @@ SHARED_PATHS = (
             'backend/apps/business/services/import_feedback.py',
             'backend/apps/business/services/import_dedup.py',
             'backend/apps/business/services/import_locks.py',
+            # 认列、读表和 PDF/图片识别：各导入入口共用。
+            'backend/apps/business/services/layouts.py',
+            'backend/apps/business/services/sheets.py',
+            'backend/apps/business/services/ai_documents.py',
+            'backend/apps/business/services/pdf_worker.py',
+            'frontend/src/components/ImportColumns.vue',
+            'frontend/src/components/ImportColumns.spec.ts',
             'frontend/src/components/ImportFeedback.vue',
             'frontend/src/components/TransferTools.vue',
         ),
@@ -432,6 +443,17 @@ SHARED_PATHS = (
     (
         ('frontend/src/utils/password.ts', 'backend/apps/core/views.py', 'backend/apps/core/setup.py'),
         ('accounts',),
+    ),
+    (
+        # AI 服务商设置在设置页，识别用在各导入入口和收件目录。
+        (
+            'backend/apps/core/ai.py',
+            'backend/apps/core/crypto.py',
+            'backend/apps/core/tests/ai_server.py',
+            'frontend/src/components/AISettingsPanel.vue',
+            'frontend/src/components/AISettingsPanel.spec.ts',
+        ),
+        ('accounts', 'finance', 'masterdata', 'bom'),
     ),
     (('backend/apps/core/codes.py',), ('accounts', 'masterdata', 'sales', 'projects', 'purchases', 'hr')),
     (('backend/apps/core/schema_guard.py', 'backend/apps/core/management/'), ('accounts', 'ota')),
