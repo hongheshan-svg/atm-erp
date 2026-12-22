@@ -35,6 +35,8 @@ class Source:
     kind: str
     mime: str = ''
     sheets: dict = field(default_factory=dict)
+    # {工作表名: {(行, 列)}}，从 0 起：竖着合并的单元格里，由第一行补给下面各行的格子。金额、数量不能这样重复计。
+    copies: dict = field(default_factory=dict)
 
     @property
     def sha(self):
@@ -56,8 +58,8 @@ def _trim(rows):
     return [(row + [None] * width)[:width] for row in rows]
 
 
-def _spread(rows, areas):
-    """合并单元格只有左上角有值，补给区域里的每一格。areas 为 (首行, 末行, 首列, 末列)，从 0 起、含末尾。"""
+def _spread(rows, areas, copies):
+    """合并单元格只有左上角有值，补给区域里的每一格，竖着补的记进 copies。areas 为 (首行, 末行, 首列, 末列)，从 0 起、含末尾。"""
     areas = list(areas)
     if sum((min(b, MAX_ROWS) - t + 1) * (min(r, MAX_COLUMNS) - x + 1) for t, b, x, r in areas) > MAX_MERGED:
         raise _error('表格里的合并单元格范围过大，请取消整行整列的合并后再上传。')
@@ -65,13 +67,15 @@ def _spread(rows, areas):
         if top >= len(rows) or left >= len(rows[top]):
             continue
         value = rows[top][left]
-        for row in rows[top : bottom + 1]:
+        for number, row in enumerate(rows[top : bottom + 1], top):
             for index in range(left, min(right + 1, len(row))):
                 row[index] = value
+                if number > top and value not in (None, ''):
+                    copies.add((number, index))
     return rows
 
 
-def _xlsx(content):
+def _xlsx(content, copies):
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         names = set(archive.namelist())
     if 'xl/workbook.xml' not in names:
@@ -97,6 +101,7 @@ def _xlsx(content):
                     (area.min_row - 1, area.max_row - 1, area.min_col - 1, area.max_col - 1)
                     for area in sheet.merged_cells.ranges
                 ],
+                copies.setdefault(sheet.title, set()),
             )
             for sheet in workbook.worksheets
             # 隐藏的工作表，上传的人看不见，不导入。
@@ -106,7 +111,7 @@ def _xlsx(content):
         workbook.close()
 
 
-def _xls(content):
+def _xls(content, copies):
     try:
         book = xlrd.open_workbook(file_contents=content, formatting_info=True)
     except Exception:  # noqa: BLE001 - 样式记录不规范的文件，不读样式仍能取到数据，只是没有合并单元格信息
@@ -132,7 +137,7 @@ def _xls(content):
                 values.append(value)
             rows.append(values)
         areas = [(top, bottom - 1, left, right - 1) for top, bottom, left, right in sheet.merged_cells]
-        result[sheet.name] = _spread(rows, areas)
+        result[sheet.name] = _spread(rows, areas, copies.setdefault(sheet.name, set()))
     return result
 
 
@@ -141,14 +146,20 @@ class _Tables(HTMLParser):
 
     def __init__(self):
         super().__init__()
-        self.rows, self.row, self.cell, self.spans = [], None, None, {}
+        self.rows, self.row, self.cell, self.spans, self.copies = [], None, None, {}, set()
+
+    def _carry(self):
+        """接上从上面几行竖着合并下来的格子。"""
+        while (place := (len(self.rows), len(self.row))) in self.spans:
+            self.row.append(self.spans.pop(place))
+            if self.row[-1]:
+                self.copies.add(place)
 
     def _close_cell(self):
         if self.cell is None:
             return
         text, columns, rows = ' '.join(''.join(self.cell[0]).split()), self.cell[1], self.cell[2]
-        while (len(self.rows), len(self.row)) in self.spans:
-            self.row.append(self.spans.pop((len(self.rows), len(self.row))))
+        self._carry()
         for _ in range(columns):
             if len(self.row) > 5 * MAX_COLUMNS or len(self.spans) > MAX_ROWS * MAX_COLUMNS:
                 raise _error('网页表格太宽，或合并单元格范围过大，请另存为 XLSX 后再上传。')
@@ -160,8 +171,7 @@ class _Tables(HTMLParser):
     def _close_row(self):
         self._close_cell()
         if self.row is not None:
-            while (len(self.rows), len(self.row)) in self.spans:
-                self.row.append(self.spans.pop((len(self.rows), len(self.row))))
+            self._carry()
             self.rows.append(self.row)
         self.row = None
 
@@ -201,7 +211,7 @@ def _decode(content):
     raise _error(UNREADABLE)
 
 
-def _text(content):
+def _text(content, copies):
     text = _decode(content)
     if '\x00' in text:
         raise _error(UNREADABLE)
@@ -211,6 +221,7 @@ def _text(content):
         parser._close_row()
         if not parser.rows:
             raise _error('文件里没有找到表格。')
+        copies['网页表格'] = parser.copies
         return {'网页表格': parser.rows}
     head = text[:20000]
     delimiter = max(',\t;|', key=head.count)
@@ -247,13 +258,14 @@ def read(upload):
         raise _error(f'文件不能超过 {limit // 1024 // 1024} MB。')
     if kind != TABLE:
         return Source(name, content, kind, mime)
+    copies = {}
     try:
         if head.startswith(b'PK'):
-            sheets = _xlsx(content)
+            sheets = _xlsx(content, copies)
         elif head.startswith(b'\xd0\xcf\x11\xe0'):
-            sheets = _xls(content)
+            sheets = _xls(content, copies)
         else:
-            sheets = _text(content)
+            sheets = _text(content, copies)
     except ValidationError:
         raise
     except Exception as exc:
@@ -263,4 +275,4 @@ def read(upload):
     sheets = {title: rows for title, rows in sheets.items() if rows}
     if not sheets:
         raise _error('文件里没有内容。')
-    return Source(name, content, kind, mime, sheets)
+    return Source(name, content, kind, mime, sheets, copies)

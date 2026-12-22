@@ -28,6 +28,11 @@ NUMBERS = {
     'approved_amount', 'equipment_quantity', 'warranty_months', 'payment_days', 'incoming', 'outgoing', 'balance',
     'income_tax', '金额', '税额', '价税合计',
 }  # fmt: skip
+# 几行合用一格时不能每行都算一遍的列；税率、单价合并成一格是每行都一样，照常补。
+TOTALS = {
+    'amount', 'quantity', 'hours', 'tax_amount', 'approved_amount', 'equipment_quantity', 'incoming', 'outgoing',
+    'income_tax', '金额', '税额', '价税合计',
+}  # fmt: skip
 DATES = {'date', 'maturity', '开票日期'}
 REFERENCES = {'partner': Partner, 'supplier': Partner, 'customer': Partner, 'item': Item}
 RULES = (
@@ -132,6 +137,11 @@ def _hidden(value, people):
     text = _cell(value)
     if text in people:
         return '某员工'
+    # 姓名常和部门、月份写在一格里。账号多是字母数字，只认整格，免得把普通单词也换掉。
+    for name in sorted(
+        (name for name in people if re.search(r'[\u4e00-\u9fff]', name) and len(name) > 1), key=len, reverse=True
+    ):
+        text = text.replace(name, '某员工')
     return re.sub(r'\d', '0', text) if re.fullmatch(r'[\d\s.,，:：/\-+%()Xx¥￥年月日天次小时分钟元]+', text) else text
 
 
@@ -147,7 +157,7 @@ def _ask(target_title, columns, tables, source, actor, people=None):
                 shown += 1
             if shown >= SAMPLE:
                 break
-        listing.append(f'工作表「{title}」\n' + '\n'.join(lines))
+        listing.append(f'工作表「{show(title)}」\n' + '\n'.join(lines))
     wanted = '\n'.join(
         f'{column["key"]}：{column["label"]}{"（必填）" if column["required"] else ""} {column["hint"]}'.strip()
         for column in columns
@@ -303,7 +313,7 @@ def _codes(rows):
                 data[key] = by_name[data[key]][0]
 
 
-def _extract(columns, rows, index, mapping, defaults):
+def _extract(columns, rows, index, mapping, defaults, copies=frozenset()):
     header = rows[index]
     for column in columns:
         for number in mapping.get(column['key'], ()):
@@ -319,6 +329,14 @@ def _extract(columns, rows, index, mapping, defaults):
             continue
         if re.sub(r'\s', '', first).startswith(FOOTERS):
             skipped.append({'row': line, 'message': f'第 {line} 行是“{first[:20]}”，没有导入'})
+            continue
+        merged = [
+            column['label']
+            for column, numbers in wanted
+            if column['key'] in TOTALS and any((line - 1, number) in copies for number in numbers)
+        ]
+        if merged:
+            problems.append(f'第 {line} 行的{"、".join(merged)}和上一行合并成了一格，请取消合并，逐行填写')
             continue
         try:
             data = {column['key']: _value(column, [row[number] for number in numbers]) for column, numbers in wanted}
@@ -380,7 +398,7 @@ def adapt(actor, target, title, columns, upload, *, mapping=None, original=None,
         if not signature:
             raise ValidationError({'file': '没有找到表头，请确认表格第一行明细上方有列名。'})
         layout = _save(target, signature, found, header, by)
-    data, skipped = _extract(columns, rows, index, found, defaults)
+    data, skipped = _extract(columns, rows, index, found, defaults, source.copies.get(sheet, ()))
     samples = [next((_cell(row[n])[:40] for row in rows[index + 1 :] if _cell(row[n])), '') for n in range(len(header))]
     info = {
         'by': by,

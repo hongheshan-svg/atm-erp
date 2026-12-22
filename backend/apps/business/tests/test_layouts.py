@@ -530,6 +530,57 @@ class ReaderTests(TestCase):
             with self.subTest(name), self.assertRaisesMessage(ValidationError, '合并单元格范围过大'):
                 sheets.read(SimpleUploadedFile(name, content))
 
+    def test_merged_amounts_are_not_counted_for_every_row(self):
+        from apps.business.services import layouts
+
+        book = Workbook()
+        page = book.active
+        for row in (['单号', '品名', '税率', '金额'], [1001, '甲', 0.13, 300], [None, '乙', None, None]):
+            page.append(row)
+        for area in ('A2:A3', 'C2:C3', 'D2:D3'):
+            page.merge_cells(area)
+        packed = io.BytesIO()
+        book.save(packed)
+        html = (
+            '<table><tr><td>单号</td><td>品名</td><td>税率</td><td>金额</td></tr><tr><td rowspan=2>1001</td><td>甲</td>'
+            '<td rowspan=2>0.13</td><td rowspan=2>300</td></tr><tr><td>乙</td></tr></table>'
+        )
+        columns = [
+            {'key': key, 'label': key, 'repeat': False, 'options': []} for key in ('code', 'name', 'tax_rate', 'amount')
+        ]
+        for name, content in (('a.xlsx', packed.getvalue()), ('a.xls', html.encode())):
+            with self.subTest(name):
+                source = sheets.read(SimpleUploadedFile(name, content))
+                title, rows = next(iter(source.sheets.items()))
+                self.assertEqual([str(rows[2][0]), rows[2][1]], ['1001', '乙'])
+                mapping = {'code': [0], 'name': [1], 'tax_rate': [2]}
+                found, _ = layouts._extract(columns, rows, 0, mapping, {}, source.copies[title])
+                self.assertEqual(found[1][1]['tax_rate'], '0.13')
+                with self.assertRaisesMessage(ValidationError, '第 3 行的amount和上一行合并成了一格'):
+                    layouts._extract(columns, rows, 0, {**mapping, 'amount': [3]}, {}, source.copies[title])
+
+    def test_a_number_inside_a_longer_number_is_not_a_match(self):
+        from apps.business.services.ai_documents import Page, _doubt
+
+        page = Page(
+            b'',
+            '',
+            '合计 5,100.00 元  数量 3 200.00\n单号 HT-2024-08 账号 6222 0210 0111 日期2026年11月05日 共１２３件',
+        )
+        for value in ('5100.00', '5,100.00', '200.00', 'HT-2024-08', '622202100111', '2026年11月05日', '123'):
+            self.assertEqual(_doubt(page, [value]), '', value)
+        for value in ('100.00', '5100.0', '5100', '00.00', '2024-0', '62220210011', '510'):
+            self.assertIn('找不到', _doubt(page, [value]), value)
+
+    def test_names_mixed_with_other_words_are_masked(self):
+        from apps.business.services.layouts import _hidden
+
+        people = {'张三', '张三丰', 'lisi', 'name'}
+        self.assertEqual(_hidden('张三（装配）', people), '某员工（装配）')
+        self.assertEqual(_hidden('张三丰、张三 11月', people), '某员工、某员工 11月')
+        self.assertEqual(_hidden('lisi', people), '某员工')
+        self.assertEqual(_hidden('username', people), 'username')
+
     def test_capital_amounts(self):
         for text, value in (
             ('壹仟壹佰叁拾圆整', '1130'), ('叁万零伍元贰角壹分', '30005.21'), ('负壹佰元整', '-100'),

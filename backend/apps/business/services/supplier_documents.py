@@ -175,7 +175,7 @@ def _supplier(lines):
 
 def _table(source, columns, title, actor):
     sheet, index, mapping, by = _columns(source, columns, title, actor)
-    table = source.sheets[sheet]
+    table, copies = source.sheets[sheet], source.copies.get(sheet, ())
     header = [layouts._cell(value) for value in table[index]]
     where = {key: numbers[0] for key, numbers in mapping.items()}
     lines, rows, totals, skipped = [], [], [], []
@@ -189,6 +189,8 @@ def _table(source, columns, title, actor):
         if not cells or [layouts._cell(value) for value in row] == header:
             continue
         values = {key: _text(row[n]) for key, n in where.items()}
+        shared = [key for key in ('quantity', 'amount') if (line - 1, where.get(key)) in copies]
+        values.update(dict.fromkeys(shared, ''))
         first = re.sub(r'\s', '', cells[0])
         summary = first.startswith(layouts.FOOTERS)
         if summary or first.startswith(TEXT_ROWS) or len(cells) == 1:
@@ -201,7 +203,8 @@ def _table(source, columns, title, actor):
             lines.append(cells)
             skipped.append(f'第 {line} 行“{cells[0][:20]}”没有品名和规格')
             continue
-        rows.append({**values, 'row': line, 'doubt': ''})
+        doubt = '数量或金额和上一行合并成了一格，请逐行核对' if shared else ''
+        rows.append({**values, 'row': line, 'doubt': doubt})
     for name, other in source.sheets.items():
         if name != sheet:
             lines.extend(distinct(row) for row in other[: layouts.SCAN])

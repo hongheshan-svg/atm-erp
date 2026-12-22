@@ -341,6 +341,20 @@ class AutoTests(AgentFixtures, TestCase):
         self.assertEqual(self.run_sales(enable=False), [])
         self.assertIn('请你跟进', self.suggestion('ask_customer').result['blocked'])
 
+    def test_answered_questions_can_be_removed_without_asking_the_rest_again(self):
+        sale = self.sale(requirements='【要问客户的问题】\n- 产能按几班计算？\n- 电压是多少？')
+        self.assertEqual(len(self.run_sales()), 1)
+        type(sale).objects.filter(pk=sale.pk).update(requirements='【要问客户的问题】\n- 电压是多少？')
+        self.assertEqual(self.run_sales(enable=False), [])
+        type(sale).objects.filter(pk=sale.pk).update(requirements='【要问客户的问题】\n- 电压是多少？\n- 气源压力？')
+        letters = self.run_sales(enable=False)
+        self.assertEqual(len(letters), 1)
+        self.assertIn('1. 气源压力？', letters[0].body)
+        self.assertNotIn('电压', letters[0].body)
+        AgentSuggestion.objects.filter(status='auto').update(handled_at=timezone.now() - timedelta(days=8))
+        self.assertEqual(self.run_sales(enable=False), [])
+        self.assertIn('请你跟进', self.suggestion('ask_customer').result['blocked'])
+
     def test_quote_is_followed_up_without_amounts_but_old_ones_are_left_alone(self):
         self.sale(days=9, status='quoted', quote_amount='386000', requirements='x')
         self.sale(days=100, status='quoted', quote_amount='386000', requirements='x')

@@ -14,7 +14,7 @@ from django.utils import timezone
 from apps.core.models import AuditLog
 from apps.core.permissions import SALES, has_role, sales_for
 
-from ...models import Delivery, SalesOrder
+from ...models import AgentSuggestion, Delivery, SalesOrder
 from .base import Agent, Suggestion
 
 LIMIT = 20
@@ -50,7 +50,20 @@ def _questions(text):
     return [q for q in found if not MONEY.search(q)], [q for q in found if MONEY.search(q)]
 
 
+def _asked(sales):
+    """{销售单: (问过的问题, 最近那次的 key)}。"""
+    found = {sale.pk: (set(), '') for sale in sales}
+    rows = AgentSuggestion.objects.filter(
+        kind='ask_customer', status__in=['auto', 'adopted', 'edited', 'dismissed'], payload__sale__in=list(found)
+    )
+    for key, payload in rows.order_by('pk').values_list('key', 'payload'):
+        found[payload['sale']] = (found[payload['sale']][0] | set(payload['questions']), key)
+    return found
+
+
 def _drafts(sales, today):
+    sales = list(sales)
+    asked = _asked(sales)
     for sale in sales:
         created = timezone.localdate(sale.created_at)
         changed = timezone.localdate(sale.updated_at)
@@ -83,17 +96,22 @@ def _drafts(sales, today):
                 **common,
             )
         elif ask:
+            # 问过的（或负责人说不用问的）不再问：删掉已答的、补上新的，只发新的那几个。
+            known, last = asked[sale.pk]
+            fresh = [question for question in ask if question not in known]
+            ask = fresh or ask
             mark = hashlib.sha256('\n'.join(ask).encode()).hexdigest()[:16]
             yield Suggestion(
                 kind='ask_customer',
-                key=f'sale:{sale.pk}:{mark}',
+                # 没有新问题就还是原来那一件：不再发信，过几天没答复交给负责人。
+                key=f'sale:{sale.pk}:{mark}' if fresh else last,
                 title=f'{sale.code} {sale.name}：有 {len(ask)} 个问题要问客户',
                 reason='需求说明里列了要问客户的问题。得到答复后请更新需求说明并删掉已答的问题。',
                 facts=(*facts, *(('涉及付款或价格，请自己问', q) for q in own)),
                 message=f'{sale.customer.contact or sale.customer.name}您好：\n关于“{sale.name}”，有几个问题想和您确认：\n'
                 + '\n'.join(f'{n}. {q}' for n, q in enumerate(ask, 1))
                 + '\n麻烦直接回复这封邮件，谢谢！',
-                payload=_letter(sale, f'关于“{sale.name}”的几个问题', times=1),
+                payload=_letter(sale, f'关于“{sale.name}”的几个问题', times=1) | {'sale': sale.pk, 'questions': ask},
                 **common,
             )
         elif sale.requirements.strip() and (today - changed).days >= QUOTE_WAIT_DAYS:
