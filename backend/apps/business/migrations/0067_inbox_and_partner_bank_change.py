@@ -24,7 +24,7 @@ class Migration(migrations.Migration):
                 ('is_deleted', models.BooleanField(default=False)),
                 ('deleted_at', models.DateTimeField(blank=True, null=True)),
                 ('name', models.CharField(max_length=50)),
-                ('flow', models.CharField(choices=[('bank', '银行流水'), ('invoice', '发票')], max_length=20)),
+                ('flow', models.CharField(choices=[('bank', '银行流水'), ('invoice', '发票'), ('items', '物料档案'), ('partners', '客户与供应商'), ('sales', '销售单'), ('projects', '项目'), ('purchases', '采购单（草稿）'), ('tasks', '项目任务'), ('entries', '项目费用')], max_length=20)),
                 ('roles', django.contrib.postgres.fields.ArrayField(base_field=models.CharField(max_length=20), blank=True, default=list, size=None)),
                 ('account', models.CharField(blank=True, default='', max_length=40)),
                 ('auto_post', models.BooleanField(default=False)),
@@ -137,5 +137,10 @@ class Migration(migrations.Migration):
         migrations.AddConstraint(
             model_name='partnerbankchange',
             constraint=models.UniqueConstraint(condition=models.Q(('is_deleted', False), ('status', 'pending')), fields=('partner',), name='lean_partner_bank_change_open'),
+        ),
+        migrations.AddField(
+            model_name='expenseclaim',
+            name='ticket_numbers',
+            field=django.contrib.postgres.fields.ArrayField(base_field=models.CharField(max_length=20), blank=True, default=list, size=None),
         ),
     ]

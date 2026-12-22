@@ -20,7 +20,7 @@ beforeEach(() => {
 })
 async function render(query = '') {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:all(.*)*', component: { template: '<i/>' } }] })
-  await router.push(`/finance?section=inbox${query}`)
+  await router.push(`/inbox${query.replace('&', '?')}`)
   const wrapper = mount(InboxPanel, { props: { revision: 0 }, attachTo: document.body, global: { plugins: [ElementPlus, router] } })
   await flushPromises()
   return wrapper

@@ -10,6 +10,8 @@ from scripts.ci.backend_test_matrix import MODULE_TESTS, TARGETS, module_targets
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_FILES = {
     'sales': (
+        'contract_reading',
+        'ContractReader',
         'sales',
         'amendments',
         'schedules',
@@ -155,6 +157,7 @@ MODULE_FILES = {
         'invoice_matching',
         'inbox',
         'InboxPanel',
+        'InboxPage',
         'InboxFolderDialog',
         'bank_balance',
         'InvoiceMatchDialog',
@@ -162,6 +165,9 @@ MODULE_FILES = {
         'expenses',
         'paper_reading',
         'tickets',
+        'ask',
+        'ask_data',
+        'AskDataDialog',
         'ExpenseClaimPanel',
         'CompanyExpensePanel',
         'monthly',

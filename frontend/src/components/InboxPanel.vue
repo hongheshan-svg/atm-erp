@@ -14,7 +14,7 @@ import ImportColumns from './ImportColumns.vue'
 import InboxFolderDialog from './InboxFolderDialog.vue'
 import ListPagination from './ListPagination.vue'
 
-// 收件目录：把银行流水、发票文件拖进对应目录，系统读取、核对、入账；这里只列要人处理的。
+// 收件目录：把银行流水、发票和业务表格拖进对应目录，系统读取、核对、入账；这里只列要人处理的。
 const props = defineProps<{ revision: number }>()
 const emit = defineEmits<{ changed: [] }>()
 const route = useRoute()
@@ -119,8 +119,9 @@ async function passGap(row: Row) {
 }
 const again = (row: Row, body: Row = {}) => run('正在处理…', () => act(row.id, 'process', body))
 async function post(row: Row) {
-  try { await ElMessageBox.confirm(`将入账 ${row.ready} 行。${row.review ? '这份文件有看不清或核对不上的地方，请确认已和原件比对。' : ''}入账后仍可整份撤销。`, '确认入账', { confirmButtonText: '入账', cancelButtonText: '再看看' }) } catch { return }
-  await run('正在入账…', () => act(row.id, 'process', { post: true }))
+  const word = row.table ? '导入' : '入账'
+  try { await ElMessageBox.confirm(`将${word} ${row.ready} 行。${row.review ? '这份文件有看不清或核对不上的地方，请确认已和原件比对。' : ''}${row.table ? '导入后要更正，请到对应模块里逐条修改。' : '入账后仍可整份撤销。'}`, `确认${word}`, { confirmButtonText: word, cancelButtonText: '再看看' }) } catch { return }
+  await run(`正在${word}…`, () => act(row.id, 'process', { post: true }))
 }
 const undoing = ref<Row | null>(null)
 const undo = ref({ reason: '', void_records: false })
@@ -144,7 +145,7 @@ function record(row: Row) {
   if (row.invoice || row.flow === 'invoice') return { path: '/finance', query: { section: 'invoices' } }
   return null
 }
-const summary = (row: Row) => [`共 ${row.rows} 行`, row.known ? `${row.known} 行以前已导入` : '', `已入账 ${row.posted}`, row.ready ? `等确认 ${row.ready}` : '', row.waiting ? `要人处理 ${row.waiting}` : ''].filter(Boolean).join(' · ')
+const summary = (row: Row) => [`共 ${row.rows} 行`, row.known ? `${row.known} 行以前已导入` : '', `${row.table ? '已导入' : '已入账'} ${row.posted}`, row.ready ? `等确认 ${row.ready}` : '', row.waiting ? `要人处理 ${row.waiting}` : ''].filter(Boolean).join(' · ')
 function edit(row: Row | null) { folder.value = row; editing.value = true }
 </script>
 
@@ -159,7 +160,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
       <article v-for="item in folders" :key="item.id" class="panel inbox-folder" :class="{ dragging: dragging === item.id, off: !item.is_active }" @dragover.prevent="dragging = item.id" @dragleave="dragging = 0" @drop.prevent="drop(item, $event)">
         <h3>{{ item.name }}<small>{{ item.flow_label }}{{ item.is_active ? '' : ' · 已停用' }}</small></h3>
         <p class="muted">{{ item.hint }}</p>
-        <p>{{ item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
+        <p>{{ item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
         <p v-if="item.waiting"><strong>{{ item.waiting }} 项要处理</strong></p>
         <div class="toolbar"><label v-if="item.is_active" class="file-button">选择文件或拖到这里<input type="file" multiple :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="`放入${item.name}`" @change="pick(item, $event)" /></label><el-button v-if="data?.editable" text :disabled="!!busy" @click="edit(item)">设置</el-button></div>
       </article>
@@ -170,7 +171,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
       <h3>{{ focused.name }}</h3>
       <p><strong>{{ focused.status_label }}</strong><template v-if="focused.message">：{{ focused.message }}</template></p>
       <ImportColumns v-if="focused.recognized && focused.status === 'rejected'" :recognized="focused.recognized" always submit-label="对应关系正确，开始处理" :busy="!!busy" @submit="again(focused!, { mapping: $event })" />
-      <p v-if="focused.review" class="inbox-warn">这份文件里有看不清或核对不上的地方，不会自动入账。请和原件比对后再点“入账”。</p>
+      <p v-if="focused.review" class="inbox-warn">这份文件里有看不清或核对不上的地方，不会自动入账。请和原件比对后再确认。</p>
     </section>
 
     <h3>{{ focus ? '文件' : '收到的文件' }}</h3>
@@ -178,13 +179,13 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
       <el-table-column label="文件" min-width="220"><template #default="{ row }"><router-link class="inbox-name" :to="{ query: { ...route.query, file: String(row.id) } }">{{ row.name }}</router-link><small class="inbox-sub">{{ row.folder_name }} · {{ row.uploaded_by }} · {{ dateTimeText(row.uploaded_at) }}</small></template></el-table-column>
       <el-table-column label="结果" min-width="280"><template #default="{ row }"><strong :class="{ 'inbox-warn': row.status === 'rejected' }">{{ row.finished || row.status !== 'done' ? row.status_label : '没有处理完' }}</strong><small v-if="row.status !== 'rejected'" class="inbox-sub">{{ summary(row) }}</small><small v-if="row.message" class="inbox-sub">{{ row.message }}</small></template></el-table-column>
       <el-table-column label="操作" min-width="230"><template #default="{ row }"><div class="inbox-actions">
-        <el-button v-if="row.ready" type="primary" size="small" :disabled="!!busy" @click="post(row)">入账 {{ row.ready }} 行</el-button>
+        <el-button v-if="row.ready" type="primary" size="small" :disabled="!!busy" @click="post(row)">{{ row.table ? '导入' : '入账' }} {{ row.ready }} 行</el-button>
         <el-button v-if="row.account_required" type="primary" size="small" :disabled="!!busy" @click="fill(row)">补填账号</el-button>
         <el-button v-else-if="row.gap" size="small" :disabled="!!busy" @click="passGap(row)">核对后仍要导入</el-button>
         <el-button v-else-if="row.recognized && row.status === 'rejected'" type="primary" size="small" @click="open(row.id)">核对列</el-button>
         <el-button v-if="!row.finished || row.status === 'rejected' || row.status === 'reverted' || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
         <el-button size="small" text :disabled="!!busy" @click="original(row)">下载原件</el-button>
-        <el-button v-if="row.status === 'done' && row.posted" size="small" text type="danger" :disabled="!!busy" @click="undoing = row; undo = { reason: '', void_records: false }">整份撤销</el-button>
+        <el-button v-if="row.status === 'done' && row.posted && !row.table" size="small" text type="danger" :disabled="!!busy" @click="undoing = row; undo = { reason: '', void_records: false }">整份撤销</el-button>
         <el-button v-if="['pending', 'rejected'].includes(row.status)" size="small" text type="danger" :disabled="!!busy" @click="remove(row)">移除</el-button>
       </div></template></el-table-column>
     </BusinessTable>

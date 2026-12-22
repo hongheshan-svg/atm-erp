@@ -14,6 +14,14 @@ class InboxFolder(BaseModel):
     class Flow(models.TextChoices):
         BANK = 'bank', '银行流水'
         INVOICE = 'invoice', '发票'
+        # 以下取值与表格导入的资源名一致：读出明细后走各自原有的导入。
+        ITEMS = 'items', '物料档案'
+        PARTNERS = 'partners', '客户与供应商'
+        SALES = 'sales', '销售单'
+        PROJECTS = 'projects', '项目'
+        PURCHASES = 'purchases', '采购单（草稿）'
+        TASKS = 'tasks', '项目任务'
+        ENTRIES = 'entries', '项目费用'
 
     name = models.CharField(max_length=50)
     flow = models.CharField(max_length=20, choices=Flow.choices)
@@ -46,7 +54,8 @@ class InboxFile(StatusFlow, BaseModel):
     STATUS_FLOW = {
         'pending': {'done', 'rejected'},
         # 缺账号、余额接不上等原因整份没处理的，补齐或核对后可以重新处理。
-        'rejected': {'done'},
+        # 表格类核对过列、还等人点「导入」的，回到待处理。
+        'rejected': {'done', 'pending'},
         'done': {'reverted'},
         # 撤销后由人点「重新处理」才会再次入账。
         'reverted': {'done'},

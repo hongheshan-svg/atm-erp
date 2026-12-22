@@ -643,17 +643,19 @@ def summary(request):
             )
             if wanted('acceptance_bills') and open_bills.exists():
                 result['acceptance_bills'] = bucket(open_bills, AcceptanceBillSerializer, 'acceptance_bills')
-            from . import inbox, partner_bank_changes
+            from . import partner_bank_changes
 
-            if wanted('inbox_files'):
-                waiting = inbox.waiting_files(user)
-                if waiting:
-                    result['inbox_files'] = bucket(waiting, Plain, 'inbox_files')
             if wanted('partner_bank_changes'):
                 # 自己登记的不能自己确认，不算本人的待办。
                 changes = [row for row in partner_bank_changes.listed(user, {}) if row['can_decide']]
                 if changes:
                     result['partner_bank_changes'] = bucket(changes, Plain, 'partner_bank_changes')
+    from . import inbox
+
+    if wanted('inbox_files') and has_role(user, inbox.ROLES):
+        waiting = inbox.waiting_files(user)
+        if waiting:
+            result['inbox_files'] = bucket(waiting, Plain, 'inbox_files')
     return {key: value for key, value in result.items() if value is not None}
 
 

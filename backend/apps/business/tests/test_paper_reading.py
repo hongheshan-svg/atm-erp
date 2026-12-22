@@ -76,6 +76,23 @@ class TicketTests(RecognitionFixtures, TestCase):
             self.post('admin', f'expense-claims/{claim.pk}/cancel/', {})
         self.assertNotIn('duplicate', self.upload(self.url, photo(), role='member')['tickets'][0])
 
+    def test_recognised_number_survives_when_the_detail_is_rewritten(self):
+        self.answer = {'tickets': [ticket()]}
+        token = self.upload(self.url, photo(), role='member')['token']
+        body = {
+            'category': 'travel',
+            'expense_date': '2026-09-01',
+            'amount': '39.50',
+            'title': '高铁',
+            'detail': '出差',
+        }
+        self.post('purchaser', 'expense-claims/', {**body, 'ticket_tokens': [token]}, status=400)
+        self.post('member', 'expense-claims/', {**body, 'ticket_tokens': ['改过的']}, status=400)
+        first = self.post('member', 'expense-claims/', {**body, 'ticket_tokens': [token]}, status=201)
+        self.assertEqual(ExpenseClaim.objects.get().ticket_numbers, ['26319000000000000001'])
+        found = self.upload(self.url, photo(), role='purchaser')['tickets'][0]
+        self.assertEqual(found['duplicate'], first['code'])
+
     def test_tables_and_empty_answers_are_refused(self):
         self.upload(self.url, book([['a', 'b'], [1, 2]]), role='member', status=400)
         self.assertEqual(self.ai.requests, [])

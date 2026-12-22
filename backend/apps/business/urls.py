@@ -1,6 +1,7 @@
 from django.urls import path
 from rest_framework.routers import SimpleRouter
 
+from .api.ask import AskDataView
 from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
 from .api.data_checks import DataCheckView
@@ -183,6 +184,7 @@ urlpatterns = [
     path('invoices/<int:invoice_id>/attach/', InvoiceAttachView.as_view()),
     path('company-expenses/', CompanyExpenseView.as_view()),
     path('company-expenses/<int:expense_id>/cancel/', CompanyExpenseCancelView.as_view()),
+    path('ask/', AskDataView.as_view()),
     path('expense-claims/', ExpenseClaimView.as_view()),
     path('expense-claims/read-ticket/', ExpenseTicketView.as_view()),
     path('expense-claims/suggest-project/', ExpenseProjectSuggestionView.as_view()),

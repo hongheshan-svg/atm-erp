@@ -1,4 +1,4 @@
-import { can, reports, operations, purchaseReader, stockReader, masterdataReader } from './session'
+import { inboxUser, can, reports, operations, purchaseReader, stockReader, masterdataReader } from './session'
 import {
   House,
   Folder,
@@ -12,6 +12,7 @@ import {
   Collection,
   Setting,
   Tickets,
+  MessageBox,
 } from '@element-plus/icons-vue'
 export function navigation() {
   return [
@@ -24,6 +25,7 @@ export function navigation() {
     ...(can(['admin', 'general_manager', 'manager', 'finance'])
       ? [{ key: 'finance', label: '收付款', icon: Wallet }]
       : []),
+    ...(inboxUser() ? [{ key: 'inbox', label: '收件目录', icon: MessageBox }] : []),
     { key: 'hr', label: '人力行政', icon: Calendar },
     ...(masterdataReader() ? [{ key: 'masterdata', label: '基础资料', icon: Collection }] : []),
     { key: 'settings', label: '设置', icon: Setting },

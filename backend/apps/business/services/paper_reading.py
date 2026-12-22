@@ -3,6 +3,7 @@
 import re
 from decimal import Decimal, InvalidOperation
 
+from django.core import signing
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -105,21 +106,42 @@ def _key(value):
 # ---- 报销票据 ----
 
 
-def ticket_numbers(detail):
-    return set(re.findall(r'发票号码\s*(\d{8,20})', detail or ''))
+def claim_numbers(stored, detail):
+    """一张报销单用到的发票：识别时存下的，加上明细里写明的。"""
+    return set(stored or ()) | set(re.findall(r'(?:发票号码?|票号)\s*[:：]?\s*(\d{8,20})', detail or ''))
+
+
+def read_numbers(actor, tokens):
+    """取回识别时签过名的发票号码；报销人只能原样交回，不能改成别的号码。"""
+    if tokens in (None, ''):
+        return []
+    if not isinstance(tokens, list) or len(tokens) > 50:
+        raise ValidationError({'ticket_tokens': '票据识别结果无效，请重新识别。'})
+    numbers = set()
+    for token in tokens:
+        try:
+            signed = signing.loads(str(token), salt='expense-ticket', max_age=2 * 86400)
+        except signing.BadSignature as exc:
+            raise ValidationError({'ticket_tokens': '票据识别结果已过期，请重新识别。'}) from exc
+        if signed['user'] != actor.pk:
+            raise ValidationError({'ticket_tokens': '这份票据不是你识别的，请重新识别。'})
+        numbers |= set(signed['numbers'])
+    return sorted(numbers)
 
 
 def used_tickets(numbers, exclude=None):
     """{发票号码: 报销单号}：这些发票在其他未取消的报销单里出现过。"""
     if not numbers:
         return {}
-    wanted = Q()
+    wanted = Q(ticket_numbers__overlap=list(numbers))
     for number in numbers:
         wanted |= Q(detail__contains=number)
     claims = ExpenseClaim.objects.filter(wanted).exclude(status=ExpenseClaim.Status.CANCELLED)
     found = {}
-    for code, detail in claims.exclude(pk=exclude).order_by('pk').values_list('code', 'detail'):
-        for number in ticket_numbers(detail) & set(numbers):
+    for code, stored, detail in (
+        claims.exclude(pk=exclude).order_by('pk').values_list('code', 'ticket_numbers', 'detail')
+    ):
+        for number in claim_numbers(stored, detail) & set(numbers):
             found.setdefault(number, code)
     return found
 
@@ -178,7 +200,9 @@ def read_tickets(actor, upload):
         if ticket['number'] in used:
             ticket['duplicate'] = used[ticket['number']]
             ticket['warnings'].append(f'这张发票已在报销单 {used[ticket["number"]]} 里报过')
-    return {'tickets': tickets}
+    numbers = [ticket['number'] for ticket in tickets if 8 <= len(ticket['number']) <= 20]
+    token = signing.dumps({'user': actor.pk, 'numbers': numbers}, salt='expense-ticket') if numbers else ''
+    return {'tickets': tickets, 'token': token}
 
 
 # ---- 送货单 ----

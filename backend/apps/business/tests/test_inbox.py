@@ -20,10 +20,11 @@ from apps.business.models import (
     InboxFile,
     InboxFolder,
     Invoice,
+    Item,
     Partner,
     Payment,
 )
-from apps.business.services import bank_balance, bank_import, banking, finance, inbox
+from apps.business.services import bank_balance, bank_import, banking, finance, inbox, transfers
 from apps.core.models import AuditLog, Company
 
 from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
@@ -127,7 +128,7 @@ class InboxFolderTests(InboxFixtures, TestCase):
         self.folder(roles=['purchaser'], status=400)
         self.folder(flow='purchase', status=400)
         self.folder(flow='invoice', account=ACCOUNT, status=400)
-        self.get('purchaser', 'inbox/folders/', status=403)
+        self.assertEqual(self.get('purchaser', 'inbox/folders/')['folders'], [])
         self.patch_folder(folder, auto_post=True, name='工行基本户')
         self.assertTrue(InboxFolder.objects.get(pk=folder).auto_post)
         change = AuditLog.objects.filter(operation='inbox.folder').latest('pk').detail
@@ -421,7 +422,7 @@ class InboxBankTests(InboxFixtures, TestCase):
             users, title, description, path = notify.call_args.args
             self.assertEqual((users, title), ([other.pk], '收件目录「工行流水」有文件要处理'))
             self.assertIn('1 笔等确认入账，1 笔要人处理', description)
-            self.assertEqual(path, f'/finance?section=inbox&file={file}')
+            self.assertEqual(path, f'/inbox?file={file}')
             # 全部对上的文件不打扰人。
             notify.reset_mock()
             self.act(file, data={'post': True})
@@ -574,3 +575,48 @@ class BankBalanceTests(SimpleTestCase):
 
 # 测试中引用的固定日期须早于冻结的今天，避免用例随真实日期失效。
 assert TODAY < '2026-09-30'
+
+
+class InboxTableTests(InboxFixtures, TestCase):
+    """物料等业务表格走原有的表格导入：整份通过才导入，导入一次，不能整份撤销。"""
+
+    def items(self, *names, bad=False):
+        labels = [label for label, _ in transfers.SCHEMAS['items'][1]]
+        book = Workbook()
+        book.active.append(labels)
+        for name in names:
+            values = {'物料名称': name, '规格': f'{name}-1', '单位': '件', '物料类别': '不存在' if bad else '标准件'}
+            values['产品编码类别'] = '标准件'
+            book.active.append([values.get(label, '') for label in labels])
+        stream = io.BytesIO()
+        book.save(stream)
+        return SimpleUploadedFile('物料.xlsx', stream.getvalue())
+
+    def test_waits_for_a_person_then_imports_once(self):
+        folder = self.folder('items', roles=['purchaser'])
+        result = self.put(folder, self.items('甲阀', '乙阀'), role='purchaser')
+        self.assertEqual((result['status'], result['ready'], result['table']), ('pending', 2, True), result)
+        self.assertFalse(Item.objects.filter(name='甲阀').exists())
+        self.act(result['id'], role='finance', status=403)
+        done = self.act(result['id'], data={'post': True}, role='purchaser')
+        self.assertEqual((done['status'], done['posted'], done['ready']), ('done', 2, 0), done)
+        self.assertEqual(Item.objects.filter(name__in=['甲阀', '乙阀']).count(), 2)
+        self.act(result['id'], data={'post': True}, role='purchaser', status=409)
+        self.act(result['id'], 'revert', {'reason': '错'}, role='purchaser', status=409)
+
+    def test_automatic_folder_imports_and_one_bad_row_stops_the_whole_file(self):
+        folder = self.folder('items', roles=['purchaser'], auto=True)
+        self.assertEqual(self.put(folder, self.items('丙阀'), role='purchaser')['posted'], 1)
+        bad = self.put(folder, self.items('丁阀', bad=True), role='purchaser')
+        self.assertEqual(bad['status'], 'rejected', bad)
+        self.assertIn('第 2 行', bad['message'])
+        self.assertFalse(Item.objects.filter(name='丁阀').exists())
+        self.act(bad['id'], 'remove', role='purchaser')
+
+    def test_roles_follow_the_import_and_other_folders_stay_hidden(self):
+        self.folder('items', roles=['finance'], status=400)
+        self.folder('payments', roles=['finance'], status=400)
+        self.folder('bank')
+        view = self.get('purchaser', 'inbox/folders/')
+        self.assertEqual((view['folders'], view['trial']), ([], None))
+        self.get('warehouse', 'inbox/folders/', status=403)

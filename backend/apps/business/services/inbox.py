@@ -1,10 +1,12 @@
-"""收件目录：把银行流水、发票文件放进指定目录，系统读取、登记、入账，拿不准的留给人。
+"""收件目录：把银行流水、发票和各类业务表格放进指定目录，系统读取、登记、入账，拿不准的留给人。
 
 边界：
 - 只收登录后上传的文件，每份都知道是谁放的；不扫描服务器磁盘，直接拷进服务器的文件不会被处理。
 - 目录绑定一种流程，放错目录整份不处理，不猜它该走哪个流程。
 - 登记和入账都走 bank_import、transfers、bank_suggest 原有的写入，规则、权限、锁账和去重不另写一套。
 - 自动入账只做 bank_suggest 标为 sure 的：只有一种对法，付款账号和档案也一致；其余留在待处理清单。
+- 物料、采购单等表格整份走原有的表格导入：有一行不对就整份不导；导入的是普通单据，之后仍要走审批，也不能整份撤销。
+  收付款、对账、期初库存、领料、发货不收：要对应到具体单据或实物，由人在各自页面导入。
 - 每笔入账单独一个事务。项目、款项、账户、流水有固定的加锁顺序，几笔合在一个事务里会打乱它。
 """
 
@@ -60,6 +62,15 @@ FLOWS = {
         'roles': ('finance',),
         'hint': '发票：税务系统导出的清单；启用 AI 识别后，其他清单、发票 PDF 和照片也可以',
     },
+}
+# 表格类流程：岗位沿用该资源的导入权限，文件要求沿用导入说明。
+TABLES = tuple(flow for flow in InboxFolder.Flow if flow not in FLOWS)
+FLOWS |= {
+    flow: {
+        'roles': tuple(sorted(transfers.SCHEMAS[flow][0] - ADMIN)),
+        'hint': f'{flow.label}：系统导入模板；启用 AI 识别后，其他格式的表格、PDF 和照片也可以',
+    }
+    for flow in TABLES
 }
 ROLES = ADMIN | {role for flow in FLOWS.values() for role in flow['roles']}
 LOCK = 731960912
@@ -118,6 +129,7 @@ def overview(user):
                 'is_active': folder.is_active,
                 'suffixes': sheets.SUFFIXES,
                 'hint': FLOWS[folder.flow]['hint'],
+                'table': folder.flow in TABLES,
                 'files': received.get(folder.pk, 0),
                 'waiting': waiting_rows.get(folder.pk, 0) + stuck.get(folder.pk, 0),
                 'balance_passed': connected.get(folder.pk, 0),
@@ -125,10 +137,15 @@ def overview(user):
             for folder in folders
         ],
         'flows': [
-            {'value': flow, 'label': flow.label, 'roles': [{'value': r, 'label': names[r]} for r in rule['roles']]}
+            {
+                'value': flow,
+                'label': flow.label,
+                'table': flow in TABLES,
+                'roles': [{'value': r, 'label': names[r]} for r in rule['roles']],
+            }
             for flow, rule in FLOWS.items()
         ],
-        'trial': trial(),
+        'trial': trial() if has_role(user, ADMIN) else None,
         'ai': ai.status(),
     }
 
@@ -343,6 +360,8 @@ def process(actor, file_id, data):
         try:
             if folder.flow == INVOICE:
                 _read_invoices(actor, file, post, asked, mapping)
+            elif folder.flow in TABLES:
+                _read_table(actor, file, post, asked, mapping)
             elif file.status != Status.DONE:
                 _read_bank(actor, file, gap_reason, mapping)
         except _Rejected as exc:
@@ -565,6 +584,46 @@ def _read_invoices(actor, file, post, asked, mapping):
         raise _Rejected(_reason(exc)) from exc
 
 
+def _read_table(actor, file, post, asked, mapping):
+    """物料、采购单等表格：先试跑，全部通过才导入，一行不对整份不导。没开自动处理时停在待处理，等人点「导入」。"""
+    if file.status == Status.DONE:
+        raise Conflict('这份文件已经处理过；要补充或更正，请在对应模块里修改，或放入新的文件。')
+    resource = file.folder.flow
+    # 列对应已由人核对过、只是还没点导入的，不用再核对一次。
+    mapping = mapping or file.summary.get('mapping')
+    try:
+        preview = transfers.preview(actor, resource, _reopen(file), mapping=mapping)
+    except ValidationError as exc:
+        raise _Rejected(_reason(exc)) from exc
+    review, seen = _recognised(preview, mapping)
+    if preview['errors']:
+        raise _Rejected(_errors(preview['errors']))
+    # 疑似重复的不替人决定：不导入，写明在哪里处理。
+    known = sum(row['kind'] == 'skip' for row in preview['duplicate_rows'])
+    suspects = len(preview['duplicate_rows']) - known
+    total = preview['count']
+    ready = total - known - suspects
+    summary = {'rows': total, 'known': known, **review}
+    notes = [*seen]
+    if suspects:
+        notes.append(f'{suspects} 行疑似重复，没有导入；确认不是重复的，请在对应模块用「导入」勾选后导入')
+    if preview['duplicate_import']:
+        ready, summary['known'] = 0, total
+        notes.append('相同内容以前导入过，没有重复导入')
+    if ready and not (asked or (post and not review)):
+        waiting_note = f'读出 {ready} 行，核对无误后点「导入」'
+        summary.update(ready=ready, **({'mapping': mapping} if mapping else {}))
+        _conclude(actor, file, Status.PENDING, '；'.join([waiting_note, *notes]), summary)
+        return
+    try:
+        with transaction.atomic():
+            if ready:
+                summary['imported'] = transfers.confirm(actor, resource, preview['token'])['count']
+            _conclude(actor, file, Status.DONE, '；'.join(notes), summary, imported=summary.get('imported', 0))
+    except APIException as exc:
+        raise _Rejected(_reason(exc)) from exc
+
+
 def _held(entry):
     return entry is not None and entry.state == State.HELD
 
@@ -708,7 +767,10 @@ def file_views(files):
                 'gap': summary.get('gap', False),
                 'recognized': summary.get('recognized'),
                 'review': summary.get('review', False),
-                **{name: count.get(name, 0) for name in ('waiting', 'ready', 'posted')},
+                'table': file.folder.flow in TABLES,
+                'waiting': count.get('waiting', 0),
+                'ready': count.get('ready', 0) or (summary.get('ready', 0) if file.status == Status.PENDING else 0),
+                'posted': count.get('posted', 0) or summary.get('imported', 0),
             }
         )
     return result
@@ -842,6 +904,8 @@ def revert(actor, file_id, data):
     file = _file(actor, file_id)
     with _exclusive(file.folder):
         file.refresh_from_db(fields=['status', 'message', 'summary'])
+        if file.folder.flow in TABLES:
+            raise Conflict('表格导入的是普通单据，不能整份撤销，请在对应模块里逐条作废或删除。')
         if file.status != Status.DONE:
             raise Conflict('这份文件没有已入账的内容可以撤销。')
         since, more = _since(data) or timezone.now(), False
@@ -925,7 +989,7 @@ def _notify(actor, file):
         users_with_roles(roles, exclude_ids=[actor.pk]),
         f'收件目录「{file.folder.name}」有文件要处理',
         f'{file.original_name}：{problem}'[:400],
-        f'/finance?section=inbox&file={file.pk}',
+        f'/inbox?file={file.pk}',
     )
 
 

@@ -139,27 +139,29 @@ async function readTickets(event: Event) {
   input.value = ''
   if (!files.length) return
   error.value = ''
-  const tickets: Row[] = [], failed: string[] = []
+  const tickets: Row[] = [], failed: string[] = [], tokens: string[] = []
   for (const [index, file] of files.entries()) {
     reading.value = files.length > 1 ? `正在识别 ${index + 1} / ${files.length}…` : '正在识别…'
     try {
       const body = new FormData()
       body.append('file', await shrinkPhoto(file))
-      tickets.push(...(await write('/business/expense-claims/read-ticket/', body, requestKey())).tickets)
+      const result = await write('/business/expense-claims/read-ticket/', body, requestKey())
+      tickets.push(...result.tickets)
+      if (result.token) tokens.push(result.token)
     } catch (e) { failed.push(`${file.name}：${message(e)}`) }
   }
   reading.value = ''
   if (!tickets.length) { error.value = failed.join('；'); return }
   const { initial, warnings } = claimFromTickets(tickets)
   const notes = [...warnings, ...failed]
-  openCreate(initial, files)
+  openCreate(initial, files, tokens)
   command.value!.notice = {
     type: notes.length ? 'warning' : 'info',
     text: `识别出 ${tickets.length} 张票据，请对照原件核对后提交，原件会自动存为附件。${notes.length ? `要特别核对：${notes.join('；')}` : ''}`,
   }
 }
 
-function openCreate(values: Row = {}, files: File[] = []) {
+function openCreate(values: Row = {}, files: File[] = [], tokens: string[] = []) {
   ticketFiles = files
   command.value = {
     title: '发起费用报销',
@@ -167,7 +169,8 @@ function openCreate(values: Row = {}, files: File[] = []) {
     fields: claimFields(),
     initial: { ...values, ...(props.projectId ? { project: props.projectId } : {}) },
     ...(hasProjectScope.value && !props.projectId ? { onChange: projectLink() } : {}),
-    prepare: data => ({ ...filled(data), submit: true }),
+    // 识别出的发票号码由服务端签名，原样交回；改明细不影响重复报销检查。
+    prepare: data => ({ ...filled(data), submit: true, ...(tokens.length ? { ticket_tokens: tokens } : {}) }),
     notice: { type: 'info', text: '提交后可立即点「票据附件」上传发票 PDF 或手机拍票照片；审批通过并经财务核付后自动计入项目或公司成本。' },
   }
 }

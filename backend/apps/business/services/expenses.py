@@ -254,7 +254,7 @@ def serialize_claim(claim, user=None):
         'duplicate_tickets': [
             {'number': number, 'code': code}
             for number, code in paper_reading.used_tickets(
-                paper_reading.ticket_numbers(claim.detail), exclude=claim.pk
+                paper_reading.claim_numbers(claim.ticket_numbers, claim.detail), exclude=claim.pk
             ).items()
         ]
         if can_app or can_pay
@@ -430,8 +430,11 @@ def project_basis(user, project, when):
 
 
 def create_claim(actor, key, data):
-    fields(data, {'category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail', 'submit'})
+    fields(
+        data, {'category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail', 'submit', 'ticket_tokens'}
+    )
     values = _claim_values(data)
+    values['ticket_numbers'] = paper_reading.read_numbers(actor, data.get('ticket_tokens'))
     auto_submit = bool(data.get('submit', True))
 
     def execute(user):

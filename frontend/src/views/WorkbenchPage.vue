@@ -83,7 +83,7 @@ function collection(key: string) {
   if (key === 'expiring_warranties') return { path: '/projects', query: { section: 'equipment' } }
   if (key === 'low_stock') return { path: '/inventory', query: { section: 'low-stock' } }
   if (key === 'bank_records') return { path: '/finance', query: { section: 'bank', project: 'all' } }
-  if (key === 'inbox_files') return { path: '/finance', query: { section: 'inbox' } }
+  if (key === 'inbox_files') return { path: '/inbox' }
   if (key === 'partner_bank_changes') return { path: '/masterdata', query: { section: 'partners' } }
   if (key === 'acceptance_bills') return { path: '/finance', query: { section: 'bills', project: 'all' } }
   if (['prepayments', 'reconciliations'].includes(key)) return { path: '/finance', query: { section: 'reconciliations', project: 'all' } }
@@ -107,7 +107,7 @@ function target(key: string, row: Row) {
   if (key === 'kitting_projects') return { path: '/bom', query: { project: String(row.project), view: 'purchase' } }
   if (key === 'expiring_warranties') return { path: '/projects', query: { section: 'equipment' } }
   if (key === 'low_stock') return { path: '/inventory', query: { section: 'low-stock' } }
-  if (key === 'inbox_files') return { path: '/finance', query: { section: 'inbox', file: String(row.id) } }
+  if (key === 'inbox_files') return { path: '/inbox', query: { file: String(row.id) } }
   if (key === 'partner_bank_changes') return collection(key)
   if (key === 'bank_records') return { path: '/finance', query: { section: 'bank', project: 'all', resource: 'bank-records', focus: row.id } }
   if (key === 'acceptance_bills') return { path: '/finance', query: { section: 'bills', project: 'all', resource: 'acceptance-bills', focus: row.id } }

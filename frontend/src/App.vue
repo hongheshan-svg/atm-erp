@@ -11,6 +11,7 @@ import SystemUpgrade from './components/SystemUpgrade.vue'
 import { documentPreview, closeDocumentPreview } from './document-preview'
 import { useCompanyLogo } from './utils/logo'
 const DocumentPreview = defineAsyncComponent(() => import('./components/DocumentPreview.vue'))
+const AskDataDialog = defineAsyncComponent(() => import('./components/AskDataDialog.vue'))
 const GlobalSearchDialog = defineAsyncComponent(() => import('./components/GlobalSearchDialog.vue'))
 const ShortcutHelp = defineAsyncComponent(() => import('./components/ShortcutHelp.vue'))
 const helpOpen = ref(false)
@@ -27,6 +28,7 @@ function accountCommand(command: string) {
 }
 const menuOpen = ref(false)
 const searchOpen = ref(false)
+const askOpen = ref(false)
 // 快捷键提示按系统显示（Mac ⌘K，其他 Ctrl K）；触屏设备没有键盘，只显示「检索」。
 const searchHint = typeof navigator === 'undefined' || window.matchMedia?.('(pointer: coarse)').matches
   ? ''
@@ -38,6 +40,7 @@ const currentModule = computed(() => navigation().find(item => route.path.starts
 watch(user, (value, previous) => {
   closeDocumentPreview()
   searchOpen.value = false
+  askOpen.value = false
   if (!value) {
     resetPreferences()
     if (previous && route.path !== '/login') void router.replace('/login')
@@ -57,6 +60,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
   <ElConfigProvider :locale="zhCn">
     <DocumentPreview v-if="user && documentPreview" :document="documentPreview" @close="closeDocumentPreview" />
     <GlobalSearchDialog v-if="user && searchOpen" :open="searchOpen" @close="searchOpen = false" />
+    <AskDataDialog v-if="user && askOpen" @close="askOpen = false" />
     <ShortcutHelp v-if="user && helpOpen" @close="helpOpen = false" />
     <router-view v-if="['/login', '/setup'].includes(route.path)" />
     <!-- 登录资料到手之前不画带导航的外壳：未登录打开 /erp/ 时不会先闪一下工作台再跳到登录页。 -->
@@ -87,6 +91,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
           <el-button class="mobile-menu-toggle" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">菜单</el-button>
           <div class="breadcrumb"><span>工作空间</span><span aria-hidden="true">/</span><strong>{{ currentModule }}</strong></div>
           <div class="account-menu">
+            <el-button size="small" plain @click="askOpen = true">问数据</el-button>
             <el-button size="small" plain aria-label="全局快捷检索" @click="searchOpen = true">检索{{ searchHint }}</el-button>
             <el-dropdown trigger="click" @command="accountCommand">
               <button type="button" class="account-trigger" aria-label="个人设置与退出"><span class="account-avatar" aria-hidden="true">{{ (user?.display_name || user?.username || 'P').slice(0, 1).toUpperCase() }}</span><span class="account-name">{{ user?.display_name || user?.username }}</span><span aria-hidden="true">▾</span></button>
