@@ -8,6 +8,7 @@ import { message, requestKey } from '../utils/request'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
 import BusinessTable from './BusinessTable.vue'
+import ImportColumns from './ImportColumns.vue'
 
 const props = defineProps<{ revision?: number }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -91,7 +92,7 @@ function onFileChange(event: Event) {
   importError.value = ''
 }
 
-async function runPreview() {
+async function runPreview(mapping?: Row) {
   if (!importFile.value) {
     importError.value = '请先选择企业微信月度考勤 XLSX/CSV 文件或标准模板文件。'
     return
@@ -103,6 +104,7 @@ async function runPreview() {
     const fd = new FormData()
     fd.append('month', month.value)
     fd.append('file', importFile.value)
+    if (mapping) fd.append('mapping', JSON.stringify(mapping))
     preview.value = await write('/business/hr-attendance/preview/', fd, requestKey())
   } catch (e) {
     importError.value = message(e)
@@ -316,18 +318,19 @@ void load()
           type="info"
           :closable="false"
           show-icon
-          title="支持直接上传企业微信「考勤 → 统计 → 月度汇总」导出的 XLSX/CSV 原表，或先下载标准模板填写后上传。先预览核对人员匹配与异常，确认后写入。"
+          title="支持直接上传企业微信「考勤 → 统计 → 月度汇总」导出的 XLSX/CSV 原表，或下载标准模板填写后上传；管理员启用 AI 识别后，其他考勤软件导出的月度汇总表也可以上传。先预览核对人员匹配与异常，确认后写入。"
         />
         <div class="toolbar">
           <el-button size="small" @click="downloadTemplate('xlsx')">下载标准 Excel 模板</el-button>
           <el-button size="small" @click="downloadTemplate('csv')">下载标准 CSV 模板</el-button>
         </div>
         <label class="hra-file-field">
-          <span>选择考勤文件（XLSX / CSV）</span>
-          <input type="file" accept=".xlsx,.csv" aria-label="选择企微考勤文件" @change="onFileChange" />
+          <span>选择考勤文件</span>
+          <input type="file" accept=".xlsx,.xls,.csv,.txt,.pdf,.jpg,.jpeg,.png" aria-label="选择企微考勤文件" @change="onFileChange" />
         </label>
         <el-alert v-if="importError" :title="importError" type="error" :closable="false" show-icon role="alert" />
 
+        <ImportColumns v-if="preview?.recognized" :recognized="preview.recognized" :busy="previewBusy" @submit="runPreview" />
         <div v-if="preview" class="hra-preview" aria-label="考勤导入预览结果">
           <p>
             <strong>识别格式：{{ preview.source_format_label }}</strong> ·
@@ -350,7 +353,7 @@ void load()
       </div>
       <template #footer>
         <el-button :disabled="previewBusy || confirmBusy" @click="importOpen = false">取消</el-button>
-        <el-button :loading="previewBusy" :disabled="!importFile || confirmBusy" @click="runPreview">解析预览</el-button>
+        <el-button :loading="previewBusy" :disabled="!importFile || confirmBusy" @click="runPreview()">解析预览</el-button>
         <el-button type="primary" :loading="confirmBusy" :disabled="!preview?.can_confirm" @click="confirmImport">确认导入</el-button>
       </template>
     </el-dialog>

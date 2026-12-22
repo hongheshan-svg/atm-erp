@@ -5,6 +5,7 @@ import io
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+from django.core import signing
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from openpyxl import load_workbook
@@ -32,7 +33,7 @@ from ..models import (
     HRPayrollItem,
     HRPayrollPeriod,
 )
-from . import hr_attendance, hr_quota, tabular
+from . import hr_attendance, hr_quota, layouts, tabular
 from .bom_import import MAX_BYTES
 from .common import audit, day, fields, identity, number, save, text
 from .hr_quota import person_label
@@ -57,6 +58,18 @@ def _parse_run_type(raw):
 TAX_ACCOUNT_HEADERS = {'系统账号', '账号', '帐号', '用户名', 'username'}
 TAX_NAME_HEADERS = {'员工姓名', '姓名', '员工', 'name'}
 TAX_AMOUNT_HEADERS = {'当月个税', '个人所得税', '个税', '当月个税(请回填)', '个税扣款', '本期应补退税额', '应扣个税'}
+
+TAX_SALT = 'hr-income-tax-import'
+TAX_COLUMNS = [
+    {'key': 'account', 'label': '系统账号', 'hint': 'ERP 登录账号；不是身份证号'},
+    {'key': 'name', 'label': '员工姓名', 'required': '必填'},
+    {
+        'key': 'income_tax',
+        'label': '当月个税',
+        'required': '必填',
+        'hint': '本月应补（退）税额或本月应扣税额；不是累计应纳税额，也不是已缴税额',
+    },
+]
 
 
 def _money(value):
@@ -573,10 +586,7 @@ def update_payroll_item(actor, key, item_id, data):
     )
 
 
-def import_income_tax(actor, key, month_raw, upload, run_type_raw=None):
-    """财务在「待财务复核」阶段批量导入当月个税 Excel/CSV（如从自然人电子税务局回填）。"""
-    month_str, _, _ = hr_attendance.parse_month(month_raw)
-    run_type = _parse_run_type(run_type_raw)
+def _read_tax(upload):
     if upload is None or not hasattr(upload, 'read'):
         raise ValidationError({'file': '请选择包含员工账号/姓名与当月个税的 CSV 或 XLSX 文件。'})
     content = upload.read(MAX_BYTES + 1)
@@ -610,6 +620,26 @@ def import_income_tax(actor, key, month_raw, upload, run_type_raw=None):
         raise ValidationError(
             {'file': '表头须包含「系统账号/员工姓名」列及「当月个税」列（可先点「导出税前申报表」后回填）。'}
         )
+    return rows, acct_col, name_col, tax_col
+
+
+def _tax_rows(actor, upload, mapping, *, foreign):
+    """读出 [(行号, 账号, 姓名, 个税)]；foreign 为真时才接受其他格式，返回识别结果供人核对。"""
+    adapted = None
+    try:
+        if mapping:
+            raise ValidationError({'file': '按核对过的列读取。'})
+        rows, acct_col, name_col, tax_col = _read_tax(upload)
+    except ValidationError as exc:
+        if not foreign or upload is None or not hasattr(upload, 'read'):
+            raise
+        upload.seek(0)
+        adapted = layouts.adapt(
+            actor, 'income-tax', '员工当月个人所得税', TAX_COLUMNS, upload,
+            mapping=mapping, original=exc, people=hr_attendance.staff_names(),
+        )  # fmt: skip
+        rows = [[], *adapted.padded(['account', 'name', 'income_tax'])]
+        acct_col, name_col, tax_col = 0, 1, 2
 
     parsed = []
     for line_no, raw in enumerate(rows[1:], start=2):
@@ -626,6 +656,53 @@ def import_income_tax(actor, key, month_raw, upload, run_type_raw=None):
             else number(str(tax_raw).replace(',', ''), f'第{line_no}行个税', places=2)
         )
         parsed.append((line_no, acct, name, tax_val))
+    if not parsed:
+        raise ValidationError({'file': '个税表格缺少数据行。'})
+    return parsed, adapted
+
+
+def preview_income_tax(actor, month_raw, upload, run_type_raw=None, mapping=None):
+    """先给人看读出的个税再导入，不写入工资表。"""
+    require_role(actor, FINANCE)
+    month_str, _, _ = hr_attendance.parse_month(month_raw)
+    run_type = _parse_run_type(run_type_raw)
+    parsed, adapted = _tax_rows(actor, upload, mapping, foreign=True)
+    rows = [[line, acct, name, str(tax)] for line, acct, name, tax in parsed]
+    return {
+        'rows': [{'line': line, 'employee': name or acct, 'income_tax': tax} for line, acct, name, tax in rows],
+        'count': len(rows),
+        'total': str(sum((row[3] for row in parsed), ZERO_2)),
+        **({'recognized': adapted.info} if adapted else {}),
+        'token': signing.dumps(
+            {
+                'actor': actor.pk,
+                'month': month_str,
+                'run_type': run_type,
+                'rows': rows,
+                'layout': adapted.layout if adapted else None,
+            },
+            salt=TAX_SALT,
+            compress=True,
+        ),
+    }
+
+
+def import_income_tax(actor, key, month_raw, upload=None, run_type_raw=None, token=None):
+    """财务在「待财务复核」阶段批量导入当月个税：确认预览过的内容，或直接上传标准格式的表格。"""
+    month_str, _, _ = hr_attendance.parse_month(month_raw)
+    run_type = _parse_run_type(run_type_raw)
+    layout = None
+    if token:
+        try:
+            batch = signing.loads(token, salt=TAX_SALT, max_age=1800)
+        except (signing.BadSignature, TypeError) as exc:
+            raise ValidationError({'file': '预览已过期或无效，请重新选择文件。'}) from exc
+        if (batch['actor'], batch['month'], batch['run_type']) != (actor.pk, month_str, run_type):
+            raise ValidationError({'file': '预览的月份、类型或操作人不一致，请重新选择文件。'})
+        parsed = [(line, acct, name, Decimal(tax)) for line, acct, name, tax in batch['rows']]
+        layout = batch['layout']
+    else:
+        parsed, _ = _tax_rows(actor, upload, None, foreign=False)
 
     context = {}
 
@@ -666,6 +743,7 @@ def import_income_tax(actor, key, month_raw, upload, run_type_raw=None):
             raise ValidationError(
                 {'file': f'以下员工不在 {month_str} 工资表内或姓名重名，整批未导入：{"、".join(unmatched)}。'}
             )
+        layouts.confirm(user, layout)
         audit(user, 'hrpayroll.import_tax', period, month=month_str, run_type=run_type, updated_count=updated)
         return payroll_report(user, {'month': month_str, 'run_type': run_type})
 

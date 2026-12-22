@@ -26,7 +26,7 @@ FOOTERS = ('合计', '总计', '小计', '汇总', '本页合计', '本月合计
 NUMBERS = {
     'amount', 'quantity', 'unit_price', 'unit_cost', 'hours', 'tax_amount', 'tax_rate', 'counterparty_balance',
     'approved_amount', 'equipment_quantity', 'warranty_months', 'payment_days', 'incoming', 'outgoing', 'balance',
-    '金额', '税额', '价税合计',
+    'income_tax', '金额', '税额', '价税合计',
 }  # fmt: skip
 DATES = {'date', 'maturity', '开票日期'}
 REFERENCES = {'partner': Partner, 'supplier': Partner, 'customer': Partner, 'item': Item}
@@ -90,6 +90,7 @@ def _fields(columns):
             'hint': column.get('hint', ''),
             'required': str(column.get('required', '')).startswith('必填'),
             'options': column.get('options') or [],
+            'repeat': bool(column.get('repeat')),
         }
         for column in columns
     ]
@@ -126,12 +127,21 @@ def _by_label(columns, tables):
     return None
 
 
-def _ask(target_title, columns, tables, source, actor):
+def _hidden(value, people):
+    """人事资料发出去之前遮掉：数字全部换成 0，系统里有的员工姓名、账号换成“某员工”。"""
+    text = _cell(value)
+    if text in people:
+        return '某员工'
+    return re.sub(r'\d', '0', text) if re.fullmatch(r'[\d\s.,，:：/\-+%()Xx¥￥年月日天次小时分钟元]+', text) else text
+
+
+def _ask(target_title, columns, tables, source, actor, people=None):
+    show = _cell if people is None else lambda value: _hidden(value, people)
     listing = []
     for title, rows in list(tables.items())[:6]:
         shown, lines = 0, []
         for number, row in enumerate(rows[: SCAN * 2], 1):
-            cells = [f'[{index}]{_cell(value)[:40]}' for index, value in enumerate(row) if _cell(value)]
+            cells = [f'[{index}]{show(value)[:40]}' for index, value in enumerate(row) if _cell(value)]
             if cells:
                 lines.append(f'{number}: ' + ' '.join(cells))
                 shown += 1
@@ -272,6 +282,9 @@ def _value(column, cells):
     for cell in cells:
         if isinstance(cell, float) and abs(cell) >= 1e15:
             raise ValueError(f'{column["label"]}已被表格软件改写成数值，末位不准确，请从原系统重新导出')
+    if column['repeat']:
+        # 几列数字由调用方相加，相同的值不能合并。
+        return '；'.join(text for text in map(_cell, cells) if text)
     return _option('；'.join(dict.fromkeys(text for text in map(_cell, cells) if text)), column['options'])
 
 
@@ -326,8 +339,11 @@ def _extract(columns, rows, index, mapping, defaults):
 # ---- 对外 ----
 
 
-def adapt(actor, target, title, columns, upload, *, mapping=None, original=None):
-    """把外来文件读成系统字段。没有启用 AI、也没记住过这种格式时，抛出 original（原来的报错）。"""
+def adapt(actor, target, title, columns, upload, *, mapping=None, original=None, people=None):
+    """把外来文件读成系统字段。没有启用 AI、也没记住过这种格式时，抛出 original（原来的报错）。
+
+    people 是员工姓名和账号：人事表格的样例遮掉这些内容和数字后才发给 AI。
+    """
     columns, picked = _fields(columns), chosen(mapping)
     if not picked and not ai.status()['ready'] and original:
         # 没有 AI 时，确认过的格式仍然能用。
@@ -356,7 +372,7 @@ def adapt(actor, target, title, columns, upload, *, mapping=None, original=None)
     elif labelled := _by_label(columns, tables):
         by, (sheet, index, found) = 'label', labelled
     else:
-        by, (sheet, index, found) = 'ai', _ask(title, columns, tables, source, actor)
+        by, (sheet, index, found) = 'ai', _ask(title, columns, tables, source, actor, people)
     rows = tables[sheet]
     header = [_cell(value) for value in rows[index]]
     if layout is None:

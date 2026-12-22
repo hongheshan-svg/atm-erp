@@ -10,7 +10,18 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from openpyxl import Workbook
 
-from apps.business.models import BankRecord, BOMLine, Invoice, Item, Partner, Payment
+from apps.business.models import (
+    AcceptanceBill,
+    BankRecord,
+    BOMLine,
+    HRAttendanceRecord,
+    HRPayrollItem,
+    HRPayrollPeriod,
+    Invoice,
+    Item,
+    Partner,
+    Payment,
+)
 from apps.business.services import sheets
 from apps.business.services.ai_documents import capital_amount
 from apps.core.models import AuditLog, Company, ImportLayout
@@ -368,6 +379,107 @@ class InvoiceDocumentTests(RecognitionFixtures, TestCase):
         self.post('finance', 'invoices/import-confirm/', {'token': result['token']})
         self.assertEqual(Invoice.objects.get().invoice_number, number(1))
         self.assertTrue(ImportLayout.objects.get().confirmed)
+
+
+class BillRecognitionTests(RecognitionFixtures, TestCase):
+    header = ['票号', '票种', '收付', '票面', '日期', '对方单位', '状态']
+    good = ['1' * 30, '银行承兑汇票', '收票', 50000, '2026-09-01', '甲公司', '背书已签收']
+    mapping = dict(bill_no=0, bill_type=1, direction=2, amount=3, trade_date=4, counterparty=5)
+
+    def test_only_signed_bills_are_registered(self):
+        self.answer = columns('明细', 1, **self.mapping, process_result=6)
+        file = book(
+            [
+                self.header,
+                self.good,
+                ['2' * 30, *self.good[1:6], '拒绝签收'],
+                ['3' * 30, *self.good[1:6], '未成功'],
+                ['4' * 30, *self.good[1:6], '待签收'],
+            ]
+        )
+        result = self.upload('acceptance-bills/import-file/', file)
+        self.assertEqual((result['errors'], result['summary']['skipped_invalid']), ([], 3))
+        self.assertFalse(result['recognized']['confirmed'])
+        self.post('finance', 'acceptance-bills/import-confirm/', {'token': result['token']}, status=200)
+        self.assertEqual(AcceptanceBill.objects.get().bill_no, '1' * 30)
+        self.assertTrue(ImportLayout.objects.get(target='bills').confirmed)
+
+    def test_missing_result_needs_a_persons_statement_every_time(self):
+        self.answer = columns('明细', 1, **self.mapping)
+        file = book([self.header[:6], self.good[:6]])
+        result = self.upload('acceptance-bills/import-file/', file)
+        self.assertFalse(result['can_import'])
+        self.assertIn('没有处理结果', result['errors'][0]['message'])
+        checked = {
+            'sheet': '明细',
+            'header_row': 1,
+            'columns': {key: [value] for key, value in self.mapping.items()},
+            'defaults': {'process_result': '签收成功'},
+        }
+        result = self.upload('acceptance-bills/import-file/', file, mapping=json.dumps(checked))
+        self.post('finance', 'acceptance-bills/import-confirm/', {'token': result['token']}, status=200)
+        again = self.upload('acceptance-bills/import-file/', book([self.header[:6], ['5' * 30, *self.good[1:6]]]))
+        self.assertEqual((again['recognized']['by'], again['can_import']), ('memory', False))
+
+
+class StaffRecognitionTests(RecognitionFixtures, TestCase):
+    """考勤和个税：样例遮掉姓名和数字再发给 AI。"""
+
+    def setUp(self):
+        super().setUp()
+        self.member = self.users['member']
+        self.member.display_name = '测试员工甲'
+        self.member.save(update_fields=['display_name'])
+
+    def test_attendance_from_another_system(self):
+        self.answer = columns('明细', 1, source_name=0, actual_days=1, other_leave_days=[2, 3])
+        file = book([['人员', '到岗', '婚', '丧', '计薪1.5倍'], ['测试员工甲', 19, 1, 1, 7654.32]])
+        result = self.upload('hr-attendance/preview/', file, role='hr_admin', month='2026-08')
+        self.assertIn('应出勤天数必须大于 0', result['errors'][0]['message'])
+        sent = self.sent()
+        self.assertIn('计薪1.5倍', sent)
+        self.assertIn('某员工', sent)
+        for secret in ('测试员工甲', '7654', '19'):
+            self.assertNotIn(f']{secret}', sent)
+        checked = {
+            'sheet': '明细',
+            'header_row': 1,
+            'columns': {'source_name': [0], 'actual_days': [1], 'other_leave_days': [2, 3]},
+            'defaults': {'scheduled_days': '21'},
+        }
+        result = self.upload(
+            'hr-attendance/preview/', file, role='hr_admin', month='2026-08', mapping=json.dumps(checked)
+        )
+        self.assertEqual(result['errors'], [])
+        self.post('hr_admin', 'hr-attendance/confirm/', {'preview_token': result['preview_token']}, status=200)
+        record = HRAttendanceRecord.objects.get(employee=self.member)
+        # 两列都是 1 天，要相加，不能当成重复值合并。
+        self.assertEqual(
+            (record.scheduled_days, record.actual_days, record.other_leave_days), (Decimal(21), Decimal(19), Decimal(2))
+        )
+        self.assertTrue(ImportLayout.objects.get(target='attendance').confirmed)
+
+    def test_income_tax_is_shown_before_it_is_written(self):
+        period = HRPayrollPeriod.objects.create(month='2026-08', status=HRPayrollPeriod.Status.FINANCE_REVIEW)
+        item = HRPayrollItem.objects.create(period=period, employee=self.member)
+        self.answer = columns('明细', 1, name=0, income_tax=3)
+        file = book(
+            [['纳税人', '证照号码', '累计税额', '本月应补退'], ['测试员工甲', '110101199001011234', 900, 123.45]]
+        )
+        self.upload('hr-payroll/import-tax/', file, status=400, month='2026-08')
+        self.assertEqual(self.ai.requests, [])
+        result = self.upload('hr-payroll/import-tax/preview/', file, month='2026-08')
+        self.assertEqual((result['count'], result['total'], result['recognized']['confirmed']), (1, '123.45', False))
+        self.assertNotIn('1101011990', self.sent())
+        item.refresh_from_db()
+        self.assertEqual(item.income_tax, 0)
+        payload = {'month': '2026-08', 'token': result['token']}
+        self.post('finance', 'hr-payroll/import-tax/', {**payload, 'month': '2026-07'}, status=400)
+        self.post('admin', 'hr-payroll/import-tax/', payload, status=400)
+        self.post('finance', 'hr-payroll/import-tax/', payload, status=200)
+        item.refresh_from_db()
+        self.assertEqual(item.income_tax, Decimal('123.45'))
+        self.upload('hr-payroll/import-tax/preview/', file, status=403, role='hr_admin', month='2026-08')
 
 
 class ReaderTests(TestCase):

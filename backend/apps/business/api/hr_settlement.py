@@ -84,7 +84,9 @@ class HRAttendancePreviewView(PermissionMixin, APIView):
 
     def post(self, request):
         return Response(
-            hr_attendance.preview_import(request.user, request.data.get('month'), request.FILES.get('file'))
+            hr_attendance.preview_import(
+                request.user, request.data.get('month'), request.FILES.get('file'), request.data.get('mapping')
+            )
         )
 
 
@@ -165,6 +167,23 @@ class HRPayrollImportTaxView(PermissionMixin, APIView):
                 request.data.get('month'),
                 request.FILES.get('file'),
                 run_type_raw=request.data.get('run_type'),
+                token=request.data.get('token'),
+            )
+        )
+
+
+class HRPayrollPreviewTaxView(PermissionMixin, APIView):
+    read_roles = write_roles = FINANCE
+    parser_classes = [MultiPartParser]
+
+    def post(self, request):
+        return Response(
+            hr_payroll.preview_income_tax(
+                request.user,
+                request.data.get('month'),
+                request.FILES.get('file'),
+                request.data.get('run_type'),
+                request.data.get('mapping'),
             )
         )
 

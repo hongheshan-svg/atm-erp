@@ -23,11 +23,10 @@ const confirmRows = ref<number[]>([])
 const bankAccount = ref('')
 const accountRequired = ref(false)
 const knownAccounts = ref<string[]>([])
-// 启用 AI 后，除承兑汇票外都可以直接上传其他格式的表格；允许发送整页时还可以上传 PDF 和照片。
+// 启用 AI 后，都可以直接上传其他格式的表格；允许发送整页时还可以上传 PDF 和照片。
 const ai = ref<Row>({ ready: false, documents: false, name: '' })
 const accept = computed(() => {
-  if (billImport.value) return '.csv,.xls,.xlsx'
-  const base = bankImport.value ? ['.xls', '.xlsx'] : ['.csv', '.xlsx']
+  const base = billImport.value ? ['.csv', '.xls', '.xlsx'] : bankImport.value ? ['.xls', '.xlsx'] : ['.csv', '.xlsx']
   return [...new Set([...base, ...(ai.value.ready ? ['.xls', '.xlsx', '.csv', '.txt'] : []), ...(ai.value.documents ? ['.pdf', '.jpg', '.jpeg', '.png'] : [])])].join(',')
 })
 const lastFile = ref<File | null>(null)

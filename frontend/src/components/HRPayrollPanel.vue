@@ -8,6 +8,7 @@ import { money } from '../utils/money'
 import { message, requestKey } from '../utils/request'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
+import ImportColumns from './ImportColumns.vue'
 import BusinessTable from './BusinessTable.vue'
 
 const props = defineProps<{ revision?: number }>()
@@ -28,6 +29,7 @@ const detailItem = ref<Row | null>(null)
 // 财务批量导入当月个税弹窗
 const taxOpen = ref(false)
 const taxFile = ref<File | null>(null)
+const taxPreview = ref<Row | null>(null)
 const taxBusy = ref(false)
 const taxError = ref('')
 
@@ -226,6 +228,8 @@ function openEditProfile(row: Row) {
 
 function openTaxImport() {
   taxFile.value = null
+  taxPreview.value = null
+  taxBusy.value = false
   taxError.value = ''
   taxOpen.value = true
 }
@@ -233,22 +237,38 @@ function openTaxImport() {
 function onTaxFileChange(event: Event) {
   const input = event.target as HTMLInputElement
   taxFile.value = input.files?.[0] || null
+  taxPreview.value = null
   taxError.value = ''
+  if (taxFile.value) previewTax()
 }
 
-async function submitTaxImport() {
-  if (!taxFile.value) {
-    taxError.value = '请选择包含系统账号/姓名与当月个税的 XLSX/CSV 文件。'
-    return
-  }
+async function previewTax(mapping?: Row) {
+  if (!taxFile.value) return
+  const file = taxFile.value
   taxBusy.value = true
   taxError.value = ''
+  taxPreview.value = null
   try {
     const fd = new FormData()
     fd.append('month', month.value)
     fd.append('run_type', runType.value)
-    fd.append('file', taxFile.value)
-    report.value = await write('/business/hr-payroll/import-tax/', fd, requestKey())
+    fd.append('file', file)
+    if (mapping) fd.append('mapping', JSON.stringify(mapping))
+    const result = await write('/business/hr-payroll/import-tax/preview/', fd, requestKey())
+    if (file === taxFile.value) taxPreview.value = result
+  } catch (e) {
+    if (file === taxFile.value) taxError.value = message(e)
+  } finally {
+    if (file === taxFile.value) taxBusy.value = false
+  }
+}
+
+async function submitTaxImport() {
+  if (!taxPreview.value) return
+  taxBusy.value = true
+  taxError.value = ''
+  try {
+    report.value = await write('/business/hr-payroll/import-tax/', { month: month.value, run_type: runType.value, token: taxPreview.value.token }, requestKey())
     taxOpen.value = false
     ElMessage.success(`${month.value} 当月个税已批量导入并重算实发。`)
     emit('changed')
@@ -486,18 +506,26 @@ void loadPayroll()
       <template #footer><el-button @click="detailItem = null">关闭</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="taxOpen" class="action-dialog" :title="`批量导入 ${month} 当月个人所得税`" width="min(520px, 94vw)" append-to-body>
+    <el-dialog v-model="taxOpen" class="action-dialog" :title="`批量导入 ${month} 当月个人所得税`" width="min(720px, 95vw)" append-to-body>
       <div class="hrp-tax-body">
-        <el-alert type="info" :closable="false" show-icon title="请先点击「导出税前申报表」交给自然人电子税务局算税，将算出的当月个税填回「当月个税」列后在此上传（支持 XLSX/CSV）。" />
+        <el-alert type="info" :closable="false" show-icon title="请先点击「导出税前申报表」交给自然人电子税务局算税，将算出的当月个税填回「当月个税」列后在此上传（支持 XLSX/CSV）；管理员启用 AI 识别后，也可以直接上传税务系统导出的明细。" />
         <label class="hrp-file-field">
-          <span>选择个税文件（XLSX / CSV）</span>
-          <input type="file" accept=".xlsx,.csv" aria-label="选择个税文件" @change="onTaxFileChange" />
+          <span>选择个税文件</span>
+          <input type="file" accept=".xlsx,.xls,.csv,.txt,.pdf,.jpg,.jpeg,.png" :disabled="taxBusy" aria-label="选择个税文件" @change="onTaxFileChange" />
         </label>
         <el-alert v-if="taxError" :title="taxError" type="error" :closable="false" show-icon role="alert" />
+        <p v-if="taxBusy && !taxPreview" role="status">正在读取文件…</p>
+        <template v-if="taxPreview">
+          <ImportColumns v-if="taxPreview.recognized" :recognized="taxPreview.recognized" :busy="taxBusy" @submit="previewTax" />
+          <div class="hrp-tax-preview" aria-label="个税导入预览">
+            <p><strong>共 {{ taxPreview.count }} 人，个税合计 ¥ {{ money(taxPreview.total) }}</strong>。确认前请核对这是当月应扣的个税，不是累计数。</p>
+            <ul><li v-for="row in taxPreview.rows" :key="row.line">{{ row.employee }}：¥ {{ money(row.income_tax) }}</li></ul>
+          </div>
+        </template>
       </div>
       <template #footer>
         <el-button :disabled="taxBusy" @click="taxOpen = false">取消</el-button>
-        <el-button type="primary" :loading="taxBusy" :disabled="!taxFile" @click="submitTaxImport">确认导入并重算实发</el-button>
+        <el-button type="primary" :loading="taxBusy" :disabled="!taxPreview" @click="submitTaxImport">确认导入并重算实发</el-button>
       </template>
     </el-dialog>
 
@@ -515,6 +543,8 @@ void loadPayroll()
 .hrp-field > span { white-space: nowrap; }
 .hrp-month-input { width: 155px; max-width: none; }
 .hrp-status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.hrp-tax-preview { max-height: 260px; overflow-y: auto; font-size: 13px; }
+.hrp-tax-preview ul { margin: 6px 0 0; padding-left: 18px; }
 .hrp-badge { display: inline-flex; padding: 2px 8px; border-radius: 5px; font-size: 12px; font-weight: 500; white-space: nowrap; }
 .hrp-badge.tone-ok { background: var(--ok-wash); color: var(--ok); }
 .hrp-badge.tone-warning { background: var(--warn-wash); color: var(--warn); }

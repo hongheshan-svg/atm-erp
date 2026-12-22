@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
+from apps.core import ai
 from apps.core.permissions import FINANCE
 
 from ..models import AcceptanceBill, BillMatch
@@ -147,7 +148,7 @@ class AcceptanceBillView(ReadView):
 
     @action(detail=False, methods=['get'], url_path='import-schema')
     def import_schema(self, request):
-        return Response(bills_import.layout(request.user))
+        return Response({**bills_import.layout(request.user), 'ai': ai.status()})
 
     @action(
         detail=False,
@@ -157,9 +158,9 @@ class AcceptanceBillView(ReadView):
         throttle_classes=[ImportThrottle],
     )
     def import_file(self, request):
-        if set(request.data) != {'file'} or len(request.FILES.getlist('file')) != 1:
+        if set(request.data) - {'file', 'mapping'} or len(request.FILES.getlist('file')) != 1:
             raise ValidationError('请上传一个承兑汇票表格文件。')
-        return Response(bills_import.preview(request.user, request.FILES['file']))
+        return Response(bills_import.preview(request.user, request.FILES['file'], mapping=request.data.get('mapping')))
 
     @action(detail=False, methods=['post'], url_path='import-confirm', throttle_classes=[ImportThrottle])
     def import_confirm(self, request):
