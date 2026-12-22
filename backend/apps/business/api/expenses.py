@@ -1,12 +1,13 @@
 """员工费用报销与公司级日常费用 API 视图。"""
 
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import ALL_ROLES, FINANCE, MANAGERS, PermissionMixin
 
-from ..services import expenses
-from .common import key
+from ..services import expenses, paper_reading
+from .common import ImportThrottle, key
 
 
 class CompanyExpenseView(PermissionMixin, APIView):
@@ -43,6 +44,17 @@ class ExpenseClaimView(PermissionMixin, APIView):
 
     def post(self, request):
         return Response(expenses.create_claim(request.user, key(request), request.data), status=201)
+
+
+class ExpenseTicketView(PermissionMixin, APIView):
+    """识别发票、车票等票据，返回可以填进报销单的内容；不写入。"""
+
+    read_roles = write_roles = ALL_ROLES
+    parser_classes = [MultiPartParser]
+    throttle_classes = [ImportThrottle]
+
+    def post(self, request):
+        return Response(paper_reading.read_tickets(request.user, request.FILES.get('file')))
 
 
 class ExpenseProjectSuggestionView(PermissionMixin, APIView):

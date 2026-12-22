@@ -481,6 +481,8 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `POST /api/business/inbox/entries/dismiss/` | `{ids, reason}` 标为不用处理，`undo` 恢复 |
 | `GET/POST /api/core/ai/settings/`，`POST …/models/`、`…/test/` | 仅管理员；密钥只写不读，换服务商或地址须重新填写 |
 | `GET /api/business/partner-bank-changes/`，`POST …/{id}/confirm\|reject\|cancel/` | 确认、驳回仅限另一位财务或管理员并必填 `note`；撤回仅限登记人 |
+| `GET/POST /api/business/purchases/read-delivery/` | 仓库识别送货单，返回对应采购单、建议数量和没对上的行；不写入、不含价格，仍经 `receive` 收货 |
+| `POST /api/business/expense-claims/read-ticket/` | 识别报销票据，返回逐张内容、提示和已报过的报销单号；不写入 |
 | `POST /api/business/hr-payroll/import-tax/preview/` | 财务预览个税文件（`month`、`run_type`、`file`，可带 `mapping`），返回 `token`；`import-tax` 凭 `token` 确认，仍接受标准格式文件 |
 
 各导入预览接口（含承兑汇票、考勤、个税）可带 `mapping`（JSON：`sheet`、`header_row`、`columns`、`defaults`），响应的 `recognized` 说明列对应关系及由谁认出。确认过的对应关系存于 `lean_import_layout`，只含表头，不含业务数据，清空业务模块时保留。

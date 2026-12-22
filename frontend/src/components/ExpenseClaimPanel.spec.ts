@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
-import { read } from '../api'
+import { read, write } from '../api'
 import { user } from '../session'
 import type { Command } from '../types'
 import ActionDialog from './ActionDialog.vue'
@@ -44,4 +44,31 @@ it('财务对已审核待核付的报销显示「退回修改」', async () => {
   const wrapper = await mountPanel([{ ...claim, status: 'approved', can_edit: false, can_submit: false, can_pay: true }], 'manage')
   expect(wrapper.findAll('button').some(b => b.text() === '退回修改')).toBe(true)
   expect(wrapper.findAll('button').some(b => b.text() === '修改')).toBe(false)
+})
+
+it('识别票据后填好报销单，提交后原件存为附件；没提交就关掉的原件不会挂到别的单子', async () => {
+  const wrapper = await mountPanel([claim])
+  vi.mocked(read).mockResolvedValue({ count: 1, results: [claim], ai: { ready: true, documents: true } })
+  await wrapper.findAll('button').find(b => b.text() === '刷新')!.trigger('click')
+  await flushPromises()
+  const recognise = async () => {
+    vi.mocked(write).mockResolvedValueOnce({ tickets: [{ kind: '车票', number: '', date: '2026-09-01', seller: '', content: '上海—苏州', amount: '39.50', category: 'travel', warnings: [] }] })
+    const input = wrapper.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['x'], '票.pdf', { type: 'application/pdf' })], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+  }
+  await recognise()
+  const dialog = wrapper.getComponent(ActionDialog)
+  expect((dialog.props('command') as Command).initial).toMatchObject({ amount: '39.50', title: '上海—苏州', expense_date: '2026-09-01' })
+  dialog.vm.$emit('close')
+  await flushPromises()
+  dialog.vm.$emit('saved', { id: 21 })
+  await flushPromises()
+  expect(vi.mocked(write)).toHaveBeenCalledTimes(1)
+  await recognise()
+  dialog.vm.$emit('saved', { id: 33 })
+  await flushPromises()
+  const [url, body] = vi.mocked(write).mock.calls[2]!
+  expect([url, (body as FormData).get('expense_claim'), (body as FormData).get('category')]).toEqual(['/business/documents/', '33', 'receipt'])
 })

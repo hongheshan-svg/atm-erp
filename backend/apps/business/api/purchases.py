@@ -1,8 +1,10 @@
 from django.db.models import Exists, OuterRef, Prefetch
 from django.utils import timezone
 from rest_framework.decorators import action
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
+from apps.core import ai
 from apps.core.models import AuditLog
 from apps.core.permissions import (
     ENGINEERS,
@@ -30,6 +32,7 @@ from ..serializers import (
 from ..services import (
     budgets,
     document_reversal,
+    paper_reading,
     purchase_amend,
     purchase_changes,
     purchase_reversals,
@@ -37,7 +40,7 @@ from ..services import (
     unapprove,
 )
 from ..services.common import live_receipts, price_text, rounded
-from .common import ImportableMixin, ReadView, key
+from .common import ImportableMixin, ImportThrottle, ReadView, key
 
 
 class PurchaseView(ImportableMixin, ReadView):
@@ -104,6 +107,19 @@ class PurchaseView(ImportableMixin, ReadView):
         # 导出按明细展开：每行明细一行，没有明细的采购单占一行。
         empty = queryset.exclude(Exists(PurchaseLine.objects.filter(purchase=OuterRef('pk'))))
         return PurchaseLine.objects.filter(purchase__in=queryset).count() + empty.count()
+
+    @action(
+        detail=False,
+        methods=['get', 'post'],
+        url_path='read-delivery',
+        parser_classes=[MultiPartParser],
+        throttle_classes=[ImportThrottle],
+    )
+    def read_delivery(self, request):
+        """识别送货单，返回对应的采购单和建议数量；不写入，仍由仓库在收货表单里确认。"""
+        if request.method == 'GET':
+            return Response(ai.status())
+        return Response(paper_reading.read_delivery(request.user, request.FILES.get('file')))
 
     @action(detail=True, methods=['get', 'post'])
     def warranty(self, request, pk=None):

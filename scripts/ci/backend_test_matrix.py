@@ -81,6 +81,7 @@ TARGETS = {
         'apps.business.tests.test_tax_invoices',
         'apps.business.tests.test_inbox',
         'apps.business.tests.test_layouts',
+        'apps.business.tests.test_paper_reading',
         'apps.business.tests.test_partner_bank_change',
     ),
     # 只是调度划分：整个模块都是多会话抢锁用例的放这里，CI（run_selected）不加 --parallel 串行执行。
@@ -184,6 +185,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'purchases': (
+        'paper_reading',
         'supplier_monthly',
         'document_reversal',
         'ux_workspace',
@@ -254,6 +256,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'finance': (
+        'paper_reading',
         'inbox',
         'layouts',
         'partner_bank_change',
@@ -353,6 +356,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'hr': (
+        'paper_reading',
         'layouts',
         'hr',
         'hr_settlement',

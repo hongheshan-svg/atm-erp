@@ -84,6 +84,7 @@ MODULE_FILES = {
         'MaterialTrackingTable',
     ),
     'purchases': (
+        'DeliveryNoteReader',
         'procurement_rules',
         'inquiries',
         'supplier_score',
@@ -159,6 +160,7 @@ MODULE_FILES = {
         'InvoiceMatchDialog',
         'InvoicePanel',
         'expenses',
+        'paper_reading',
         'ExpenseClaimPanel',
         'CompanyExpensePanel',
         'monthly',
