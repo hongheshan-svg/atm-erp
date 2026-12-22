@@ -21,7 +21,7 @@ from ..models import BankAccount, BankMatch, BankOffset, BankRecord, Reconciliat
 from ..serializers import person_name
 from ..services import bank_accounts, bank_import, bank_suggest, banking, reconciliation
 from ..services.common import identity
-from .common import ImportableMixin, ReadView, key
+from .common import ImportableMixin, ImportThrottle, ReadView, key
 
 
 class ReconciliationSerializer(serializers.ModelSerializer):
@@ -166,6 +166,22 @@ class SupplierMonthlyUncheckView(PermissionMixin, APIView):
         from ..services import monthly
 
         return Response(monthly.uncheck(request.user, key(request), request.data))
+
+
+class SupplierStatementCompareView(PermissionMixin, APIView):
+    """供应商对账单与系统收退货逐行比对，只列差异；只读，不改对账、不确认。"""
+
+    read_roles = write_roles = PURCHASE_MONEY_READERS
+    parser_classes = [MultiPartParser]
+    throttle_classes = [ImportThrottle]
+
+    def get(self, request):
+        return Response(ai.status())
+
+    def post(self, request):
+        from ..services import statement_reading
+
+        return Response(statement_reading.compare(request.user, request.data, request.FILES.get('file')))
 
 
 class BankSerializer(serializers.ModelSerializer):

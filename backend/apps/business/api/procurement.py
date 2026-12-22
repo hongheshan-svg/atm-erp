@@ -1,8 +1,12 @@
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from ..services import inquiries, procurement_rules, supplier_score
-from .common import key
+from apps.core import ai
+from apps.core.permissions import PURCHASERS, PermissionMixin
+
+from ..services import inquiries, procurement_rules, quote_reading, supplier_score
+from .common import ImportThrottle, key
 
 
 class ProcurementRuleView(APIView):
@@ -41,6 +45,20 @@ class InquiryActionView(APIView):
         if handler is None:
             return Response({'detail': '不支持的操作。'}, status=404)
         return Response(handler(request.user, key(request), pk, request.data))
+
+
+class InquiryQuoteReadView(PermissionMixin, APIView):
+    """识别供应商报价单，返回可以预填进报价表的内容；不写入，仍由人在报价表里保存。"""
+
+    read_roles = write_roles = PURCHASERS
+    parser_classes = [MultiPartParser]
+    throttle_classes = [ImportThrottle]
+
+    def get(self, request, pk):
+        return Response(ai.status())
+
+    def post(self, request, pk):
+        return Response(quote_reading.read_quote(request.user, pk, request.data, request.FILES.get('file')))
 
 
 class PriceAgreementView(APIView):

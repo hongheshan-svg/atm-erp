@@ -482,6 +482,7 @@ def detail_rows(user, supplier, month):
                 'item_code': item.code,
                 'item_name': item.name,
                 'specification': item.specification,
+                'drawing_number': item.drawing_number,
                 'unit': item.unit,
                 'quantity': str(move.quantity),
                 'unit_price': price_text(line.unit_price),

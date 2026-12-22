@@ -1,0 +1,268 @@
+"""供应商发来的报价单、对账单：读成一行行明细和抬头信息。
+
+表格的每一格由程序从原文件读取；列名认不出时才让 AI 只回答“哪一列是什么”。PDF 和照片由 AI 逐字抄录。
+含税与否、税率、币种都由程序从抄下来的原文判断，AI 不做换算，也不下结论。
+"""
+
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from rest_framework.exceptions import ValidationError
+
+from apps.core import ai
+from apps.core.models import Company
+
+from . import ai_documents, layouts, sheets
+from .paper_reading import _decimal, _key, _object
+
+RATES = {Decimal(value) for value in ('1', '3', '6', '9', '13')}
+EXCLUDED = re.compile(
+    r'未税|(?:不|未)包?含(?:\d+(?:\.\d+)?[%％])?的?(?:增值)?税|税前(?!价税)|税另|另[加计]税|税费另|另[加计收]\d+(?:\.\d+)?[%％]'
+)
+INCLUDED = re.compile(r'(?<![不未])(?<!不包)(?<!未包)包?含(?:\d+(?:\.\d+)?[%％])?的?(?:增值)?税|税价合一|已税')
+RATE = re.compile(
+    r'(?:税率|增值税|税点|含|普票|专票)[^0-9%％]{0,4}(\d{1,2}(?:\.\d+)?)[%％]|(\d{1,2}(?:\.\d+)?)[%％]的?(?:增值税|税|专票|普票|专用发票)'
+)
+FOREIGN = re.compile(r'(?<![A-Za-z])(?:USD|EUR|JPY|HKD|GBP)(?![A-Za-z])|US\$|\$|美元|美金|欧元|€|日元|港币|港元|英镑')
+TEXT_ROWS = ('备注', '说明', '注:', '注：', '付款', '结算', '交货', '报价有效', '有效期', '以上')
+
+
+@dataclass
+class Read:
+    rows: list  # [{字段: 原文, 'row': 行号, 'doubt': 原因}]
+    head: dict  # supplier, currency, tax_text, price_header, tax_rate, valid_until, payment_terms, lead_time, total
+    by: str  # program 只用程序读；columns AI 只认了列；document AI 抄录
+    scanned: bool = False
+    provider: str = ''
+    skipped: list = field(default_factory=list)  # 没有当作明细的行
+
+
+def _text(value):
+    if isinstance(value, float):
+        return format(Decimal(str(round(value, 6))).normalize(), 'f')
+    return layouts._cell(value)
+
+
+def _heading(value):
+    """表头去掉括号里的单位和说明，例如 单价（元） → 单价。"""
+    return re.sub(r'\([^()]*\)', '', layouts._heading(value))
+
+
+def number(text):
+    value = re.sub(r'(元|圆)(整)?$', '', str(text or '').strip())
+    return _decimal(value) if value else None
+
+
+def basis(text):
+    """含税还是未税；两种说法都有返回 conflict，没有写返回空。"""
+    plain = re.sub(r'\s', '', str(text or ''))
+    excluded, included = bool(EXCLUDED.search(plain)), bool(INCLUDED.search(plain))
+    if excluded and included:
+        return 'conflict'
+    return 'excluded' if excluded else 'included' if included else ''
+
+
+def tax_basis(head):
+    """价格列的列名优先；和其他地方的说法冲突时不下结论。"""
+    column, text = basis(head.get('price_header')), basis(head.get('tax_text'))
+    if 'conflict' in (column, text) or (column and text and column != text):
+        return 'conflict'
+    return column or text
+
+
+def rate(text):
+    """文字里写明的唯一增值税率（百分数）；没有或有好几个返回 None。"""
+    found = {Decimal(a or b) for a, b in RATE.findall(re.sub(r'\s', '', str(text or '')))} & RATES
+    return found.pop() if len(found) == 1 else None
+
+
+def cell_rate(value):
+    """税率列的值：13%、13、0.13 都认。"""
+    number_ = number(str(value or '').rstrip('%％'))
+    if number_ is None:
+        return None
+    if 0 < number_ < 1:
+        number_ *= 100
+    return number_ if number_ in RATES else None
+
+
+def foreign(*texts):
+    found = FOREIGN.search(' '.join(str(text or '') for text in texts))
+    return found[0] if found else ''
+
+
+def own_company():
+    return Company.objects.values_list('name', flat=True).filter(pk=1).first() or ''
+
+
+# ---- 表格 ----
+
+
+def _by_synonym(columns, tables):
+    """常见列名直接认，不用问 AI。需要有品名或规格，并且有单价、数量或金额。"""
+    for title, rows in tables.items():
+        for index, row in enumerate(rows[: layouts.SCAN]):
+            headings = [_heading(value) for value in row]
+            mapping, used = {}, set()
+            for key, column in columns.items():
+                found = [
+                    n
+                    for name in column['names']
+                    for n, heading in enumerate(headings)
+                    if heading == name and n not in used
+                ]
+                if key == 'unit_price':
+                    # 含税、未税两列都有时取含税列。
+                    found.sort(key=lambda n: {'included': 0, 'excluded': 2}.get(basis(layouts._cell(row[n])), 1))
+                if found:
+                    mapping[key] = [found[0]]
+                    used.add(found[0])
+            if (
+                len(mapping) >= 3
+                and {'name', 'specification', 'code'} & set(mapping)
+                and {'unit_price', 'quantity', 'amount'} & set(mapping)
+            ):
+                return title, index, mapping
+    return None
+
+
+def _columns(source, columns, title, actor):
+    found = _by_synonym(columns, source.sheets)
+    if found:
+        return (*found, 'program')
+    if not ai.status()['ready']:
+        raise ValidationError(
+            {
+                'file': '这份表格的表头认不出来，要靠 AI 认列，目前没有启用。请管理员在“设置 → AI 识别”里选择服务商，或手工处理。'
+            }
+        )
+    wanted = [
+        {'key': key, 'label': column['label'], 'hint': column.get('hint', ''), 'required': False}
+        for key, column in columns.items()
+    ]
+    return (*layouts._ask(title, wanted, source.sheets, source, actor), 'columns')
+
+
+def _labelled(lines, labels):
+    """“付款方式：月结 30 天”，或者标签单独一格、内容在右边一格。"""
+    for cells in lines:
+        for index, cell in enumerate(cells):
+            found = re.search(rf'(?:{labels})\s*[:：]\s*([^；;。\n]*)', cell)
+            if found and found[1].strip():
+                return found[1].strip()
+            if found or re.fullmatch(rf'(?:{labels})', cell.strip()):
+                if index + 1 < len(cells):
+                    return cells[index + 1].strip()
+    return ''
+
+
+def _supplier(lines):
+    named = _labelled(lines, '供应商名称|供应商|供货单位|供货方|供方|报价单位|报价方|销售方|卖方')
+    if named:
+        return named
+    own = _key(own_company())
+    for cells in lines:
+        for index, cell in enumerate(cells):
+            before = ''.join(cells[:index])[-8:] + cell[:8]
+            if re.search(r'客户|需方|买方|收货|购货|采购方|致|TO', before, re.I):
+                continue
+            found = re.search(r'[\u4e00-\u9fa5（）()A-Za-z0-9]{2,}(?:公司|工厂|商行|经营部)', cell)
+            if found and not (own and own == _key(found[0])):
+                return found[0]
+    return ''
+
+
+def _table(source, columns, title, actor):
+    sheet, index, mapping, by = _columns(source, columns, title, actor)
+    table = source.sheets[sheet]
+    header = [layouts._cell(value) for value in table[index]]
+    where = {key: numbers[0] for key, numbers in mapping.items()}
+    lines, rows, totals, skipped = [], [], [], []
+
+    def distinct(row):
+        return list(dict.fromkeys(text for text in map(_text, row) if text))
+
+    lines.extend(distinct(row) for row in table[:index])
+    for line, row in enumerate(table[index + 1 :], index + 2):
+        cells = distinct(row)
+        if not cells or [layouts._cell(value) for value in row] == header:
+            continue
+        values = {key: _text(row[n]) for key, n in where.items()}
+        first = re.sub(r'\s', '', cells[0])
+        summary = first.startswith(layouts.FOOTERS)
+        if summary or first.startswith(TEXT_ROWS) or len(cells) == 1:
+            lines.append(cells)
+            if summary:
+                totals.append(values.get('amount', ''))
+                skipped.append(f'第 {line} 行“{cells[0][:20]}”是合计行')
+            continue
+        if not any(values.get(key) for key in ('name', 'specification', 'code')):
+            lines.append(cells)
+            skipped.append(f'第 {line} 行“{cells[0][:20]}”没有品名和规格')
+            continue
+        rows.append({**values, 'row': line, 'doubt': ''})
+    for name, other in source.sheets.items():
+        if name != sheet:
+            lines.extend(distinct(row) for row in other[: layouts.SCAN])
+    price = where.get('unit_price')
+    text = '；'.join(' '.join(cells) for cells in lines)
+    head = {
+        'supplier': _supplier(lines),
+        'currency': foreign(text, *header, *(row.get('unit_price') for row in rows)),
+        'tax_text': '；'.join(' '.join(cells) for cells in lines if '税' in ''.join(cells)),
+        'price_header': header[price] if price is not None else '',
+        'tax_rate': str(rate(text) or ''),
+        'valid_until': _labelled(lines, '报价有效期至|报价有效期|有效期至|有效期'),
+        'payment_terms': _labelled(lines, '付款条件|付款方式|付款条款|结算方式'),
+        'lead_time': _labelled(lines, '交货周期|交货期|交货时间|货期|交期'),
+        'lead_header': header[where['lead_time']] if where.get('lead_time') is not None else '',
+        'amount_header': header[where['amount']] if where.get('amount') is not None else '',
+        'total': totals[-1] if totals else '',
+    }
+    return Read(rows, head, by, provider=ai.status()['name'] if by == 'columns' else '', skipped=skipped)
+
+
+# ---- PDF 和照片 ----
+
+
+def _document(source, rules, head_fields, line_fields, purpose, actor):
+    schema = _object(head_fields, lines={'type': 'array', 'items': _object(line_fields)})
+    parts, answers = ai_documents._ask(source, rules, schema, actor=actor, purpose=purpose)
+    head = {}
+    for name in head_fields:
+        values = list(dict.fromkeys(str(a[name]).strip()[:200] for a in answers if str(a[name]).strip()))
+        # 税务说法每页都要看，免得漏掉相互矛盾的备注。
+        head[name] = '；'.join(values) if name in ('tax_text', 'currency') else (values[0] if values else '')
+    rows = []
+    for page, answer in zip(parts, answers, strict=True):
+        for raw in answer['lines']:
+            row = {name: str(raw[name]).strip()[:200] for name in line_fields}
+            if not any(row.get(key) for key in ('name', 'specification', 'code')):
+                continue
+            checked = [row.get(key, '') for key in ('quantity', 'unit_price', 'amount')]
+            rows.append({**row, 'row': len(rows) + 1, 'doubt': ai_documents._doubt(page, checked)})
+    head['currency'] = foreign(
+        head.get('currency'), head.get('price_header'), head.get('tax_text'), *(row.get('unit_price') for row in rows)
+    )
+    return Read(rows, head, 'document', any(page.scanned for page in parts), ai.status()['name'])
+
+
+def read(upload, *, columns, title, rules, head_fields, line_fields, purpose, actor, limit):
+    """columns: {字段: {label, names, hint}}，用于表格；head_fields/line_fields: {字段: 说明}，用于 PDF 和照片。"""
+    source = sheets.read(upload)
+    if source.kind == sheets.TABLE:
+        result = _table(source, columns, title, actor)
+    else:
+        wording = '\n'.join(f'{name}：{label}' for name, label in {**head_fields, **line_fields}.items())
+        result = _document(source, f'{rules}\n字段说明：\n{wording}', head_fields, line_fields, purpose, actor)
+    if not result.rows:
+        raise ValidationError({'file': '没有在文件里找到明细行，请确认文件，照片拍清楚后重试，或手工处理。'})
+    if len(result.rows) > limit:
+        raise ValidationError({'file': f'一次最多识别 {limit} 行明细，请拆分后上传。'})
+    return result
+
+
+def spec_key(value):
+    """规格比对：忽略大小写、空格、括号和乘号写法；小数点、横线、斜杠保留，Φ1.5 和 Φ15 不能当成一样。"""
+    return re.sub(r'[×＊*]', 'X', re.sub(r'[()（）、;；:：]', '', ai_documents._plain(value).upper()))

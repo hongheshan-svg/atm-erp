@@ -83,6 +83,7 @@ TARGETS = {
         'apps.business.tests.test_layouts',
         'apps.business.tests.test_paper_reading',
         'apps.business.tests.test_contract_reading',
+        'apps.business.tests.test_supplier_documents',
         'apps.business.tests.test_ask_data',
         'apps.business.tests.test_partner_bank_change',
     ),
@@ -188,6 +189,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'purchases': (
+        'supplier_documents',
         'paper_reading',
         'supplier_monthly',
         'document_reversal',
@@ -261,6 +263,7 @@ MODULE_TESTS = {
     'finance': (
         'ask_data',
         'paper_reading',
+        'supplier_documents',
         'inbox',
         'layouts',
         'partner_bank_change',
