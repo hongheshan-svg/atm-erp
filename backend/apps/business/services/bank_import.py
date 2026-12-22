@@ -118,7 +118,9 @@ BANK_MAX_ROWS = 3000
 FOOTER_PREFIXES = ('合计', '汇总', '总计', '共', '打印时间', '制表时间', '查询时间')
 UNKNOWN = '原流水未提供户名（待核实）'
 LOCKED_SKIP = '已登记（锁账期内保留原记录，跳过）'
+IMPORTED_SKIP = '已导入（跳过）'
 DELETED_SKIP = '原记录已删除（跳过）'
+SKIPS = {LOCKED_SKIP, IMPORTED_SKIP, DELETED_SKIP}
 
 
 def string(value):
@@ -324,8 +326,8 @@ def deleted_matches(matched):
     return notices
 
 
-def _normalize_manual_account(manual_account):
-    cleaned = string(manual_account)
+def own_account(value):
+    cleaned = string(value)
     if not cleaned:
         return ''
     if not re.fullmatch(r'\d{6,40}', cleaned):
@@ -557,7 +559,7 @@ def parse(upload, *, manual_account=''):
     content, rows = read(upload)
     sha = hashlib.sha256(content).hexdigest()
     headers = [[string(v) for v in row] for row in rows]
-    cleaned_manual = _normalize_manual_account(manual_account)
+    cleaned_manual = own_account(manual_account)
     col_map = None
     hxb_summary = None
     hxb_summary_row = 6
@@ -677,7 +679,7 @@ def parse(upload, *, manual_account=''):
             )
             prior = existing(record)
             if prior:
-                record['status'] = LOCKED_SKIP if kept_locked(prior) else '已导入（跳过）'
+                record['status'] = LOCKED_SKIP if kept_locked(prior) else IMPORTED_SKIP
             else:
                 record['status'] = '待核实户名' if not name else '可导入'
             records.append(record)

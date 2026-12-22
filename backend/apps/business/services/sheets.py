@@ -1,0 +1,261 @@
+"""读取外来文件：不要求是系统模板，能读出单元格就行。
+
+按内容而不是扩展名判断格式（网银导出的 .xls 常常其实是网页或文本）。表格统一读成 {工作表名: 行}，合并单元格
+按左上角的值补齐；公式取文件里保存的计算结果。PDF 和图片只识别种类，由 ai_documents 交给 AI 抄录。
+"""
+
+import csv
+import hashlib
+import io
+import re
+import zipfile
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from pathlib import Path
+
+import xlrd
+from openpyxl import load_workbook
+from rest_framework.exceptions import ValidationError
+
+from .bom_import import check_xlsx
+
+MAX_BYTES = 5 * 1024 * 1024
+MAX_DOCUMENT = 10 * 1024 * 1024
+MAX_ROWS = 3000
+MAX_COLUMNS = 60
+TABLE, PDF, IMAGE = 'table', 'pdf', 'image'
+SUFFIXES = ('.xlsx', '.xls', '.csv', '.txt', '.pdf', '.jpg', '.jpeg', '.png')
+UNREADABLE = '文件打不开，可能已损坏或设了密码。请重新导出，或另存为 XLSX 后再上传。'
+
+
+@dataclass
+class Source:
+    name: str
+    content: bytes
+    kind: str
+    mime: str = ''
+    sheets: dict = field(default_factory=dict)
+
+    @property
+    def sha(self):
+        return hashlib.sha256(self.content).hexdigest()
+
+
+def _error(text):
+    return ValidationError({'file': text})
+
+
+def _trim(rows):
+    """去掉末尾的空行空列；行号保持与原文件一致。"""
+    rows = [list(row) for row in rows]
+    while rows and all(value in (None, '') for value in rows[-1]):
+        rows.pop()
+    width = max((index + 1 for row in rows for index, value in enumerate(row) if value not in (None, '')), default=0)
+    if len(rows) > MAX_ROWS or width > MAX_COLUMNS:
+        raise _error(f'表格最多 {MAX_ROWS} 行、{MAX_COLUMNS} 列，请拆分后再上传。')
+    return [(row + [None] * width)[:width] for row in rows]
+
+
+def _spread(rows, areas):
+    """合并单元格只有左上角有值，补给区域里的每一格。areas 为 (首行, 末行, 首列, 末列)，从 0 起、含末尾。"""
+    for top, bottom, left, right in areas:
+        if top >= len(rows) or left >= len(rows[top]):
+            continue
+        value = rows[top][left]
+        for row in rows[top : bottom + 1]:
+            for index in range(left, min(right + 1, len(row))):
+                row[index] = value
+    return rows
+
+
+def _xlsx(content):
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        names = set(archive.namelist())
+    if 'xl/workbook.xml' not in names:
+        if 'OFD.xml' in names:
+            raise _error('暂不支持 OFD，请在税务平台或开票软件里下载 PDF 格式后上传。')
+        if 'word/document.xml' in names:
+            raise _error('暂不支持 Word 文档，请另存为 PDF 后上传。')
+        raise _error('这是压缩包，请解压后上传里面的文件。')
+    check_xlsx(content, MAX_COLUMNS, MAX_ROWS, saved_values=True)
+    workbook = load_workbook(io.BytesIO(content), data_only=True, keep_links=False)
+    try:
+        return {
+            sheet.title: _spread(
+                [
+                    list(row)
+                    for row in sheet.iter_rows(
+                        max_row=min(sheet.max_row, MAX_ROWS),
+                        max_col=min(sheet.max_column, MAX_COLUMNS),
+                        values_only=True,
+                    )
+                ],
+                [
+                    (area.min_row - 1, area.max_row - 1, area.min_col - 1, area.max_col - 1)
+                    for area in sheet.merged_cells.ranges
+                ],
+            )
+            for sheet in workbook.worksheets
+            # 隐藏的工作表，上传的人看不见，不导入。
+            if sheet.sheet_state == 'visible'
+        }
+    finally:
+        workbook.close()
+
+
+def _xls(content):
+    try:
+        book = xlrd.open_workbook(file_contents=content, formatting_info=True)
+    except Exception:  # noqa: BLE001 - 样式记录不规范的文件，不读样式仍能取到数据，只是没有合并单元格信息
+        book = xlrd.open_workbook(file_contents=content)
+    result = {}
+    for sheet in book.sheets():
+        if sheet.visibility:
+            continue
+        if sheet.nrows > MAX_ROWS or sheet.ncols > MAX_COLUMNS:
+            raise _error(f'表格最多 {MAX_ROWS} 行、{MAX_COLUMNS} 列，请拆分后再上传。')
+        rows = []
+        for row in range(sheet.nrows):
+            values = []
+            for cell in sheet.row(row):
+                value = cell.value
+                if cell.ctype == xlrd.XL_CELL_DATE:
+                    try:
+                        value = xlrd.xldate_as_datetime(value, book.datemode)
+                    except (ValueError, OverflowError):
+                        pass
+                elif cell.ctype == xlrd.XL_CELL_ERROR:
+                    value = None
+                values.append(value)
+            rows.append(values)
+        areas = [(top, bottom - 1, left, right - 1) for top, bottom, left, right in sheet.merged_cells]
+        result[sheet.name] = _spread(rows, areas)
+    return result
+
+
+class _Tables(HTMLParser):
+    """把网页里的表格读成行；嵌套表格按出现顺序当作普通行处理。"""
+
+    def __init__(self):
+        super().__init__()
+        self.rows, self.row, self.cell, self.spans = [], None, None, {}
+
+    def _close_cell(self):
+        if self.cell is None:
+            return
+        text, columns, rows = ' '.join(''.join(self.cell[0]).split()), self.cell[1], self.cell[2]
+        while (len(self.rows), len(self.row)) in self.spans:
+            self.row.append(self.spans.pop((len(self.rows), len(self.row))))
+        for _ in range(columns):
+            for below in range(1, rows):
+                self.spans[(len(self.rows) + below, len(self.row))] = text
+            self.row.append(text)
+        self.cell = None
+
+    def _close_row(self):
+        self._close_cell()
+        if self.row is not None:
+            while (len(self.rows), len(self.row)) in self.spans:
+                self.row.append(self.spans.pop((len(self.rows), len(self.row))))
+            self.rows.append(self.row)
+        self.row = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'tr':
+            self._close_row()
+            self.row = []
+        elif tag in ('td', 'th') and self.row is not None:
+            self._close_cell()
+            spans = [str(dict(attrs).get(name) or '1') for name in ('colspan', 'rowspan')]
+            columns, rows = (
+                min(int(value), limit) if value.isdigit() else 1 for value, limit in zip(spans, (60, 500), strict=True)
+            )
+            self.cell = ([], max(columns, 1), max(rows, 1))
+        elif tag == 'br' and self.cell:
+            self.cell[0].append(' ')
+
+    def handle_endtag(self, tag):
+        if tag in ('td', 'th'):
+            self._close_cell()
+        elif tag in ('tr', 'table'):
+            self._close_row()
+
+    def handle_data(self, data):
+        if self.cell:
+            self.cell[0].append(data)
+
+
+def _decode(content):
+    if content[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        return content.decode('utf-16')
+    for encoding in ('utf-8-sig', 'gb18030'):
+        try:
+            return content.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise _error(UNREADABLE)
+
+
+def _text(content):
+    text = _decode(content)
+    if '\x00' in text:
+        raise _error(UNREADABLE)
+    if text.lstrip()[:1] == '<':
+        parser = _Tables()
+        parser.feed(text)
+        parser._close_row()
+        if not parser.rows:
+            raise _error('文件里没有找到表格。')
+        return {'网页表格': parser.rows}
+    head = text[:20000]
+    delimiter = max(',\t;|', key=head.count)
+    rows = [
+        # 网银和表格软件为了保住前导零，会写成 ="0123" 或在前面加制表符。
+        [re.sub(r'^="(.*)"$', r'\1', value.strip()) for value in row]
+        for row in csv.reader(io.StringIO(text), delimiter=delimiter)
+    ]
+    return {'文本': rows}
+
+
+def read(upload):
+    if upload is None or not hasattr(upload, 'read'):
+        raise _error('请选择要上传的文件。')
+    upload.seek(0)
+    content = upload.read(MAX_DOCUMENT + 1)
+    upload.seek(0)
+    name = Path(getattr(upload, 'name', '') or '').name
+    head = content[:16]
+    if not content:
+        raise _error('文件是空的。')
+    if head.startswith(b'%PDF-'):
+        kind, mime = PDF, 'application/pdf'
+    elif head.startswith(b'\xff\xd8\xff'):
+        kind, mime = IMAGE, 'image/jpeg'
+    elif head.startswith(b'\x89PNG\r\n\x1a\n'):
+        kind, mime = IMAGE, 'image/png'
+    elif head[4:8] == b'ftyp' or head.startswith((b'GIF8', b'BM', b'II*\x00', b'MM\x00*', b'RIFF')):
+        raise _error('暂不支持这种图片格式，请转成 JPG 或 PNG 后上传。')
+    else:
+        kind, mime = TABLE, ''
+    limit = MAX_DOCUMENT if kind == PDF else MAX_BYTES
+    if len(content) > limit:
+        raise _error(f'文件不能超过 {limit // 1024 // 1024} MB。')
+    if kind != TABLE:
+        return Source(name, content, kind, mime)
+    try:
+        if head.startswith(b'PK'):
+            sheets = _xlsx(content)
+        elif head.startswith(b'\xd0\xcf\x11\xe0'):
+            sheets = _xls(content)
+        else:
+            sheets = _text(content)
+    except ValidationError:
+        raise
+    except Exception as exc:
+        # 损坏、加密的文件在不同解析步骤会抛出很多种底层异常，对使用者是同一件事。
+        raise _error(UNREADABLE) from exc
+    sheets = {title: _trim(rows) for title, rows in sheets.items()}
+    sheets = {title: rows for title, rows in sheets.items() if rows}
+    if not sheets:
+        raise _error('文件里没有内容。')
+    return Source(name, content, kind, mime, sheets)

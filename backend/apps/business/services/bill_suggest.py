@@ -10,7 +10,7 @@ from rest_framework.exceptions import APIException, ValidationError
 
 from ..models import AcceptanceBill, BankMatch, BillMatch, Payment, Project
 from . import banking, bills
-from .bank_suggest import OPEN_PROJECTS, Context, _label, _message, by_partner
+from .bank_suggest import OPEN_PROJECTS, Context, _label, by_partner, message
 from .common import audit, identity, text
 
 
@@ -50,6 +50,7 @@ def suggest(bill, ctx=None, *, registered=True):
             'label': f'匹配已登记的收付款：{payment.entry.title} · {left:.2f}',
             'basis': '已按同一票据号码登记收付款，金额一致',
             'exact': True,
+            'sure': True,
             'sole_project': True,
         }
     partner, basis = ctx.partner_for(bill.counterparty, incoming)
@@ -105,9 +106,8 @@ def confirm(actor, key, data):
                 body = {'entry': found['target'], 'amount': left, 'reason': reason}
                 bills.match(actor, inner, bill_id, body, allocate=True)
             else:
-                items = [{'reconciliation': found['target'], 'amount': left}]
-                bills.batch_match(actor, inner, bill_id, {'items': items, 'reason': reason})
+                bills.batch_match(actor, inner, bill_id, {'items': found['items'], 'reason': reason})
             done.append({'id': bill_id, 'label': found['label']})
         except APIException as exc:
-            failed.append({'id': bill_id, 'reason': _message(exc.detail)})
+            failed.append({'id': bill_id, 'reason': message(exc.detail)})
     return {'count': len(done), 'done': done, 'failed': failed}

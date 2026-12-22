@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from django.conf import settings
 from django.contrib.postgres.indexes import HashIndex
 from django.core.validators import MinValueValidator
 from django.db import models
@@ -9,6 +10,7 @@ from django.db.models import F, Q
 from django.db.models.functions import Lower
 
 from apps.core.models import BaseModel
+from apps.core.workflow import StatusFlow
 
 from .fields import PaymentTerm, comparison_expression, purchase_price, quantity
 
@@ -88,6 +90,48 @@ class Partner(BaseModel):
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_partner'
+
+
+class PartnerBankChange(StatusFlow, BaseModel):
+    """供应商收款账号改动：先登记，由另一位财务或管理员打电话核实后确认才写进档案，确认前仍用原账号。"""
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', '待核实'
+        CONFIRMED = 'confirmed', '已生效'
+        REJECTED = 'rejected', '已驳回'
+        CANCELLED = 'cancelled', '已撤回'
+
+    STATUS_FLOW_LABEL = '收款账号改动'
+    STATUS_FLOW = {
+        'pending': {'confirmed', 'rejected', 'cancelled'},
+        'confirmed': set(),
+        'rejected': set(),
+        'cancelled': set(),
+    }
+
+    partner = models.ForeignKey(Partner, models.PROTECT, related_name='bank_changes')
+    old_bank_name = models.CharField(max_length=150, blank=True, default='')
+    old_bank_account = models.CharField(max_length=80, blank=True, default='')
+    new_bank_name = models.CharField(max_length=150, blank=True, default='')
+    new_bank_account = models.CharField(max_length=80, blank=True, default='')
+    # 登记改动时档案里的联系人和电话：核实要打这个号码，不能打通知上写的号码。
+    contact = models.CharField(max_length=80, blank=True, default='')
+    phone = models.CharField(max_length=50, blank=True, default='')
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    # 怎么核实的（打给谁、什么时候），或驳回、撤回的原因。
+    note = models.CharField(max_length=500, blank=True, default='')
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_partner_bank_change'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['partner'],
+                condition=Q(status='pending', is_deleted=False),
+                name='lean_partner_bank_change_open',
+            )
+        ]
 
 
 class PriceAgreement(BaseModel):

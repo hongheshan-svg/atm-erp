@@ -43,6 +43,16 @@ from .api.hr_settlement import (
     HRPayrollView,
     HRQuotaView,
 )
+from .api.inbox import (
+    InboxDismissView,
+    InboxDownloadView,
+    InboxEntryView,
+    InboxFileActionView,
+    InboxFileView,
+    InboxFolderDetailView,
+    InboxFolderView,
+    InboxUploadView,
+)
 from .api.inventory import (
     IssueSlipView,
     MoveView,
@@ -155,6 +165,14 @@ urlpatterns = [
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     path('reconciliations/supplier-monthly/check/', SupplierMonthlyCheckView.as_view()),
     path('reconciliations/supplier-monthly/uncheck/', SupplierMonthlyUncheckView.as_view()),
+    path('inbox/folders/', InboxFolderView.as_view()),
+    path('inbox/folders/<int:pk>/', InboxFolderDetailView.as_view()),
+    path('inbox/folders/<int:pk>/upload/', InboxUploadView.as_view()),
+    path('inbox/files/', InboxFileView.as_view()),
+    path('inbox/files/<int:pk>/download/', InboxDownloadView.as_view()),
+    path('inbox/files/<int:pk>/<str:name>/', InboxFileActionView.as_view()),
+    path('inbox/entries/', InboxEntryView.as_view()),
+    path('inbox/entries/dismiss/', InboxDismissView.as_view()),
     path('invoices/', InvoiceView.as_view()),
     path('invoices/match/', InvoiceMatchView.as_view()),
     path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),

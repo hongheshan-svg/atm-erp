@@ -154,8 +154,8 @@ def sheet_rows(sheet, columns, max_rows):
     return result
 
 
-def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
-    """读取唯一的数据工作表；every_sheet 时返回 {工作表名: 行}，供识别多工作表的外部原表。"""
+def check_xlsx(content, columns, max_rows, *, saved_values=False):
+    """打开前先核对：限制实际解压大小、行列范围并拒绝实体声明；saved_values 时公式必须带有保存过的计算结果。"""
     # Bound actual decompression bytes and reject entity declarations before openpyxl sees XML.
     allowed = {get_column_letter(i) for i in range(1, columns + 1)}
     row_limit_label = 1000 if max_rows == 1001 else max_rows
@@ -178,12 +178,21 @@ def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
                             )
                     for cell in root.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}c'):
                         column = re.match(r'[A-Z]+', cell.get('r', ''))
-                        if (
-                            column
-                            and column.group() not in allowed
-                            and any(child.tag.rsplit('}', 1)[-1] in {'v', 'is', 'f'} for child in cell)
-                        ):
+                        parts = {child.tag.rsplit('}', 1)[-1] for child in cell}
+                        if column and column.group() not in allowed and parts & {'v', 'is', 'f'}:
                             raise ValidationError({'file': f'表格只能包含{columns}列。'})
+                        if saved_values and 'f' in parts and 'v' not in parts:
+                            raise ValidationError(
+                                {
+                                    'file': f'单元格 {cell.get("r", "")} 是公式，文件里没有保存它的计算结果。'
+                                    '请用 Excel 打开文件，保存后再上传。'
+                                }
+                            )
+
+
+def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
+    """读取唯一的数据工作表；every_sheet 时返回 {工作表名: 行}，供识别多工作表的外部原表。"""
+    check_xlsx(content, columns, max_rows)
     workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=False, keep_links=False)
     try:
         if every_sheet:

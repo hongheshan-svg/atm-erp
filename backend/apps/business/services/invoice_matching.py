@@ -81,12 +81,19 @@ class Matcher:
             for order in purchases
         ]
 
-    def find(self, direction, partner, note, amount):
-        """返回 {'id', 'code', 'name', 'entry', 'entry_title', 'basis'}，不能唯一确定时返回 None。"""
+    def _candidates(self, direction, partner):
         key = (direction, partner.pk)
         if key not in self.cache:
             self.cache[key] = self._sales(partner) if direction == 'output' else self._purchases(partner)
-        candidates = self.cache[key]
+        return self.cache[key]
+
+    def open_orders(self, direction, partner):
+        """该单位还没开完（收完）票的单据数；为 0 说明这张发票本来就没有单据可关联。"""
+        return sum(order['remaining'] > 0 for order in self._candidates(direction, partner))
+
+    def find(self, direction, partner, note, amount):
+        """返回 {'id', 'code', 'name', 'entry', 'entry_title', 'basis'}，不能唯一确定时返回 None。"""
+        candidates = self._candidates(direction, partner)
         if direction == 'input' and any(
             c.get('source_po') and mentions(note or '', c['source_po']) for c in candidates
         ):

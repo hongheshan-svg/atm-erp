@@ -2,11 +2,23 @@ import uuid
 from decimal import Decimal
 
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User
-from apps.business.models import BankRecord, Delivery, Entry, ExpenseClaim, HRRequest, Payment, Task, TimeEntry
-from apps.business.services import banking, finance
+from apps.business.models import (
+    BankRecord,
+    Delivery,
+    Entry,
+    ExpenseClaim,
+    HRRequest,
+    Partner,
+    Payment,
+    Reconciliation,
+    Task,
+    TimeEntry,
+)
+from apps.business.services import banking, finance, reconciliation
 from apps.business.services.bank_suggest import normalize
 
 from .test_commercial_chain import TODAY, BusinessFixtures
@@ -327,6 +339,126 @@ class BankSuggestionTests(BusinessFixtures, TestCase):
         self.assertEqual((suggestion['action'], suggestion['target']), ('batch', statement))
         self.assertEqual(self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [bank_id]})['count'], 1)
         self.assertEqual(finance.balance(purchase.entry), 0)
+
+    def statement(self, amount, project=None, month=''):
+        """一张已收货、已确认付款对账单的采购单；month 模拟月结生成的对账单。"""
+        purchase = self.purchase(project or self.project, qty='1', price=amount)
+        self.post(
+            'warehouse',
+            f'purchases/{purchase.pk}/receive/',
+            {'lines': [{'line': purchase.lines.get().pk, 'quantity': '1'}], 'reason': '收货核对'},
+        )
+        pk = self.reconciliation_data(purchase.entry)['reconciliation']
+        if month:
+            record = Reconciliation.objects.get(pk=pk)
+            record.settlement_month = month
+            facts = reconciliation.snapshot(record)
+            Reconciliation.objects.filter(pk=pk).update(settlement_month=month, snapshot=facts)
+        purchase.statement = pk
+        return purchase
+
+    def suggestion(self, amount, counterparty='供应商有限公司', **extra):
+        bank_id = self.bank(amount, counterparty, **extra)
+        return bank_id, self.row(bank_id)['suggestion']
+
+    def planned(self, suggestion):
+        return {item['reconciliation'] for item in suggestion['items']}
+
+    def test_one_transfer_settles_every_outstanding_statement(self):
+        orders = [self.statement(amount) for amount in ('120.50', '200', '330')]
+        bank_id, found = self.suggestion('-650.50')
+        self.assertEqual((found['action'], found['sure'], found['project']), ('batch', True, self.project.pk))
+        self.assertEqual(self.planned(found), {order.statement for order in orders})
+        self.assertIn('全部未付对账单合计', found['basis'])
+        self.assertEqual(self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [bank_id]})['count'], 1)
+        for order in orders:
+            self.assertEqual(finance.balance(order.entry), 0)
+        self.assertEqual(banking.remaining(BankRecord.objects.get(pk=bank_id)), 0)
+        self.assertEqual(Payment.objects.count(), 3)
+
+    def test_one_transfer_pays_the_orders_of_a_confirmed_month(self):
+        today = str(timezone.localdate())
+        path, orders = 'reconciliations/supplier-monthly/', []
+        for amount in ('120', '230', '310'):
+            purchase = self.purchase(self.project, qty='1', price=amount)
+            lines = [{'line': purchase.lines.get().pk, 'quantity': '1'}]
+            self.post('warehouse', f'purchases/{purchase.pk}/receive/', {'lines': lines})
+            orders.append(purchase)
+        self.check_month(today[:7])
+        report = self.get('finance', path, {'supplier': self.supplier.pk, 'month': today[:7]})
+        data = {
+            'supplier': self.supplier.pk,
+            'month': today[:7],
+            'expected_snapshot': report['snapshot_hash'],
+            'counterparty_balance': report['totals']['closing'],
+        }
+        self.assertEqual(len(self.post('finance', path, data)['reconciliations']), 3)
+        bank_id, found = self.suggestion('-660', date=today)
+        self.assertEqual((len(found['items']), found['sure']), (3, True))
+        self.assertIn(f'{today[:7]} 月结合计', found['basis'])
+        self.assertEqual(self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [bank_id]})['count'], 1)
+        self.assertEqual([finance.balance(order.entry) for order in orders], [0, 0, 0])
+
+    def test_one_month_total_is_found_among_other_months(self):
+        august = [self.statement(amount, month='2026-08') for amount in ('100', '250')]
+        self.statement('900', month='2026-09')
+        _, found = self.suggestion('-350')
+        self.assertEqual((self.planned(found), found['sure']), ({order.statement for order in august}, True))
+        self.assertIn('2026-08 月结合计', found['basis'])
+
+    def test_only_one_possible_combination_is_accepted(self):
+        first, second, third, fourth = [self.statement(amount) for amount in ('100', '200', '300', '450')]
+        # 100+200=300 与单张 300 同额：单张优先，任意组合不算另一种对法。
+        _, found = self.suggestion('-300')
+        self.assertEqual((self.planned(found), found['sure']), ({third.statement}, True))
+        # 550 只有 100+450 一种；750 有 300+450 和 100+200+450 两种，交给人。
+        _, found = self.suggestion('-550')
+        self.assertEqual((self.planned(found), found['sure']), ({first.statement, fourth.statement}, True))
+        _, found = self.suggestion('-750')
+        self.assertEqual((found['action'], found['sure']), ('', False))
+        # 摘要写了单号时只在点名的单据里找。
+        _, found = self.suggestion('-750', reason=f'货款 {third.code} {fourth.code}')
+        self.assertEqual((self.planned(found), found['sure']), ({third.statement, fourth.statement}, True))
+        self.assertIn(second.code, self.suggestion('-200', reason=f'货款 {second.code}')[1]['label'])
+
+    def test_single_statement_equal_to_a_month_total_needs_a_person(self):
+        single = self.statement('350', month='2026-07')
+        for amount in ('100', '250'):
+            self.statement(amount, month='2026-08')
+        bank_id, found = self.suggestion('-350')
+        self.assertEqual((self.planned(found), found['sure']), ({single.statement}, False))
+        self.assertIn('2026-08 月结合计', found['doubt'])
+        # 不算确定，但财务看过依据后仍可以确认。
+        self.assertEqual(self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [bank_id]})['count'], 1)
+        self.assertEqual(finance.balance(single.entry), 0)
+
+    def test_transfer_across_projects_is_not_tagged_to_one_project(self):
+        orders = [self.statement('100'), self.statement('250', project=self.active_project())]
+        bank_id = self.bank('-350', '供应商')
+        row = self.row(bank_id)
+        self.assertEqual((row['project'], row['suggestion']['project']), (None, None))
+        self.assertEqual(self.planned(row['suggestion']), {order.statement for order in orders})
+        self.assertEqual(self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [bank_id]})['count'], 1)
+        for order in orders:
+            self.assertEqual(finance.balance(order.entry), 0)
+
+    def test_payment_to_an_account_not_on_file_is_not_certain(self):
+        self.statement('500')
+        bank_id, found = self.suggestion('-500')
+        self.assertTrue(found['sure'])
+        record = BankRecord.objects.get(pk=bank_id)
+        for paid, filed, sure in (
+            ('6222 0011 2233', '622200112233', True),
+            ('622200119999', '622200112233', False),
+            ('6222****2233', '622200112233', True),
+            ('622200119999', '', True),
+        ):
+            with self.subTest(paid=paid, filed=filed):
+                BankRecord.objects.filter(pk=bank_id).update(source={**record.source, 'counterparty_account': paid})
+                Partner.objects.filter(pk=self.supplier.pk).update(bank_account=filed)
+                found = self.row(bank_id)['suggestion']
+                self.assertEqual((found['action'], found['sure']), ('batch', sure))
+                self.assertEqual('尾号 9999' in found['basis'], not sure)
 
     def test_wrong_auto_project_can_be_changed_or_cleared(self):
         other = self.active_project()

@@ -1,0 +1,856 @@
+"""AI 识别：服务商设置与统一调用。
+
+这里只负责把文字或图片交给管理员选定的服务商，拿回一份符合给定结构的结果；认什么、怎么用由业务模块决定。
+Claude 用官方 SDK，其余各家走 OpenAI 兼容接口。密钥加密落库，任何接口都不回显；换服务商或地址必须重填密钥，
+否则改一下地址就能把已保存的密钥发到别处。
+"""
+
+import base64
+import hashlib
+import ipaddress
+import json
+import logging
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+from django.core.cache import cache
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .actions import perform, receipt_data
+from .crypto import decrypt_secret, encrypt_secret
+from .models import AuditLog, Company
+from .permissions import ADMIN, PermissionMixin, require_role
+
+logger = logging.getLogger(__name__)
+TIMEOUT = 120
+MAX_RESPONSE = 8 * 1024 * 1024
+OPENAI, ANTHROPIC = 'openai', 'anthropic'
+CLOSED = '官方支持的地区不含中国大陆、香港和澳门。'
+
+
+@dataclass(frozen=True)
+class Provider:
+    key: str
+    name: str
+    region: str  # cn 国内 / global 境外 / custom 自填地址
+    base_url: str = ''
+    models: tuple = ()  # 官方文档里出现过的模型名，只作填写建议；其余用“获取模型”从服务商取
+    docs: str = ''
+    note: str = ''
+    kind: str = OPENAI
+    header: str = 'Authorization'
+
+
+# 地址、密钥写法与模型名取自各服务商官方文档，核对日期 2026-12-22；新增一家只需加一行。
+PROVIDERS = {
+    provider.key: provider
+    for provider in (
+        Provider(
+            'aliyun',
+            '阿里云百炼（通义千问）',
+            'cn',
+            'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            ('qwen4-max', 'qwen3-vl-plus'),
+            'https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope',
+            '也可以填写业务空间专属地址。',
+        ),
+        Provider(
+            'deepseek',
+            'DeepSeek',
+            'cn',
+            'https://api.deepseek.com',
+            ('deepseek-flash', 'deepseek-v4-pro'),
+            'https://api-docs.deepseek.com/zh-cn/',
+        ),
+        Provider(
+            'volcengine',
+            '火山方舟（豆包）',
+            'cn',
+            'https://ark.cn-beijing.volces.com/api/v3',
+            ('doubao-seed-2-2-turbo-261215',),
+            'https://docs.volcengine.com/docs/82379/1330626',
+        ),
+        Provider(
+            'tencent',
+            '腾讯云 TokenHub（混元）',
+            'cn',
+            'https://tokenhub.tencentmaas.com/v1',
+            ('hy4', 'hy4-flash'),
+            'https://cloud.tencent.com/document/product/1729/111007',
+        ),
+        Provider(
+            'zhipu',
+            '智谱 GLM',
+            'cn',
+            'https://open.bigmodel.cn/api/paas/v4',
+            ('glm-5.3-flash',),
+            'https://docs.bigmodel.cn/cn/guide/develop/openai/introduction',
+        ),
+        Provider(
+            'moonshot',
+            '月之暗面 Kimi',
+            'cn',
+            'https://api.moonshot.cn/v1',
+            ('kimi-k3', 'kimi-k3.1-pro', 'kimi-k2.6'),
+            'https://platform.kimi.com/docs/api/chat',
+        ),
+        Provider(
+            'baidu',
+            '百度千帆（文心）',
+            'cn',
+            'https://qianfan.baidubce.com/v2',
+            (),
+            'https://cloud.baidu.com/doc/qianfan-api/s/3m7of64lb',
+        ),
+        Provider(
+            'huawei',
+            '华为云 MaaS',
+            'cn',
+            'https://api.modelarts-maas.com/openai/v1',
+            (),
+            'https://support.huaweicloud.com/model-call-maas/model-call-021.html',
+            '地址以控制台显示的为准。',
+        ),
+        Provider(
+            'minimax',
+            'MiniMax',
+            'cn',
+            'https://api.minimax.cn/v1',
+            (),
+            'https://platform.minimax.cn/docs/api-reference/text-openai-api',
+        ),
+        Provider(
+            'stepfun',
+            '阶跃星辰',
+            'cn',
+            'https://api.stepfun.com/v1',
+            (),
+            'https://platform.stepfun.com/docs/zh/api-reference/chat/chat-completion-create',
+        ),
+        Provider(
+            'iflytek',
+            '讯飞星火',
+            'cn',
+            'https://spark-api-open.xf-yun.com/v1',
+            (),
+            'https://www.xfyun.cn/doc/spark/HTTP%E8%B0%83%E7%94%A8%E6%96%87%E6%A1%A3.html',
+            '密钥填写控制台的 APIPassword；官方文档只写了文字输入，图片可能不支持。',
+        ),
+        Provider(
+            'siliconflow',
+            '硅基流动',
+            'cn',
+            'https://api.siliconflow.cn/v1',
+            (),
+            'https://docs.siliconflow.cn/cn/api-reference/chat-completions/chat-completions',
+        ),
+        Provider(
+            'openai',
+            'OpenAI',
+            'global',
+            'https://api.openai.com/v1',
+            (),
+            'https://developers.openai.com/api/docs/guides/structured-outputs',
+            CLOSED,
+        ),
+        Provider(
+            'anthropic',
+            'Anthropic Claude',
+            'global',
+            'https://api.anthropic.com',
+            ('claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'),
+            'https://platform.claude.com/docs/en/home',
+            CLOSED + '由上述地区的公司直接或间接控股的企业也不能使用。',
+            kind=ANTHROPIC,
+        ),
+        Provider(
+            'gemini',
+            'Google Gemini',
+            'global',
+            'https://generativelanguage.googleapis.com/v1beta/openai',
+            (),
+            'https://aistudio.google.com/docs/openai',
+            CLOSED,
+        ),
+        Provider(
+            'azure',
+            'Azure OpenAI',
+            'global',
+            'https://<资源名>.openai.azure.com/openai/v1',
+            (),
+            'https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle',
+            '把地址中的资源名换成自己的；模型填写部署名称。',
+            header='api-key',
+        ),
+        Provider(
+            'bedrock',
+            'Amazon Bedrock',
+            'global',
+            'https://bedrock-runtime.<地域>.amazonaws.com/openai/v1',
+            (),
+            'https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-mantle.html',
+            '把地址中的地域换成自己的，密钥用 Bedrock API key；这个地址不提供模型列表，模型名请手填。',
+        ),
+        Provider(
+            'xai',
+            'xAI Grok',
+            'global',
+            'https://api.grok.com/v1',
+            (),
+            'https://docs.grok.com/docs/guides/structured-outputs',
+        ),
+        Provider('mistral', 'Mistral', 'global', 'https://api.mistral.ai/v1', (), 'https://docs.mistral.ai/api'),
+        Provider(
+            'openrouter',
+            'OpenRouter',
+            'global',
+            'https://openrouter.ai/api/v1',
+            (),
+            'https://openrouter.ai/docs/quickstart',
+            '聚合平台，一个密钥可用多家模型。',
+        ),
+        Provider(
+            'groq', 'Groq', 'global', 'https://api.groq.com/openai/v1', (), 'https://console.groq.com/docs/openai'
+        ),
+        Provider(
+            'together',
+            'Together AI',
+            'global',
+            'https://api.together.ai/v1',
+            (),
+            'https://docs.together.ai/docs/openai-api-compatibility',
+        ),
+        Provider(
+            'cohere',
+            'Cohere',
+            'global',
+            'https://api.cohere.ai/compatibility/v1',
+            (),
+            'https://docs.cohere.com/docs/compatibility-api',
+        ),
+        Provider(
+            'custom',
+            '其他或自建（兼容 OpenAI 接口）',
+            'custom',
+            note='列表里没有的服务商，或公司自己部署的 Ollama、vLLM 等，填写它的接口地址即可；自建服务可以不填密钥。',
+        ),
+    )
+}
+
+
+class AIError(Exception):
+    """AI 没有给出可用结果。message 可以直接给使用者看；detail 是服务商原话，只给管理员看。"""
+
+    def __init__(self, message, detail=''):
+        super().__init__(message)
+        self.message, self.detail = message, detail
+
+
+class _Refused(AIError):
+    """服务商不接受这次请求的写法（400 / 422），可以换一种输出格式再试。"""
+
+
+@dataclass(frozen=True)
+class Config:
+    provider: Provider
+    base_url: str
+    model: str
+    key: str
+
+
+def _company():
+    return Company.objects.filter(pk=1).first() or Company()
+
+
+def _key(company):
+    return decrypt_secret(company.ai_key_encrypted, 'ai', 'AI 服务商密钥')
+
+
+def _configured(company):
+    """填写完整时返回调用配置；没有启用也可以拿来测试。"""
+    saved = company.ai_settings or {}
+    provider = PROVIDERS.get(saved.get('provider'))
+    key = _key(company)
+    if not provider or not saved.get('base_url') or not saved.get('model') or not (key or provider.key == 'custom'):
+        return None
+    return Config(provider, saved['base_url'], saved['model'], key)
+
+
+def current(company=None):
+    company = company or _company()
+    return _configured(company) if (company.ai_settings or {}).get('enabled') else None
+
+
+def status(company=None):
+    """给业务页面用：现在能不能识别、能不能交 PDF 和图片、内容会发给谁。"""
+    company = company or _company()
+    config = current(company)
+    return {
+        'ready': bool(config),
+        'documents': bool(config and company.ai_settings.get('documents')),
+        'name': config.provider.name if config else '',
+    }
+
+
+def _private(host):
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return '.' not in host or host.endswith(('.local', '.internal', '.lan'))
+    return address.is_private or address.is_loopback
+
+
+def _address(value):
+    url = str(value or '').strip().rstrip('/')
+    if re.search(r'[<>]', url):
+        raise ValidationError({'base_url': '请把地址里 <> 标出的部分换成自己的。'})
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        usable = parsed.scheme in {'http', 'https'} and parsed.hostname and (parsed.port or True)
+    except ValueError:
+        usable = False
+    if not usable or parsed.query or parsed.fragment or re.search(r'\s', url):
+        raise ValidationError({'base_url': '请填写以 https:// 开头的接口地址。'})
+    if parsed.username or parsed.password:
+        raise ValidationError({'base_url': '地址里不能带账号或密码，密钥请填在密钥栏。'})
+    if parsed.scheme == 'http' and not _private(parsed.hostname):
+        raise ValidationError({'base_url': '公网地址必须用 https，否则密钥和文件内容会以明文传输。'})
+    return url
+
+
+def settings_snapshot(company=None):
+    company = company or _company()
+    saved = company.ai_settings or {}
+    return {
+        'enabled': bool(saved.get('enabled')),
+        'provider': saved.get('provider', ''),
+        'base_url': saved.get('base_url', ''),
+        'model': saved.get('model', ''),
+        'documents': bool(saved.get('documents')),
+        'tested': saved.get('tested'),
+        'key_configured': bool(_key(company)),
+        'providers': [
+            {
+                'key': provider.key,
+                'name': provider.name,
+                'region': provider.region,
+                'base_url': provider.base_url,
+                'models': list(provider.models),
+                'docs': provider.docs,
+                'note': provider.note,
+            }
+            for provider in PROVIDERS.values()
+        ],
+    }
+
+
+def _choice(data, saved):
+    """核对服务商和地址；返回 (服务商, 地址, 已保存的密钥还能不能用)。"""
+    provider = PROVIDERS.get(str(data.get('provider', saved.get('provider', '')) or ''))
+    if not provider:
+        raise ValidationError({'provider': '请选择 AI 服务商。'})
+    same = provider.key == saved.get('provider')
+    typed = data.get('base_url')
+    base_url = _address(typed or (saved.get('base_url') if same else '') or provider.base_url)
+    return provider, base_url, same and base_url == saved.get('base_url')
+
+
+def _text_field(data, name, label, limit):
+    value = str(data.get(name) or '').strip()
+    if len(value) > limit or not value.isprintable():
+        raise ValidationError({name: f'{label}最多 {limit} 字，不能包含换行或不可见字符。'})
+    return value
+
+
+def update_settings(actor, key, data):
+    if not isinstance(data, dict):
+        raise ValidationError('请提交 JSON 对象。')
+    unknown = set(data) - {'enabled', 'provider', 'base_url', 'model', 'documents', 'api_key', 'clear_key'}
+    if unknown:
+        raise ValidationError({name: '不支持的字段。' for name in sorted(unknown)})
+    for name in ('enabled', 'documents', 'clear_key'):
+        if name in data and not isinstance(data[name], bool):
+            raise ValidationError({name: '必须为布尔值。'})
+    api_key = _text_field(data, 'api_key', '密钥', 1000)
+    # 幂等回执不保存明文密钥，只记有没有更新。
+    payload = {**receipt_data(data), **({'api_key': '<updated>'} if api_key else {})}
+
+    def execute(user):
+        company = Company.objects.select_for_update().filter(pk=1).first()
+        if not company:
+            raise ValidationError('公司资料尚未初始化，请先在设置中完成公司资料。')
+        saved = company.ai_settings or {}
+        provider, base_url, same_place = _choice(data, saved)
+        model = _text_field(data, 'model', '模型名称', 200) if 'model' in data else saved.get('model', '')
+        if api_key:
+            company.ai_key_encrypted = encrypt_secret(api_key, 'ai')
+        elif data.get('clear_key') or not same_place:
+            company.ai_key_encrypted = ''
+        unchanged = same_place and model == saved.get('model') and not api_key
+        company.ai_settings = {
+            'enabled': data.get('enabled', bool(saved.get('enabled'))),
+            'provider': provider.key,
+            'base_url': base_url,
+            'model': model,
+            'documents': data.get('documents', bool(saved.get('documents'))),
+            'tested': saved.get('tested') if unchanged else None,
+        }
+        if company.ai_settings['enabled'] and not _configured(company):
+            raise ValidationError(
+                '启用前请填写模型名称和密钥。'
+                if same_place or not saved.get('provider')
+                else '换了服务商或地址，请重新填写密钥：原来的密钥不会发给新地址。'
+            )
+        company.save(update_fields=['ai_settings', 'ai_key_encrypted'])
+        AuditLog.objects.create(
+            actor=user,
+            operation='company.ai',
+            resource=f'company:{company.pk}',
+            detail={
+                'fields': sorted(set(data)),
+                **{name: company.ai_settings[name] for name in ('enabled', 'provider', 'model', 'documents')},
+            },
+        )
+        return settings_snapshot(company)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='company.ai',
+        payload=payload,
+        authorize=lambda user: require_role(user, ADMIN),
+        execute=execute,
+    )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """跟随跳转会把密钥和文件内容带到管理员没有填写的地址。"""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _failure(status_code, detail):
+    if status_code in {401, 403}:
+        return AIError('AI 服务商不认可密钥，或账号没有这个模型的权限，请管理员在“设置 → AI 识别”核对。', detail)
+    if status_code == 402:
+        return AIError('AI 服务商账户余额不足，请管理员充值。', detail)
+    if status_code == 404:
+        return AIError('AI 接口地址或模型名称不对，请管理员在“设置 → AI 识别”核对。', detail)
+    if status_code == 413:
+        return AIError('文件内容太大，AI 服务商不接收，请拆成小一些的文件。', detail)
+    if status_code == 429:
+        return AIError('AI 服务商限制了调用次数或额度已用完，请稍后再试。', detail)
+    if status_code in {400, 422}:
+        return _Refused('AI 服务商没有接受这次请求，可能是模型不支持图片，或模型名称不对。', detail)
+    if 300 <= status_code < 400:
+        return AIError('AI 接口地址发生跳转，已停止发送；请管理员填写跳转后的正式地址。', detail)
+    return AIError('AI 服务商暂时不可用，请稍后再试。', detail)
+
+
+def _hide(text, key):
+    """服务商报错时可能把密钥原样带回来。"""
+    text = str(text or '')
+    return (text.replace(key, '***') if key else text)[:300]
+
+
+def _provider_error(raw, key):
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return _hide(re.sub(r'<[^>]+>|\s+', ' ', raw).strip(), key)
+    error = body.get('error', body) if isinstance(body, dict) else body
+    if isinstance(error, dict):
+        error = error.get('message') or error.get('msg') or json.dumps(error, ensure_ascii=False)
+    return _hide(error, key)
+
+
+def _http(config, path, body=None, timeout=TIMEOUT):
+    headers = {'Accept': 'application/json', 'User-Agent': 'lean-erp'}
+    if config.key:
+        headers[config.provider.header] = (
+            f'Bearer {config.key}' if config.provider.header == 'Authorization' else config.key
+        )
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode()
+        headers['Content-Type'] = 'application/json'
+    request = urllib.request.Request(config.base_url + path, data=data, headers=headers)
+    deadline = time.monotonic() + timeout
+    try:
+        with _OPENER.open(request, timeout=timeout) as response:
+            chunks, size = [], 0
+            # 有的服务商排队时不断发送空行保持连接，单次读取不会超时，所以另外核对总时长。
+            while chunk := response.read1(65536):
+                size += len(chunk)
+                if size > MAX_RESPONSE:
+                    raise AIError('AI 返回的内容过大，已停止读取。')
+                if time.monotonic() > deadline:
+                    raise TimeoutError
+                chunks.append(chunk)
+    except urllib.error.HTTPError as exc:
+        with exc:
+            raise _failure(exc.code, _provider_error(exc.read(20000).decode('utf-8', 'replace'), config.key)) from None
+    except TimeoutError:
+        raise AIError(f'AI 服务商在 {timeout} 秒内没有回答，请稍后再试。') from None
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, 'reason', exc)
+        if isinstance(reason, TimeoutError):
+            raise AIError(f'AI 服务商在 {timeout} 秒内没有回答，请稍后再试。') from None
+        raise AIError('连接不上 AI 服务商，请检查服务器能否访问外网和接口地址。', str(reason)[:300]) from None
+    try:
+        return json.loads(b''.join(chunks))
+    except ValueError:
+        raise AIError('AI 接口返回的不是 JSON，地址可能不对。') from None
+
+
+# 依次尝试：按结构输出 → 只保证是 JSON → 不带格式参数。各家支持程度不同，记住能用的那一种。
+MODES = ('json_schema', 'json_object', 'text')
+
+
+def _openai(config, system, content, images, schema, timeout):
+    parts = content
+    if images:
+        parts = [
+            *(
+                {'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,{base64.b64encode(raw).decode()}'}}
+                for mime, raw in images
+            ),
+            {'type': 'text', 'text': content},
+        ]
+    remember = hashlib.sha256(f'{config.base_url}|{config.model}'.encode()).hexdigest()[:24]
+    known = cache.get(f'ai:mode:{remember}')
+    modes = MODES[MODES.index(known) :] if known in MODES else MODES
+    refused = None
+    for mode in modes:
+        prompt = system
+        body = {'model': config.model, 'stream': False}
+        if mode == 'json_schema':
+            body['response_format'] = {
+                'type': 'json_schema',
+                'json_schema': {'name': 'result', 'strict': True, 'schema': schema},
+            }
+        else:
+            prompt += '\n\n只输出一个 JSON 对象，不要输出其他文字，结构必须符合：\n' + json.dumps(
+                schema, ensure_ascii=False
+            )
+            if mode == 'json_object':
+                body['response_format'] = {'type': 'json_object'}
+        body['messages'] = [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': parts}]
+        try:
+            result = _http(config, '/chat/completions', body, timeout)
+        except _Refused as exc:
+            refused = refused or exc
+            continue
+        if mode != known:
+            cache.set(f'ai:mode:{remember}', mode, 7 * 86400)
+        return _openai_answer(result)
+    raise refused
+
+
+def _openai_answer(result):
+    try:
+        choice = result['choices'][0]
+        message = choice['message']
+    except (KeyError, IndexError, TypeError):
+        raise AIError('AI 接口返回的格式不对，地址可能不是兼容 OpenAI 的接口。') from None
+    if choice.get('finish_reason') == 'length':
+        raise AIError('内容太多，AI 没有输出完，请拆成小一些的文件。')
+    if choice.get('finish_reason') == 'content_filter' or message.get('refusal'):
+        raise AIError('AI 服务商拒绝处理这份内容。', str(message.get('refusal') or '')[:300])
+    text = message.get('content') or ''
+    if isinstance(text, list):
+        text = ''.join(part.get('text', '') for part in text if isinstance(part, dict))
+    usage = result.get('usage') or {}
+    return text, usage.get('prompt_tokens'), usage.get('completion_tokens')
+
+
+def _claude(config, system, content, images, schema, timeout):
+    import anthropic
+
+    client = anthropic.Anthropic(
+        api_key=config.key,
+        base_url=config.base_url,
+        timeout=timeout,
+        max_retries=0,
+        http_client=anthropic.DefaultHttpxClient(follow_redirects=False),
+    )
+    options, output = {}, {'format': {'type': 'json_schema', 'schema': schema}}
+    if re.match(r'claude-(opus|sonnet|fable|haiku)-5', config.model):
+        output['effort'] = 'medium'
+        if 'haiku' not in config.model:
+            # 安全分类器误拒时由官方自动换一个模型重试；Haiku 不支持这个参数。
+            options = {'betas': ['server-side-fallback-2026-07-01'], 'fallbacks': 'default'}
+    try:
+        with client:
+            response = client.beta.messages.create(
+                model=config.model,
+                max_tokens=16000,
+                system=system,
+                messages=[
+                    {
+                        'role': 'user',
+                        'content': [
+                            *(
+                                {
+                                    'type': 'image',
+                                    'source': {
+                                        'type': 'base64',
+                                        'media_type': mime,
+                                        'data': base64.b64encode(raw).decode(),
+                                    },
+                                }
+                                for mime, raw in images
+                            ),
+                            {'type': 'text', 'text': content},
+                        ],
+                    }
+                ],
+                output_config=output,
+                **options,
+            )
+    except anthropic.APITimeoutError:
+        raise AIError(f'AI 服务商在 {timeout} 秒内没有回答，请稍后再试。') from None
+    except anthropic.APIConnectionError as exc:
+        raise AIError('连接不上 AI 服务商，请检查服务器能否访问外网和接口地址。', _hide(exc, config.key)) from None
+    except anthropic.APIStatusError as exc:
+        raise _failure(exc.status_code, _hide(exc.message, config.key)) from None
+    if response.stop_reason == 'refusal':
+        raise AIError('AI 服务商拒绝处理这份内容。')
+    if response.stop_reason == 'max_tokens':
+        raise AIError('内容太多，AI 没有输出完，请拆成小一些的文件。')
+    if response.stop_reason != 'end_turn':
+        raise ValueError(response.stop_reason)
+    text = next((block.text for block in reversed(response.content) if block.type == 'text'), '')
+    return text, response.usage.input_tokens, response.usage.output_tokens
+
+
+EMPTY = {'array': list, 'object': dict, 'string': str, 'integer': int, 'number': int, 'boolean': bool}
+
+
+def fit(value, schema):
+    """按结构核对 AI 的回答，去掉多余字段；对不上抛 ValueError。只支持本系统用到的几种写法。"""
+    kinds = schema['type'] if isinstance(schema['type'], list) else [schema['type']]
+    if value is None and 'null' in kinds:
+        return None
+    kind = next(name for name in kinds if name != 'null')
+    if kind == 'object':
+        fields = schema['properties']
+        if not isinstance(value, dict) or not (set(fields) & set(value) or not fields):
+            raise ValueError('object')
+        return {
+            # 不强制结构的服务商常常省略空字段，按空值处理，由业务规则判断够不够用。
+            name: fit(value[name], rule)
+            if value.get(name) is not None
+            else (None if 'null' in rule['type'] else EMPTY[rule['type']]())
+            for name, rule in fields.items()
+        }
+    if kind == 'array':
+        if not isinstance(value, list):
+            raise ValueError('array')
+        return [fit(item, schema['items']) for item in value]
+    if kind == 'string':
+        if isinstance(value, bool) or not isinstance(value, str | int | float):
+            raise ValueError('string')
+        value = str(value)
+    elif kind == 'integer':
+        if isinstance(value, bool) or not re.fullmatch(r'-?\d+(\.0+)?', str(value).strip()):
+            raise ValueError('integer')
+        value = int(float(value))
+    elif kind == 'boolean' and not isinstance(value, bool):
+        raise ValueError('boolean')
+    if 'enum' in schema and value not in schema['enum']:
+        raise ValueError('enum')
+    return value
+
+
+def _parsed(text, schema):
+    text = re.sub(r'<think>.*?</think>', '', text, flags=re.S)
+    start, end = text.find('{'), text.rfind('}')
+    if start < 0 or end < start:
+        raise ValueError('no json')
+    return fit(json.loads(text[start : end + 1]), schema)
+
+
+def _call(config, system, content, images, schema, timeout):
+    """一次调用；不访问数据库，可以放进线程。返回 (结果, 输入 token, 输出 token)。"""
+    send = _claude if config.provider.kind == ANTHROPIC else _openai
+    for attempt in (1, 2):
+        try:
+            text, tokens_in, tokens_out = send(config, system, content, images, schema, timeout)
+            return _parsed(text, schema), tokens_in, tokens_out
+        except ValueError:
+            # 偶尔答非所问，再问一次通常就好；仍不行说明这个模型不适合。
+            if attempt == 2:
+                raise AIError('AI 的回答不符合要求的格式，请重试；多次出现请管理员换一个模型。') from None
+
+
+def ask(system, contents, schema, *, actor, purpose, source='', images=None, timeout=TIMEOUT, config=None):
+    """问一次或同时问多次，按顺序返回结果；contents 为文字列表，images 为与之对应的图片列表。
+
+    每次提问都写审计：谁、为哪个文件、发给哪家、用了多少。不记录发送的内容。
+    """
+    config = config or current()
+    if not config:
+        raise AIError('还没有启用 AI 识别，请管理员在“设置 → AI 识别”里选择服务商。')
+    images = images or [()] * len(contents)
+    started = time.monotonic()
+    detail = {
+        'provider': config.provider.key,
+        'model': config.model,
+        'file': source,
+        'images': sum(len(group) for group in images),
+    }
+    try:
+        jobs = [
+            (config, system, content, group, schema, timeout) for content, group in zip(contents, images, strict=True)
+        ]
+        if len(jobs) == 1:
+            answers = [_call(*jobs[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                answers = list(pool.map(lambda job: _call(*job), jobs))
+        detail.update(
+            tokens_in=sum(answer[1] or 0 for answer in answers), tokens_out=sum(answer[2] or 0 for answer in answers)
+        )
+        return [answer[0] for answer in answers]
+    except AIError as exc:
+        detail['error'] = exc.detail or exc.message
+        logger.warning('AI 识别失败（%s %s）：%s', config.provider.key, config.model, detail['error'])
+        raise
+    finally:
+        detail['seconds'] = round(time.monotonic() - started, 1)
+        AuditLog.objects.create(actor=actor, operation='ai.ask', resource=f'ai:{purpose}', detail=detail)
+
+
+def list_models(config):
+    if config.provider.kind == ANTHROPIC:
+        import anthropic
+
+        client = anthropic.Anthropic(
+            api_key=config.key,
+            base_url=config.base_url,
+            timeout=20,
+            max_retries=0,
+            http_client=anthropic.DefaultHttpxClient(follow_redirects=False),
+        )
+        try:
+            with client:
+                return [model.id for model in client.models.list(limit=100)]
+        except anthropic.APIConnectionError as exc:
+            raise AIError('连接不上 AI 服务商，请检查服务器能否访问外网。', _hide(exc, config.key)) from None
+        except anthropic.APIStatusError as exc:
+            raise _failure(exc.status_code, _hide(exc.message, config.key)) from None
+    body = _http(config, '/models', timeout=20)
+    rows = body.get('data') if isinstance(body, dict) else body
+    names = {str(row['id']) for row in rows or [] if isinstance(row, dict) and row.get('id')}
+    if not names:
+        raise AIError('服务商没有返回模型列表，请在它的控制台查看模型名称后手工填写。')
+    return sorted(names)[:1000]
+
+
+# 一张写着 4827 的小图：连接测试时用来确认模型真的能看图，而不是只看它自己怎么说。
+VISION_ANSWER = '4827'
+VISION_SAMPLE = base64.b64decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAUAAAACCCAAAAAASrE59AAABCklEQVR42u3aOQ6AMAxFQd//0tBRBURkx2KZV0OA6b5EbEoVCAACBAhQ'
+    'AAECBCiAAAECFECAAAEKIECAAAUQIECAAggQIECVA8bR/B2jOk6J6QACBAgQIECAAAECBPgEwMxLZ66rflrROwMECBAgQIAAAQIECHAh4OjA'
+    'XsB1AzM1TgECBAgQIECAAAECBFgOWDOurmdgzQf3sgEECBAgQIAAAQIECLAHMPMz2PcmH0CAAAECBAgQIECAAFcC9n5w9XAECBAgQIAAAQIE'
+    'CBDgnwHvTsOOWQkQIECAAAECBAgQIMC3AwogQIAAAQogQIAABRAgQIACCBAgQAEECBCgAAIECFAAAQIEqJN2PnG36vdz1d0AAAAASUVORK5C'
+    'YII='
+)
+
+
+def _answer_schema():
+    return {
+        'type': 'object',
+        'properties': {'answer': {'type': 'string'}},
+        'required': ['answer'],
+        'additionalProperties': False,
+    }
+
+
+def test_connection(actor):
+    company = _company()
+    config = _configured(company)
+    if not config:
+        raise ValidationError('请先填写服务商、模型名称和密钥并保存。')
+    started = time.monotonic()
+    result = {'at': timezone.now().isoformat(), 'model': config.model, 'text': False, 'vision': False, 'error': ''}
+    questions = (
+        ('text', '把“客户名称、数量、单价”中的第二个词原样填进 answer。', None, '数量'),
+        ('vision', '图片里写着一个四位数字，把它填进 answer。', [[('image/png', VISION_SAMPLE)]], VISION_ANSWER),
+    )
+    for name, question, images, expected in questions:
+        try:
+            answer = ask(
+                '你是连接测试程序，按要求回答。',
+                [question],
+                _answer_schema(),
+                actor=actor,
+                purpose='test',
+                images=images,
+                timeout=60,
+                config=config,
+            )[0]['answer']
+            result[name] = expected in answer
+            if not result[name] and name == 'text':
+                result['error'] = f'接口能连上，但回答不对：{answer[:50]}'
+        except AIError as exc:
+            if name == 'text':
+                result['error'] = exc.message + (f'（服务商返回：{exc.detail}）' if exc.detail else '')
+                break
+    result['seconds'] = round(time.monotonic() - started, 1)
+    with transaction.atomic():
+        company = Company.objects.select_for_update().get(pk=1)
+        # 测试期间别人改了设置，这次的结果就不属于新设置。
+        if _configured(company) == config:
+            company.ai_settings = {**company.ai_settings, 'tested': result}
+            company.save(update_fields=['ai_settings'])
+    return result
+
+
+class AISettingsView(PermissionMixin, APIView):
+    read_roles = write_roles = ADMIN
+
+    def get(self, request):
+        return Response(settings_snapshot())
+
+    def post(self, request):
+        return Response(update_settings(request.user, request.headers.get('Idempotency-Key'), request.data))
+
+
+class AIModelsView(PermissionMixin, APIView):
+    """取服务商的模型列表，填写设置时用；带来的密钥只用这一次，不保存。"""
+
+    read_roles = write_roles = ADMIN
+
+    def post(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        company = _company()
+        provider, base_url, same_place = _choice(data, company.ai_settings or {})
+        key = _text_field(data, 'api_key', '密钥', 1000) or (_key(company) if same_place else '')
+        if not key and provider.key != 'custom':
+            raise ValidationError({'api_key': '请先填写密钥。'})
+        try:
+            return Response({'models': list_models(Config(provider, base_url, '', key))})
+        except AIError as exc:
+            raise ValidationError(exc.message + (f'（服务商返回：{exc.detail}）' if exc.detail else '')) from exc
+
+
+class AITestView(PermissionMixin, APIView):
+    read_roles = write_roles = ADMIN
+
+    def post(self, request):
+        return Response(test_connection(request.user))
