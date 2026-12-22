@@ -404,7 +404,7 @@ SHARED_UI_BROWSERS = (
 # 按前缀匹配、先匹配先用；只在文件名未命中 MODULE_FILES 时使用。新增的未登记路径仍然失败，不静默漏测。
 SHARED_PATHS = (
     # 岗位助手按岗位读取各模块数据。
-    (('backend/apps/business/services/agents/',), ('projects', 'purchases', 'finance', 'hr')),
+    (('backend/apps/business/services/agents/',), ('sales', 'projects', 'purchases', 'finance', 'hr')),
     # This API only downloads BOM rows; generic request/download paths remain shared below.
     (('frontend/src/api/bom.ts', 'frontend/src/api/bom.spec.ts'), ('bom',)),
     # 缺料行的「已取消采购」提示，用于 BOM 缺料、选料下单和合并采购。

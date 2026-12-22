@@ -13,6 +13,7 @@ from apps.business.models import (
     AgentSuggestion,
     BankMatch,
     BankRecord,
+    Delivery,
     Entry,
     Inquiry,
     Item,
@@ -20,6 +21,7 @@ from apps.business.models import (
     Payment,
     PurchaseLine,
     PurchaseOrder,
+    SalesOrder,
     Task,
 )
 from apps.business.services.agents import registry
@@ -54,6 +56,7 @@ class AutoTests(AgentFixtures, TestCase):
             'finance': set(registry.AGENTS['finance'].kinds) - {'bank_history'},
             'purchasing': {'shortage_manual', 'low_stock', 'returned_purchase', 'stale_draft'},
             'project': {'over_budget', 'stale_forecast'},
+            'sales': {'pending_quote', 'stale_sale'},
             'hr': {'attendance_missing', 'attendance_pending', 'payroll_stuck', 'leave_balance'},
         }
         for name, agent in registry.AGENTS.items():
@@ -297,3 +300,89 @@ class AutoTests(AgentFixtures, TestCase):
             self.run_auto('hr_admin', 'hr', enable=False)
         self.assertEqual(card.call_count, 1)
         self.assertEqual(self.rows('contract')[-1].status, 'auto')
+
+    def sale(self, *, days=2, manager='sales_manager', **values):
+        """建一张 days 天前建立、之后没动过的销售单。"""
+        self.customer.email = 'buyer@customer.example.com'
+        self.customer.save()
+        sale = SalesOrder.objects.create(
+            code=f'SO-T{SalesOrder.objects.count()}',
+            name='检测线',
+            customer=self.customer,
+            manager=self.users[manager],
+            **values,
+        )
+        when = timezone.now() - timedelta(days=days)
+        SalesOrder.objects.filter(pk=sale.pk).update(created_at=when, updated_at=when)
+        return sale
+
+    def run_sales(self, role='sales_manager', *, enable=True):
+        configure_mail()
+        with FakeMail() as box:
+            self.run_auto(role, 'sales', enable=enable)
+        return box.sent
+
+    def test_customer_is_asked_for_missing_requirements_and_listed_questions(self):
+        self.sale()
+        self.sale(requirements='节拍 12 秒\n\n【要问客户的问题】\n- 产能按几班计算？\n- 请问付款要求有什么要求？')
+        self.sale(manager='general_manager')
+        letters = self.run_sales()
+        self.assertEqual([letter.to for letter in letters], [['buyer@customer.example.com']] * 2)
+        self.assertIn('技术要求', letters[0].body)
+        self.assertIn('1. 产能按几班计算？', letters[1].body)
+        self.assertNotIn('付款要求', letters[1].body)
+        self.assertIn(f'联系人：{self.users["sales_manager"].username}', letters[1].body)
+        self.assertEqual(self.run_sales(enable=False), [])
+
+    def test_questions_are_mailed_once_then_left_to_the_owner(self):
+        self.sale(requirements='【要问客户的问题】\n- 产能按几班计算？')
+        self.assertEqual(len(self.run_sales()), 1)
+        AgentSuggestion.objects.filter(status='auto').update(handled_at=timezone.now() - timedelta(days=8))
+        self.assertEqual(self.run_sales(enable=False), [])
+        self.assertIn('请你跟进', self.suggestion('ask_customer').result['blocked'])
+
+    def test_quote_is_followed_up_without_amounts_but_old_ones_are_left_alone(self):
+        self.sale(days=9, status='quoted', quote_amount='386000', requirements='x')
+        self.sale(days=100, status='quoted', quote_amount='386000', requirements='x')
+        self.sale(days=100)
+        letters = self.run_sales()
+        self.assertEqual(len(letters), 1)
+        self.assertIn('方案和报价', letters[0].body)
+        self.assertNotIn('386', letters[0].body)
+        self.assertEqual(AgentSuggestion.objects.filter(kind='stale_sale', status='open').count(), 2)
+        self.assertEqual(set(SalesOrder.objects.values_list('status', flat=True)), {'quoted', 'draft'})
+
+    def test_pricing_is_left_to_a_person(self):
+        self.sale(days=4, requirements='节拍 12 秒')
+        self.assertEqual(self.run_sales(), [])
+        self.assertEqual(self.suggestion('pending_quote').status, 'open')
+
+    def test_shipping_and_warranty_notices(self):
+        project = self.active_project()
+        self.customer.email = 'buyer@customer.example.com'
+        self.customer.save()
+        for code, shipped, warranty in (('D1', 0, None), ('D2', -9, None), ('D3', -400, 20)):
+            Delivery.objects.create(
+                code=code,
+                project=project,
+                quantity=1,
+                shipped_date=self.today(shipped),
+                accepted_date=self.today(-380) if warranty else None,
+                warranty_until=self.today(warranty) if warranty else None,
+                logistics_info='示例物流 123' if code == 'D1' else '',
+            )
+        subjects = sorted(letter.subject for letter in self.run_sales('general_manager'))
+        self.assertEqual(subjects, ['“自动装配线”已发货', '“自动装配线”质保即将到期'])
+        self.assertEqual(self.run_sales('general_manager', enable=False), [])
+
+    def test_long_unaccepted_delivery_is_not_mailed(self):
+        project = self.active_project()
+        self.customer.email = 'buyer@customer.example.com'
+        self.customer.save()
+        for code, days in (('D1', -20), ('D2', -200)):
+            Delivery.objects.create(code=code, project=project, quantity=1, shipped_date=self.today(days))
+        configure_mail()
+        with FakeMail() as box:
+            self.run_auto('manager', 'project')
+        self.assertEqual(len(box.sent), 1)
+        self.assertEqual(self.suggestion('pending_acceptance').payload, {})

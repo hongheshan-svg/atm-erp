@@ -142,7 +142,7 @@ def _act(agent, owner):
             continue
         tried = AgentSuggestion.objects.filter(agent=row.agent, kind=row.kind, key=row.key, status='auto').count()
         problem = ''
-        if tried >= AUTO_LIMIT:
+        if tried >= row.payload.get('times', AUTO_LIMIT):
             problem = f'已经自动办过 {tried} 次还没解决，请你跟进。'
         elif sends:
             problem = outbox.blocked(row.payload)

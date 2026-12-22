@@ -26,6 +26,7 @@ MILESTONE_AHEAD_DAYS = 7
 ASSEMBLY_AHEAD_DAYS = 14
 ACCEPTANCE_WAIT_DAYS = 14
 PUNCH_WAIT_DAYS = 14
+MAIL_WITHIN_DAYS = 90  # 发货更久的不再自动给客户发信，多半是漏登验收
 
 
 def _name(user):
@@ -261,7 +262,7 @@ def _acceptance(ids, today):
                     '麻烦协助确认安装调试情况和终验收时间。如有问题请直接告诉我们。谢谢！'
                 ),
                 payload={'to': 'partner', 'partner': project.customer_id, 'subject': '请协助确认设备验收'}
-                if project.customer_id
+                if project.customer_id and days <= MAIL_WITHIN_DAYS
                 else {},
                 urgent=days >= 30,
             )
