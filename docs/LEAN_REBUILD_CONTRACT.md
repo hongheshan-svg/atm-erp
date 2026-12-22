@@ -485,6 +485,17 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `POST /api/business/expense-claims/read-ticket/` | 识别报销票据，返回逐张内容、提示、已报过的报销单号和签名的 `token`；不写入。创建报销单时用 `ticket_tokens` 原样交回，号码存入 `ticket_numbers` |
 | `GET/POST /api/business/sales/read-contract/` | 识别签署的合同，返回收款节点、对应销售单和不一致之处；不写入，仍经 `sign` 签约 |
 | `GET/POST /api/business/ask/` | `{question, previous?}`；AI 只返回查询条件，由程序按提问人权限取数计算，返回条件、表格和合计；只读 |
+| `GET/POST /api/business/inquiries/{id}/read-quote/` | 识别供应商报价单，返回可预填的含税单价、原值和提示；不写入，仍经 `quote` 保存 |
+| `GET/POST /api/business/reconciliations/supplier-monthly/compare/` | 供应商对账单与当月收退货比对，只列差异；只读 |
+| `GET/POST /api/business/purchases/read-reply/` | 识别供应商回复的交期，返回对应明细；不写入，仍经原跟进动作保存 |
+| `GET /api/business/items/duplicates/`，`GET/POST …/items/judge-similar/`，`POST …/items/{id}/read-title-block/` | 疑似重复物料；请 AI 判断拿不准的（只发名称、规格、品牌）；识别图纸标题栏。均不写入 |
+| `GET/POST /api/business/field-notes/` | 现场速记拆成预填卡片；保存走任务、整改项、工时草稿原接口 |
+| `GET/POST /api/business/sales/{id}/read-requirements/`，`GET …/similar-projects/` | 整理客户技术要求；按关键词找本人可见的类似项目，看不到的金额不返回 |
+| `GET/POST /api/business/reports/weekly/` | `scope=business\|project`；`GET` 为程序稿，`POST` 请 AI 润色（须 `report_polish` 已打开） |
+| `GET /api/business/agents/suggestions/`，`POST …/{id}/confirm\|done\|dismiss/`，`POST …/agents/check/` | 岗位助手建议，仅负责人本人；`confirm` 带 `digest`，按现状重查后走原业务服务 |
+| `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, owner}`，另看运行情况和采用数量，看不到建议内容 |
 | `POST /api/business/hr-payroll/import-tax/preview/` | 财务预览个税文件（`month`、`run_type`、`file`，可带 `mapping`），返回 `token`；`import-tax` 凭 `token` 确认，仍接受标准格式文件 |
 
 各导入预览接口（含承兑汇票、考勤、个税）可带 `mapping`（JSON：`sheet`、`header_row`、`columns`、`defaults`），响应的 `recognized` 说明列对应关系及由谁认出。确认过的对应关系存于 `lean_import_layout`，只含表头，不含业务数据，清空业务模块时保留。
+
+岗位助手没有自己的权限：以负责人的数据范围查询，确认时以负责人本人账号重新授权。可按日幂等地运行 `python manage.py run_agents`；没有定时任务时，由负责人当天首次打开工作台触发。
