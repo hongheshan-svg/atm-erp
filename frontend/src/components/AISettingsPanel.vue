@@ -11,7 +11,7 @@ type Provider = { key: string; name: string; region: string; base_url: string; m
 const regions: [string, string][] = [['cn', '国内服务商'], ['global', '境外服务商'], ['custom', '自己填写']]
 
 const saved = ref<Row | null>(null)
-const form = ref({ enabled: false, provider: '', base_url: '', model: '', documents: false, report_polish: false, api_key: '' })
+const form = ref({ enabled: false, provider: '', base_url: '', model: '', documents: false, report_polish: false, price_in: '', price_out: '', monthly_limit: '', api_key: '' })
 const models = ref<string[]>([])
 const busy = ref('')
 const error = ref('')
@@ -27,12 +27,12 @@ const provider = computed(() => providers.value.find(item => item.key === form.v
 const samePlace = computed(() => form.value.provider === saved.value?.provider && form.value.base_url.trim() === saved.value?.base_url)
 const keyKept = computed(() => samePlace.value && saved.value?.key_configured)
 const suggestions = computed(() => models.value.length ? models.value : provider.value?.models || [])
-const dirty = computed(() => !!saved.value && (!samePlace.value || !!form.value.api_key || ['enabled', 'model', 'documents', 'report_polish'].some(name => (form.value as Row)[name] !== saved.value![name])))
+const dirty = computed(() => !!saved.value && (!samePlace.value || !!form.value.api_key || ['enabled', 'model', 'documents', 'report_polish', 'price_in', 'price_out', 'monthly_limit'].some(name => ((form.value as Row)[name] || '') !== (saved.value![name] || ''))))
 const tested = computed(() => saved.value?.tested)
 
 function apply(data: Row) {
   saved.value = data
-  form.value = { enabled: data.enabled, provider: data.provider, base_url: data.base_url, model: data.model, documents: data.documents, report_polish: !!data.report_polish, api_key: '' }
+  form.value = { enabled: data.enabled, provider: data.provider, base_url: data.base_url, model: data.model, documents: data.documents, report_polish: !!data.report_polish, price_in: data.price_in || '', price_out: data.price_out || '', monthly_limit: data.monthly_limit || '', api_key: '' }
 }
 function choose() {
   form.value.base_url = provider.value?.base_url || ''
@@ -66,7 +66,27 @@ const test = () => run('test', async () => {
   apply(await read('/core/ai/settings/'))
   if (result.error) error.value = result.error
 })
-onMounted(load)
+const months = Array.from({ length: 12 }, (_, back) => {
+  const day = new Date()
+  day.setDate(1)
+  day.setMonth(day.getMonth() - back)
+  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}`
+})
+const month = ref(months[0]!)
+const usage = ref<Row | null>(null)
+const usageError = ref('')
+async function loadUsage() {
+  const wanted = month.value
+  usageError.value = ''
+  try {
+    const result = await read('/core/ai/usage/', { month: wanted })
+    if (wanted === month.value) usage.value = result
+  } catch (e) { usageError.value = message(e) }
+}
+const count = (value: number) => value.toLocaleString('zh-CN')
+const yuan = (value: string) => `¥${Number(value).toFixed(2)}`
+const breakdowns = computed(() => usage.value ? [['用途', usage.value.by_purpose], ['模型', usage.value.by_model], ['使用人', usage.value.by_person]] as [string, Row[]][] : [])
+onMounted(() => { void load(); void loadUsage() })
 </script>
 
 <template>
@@ -98,6 +118,15 @@ onMounted(load)
         <p><strong>周报润色：</strong>默认关闭。周报不用 AI 也能生成和复制。开启后，点“AI 润色”会把项目名称、客户名称、金额和日期发给所选的服务商；名称先换成代号再发送，金额和日期照原样发送。</p>
         <label class="ai-check"><input v-model="form.report_polish" type="checkbox" aria-label="允许 AI 润色周报" :disabled="!!busy" /><span>允许 AI 润色经营周报和项目周报（会发送项目名称、客户名称和金额）</span></label>
       </fieldset>
+      <fieldset class="ai-scope">
+        <legend>费用和每月上限</legend>
+        <p class="muted">单价按服务商官网的报价填写（元／每百万 token），用来估算费用；实际以服务商账单为准。到了上限就暂停识别，下个月自动恢复。</p>
+        <div class="ai-grid">
+          <label class="field"><span>输入单价</span><input v-model.trim="form.price_in" inputmode="decimal" placeholder="选填" :disabled="!!busy" /></label>
+          <label class="field"><span>输出单价</span><input v-model.trim="form.price_out" inputmode="decimal" placeholder="选填" :disabled="!!busy" /></label>
+          <label class="field"><span>每月上限（元）</span><input v-model.trim="form.monthly_limit" inputmode="decimal" placeholder="留空不限制" :disabled="!!busy" /></label>
+        </div>
+      </fieldset>
       <div class="toolbar">
         <el-button type="primary" native-type="submit" :loading="busy === 'save'" :disabled="!!busy || !form.provider">保存</el-button>
         <el-button :loading="busy === 'models'" :disabled="!!busy || !form.provider" @click="fetchModels">获取模型列表</el-button>
@@ -106,6 +135,22 @@ onMounted(load)
       </div>
       <p v-if="tested" role="status">上次测试 {{ dateTimeText(tested.at) }}：表格识别{{ tested.text ? '可用' : '不可用' }}，PDF 和照片识别{{ tested.vision ? '可用' : '不可用（该模型可能不能看图）' }}。</p>
     </form>
+    <section class="ai-usage" aria-label="AI 用量">
+      <header><h3>用量</h3><label>月份 <select v-model="month" @change="loadUsage"><option v-for="value in months" :key="value" :value="value">{{ value }}</option></select></label></header>
+      <el-alert v-if="usageError" :title="usageError" type="error" :closable="false" role="alert" />
+      <template v-if="usage">
+        <el-alert v-if="usage.reached" :title="`已到每月上限 ${usage.limit} 元，AI 识别暂停。`" type="error" :closable="false" />
+        <el-alert v-else-if="usage.near" :title="`已用到每月上限 ${usage.limit} 元的八成以上。`" type="warning" :closable="false" />
+        <p>共 {{ count(usage.total.calls) }} 次<template v-if="usage.total.failed">（{{ count(usage.total.failed) }} 次没成功）</template>，输入 {{ count(usage.total.tokens_in) }}、输出 {{ count(usage.total.tokens_out) }} token<template v-if="usage.priced || Number(usage.total.cost)">，估算 {{ yuan(usage.total.cost) }}</template>。</p>
+        <p v-if="usage.unpriced_calls" class="muted">其中 {{ count(usage.unpriced_calls) }} 次调用时还没填单价，没有计入费用。</p>
+        <div v-if="usage.total.calls" class="ai-usage-tables">
+          <table v-for="[name, rows] in breakdowns" :key="name">
+            <thead><tr><th>{{ name }}</th><th>次数</th><th>token</th><th>估算费用</th></tr></thead>
+            <tbody><tr v-for="row in rows" :key="row.label"><td>{{ row.label || '—' }}</td><td>{{ count(row.calls) }}</td><td>{{ count(row.tokens_in + row.tokens_out) }}</td><td>{{ yuan(row.cost) }}</td></tr></tbody>
+          </table>
+        </div>
+      </template>
+    </section>
   </section>
 </template>
 
@@ -118,4 +163,10 @@ onMounted(load)
 .ai-check input { width: auto; min-height: 0; flex: none; }
 .ai-scope { padding: 8px 14px 12px; border: 1px solid var(--brand-line); border-radius: 8px; }
 .ai-scope p { margin: 6px 0; }
+.ai-usage { margin-top: 20px; }
+.ai-usage header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ai-usage-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+.ai-usage table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ai-usage th, .ai-usage td { padding: 6px 8px; border-bottom: 1px solid var(--surface-border); text-align: right; font-variant-numeric: tabular-nums; }
+.ai-usage th:first-child, .ai-usage td:first-child { text-align: left; }
 </style>

@@ -355,6 +355,35 @@ class AutoTests(AgentFixtures, TestCase):
         self.assertEqual(self.run_sales(enable=False), [])
         self.assertIn('请你跟进', self.suggestion('ask_customer').result['blocked'])
 
+    def test_background_runs_once_on_working_days_after_the_hour(self):
+        from datetime import datetime
+
+        from apps.business.services.agents import runner
+
+        self.enable('purchasing', 'purchaser')
+        tuesday = timezone.make_aware(datetime(2026, 12, 22, 9, 0))
+
+        def at(moment):
+            before = AgentRun.objects.count()
+            with patch('django.utils.timezone.now', return_value=moment):
+                runner.daily()
+            return AgentRun.objects.count() - before
+
+        settings = self.setting_rows()
+        settings.update(updated_at=tuesday - timedelta(hours=1))
+        self.assertEqual(at(tuesday), 0)
+        settings.update(updated_at=tuesday - timedelta(days=3))
+        self.assertEqual(at(tuesday - timedelta(hours=1)), 0)
+        self.assertEqual(at(tuesday + timedelta(days=4)), 0)
+        self.assertEqual(at(tuesday), 1)
+        self.assertEqual(at(tuesday + timedelta(minutes=5)), 0)
+
+    @staticmethod
+    def setting_rows():
+        from apps.business.models import AgentSetting
+
+        return AgentSetting.objects.all()
+
     def test_quote_is_followed_up_without_amounts_but_old_ones_are_left_alone(self):
         self.sale(days=9, status='quoted', quote_amount='386000', requirements='x')
         self.sale(days=100, status='quoted', quote_amount='386000', requirements='x')

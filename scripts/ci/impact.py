@@ -511,6 +511,7 @@ SHARED_PATHS = (
         # AI 服务商设置在设置页，识别用在各导入入口和收件目录。
         (
             'backend/apps/core/ai.py',
+            'backend/apps/core/background.py',
             'backend/apps/core/crypto.py',
             'backend/apps/core/tests/ai_server.py',
             'frontend/src/components/AISettingsPanel.vue',

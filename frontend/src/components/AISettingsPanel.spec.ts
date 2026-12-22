@@ -13,7 +13,9 @@ const state = {
     { key: 'custom', name: '自定义', region: 'custom', base_url: '', models: [], docs: '', note: '' },
   ],
 }
-beforeEach(() => { vi.resetAllMocks(); vi.mocked(read).mockResolvedValue(state); vi.mocked(write).mockResolvedValue(state) })
+const spent = { calls: 12, failed: 1, tokens_in: 34000, tokens_out: 5600, cost: '1.2345' }
+const usage = { month: '2026-12', priced: true, unpriced_calls: 0, limit: '1', reached: true, near: true, total: spent, by_purpose: [{ label: '识别发票', ...spent }], by_model: [], by_person: [] }
+beforeEach(() => { vi.resetAllMocks(); vi.mocked(read).mockImplementation(async path => path.endsWith('usage/') ? usage : state); vi.mocked(write).mockResolvedValue(state) })
 async function render() {
   const wrapper = mount(AISettingsPanel, { global: { plugins: [ElementPlus] } })
   await flushPromises()
@@ -37,7 +39,7 @@ it('换服务商带出地址和模型，并要求重新填写密钥', async () =
   await wrapper.get('input[type=password]').setValue(' k-1 ')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', documents: false, report_polish: false, api_key: 'k-1' }, expect.any(String))
+  expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', documents: false, report_polish: false, price_in: '', price_out: '', monthly_limit: '', api_key: 'k-1' }, expect.any(String))
 })
 
 it('没改密钥时不提交密钥字段', async () => {
@@ -56,4 +58,17 @@ it('周报润色默认关闭，开关旁写明发送内容，勾选后随设置�
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(write).toHaveBeenCalledWith('/core/ai/settings/', expect.objectContaining({ report_polish: true }), expect.any(String))
+})
+
+it('显示本月用量和估算费用，到上限时说明已暂停；单价和上限随设置保存', async () => {
+  const wrapper = await render()
+  expect(read).toHaveBeenCalledWith('/core/ai/usage/', { month: expect.stringMatching(/^\d{4}-\d{2}$/) })
+  expect(wrapper.get('.ai-usage').text()).toContain('估算 ¥1.23')
+  expect(wrapper.get('.ai-usage').text()).toContain('识别发票')
+  expect(wrapper.text()).toContain('已到每月上限 1 元，AI 识别暂停')
+  const [price] = wrapper.findAll('input[inputmode=decimal]')
+  await price!.setValue('2.5')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/core/ai/settings/', expect.objectContaining({ price_in: '2.5', monthly_limit: '' }), expect.any(String))
 })

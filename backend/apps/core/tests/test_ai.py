@@ -1,9 +1,12 @@
 import base64
 import json
+from datetime import timedelta
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User
@@ -253,6 +256,41 @@ class AICallTests(AIFixtures):
                         self.ask()
                     self.assertIn('跳转', caught.exception.message)
             self.assertEqual(target.requests, [])
+
+    def test_cost_is_estimated_and_the_monthly_limit_stops_new_calls(self):
+        answers = [{'name': '甲', 'rows': ['一']}, GOOD, GOOD]
+        with FakeAI(lambda body, path: answers.pop(0)) as server:
+            configure(f'{server.url}/v1')
+            company = Company.objects.get(pk=1)
+            company.ai_settings.update(price_in='1000', price_out='2000', monthly_limit='0.0001')
+            company.save()
+            self.ask()
+            self.assertEqual(len(server.requests), 2)
+            log = AuditLog.objects.filter(operation='ai.ask').get()
+            # 答非所问的那一次也算钱。
+            single = ai._cost(company.ai_settings, log.detail['tokens_in'] // 2, log.detail['tokens_out'] // 2)
+            self.assertGreater(single, 0)
+            self.assertEqual(Decimal(log.detail['cost']), single * 2)
+            with self.assertRaisesMessage(ai.AIError, '已到上限 0.0001 元'):
+                self.ask()
+            self.assertEqual(len(server.requests), 2)
+            log.created_at = timezone.now() - timedelta(days=40)
+            log.save()
+            self.ask()
+        now = self.client_for(self.admin).get('/api/core/ai/usage/').data
+        self.assertEqual((now['total']['calls'], now['reached'], now['by_person'][0]['label']), (1, True, 'ai-admin'))
+        past = self.client_for(self.admin).get(f'/api/core/ai/usage/?month={log.created_at:%Y-%m}').data
+        self.assertEqual(past['total']['calls'], 1)
+        self.assertEqual(self.client_for(self.admin).get('/api/core/ai/usage/?month=x').status_code, 400)
+        self.assertEqual(self.client_for(self.finance).get('/api/core/ai/usage/').status_code, 403)
+
+    def test_a_limit_needs_prices(self):
+        configure('https://a.example.com/v1')
+        self.assertEqual(self.save({'monthly_limit': '100'}).status_code, 400)
+        self.assertEqual(self.save({'monthly_limit': '-1'}, 'k2').status_code, 400)
+        saved = self.save({'monthly_limit': '100', 'price_in': '2', 'price_out': '8.5'}, 'k3')
+        self.assertEqual((saved.status_code, saved.data['monthly_limit'], saved.data['price_out']), (200, '100', '8.5'))
+        self.assertEqual(self.save({'monthly_limit': ''}, 'k4').data['monthly_limit'], '')
 
     def test_retries_stop_before_the_proxy_gives_up(self):
         configure('http://127.0.0.1:1/v1')

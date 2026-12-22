@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import time
+from datetime import time as clock
 from datetime import timedelta
 from functools import partial
 
@@ -33,6 +34,7 @@ AUTO_LIMIT = 3  # 同一件事自动办过几次还没解决，就交给人
 REPEAT_DAYS = 30  # 解决后又出现的，这些天内办过的次数仍然算数
 BUDGET = 120  # 一次最多连续办多少秒，其余下次再办
 SEND_LIMIT = 30  # 一次最多发几条，其余下次再发
+DAILY_AT = clock(8, 30)  # 工作日这个时间以后由后台自动查，负责人不用打开工作台
 RECENT_DAYS = 7  # 工作台显示最近几天自动办的事
 HANDLED = '这条建议已经处理过了，请刷新。'
 
@@ -253,6 +255,17 @@ def run(name, *, force=False, today=None, wait=True, retry_failed=False):
         )
         save(record, setting.owner)
         return record
+
+
+def daily():
+    """后台巡查：工作日到点后每个助手查一次。当天刚启用或改过设置的，从下一个工作日开始，免得一保存就发信。"""
+    now = timezone.localtime()
+    if now.weekday() > 4 or now.time() < DAILY_AT:
+        return
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    for name in AgentSetting.objects.filter(enabled=True, updated_at__lt=midnight).values_list('name', flat=True):
+        if name in AGENTS:
+            run(name, wait=False)
 
 
 def run_all(*, force=False):

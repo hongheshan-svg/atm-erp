@@ -17,9 +17,15 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
 
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import transaction
+from django.db.models import BigIntegerField, Count, DecimalField, Q, Sum, Value
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -253,7 +259,12 @@ class AIError(Exception):
 
     def __init__(self, message, detail=''):
         super().__init__(message)
-        self.message, self.detail = message, detail
+        self.message, self.detail, self.tokens = message, detail, (0, 0)
+
+    def after(self, tokens_in, tokens_out):
+        """没有成功，但前面已经用掉的 token 照样要付钱。"""
+        self.tokens = (tokens_in, tokens_out)
+        return self
 
 
 class _Refused(AIError):
@@ -302,6 +313,115 @@ def status(company=None):
     }
 
 
+# ---- 用量和费用 ----
+
+PURPOSES = {
+    'columns': '认表格的列',
+    'table': '抄录 PDF、照片里的表格',
+    'invoice': '识别发票',
+    'data-question': '问数据',
+    'field-note': '现场速记',
+    'requirements': '整理客户技术要求',
+    'supplier-reply': '识别供应商回复',
+    'supplier-quote': '识别供应商报价',
+    'supplier-statement': '识别供应商对账单',
+    'delivery-note': '识别送货单',
+    'expense-ticket': '识别报销票据',
+    'sales-contract': '核对销售合同',
+    'material-match': '判断相似物料',
+    'title-block': '识别图纸标题栏',
+    'weekly_report': '周报润色',
+    'test': '连接测试',
+}
+MILLION = Decimal(1_000_000)
+AMOUNTS = {'price_in': '输入单价', 'price_out': '输出单价', 'monthly_limit': '每月上限'}
+
+
+def _amount(value, name):
+    text = str(value if value is not None else '').strip()
+    if not text:
+        return ''
+    if not re.fullmatch(r'\d{1,7}(\.\d{1,4})?', text):
+        raise ValidationError({name: f'{AMOUNTS[name]}请填写不超过 4 位小数的正数，不限制就留空。'})
+    return text
+
+
+def _cost(saved, tokens_in, tokens_out):
+    """按填写的单价（元/百万 token）估算；没填单价返回 None。"""
+    if not saved.get('price_in') or not saved.get('price_out'):
+        return None
+    total = tokens_in * Decimal(saved['price_in']) + tokens_out * Decimal(saved['price_out'])
+    return (total / MILLION).quantize(Decimal('0.0001'))
+
+
+def _month_logs(day=None):
+    start = (day or timezone.localtime()).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = (start + timedelta(days=32)).replace(day=1)
+    return AuditLog.objects.filter(operation='ai.ask', created_at__gte=start, created_at__lt=end)
+
+
+def _number(name, output):
+    return Coalesce(Sum(Cast(KeyTextTransform(name, 'detail'), output)), Value(0), output_field=output)
+
+
+def _totals():
+    money = DecimalField(max_digits=18, decimal_places=4)
+    return {
+        'calls': Count('pk'),
+        'failed': Count('pk', filter=Q(detail__has_key='error')),
+        'tokens_in': _number('tokens_in', BigIntegerField()),
+        'tokens_out': _number('tokens_out', BigIntegerField()),
+        'cost': _number('cost', money),
+    }
+
+
+def _require_budget(saved):
+    limit = saved.get('monthly_limit')
+    if limit and _month_logs().aggregate(**_totals())['cost'] >= Decimal(limit):
+        raise AIError(
+            f'本月 AI 费用已到上限 {limit} 元，暂停识别。请手工处理，或请管理员在“设置 → AI 识别”里调整上限。'
+        )
+
+
+def usage(month=''):
+    """一个月用了多少：按用途、模型、人分别合计。费用是调用当时按单价估算的，以服务商账单为准。"""
+    day = timezone.localtime()
+    if month:
+        try:
+            day = timezone.make_aware(datetime.strptime(month, '%Y-%m'))
+        except ValueError as exc:
+            raise ValidationError({'month': '月份格式为 YYYY-MM。'}) from exc
+    logs, saved = _month_logs(day), _company().ai_settings or {}
+
+    def plain(row):
+        return {**row, 'cost': str(row['cost'])}
+
+    def grouped(field, label):
+        rows = logs.order_by().values(field).annotate(**_totals()).order_by('-cost', '-tokens_in', field)[:50]
+        return [{'label': label(row.pop(field)), **plain(row)} for row in rows]
+
+    people = {
+        pk: display or username
+        for pk, username, display in get_user_model()
+        .objects.filter(pk__in=logs.order_by().values('actor'))
+        .values_list('pk', 'username', 'display_name')
+    }
+    total = logs.aggregate(**_totals())
+    limit = saved.get('monthly_limit', '')
+    return {
+        'month': day.strftime('%Y-%m'),
+        'priced': bool(saved.get('price_in') and saved.get('price_out')),
+        'unpriced_calls': logs.filter(detail__tokens_in__gt=0).exclude(detail__has_key='cost').count(),
+        'limit': limit,
+        'reached': bool(limit) and total['cost'] >= Decimal(limit),
+        'near': bool(limit) and total['cost'] >= Decimal(limit) * Decimal('0.8'),
+        'total': plain(total),
+        'by_purpose': grouped('resource', lambda value: PURPOSES.get(value.removeprefix('ai:'), value)),
+        'by_model': grouped('detail__model', lambda value: value or ''),
+        'by_person': grouped('actor', lambda value: people.get(value, '')),
+    }
+
+
 def _private(host):
     try:
         address = ipaddress.ip_address(host)
@@ -338,6 +458,7 @@ def settings_snapshot(company=None):
         'model': saved.get('model', ''),
         'documents': bool(saved.get('documents')),
         'report_polish': bool(saved.get('report_polish')),
+        **{name: saved.get(name, '') for name in AMOUNTS},
         'tested': saved.get('tested'),
         'key_configured': bool(_key(company)),
         'providers': [
@@ -376,7 +497,17 @@ def _text_field(data, name, label, limit):
 def update_settings(actor, key, data):
     if not isinstance(data, dict):
         raise ValidationError('请提交 JSON 对象。')
-    allowed = {'enabled', 'provider', 'base_url', 'model', 'documents', 'report_polish', 'api_key', 'clear_key'}
+    allowed = {
+        'enabled',
+        'provider',
+        'base_url',
+        'model',
+        'documents',
+        'report_polish',
+        'api_key',
+        'clear_key',
+        *AMOUNTS,
+    }
     unknown = set(data) - allowed
     if unknown:
         raise ValidationError({name: '不支持的字段。' for name in sorted(unknown)})
@@ -407,8 +538,11 @@ def update_settings(actor, key, data):
             'documents': data.get('documents', bool(saved.get('documents'))),
             # 周报润色会把项目名称、客户名称和金额发出去，单独开关，默认关闭。
             'report_polish': data.get('report_polish', bool(saved.get('report_polish'))),
+            **{name: _amount(data.get(name, saved.get(name)), name) for name in AMOUNTS},
             'tested': saved.get('tested') if unchanged else None,
         }
+        if company.ai_settings['monthly_limit'] and not _cost(company.ai_settings, 1_000_000, 1_000_000):
+            raise ValidationError({'monthly_limit': '设每月上限前，请先填写输入和输出单价，否则算不出费用。'})
         if company.ai_settings['enabled'] and not _configured(company):
             raise ValidationError(
                 '启用前请填写模型名称和密钥。'
@@ -424,7 +558,7 @@ def update_settings(actor, key, data):
                 'fields': sorted(set(data)),
                 **{
                     name: company.ai_settings[name]
-                    for name in ('enabled', 'provider', 'model', 'documents', 'report_polish')
+                    for name in ('enabled', 'provider', 'model', 'documents', 'report_polish', *AMOUNTS)
                 },
             },
         )
@@ -695,17 +829,31 @@ def _parsed(text, schema):
 def _call(config, system, content, images, schema, timeout, until):
     """一次调用；不访问数据库，可以放进线程。返回 (结果, 输入 token, 输出 token)。"""
     send = _claude if config.provider.kind == ANTHROPIC else _openai
+    used_in = used_out = 0
     for attempt in (1, 2):
         left = until - time.monotonic()
         if left < 5:
-            raise AIError('AI 识别用时太长，已停止。请拆成页数少一些的文件，或换一个快一些的模型。')
+            raise AIError('AI 识别用时太长，已停止。请拆成页数少一些的文件，或换一个快一些的模型。').after(
+                used_in, used_out
+            )
         try:
             text, tokens_in, tokens_out = send(config, system, content, images, schema, min(timeout, left))
-            return _parsed(text, schema), tokens_in, tokens_out
+            # 答非所问的那一次也要付钱，一并计入。
+            used_in, used_out = used_in + (tokens_in or 0), used_out + (tokens_out or 0)
+            return _parsed(text, schema), used_in, used_out
         except ValueError:
             # 偶尔答非所问，再问一次通常就好；仍不行说明这个模型不适合。
             if attempt == 2:
-                raise AIError('AI 的回答不符合要求的格式，请重试；多次出现请管理员换一个模型。') from None
+                raise AIError('AI 的回答不符合要求的格式，请重试；多次出现请管理员换一个模型。').after(
+                    used_in, used_out
+                ) from None
+
+
+def _outcome(job):
+    try:
+        return _call(*job)
+    except AIError as exc:
+        return exc
 
 
 def ask(system, contents, schema, *, actor, purpose, source='', images=None, timeout=TIMEOUT, config=None):
@@ -717,6 +865,8 @@ def ask(system, contents, schema, *, actor, purpose, source='', images=None, tim
     if not config:
         raise AIError('还没有启用 AI 识别，请管理员在“设置 → AI 识别”里选择服务商。')
     images = images or [()] * len(contents)
+    saved = _company().ai_settings or {}
+    _require_budget(saved)
     started = time.monotonic()
     detail = {
         'provider': config.provider.key,
@@ -730,20 +880,26 @@ def ask(system, contents, schema, *, actor, purpose, source='', images=None, tim
             for content, group in zip(contents, images, strict=True)
         ]
         if len(jobs) == 1:
-            answers = [_call(*jobs[0])]
+            outcomes = [_outcome(jobs[0])]
         else:
             with ThreadPoolExecutor(max_workers=4) as pool:
-                answers = list(pool.map(lambda job: _call(*job), jobs))
-        detail.update(
-            tokens_in=sum(answer[1] or 0 for answer in answers), tokens_out=sum(answer[2] or 0 for answer in answers)
-        )
-        return [answer[0] for answer in answers]
+                outcomes = list(pool.map(_outcome, jobs))
+        # 几页里有一页失败，其他页用掉的也要计入。
+        spent = [outcome.tokens if isinstance(outcome, AIError) else outcome[1:] for outcome in outcomes]
+        detail.update(tokens_in=sum(pair[0] for pair in spent), tokens_out=sum(pair[1] for pair in spent))
+        for outcome in outcomes:
+            if isinstance(outcome, AIError):
+                raise outcome
+        return [outcome[0] for outcome in outcomes]
     except AIError as exc:
         detail['error'] = exc.detail or exc.message
         logger.warning('AI 识别失败（%s %s）：%s', config.provider.key, config.model, detail['error'])
         raise
     finally:
         detail['seconds'] = round(time.monotonic() - started, 1)
+        cost = _cost(saved, detail.get('tokens_in', 0), detail.get('tokens_out', 0))
+        if cost is not None:
+            detail['cost'] = str(cost)
         AuditLog.objects.create(actor=actor, operation='ai.ask', resource=f'ai:{purpose}', detail=detail)
 
 
@@ -841,6 +997,13 @@ class AISettingsView(PermissionMixin, APIView):
 
     def post(self, request):
         return Response(update_settings(request.user, request.headers.get('Idempotency-Key'), request.data))
+
+
+class AIUsageView(PermissionMixin, APIView):
+    read_roles = write_roles = ADMIN
+
+    def get(self, request):
+        return Response(usage(request.query_params.get('month', '')))
 
 
 class AIModelsView(PermissionMixin, APIView):

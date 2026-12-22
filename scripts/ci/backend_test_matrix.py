@@ -11,6 +11,7 @@ TARGETS = {
         'apps.accounts.tests.test_auth',
         'apps.core.tests.test_setup',
         'apps.core.tests.test_ai',
+        'apps.core.tests.test_background',
         'apps.core.tests.test_mail',
     ),
     'business': (

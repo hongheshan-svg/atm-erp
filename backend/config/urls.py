@@ -9,7 +9,7 @@ from apps.accounts.api import (
     WeComCallbackView,
     WeComConfigView,
 )
-from apps.core.ai import AIModelsView, AISettingsView, AITestView
+from apps.core.ai import AIModelsView, AISettingsView, AITestView, AIUsageView
 from apps.core.backups import BackupDownloadView, BackupFileView, BackupRestoreView, BackupSettingsView, BackupView
 from apps.core.mail import MailSettingsView, MailTestView
 from apps.core.ota import AgentView, RestartView, UpgradeView
@@ -44,6 +44,7 @@ urlpatterns = [
     path('api/core/upgrade/restart/', RestartView.as_view()),
     path('api/core/upgrade/agent/', AgentView.as_view()),
     path('api/core/ai/settings/', AISettingsView.as_view()),
+    path('api/core/ai/usage/', AIUsageView.as_view()),
     path('api/core/ai/models/', AIModelsView.as_view()),
     path('api/core/ai/test/', AITestView.as_view()),
     path('api/core/mail/settings/', MailSettingsView.as_view()),

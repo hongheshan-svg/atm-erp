@@ -32,3 +32,4 @@ REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'] = {  # noqa: F405
     'import': None,
     'user': None,
 }
+BACKGROUND_TASKS = False
