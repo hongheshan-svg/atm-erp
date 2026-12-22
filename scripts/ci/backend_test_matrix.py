@@ -353,6 +353,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'hr': (
+        'layouts',
         'hr',
         'hr_settlement',
         'deletions',

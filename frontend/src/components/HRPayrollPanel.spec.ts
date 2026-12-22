@@ -127,7 +127,7 @@ it('选择个税文件后先预览人数和金额，确认时只提交预览凭�
   await flushPromises()
   expect(vi.mocked(write).mock.calls[0]?.[0]).toBe('/business/hr-payroll/import-tax/preview/')
   expect(document.body.textContent).toContain('共 1 人，个税合计 ¥ 123.45')
-  vi.mocked(write).mockResolvedValueOnce({ rows: [], totals: {} })
+  vi.mocked(write).mockResolvedValueOnce({ month: '2026-08', attendance_locked: true, rows: [], totals: {}, permissions: {}, period: { id: 1, month: '2026-08', status: 'finance_review', status_label: '待财务复核' } })
   Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('确认导入并重算实发'))!.click()
   await flushPromises()
   expect(vi.mocked(write).mock.calls[1]?.slice(0, 2)).toEqual(['/business/hr-payroll/import-tax/', { month: expect.any(String), run_type: 'monthly', token: 'tax-token' }])

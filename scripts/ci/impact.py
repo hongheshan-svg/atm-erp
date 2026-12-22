@@ -407,6 +407,13 @@ SHARED_PATHS = (
             'backend/apps/business/services/import_feedback.py',
             'backend/apps/business/services/import_dedup.py',
             'backend/apps/business/services/import_locks.py',
+            'frontend/src/components/ImportFeedback.vue',
+            'frontend/src/components/TransferTools.vue',
+        ),
+        ('masterdata', 'sales', 'projects', 'purchases', 'inventory', 'finance', 'reports', 'bom'),
+    ),
+    (
+        (
             # 认列、读表和 PDF/图片识别：各导入入口共用。
             'backend/apps/business/services/layouts.py',
             'backend/apps/business/services/sheets.py',
@@ -414,10 +421,8 @@ SHARED_PATHS = (
             'backend/apps/business/services/pdf_worker.py',
             'frontend/src/components/ImportColumns.vue',
             'frontend/src/components/ImportColumns.spec.ts',
-            'frontend/src/components/ImportFeedback.vue',
-            'frontend/src/components/TransferTools.vue',
         ),
-        ('masterdata', 'sales', 'projects', 'purchases', 'inventory', 'finance', 'reports', 'bom'),
+        ('masterdata', 'sales', 'projects', 'purchases', 'inventory', 'finance', 'reports', 'bom', 'hr'),
     ),
     (
         # 管理员历史数据只读核查：读取收付款、银行、采购质保与交付的在办规则，入口在设置页。
