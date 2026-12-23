@@ -34,7 +34,11 @@ const searchHint = typeof navigator === 'undefined' || window.matchMedia?.('(poi
   ? ''
   : /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? ' ⌘K' : ' Ctrl K'
 const route = useRoute()
-watch(() => route.fullPath, () => { menuOpen.value = false; closeDocumentPreview() })
+// 换页后收起手机端菜单。首次进入时路由还没解析完（没有匹配的页面），那一次不算换页，否则刚点开的菜单会马上缩回去。
+watch(() => [route.fullPath, route.matched.length] as const, (_, [, before]) => {
+  if (before) menuOpen.value = false
+  closeDocumentPreview()
+})
 const router = useRouter()
 const currentModule = computed(() => navigation().find(item => route.path.startsWith('/' + item.key))?.label || '工作台')
 watch(user, (value, previous) => {

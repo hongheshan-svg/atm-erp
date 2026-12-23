@@ -78,8 +78,9 @@ export async function accountTokens(request: APIRequestContext, username: string
 // 以指定账号进入工作台。令牌经接口取得并写入本页的登录存储；登录表单本身由 login.spec 经 loginThroughForm 验证。
 export async function login(page: Page, username: string, password: string) {
   const { access, refresh } = await accountTokens(page.request, username, password)
-  // 登录页不发业务请求，在这里换上令牌，再整页载入工作台，与登录表单成功后的状态一致。
-  await page.goto('/erp/login')
+  // 在登录页换上令牌，再整页载入工作台，与登录表单成功后的状态一致。登录页会读取企业微信配置和已有登录，
+  // 等这些请求结束再换：请求途中换账号会被页面当成其他标签页切换登录而自动刷新，打断下一步跳转。
+  await page.goto('/erp/login', { waitUntil: 'networkidle' })
   await page.evaluate(([access, refresh]) => {
     localStorage.setItem('access_token', access!)
     localStorage.setItem('refresh_token', refresh!)
