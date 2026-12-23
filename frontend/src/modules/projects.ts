@@ -475,6 +475,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const movable = entries.filter(row => !row.adjusted)
     const fixed = entries.filter(row => row.adjusted)
     const list = movable.map(row => `${row.title}（${row.trigger_label}后 ${row.trigger_days} 天，现到期 ${row.due_date}）`).join('；')
+    const pending = movable.filter(row => row.pending_due_date)
     fields = [
       { ...date('date', '正确的发货日期'), hint: `当前登记为 ${check.shipped_date}。${range ? range + '。' : ''}` },
       ...(movable.length ? [{ key: 'adjust_due_dates', label: '同时按新日期重算收款到期日', type: 'boolean' as const, optional: true, hint: `勾选后重算：${list}。到期日已经通知客户、不想变动的不要勾选。` }] : []),
@@ -483,7 +484,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     initial = { date: check.shipped_date, adjust_due_dates: false }
     gate = {
       submitLabel: '确认更正发货日期',
-      notice: { type: 'info', text: '只更正日期，发货数量、配套物料、安装和验收记录不变。已打印的发货单需要重新打印。' + (fixed.length ? `${fixed.map(row => row.title).join('、')} 的到期日由财务单独调整过，不会改动。` : '') },
+      notice: { type: 'info', text: '只更正日期，发货数量、配套物料、安装和验收记录不变。已打印的发货单需要重新打印。' + (pending.length ? `${pending.map(row => `${row.title} 现到期 ${row.due_date}，按当前发货日期应为 ${row.pending_due_date}`).join('；')}。只补重算时，发货日期不用改，勾选重算并填写原因即可。` : '') + (fixed.length ? `${fixed.map(row => row.title).join('、')} 的到期日由财务单独调整过，不会改动。` : '') },
       prepare: data => ({ ...data, expected_date: check.shipped_date }),
       successNote: shipDateNote,
     }

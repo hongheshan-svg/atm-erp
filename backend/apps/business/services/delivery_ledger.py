@@ -99,8 +99,19 @@ def ship_date_entries(project, *, lock=False):
     return result
 
 
+def recalculated_due_date(entry, adjusted, dates):
+    """按当前发货日期应有的到期日；已一致、财务单独调整过或起算事件不成立时为 None。"""
+    happened = dates.get(entry.trigger)
+    if adjusted or happened is None or happened == entry.triggered_on:
+        return None
+    return happened + timedelta(days=entry.trigger_days)
+
+
 def ship_date_check(delivery):
     """更正发货日期前的只读信息：允许范围和受影响的收款节点（不含金额）。"""
+    from .finance import trigger_dates
+
+    dates = trigger_dates(delivery.project)
     earliest, latest = ship_date_limits(delivery)
     return {
         'shipped_date': delivery.shipped_date,
@@ -114,6 +125,8 @@ def ship_date_check(delivery):
                 'trigger_days': entry.trigger_days,
                 'due_date': entry.due_date,
                 'adjusted': adjusted,
+                # 上次更正时没有勾选重算的，给出按当前发货日期应有的到期日，供补算。
+                'pending_due_date': recalculated_due_date(entry, adjusted, dates),
             }
             for entry, adjusted in ship_date_entries(delivery.project)
         ],
@@ -135,29 +148,31 @@ def correct_ship_date(actor, key, delivery_id, data):
         if day(data, 'expected_date') != before:
             raise Conflict('发货日期已被他人更正，请刷新后重试。')
         date = event_date(data)
-        if date == before:
-            raise ValidationError({'date': '新发货日期与当前登记的日期相同。'})
         adjust = data.get('adjust_due_dates', False)
         if not isinstance(adjust, bool):
             raise ValidationError({'adjust_due_dates': '必须为布尔值。'})
+        # 日期不变只用于补算：上次更正漏勾「重算收款到期日」。
+        if date == before and not adjust:
+            raise ValidationError({'date': '新发货日期与当前登记的日期相同。'})
         reason = text(data, 'reason')
         earliest, latest = ship_date_limits(delivery)
         if earliest and date < earliest[0]:
             raise ValidationError({'date': f'发货日期不能早于{earliest[1]} {earliest[0].isoformat()}。'})
         if latest and date > latest[0]:
             raise ValidationError({'date': f'发货日期不能晚于{latest[1]} {latest[0].isoformat()}。'})
-        delivery.shipped_date = date
-        save(delivery, user)
-        sync_milestones(user, project)
+        if date != before:
+            delivery.shipped_date = date
+            save(delivery, user)
+            sync_milestones(user, project)
         changed = []
         if adjust:
             dates = trigger_dates(project)
             for entry, adjusted in ship_date_entries(project, lock=True):
-                happened = dates.get(entry.trigger)
-                if adjusted or happened is None or happened == entry.triggered_on:
+                due = recalculated_due_date(entry, adjusted, dates)
+                if due is None:
                     continue
                 old = entry.due_date
-                entry.triggered_on, entry.due_date = happened, happened + timedelta(days=entry.trigger_days)
+                entry.triggered_on, entry.due_date = dates[entry.trigger], due
                 save(entry, user)
                 audit(
                     user,
@@ -165,7 +180,7 @@ def correct_ship_date(actor, key, delivery_id, data):
                     entry,
                     before=old.isoformat(),
                     after=entry.due_date.isoformat(),
-                    reason=f'随 {delivery.code} 更正发货日期重算：{reason}',
+                    reason=f'{"随" if date != before else "补按"} {delivery.code} 更正发货日期重算：{reason}',
                 )
                 changed.append(
                     {
@@ -175,6 +190,8 @@ def correct_ship_date(actor, key, delivery_id, data):
                         'after': entry.due_date.isoformat(),
                     }
                 )
+        if date == before and not changed:
+            raise ValidationError({'date': '发货日期没有变化，收款到期日也已与发货日期一致，无需重算。'})
         result = audit(
             user,
             'delivery.ship_date',

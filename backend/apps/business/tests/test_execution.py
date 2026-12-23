@@ -1977,6 +1977,27 @@ class ReceivableTriggerTests(ExecutionFixtures, TestCase):
         self.assertEqual(result['entries'], [])
         self.assertEqual(self.entry('发货款').due_date, agreed)
 
+    def test_missed_due_date_recalculation_can_be_done_later(self):
+        _, first = self.shipped_with_terms()
+        today = date.fromisoformat(TODAY)
+        path = f'deliveries/{first.pk}/ship-date/'
+        self.assertIsNone(self.get('manager', path)['entries'][0]['pending_due_date'])
+        # 日期没变、到期日也一致时没有可补算的内容。
+        self.assertIn('无需重算', str(self.correct(first, today, status=400, adjust_due_dates=True)))
+        actual = today - timedelta(days=4)
+        self.correct(first, actual)
+        due = actual + timedelta(days=30)
+        self.assertEqual(self.get('manager', path)['entries'][0]['pending_due_date'], due)
+        self.correct(first, actual, status=400)
+        result = self.correct(first, actual, adjust_due_dates=True)
+        self.assertEqual([row['after'] for row in result['entries']], [due.isoformat()])
+        shipment = self.entry('发货款')
+        self.assertEqual((shipment.triggered_on, shipment.due_date), (actual, due))
+        first.refresh_from_db()
+        self.assertEqual(first.shipped_date, actual)
+        self.assertIsNone(self.get('manager', path)['entries'][0]['pending_due_date'])
+        self.correct(first, actual, status=400, adjust_due_dates=True)
+
     def test_ship_date_correction_limits_and_roles(self):
         project, first = self.shipped_with_terms()
         today = date.fromisoformat(TODAY)
