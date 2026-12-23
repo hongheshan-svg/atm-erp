@@ -8,6 +8,7 @@ import LowStockPanel from '../components/LowStockPanel.vue'
 import OutsourcePanel from '../components/OutsourcePanel.vue'
 import StocktakePanel from '../components/StocktakePanel.vue'
 import StockSummaryPanel from '../components/StockSummaryPanel.vue'
+import DeliveryNoteReader from '../components/DeliveryNoteReader.vue'
 import WarehouseScanPanel from '../components/WarehouseScanPanel.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { can, purchaseReader } from '../session'
@@ -106,6 +107,7 @@ function closeBomIssue() {
       <ResourcePanel resource="issue-slips" title="领料单" :params="{ project: projectId }" :project-id="projectId" :allow-create="false" :revision="revision" @changed="refresh" />
     </template><template #receipts>
       <p class="muted tab-hint"><span class="full-hint">点采购单的“收货”核对本次数量，支持部分到货；有质量问题或待检的到货填在“不合格隔离数量”，之后用“隔离品合格入库”或“隔离品退回供应商”处理。</span><span class="short-hint">点“收货”核对本次数量，支持部分到货。</span></p>
+      <DeliveryNoteReader v-if="can(['admin', 'warehouse'])" @changed="refresh" />
       <nav class="receipt-states" aria-label="收货进度"><router-link :to="{ path: '/inventory', query: { section: 'receipts', project: projectId || 'all' } }" :aria-current="receiptStatus === 'approved' ? 'page' : undefined">待收货采购</router-link><router-link :to="{ path: '/inventory', query: { section: 'receipts', receipt: 'partial', project: projectId || 'all' } }" :aria-current="receiptStatus === 'partial' ? 'page' : undefined">部分收货采购</router-link></nav>
       <ResourcePanel v-if="can(['admin', 'warehouse'])" :key="receiptStatus" class="daily-filtered-list" resource="purchases" :title="receiptStatus === 'partial' ? '部分收货采购' : '待收货采购'" :params="{ project: projectId, status: receiptStatus }" :project-id="projectId" :allow-create="false" :empty-hint="receiptStatus === 'partial' ? '没有部分收货的采购单。' : '没有待收货的采购单；采购批准后会出现在这里。'" :revision="revision" @changed="refresh" />
     </template></ModuleTabs></ModulePage>

@@ -12,7 +12,7 @@ from xml.etree.ElementTree import ParseError
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 from openpyxl import load_workbook
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import get_column_letter, range_boundaries
 from openpyxl.utils.exceptions import InvalidFileException
 from rest_framework.exceptions import ValidationError
 
@@ -39,6 +39,10 @@ HEADERS = PREVIOUS_HEADERS + ['需求日期', '申请日期', '申请人']
 REVISION_HEADERS = HEADERS + ['替换原编码']
 
 
+class UnknownFormat(ValidationError):
+    """不是系统模板。启用 AI 识别后改由 layouts 认列；没有启用时就是原来的报错。"""
+
+
 def read_file(upload, headers=None, legacy_headers=None, *, return_headers=False):
     if headers is None:
         legacy_headers = [REVISION_HEADERS, PREVIOUS_HEADERS, LEGACY_HEADERS, LEGACY_HEADERS[:3]]
@@ -59,9 +63,9 @@ def read_file(upload, headers=None, legacy_headers=None, *, return_headers=False
         elif extension == '.xlsx':
             result = read_xlsx(content, max(len(headers), len(BOM_COLUMNS)))
         else:
-            raise ValidationError({'file': '仅支持 UTF-8 CSV 或 XLSX。'})
+            raise UnknownFormat({'file': '仅支持 UTF-8 CSV 或 XLSX。'})
     except (UnicodeDecodeError, csv.Error) as exc:
-        raise ValidationError({'file': '文件损坏、编码不正确或不是受支持的表格。'}) from exc
+        raise UnknownFormat({'file': '文件损坏、编码不正确或不是受支持的表格。'}) from exc
     except (
         # XLSX 是 ZIP 包：部件压缩数据损坏、截断或加密时，解包会抛出这些底层异常。
         zipfile.BadZipFile,
@@ -81,7 +85,7 @@ def read_file(upload, headers=None, legacy_headers=None, *, return_headers=False
         NotImplementedError,
         OSError,
     ) as exc:
-        raise ValidationError(
+        raise UnknownFormat(
             {'file': '表格损坏、加密或格式不支持，请用 Excel 重新另存为 XLSX（不设密码）或下载模板后重新导入。'}
         ) from exc
     if not result:
@@ -104,7 +108,7 @@ def read_file(upload, headers=None, legacy_headers=None, *, return_headers=False
                     'template_hint': hint,
                 }
             )
-        raise ValidationError(
+        raise UnknownFormat(
             {
                 'file': '这个文件的表头与当前导入入口不一致。请先确认要导入的是项目、项目任务还是BOM等资料；'
                 '在对应入口重新下载模板，只把业务数据按列粘贴为值，保留新模板表头。表头必须依次为：'
@@ -147,15 +151,27 @@ def sheet_rows(sheet, columns, max_rows):
     result = []
     for cells in sheet.iter_rows(max_row=max_rows + 1, max_col=columns + 1):
         if any(cell.data_type == 'f' for cell in cells):
-            raise ValidationError({'file': '导入不接受公式，请粘贴为值后再导入。'})
+            raise UnknownFormat({'file': '导入不接受公式，请粘贴为值后再导入。'})
         result.append([cell.value for cell in cells])
     while result and all(value in (None, '') for value in result[-1]):
         result.pop()
     return result
 
 
-def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
-    """读取唯一的数据工作表；every_sheet 时返回 {工作表名: 行}，供识别多工作表的外部原表。"""
+MAX_MERGED = 200_000
+
+
+def _merged_area(ref):
+    """合并区域的格数；几个字的区域就能让解析库展开上百亿格，打开前先算。"""
+    try:
+        left, top, right, bottom = range_boundaries(ref)
+        return (right - left + 1) * (bottom - top + 1)
+    except (TypeError, ValueError):
+        return MAX_MERGED + 1
+
+
+def check_xlsx(content, columns, max_rows, *, saved_values=False):
+    """打开前先核对：限制实际解压大小、行列范围并拒绝实体声明；saved_values 时公式必须带有保存过的计算结果。"""
     # Bound actual decompression bytes and reject entity declarations before openpyxl sees XML.
     allowed = {get_column_letter(i) for i in range(1, columns + 1)}
     row_limit_label = 1000 if max_rows == 1001 else max_rows
@@ -171,6 +187,9 @@ def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
             if is_xml:
                 root = ElementTree.fromstring(raw, forbid_dtd=True, forbid_entities=True, forbid_external=True)
                 if info.filename.startswith('xl/worksheets/'):
+                    areas = root.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}mergeCell')
+                    if sum(_merged_area(area.get('ref', '')) for area in areas) > MAX_MERGED:
+                        raise ValidationError({'file': '表格里的合并单元格范围过大，请取消整行整列的合并后再上传。'})
                     for row in root.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}row'):
                         if int(row.get('r', '0')) > max_rows:
                             raise ValidationError(
@@ -178,12 +197,21 @@ def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
                             )
                     for cell in root.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}c'):
                         column = re.match(r'[A-Z]+', cell.get('r', ''))
-                        if (
-                            column
-                            and column.group() not in allowed
-                            and any(child.tag.rsplit('}', 1)[-1] in {'v', 'is', 'f'} for child in cell)
-                        ):
-                            raise ValidationError({'file': f'表格只能包含{columns}列。'})
+                        parts = {child.tag.rsplit('}', 1)[-1] for child in cell}
+                        if column and column.group() not in allowed and parts & {'v', 'is', 'f'}:
+                            raise UnknownFormat({'file': f'表格只能包含{columns}列。'})
+                        if saved_values and 'f' in parts and 'v' not in parts:
+                            raise ValidationError(
+                                {
+                                    'file': f'单元格 {cell.get("r", "")} 是公式，文件里没有保存它的计算结果。'
+                                    '请用 Excel 打开文件，保存后再上传。'
+                                }
+                            )
+
+
+def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
+    """读取唯一的数据工作表；every_sheet 时返回 {工作表名: 行}，供识别多工作表的外部原表。"""
+    check_xlsx(content, columns, max_rows)
     workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=False, keep_links=False)
     try:
         if every_sheet:
@@ -193,7 +221,7 @@ def read_xlsx(content, columns=3, *, max_rows=1001, every_sheet=False):
         elif set(workbook.sheetnames) == {'数据', GUIDE_SHEET} and workbook[GUIDE_SHEET]['A1'].value == GUIDE_MARKER:
             sheet = workbook['数据']
         else:
-            raise ValidationError({'file': '请只保留一个数据工作表；可附带系统模板自带的“填写说明”页。'})
+            raise UnknownFormat({'file': '请只保留一个数据工作表；可附带系统模板自带的“填写说明”页。'})
         return sheet_rows(sheet, columns, max_rows)
     finally:
         workbook.close()

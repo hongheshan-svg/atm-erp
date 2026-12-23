@@ -5,6 +5,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from apps.core import ai
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
@@ -22,7 +23,7 @@ from apps.core.permissions import (
 )
 
 from ..models import CompanyExpense, Entry, ExpenseClaim, HRRequest, Payment, Project, Task, TimeEntry
-from . import tabular
+from . import paper_reading, tabular
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, state, text
 
 CLAIM_CATEGORY_LABELS = dict(ExpenseClaim.Category.choices)
@@ -249,6 +250,15 @@ def serialize_claim(claim, user=None):
         ),
         'can_approve': can_app,
         'can_pay': can_pay,
+        # 同一张发票在别的报销单里出现过：审批和核付前提示。
+        'duplicate_tickets': [
+            {'number': number, 'code': code}
+            for number, code in paper_reading.used_tickets(
+                paper_reading.claim_numbers(claim.ticket_numbers, claim.detail), exclude=claim.pk
+            ).items()
+        ]
+        if can_app or can_pay
+        else [],
         'self_requested': bool(user and claim.applicant_id == user.pk),
         'created_at': claim.created_at.isoformat() if claim.created_at else None,
     }
@@ -306,6 +316,7 @@ def list_claims(user, params):
         'page': page,
         'page_size': page_size,
         'total_amount': f'{rounded(total_amount):.2f}',
+        'ai': ai.status(),
         'results': [serialize_claim(r, user) for r in rows[start : start + page_size]],
     }
 
@@ -419,8 +430,11 @@ def project_basis(user, project, when):
 
 
 def create_claim(actor, key, data):
-    fields(data, {'category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail', 'submit'})
+    fields(
+        data, {'category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail', 'submit', 'ticket_tokens'}
+    )
     values = _claim_values(data)
+    values['ticket_numbers'] = paper_reading.read_numbers(actor, data.get('ticket_tokens'))
     auto_submit = bool(data.get('submit', True))
 
     def execute(user):

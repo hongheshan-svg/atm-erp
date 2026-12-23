@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import HRPayrollPanel from './HRPayrollPanel.vue'
-import { read } from '../api'
+import { read, write } from '../api'
 
 vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn(), download: vi.fn() }))
 
@@ -107,4 +107,28 @@ it('按流程阶段渲染月度工资表指标与操作按钮，并可切换员�
   await flushPromises()
   expect(wrapper.text()).toContain('已配置薪资方案：1 / 1')
   expect(wrapper.text()).toContain('8,000.00')
+})
+
+it('选择个税文件后先预览人数和金额，确认时只提交预览凭据', async () => {
+  vi.mocked(read).mockResolvedValue({
+    month: '2026-08', attendance_locked: true, rows: [], totals: {},
+    period: { id: 1, month: '2026-08', status: 'finance_review', status_label: '待财务复核' },
+    permissions: { can_edit_finance: true },
+  })
+  const wrapper = mount(HRPayrollPanel, { attachTo: document.body, global: { plugins: [ElementPlus], stubs: { RouterLink: true } } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '批量导入个税')!.trigger('click')
+  await flushPromises()
+  vi.mocked(write).mockResolvedValueOnce({ count: 1, total: '123.45', token: 'tax-token', rows: [{ line: 2, employee: '张三', income_tax: '123.45' }] })
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="选择个税文件"]')!
+  Object.defineProperty(input, 'files', { value: [new File(['x'], '个税.xlsx')] })
+  input.dispatchEvent(new Event('change'))
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls[0]?.[0]).toBe('/business/hr-payroll/import-tax/preview/')
+  expect(document.body.textContent).toContain('共 1 人，个税合计 ¥ 123.45')
+  vi.mocked(write).mockResolvedValueOnce({ month: '2026-08', attendance_locked: true, rows: [], totals: {}, permissions: {}, period: { id: 1, month: '2026-08', status: 'finance_review', status_label: '待财务复核' } })
+  Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('确认导入并重算实发'))!.click()
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls[1]?.slice(0, 2)).toEqual(['/business/hr-payroll/import-tax/', { month: expect.any(String), run_type: 'monthly', token: 'tax-token' }])
 })

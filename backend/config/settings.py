@@ -121,6 +121,10 @@ BACKUP_ROOT = Path(
         else str(BASE_DIR.parent / 'backups')
     )
 )
+# 岗位助手每天自动查等后台巡查，随 ASGI 进程启动；设为 0 可关闭。
+# 收件目录的服务器文件夹；不设置时只能在网页上传。
+INBOX_DROP_ROOT = os.environ.get('INBOX_DROP_ROOT', '')
+BACKGROUND_TASKS = os.environ.get('BACKGROUND_TASKS', '1') != '0'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024

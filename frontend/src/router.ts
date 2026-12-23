@@ -33,6 +33,7 @@ export const router = createRouter({
       component: () => import('./views/FinancePage.vue'),
       beforeEnter: (to) => to.query.section === 'monthly' ? { path: '/purchases', query: { ...to.query, section: 'monthly' } } : true,
     },
+    { path: '/inbox', component: () => import('./views/InboxPage.vue') },
     { path: '/hr', component: () => import('./views/HRPage.vue') },
     { path: '/masterdata', component: () => import('./views/MasterdataPage.vue') },
     { path: '/settings', component: () => import('./views/SettingsPage.vue') },

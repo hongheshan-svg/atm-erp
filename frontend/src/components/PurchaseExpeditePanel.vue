@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { read, write } from '../api'
 import { buyer } from '../modules/shared'
@@ -7,6 +8,7 @@ import { quantityText as qty } from '../utils/quantity'
 import { message, requestKey } from '../utils/request'
 import type { Row } from '../types'
 import BusinessTable from './BusinessTable.vue'
+import SupplierReplyReader from './SupplierReplyReader.vue'
 
 const props = defineProps<{ projectId?: number; revision?: number }>()
 
@@ -27,6 +29,37 @@ const followDueDate = ref('')
 const followSaving = ref(false)
 const followError = ref('')
 
+// 粘贴供应商回复：AI 启用时才显示入口；保存仍走下面的跟进表单。
+const replyReady = ref(false)
+const replySupplier = ref<Row | null>(null)
+const replySaved = ref<number[]>([])
+if (buyer()) read('/business/purchases/read-reply/').then(status => { replyReady.value = !!status?.ready; if (data.value) void openMail() }).catch(() => {})
+function openReply(supplier: Row) {
+  replySaved.value = []
+  replySupplier.value = supplier
+}
+// 从来信点“识别交期回复”过来：带着信的正文打开识别框。
+const route = useRoute()
+const replyText = ref('')
+let openedMail = ''
+async function openMail() {
+  const id = String(route?.query.mail || '')
+  if (!id || id === openedMail || !replyReady.value) return
+  openedMail = id
+  try {
+    const letter = (await read('/business/mail/', { id })).results[0]
+    const supplier = letter && suppliers.value.find(row => row.supplier === letter.partner)
+    if (!supplier) { error.value = '这家供应商在当前范围内没有未到货的采购单。'; return }
+    replyText.value = letter.text
+    openReply(supplier)
+  } catch (e) { error.value = message(e) }
+}
+function followReply(row: Row) {
+  openFollowUp(row)
+  followNote.value = String(row.note || '')
+  if (row.new_date) followDueDate.value = String(row.new_date)
+}
+
 async function load() {
   const current = ++generation
   loading.value = true
@@ -36,7 +69,7 @@ async function load() {
     if (props.projectId) params.project = props.projectId
     if (search.value.trim()) params.search = search.value.trim()
     const result = await read('/business/purchases/expedite/', params)
-    if (current === generation) data.value = result
+    if (current === generation) { data.value = result; void openMail() }
   } catch (e) {
     if (current === generation) error.value = message(e)
   } finally {
@@ -70,6 +103,7 @@ async function submitFollowUp() {
     }
     await write(`/business/purchases/${line.purchase}/expedite/`, payload, requestKey())
     ElMessage.success('已登记催货跟进记录。')
+    replySaved.value.push(Number(line.id))
     followDialog.value = null
     await load()
   } catch (e) {
@@ -145,6 +179,7 @@ async function copyChaseList(supplier: Row) {
             <span v-if="sup.overdue_lines > 0" class="expedite-pill is-risk">已逾期 {{ sup.overdue_lines }} 行</span>
             <span v-else-if="sup.due_3d_lines > 0" class="expedite-pill is-warn">3 天内到期 {{ sup.due_3d_lines }} 行</span>
             <el-button size="small" @click="copyChaseList(sup)">复制催货清单</el-button>
+            <el-button v-if="replyReady && canFollowUp" size="small" @click="openReply(sup)">粘贴供应商回复</el-button>
           </div>
         </header>
 
@@ -193,6 +228,8 @@ async function copyChaseList(supplier: Row) {
         </BusinessTable>
       </article>
     </div>
+
+    <SupplierReplyReader :supplier="replySupplier" :initial="replyText" :saved="replySaved" @close="replySupplier = null; replyText = ''" @follow="followReply" />
 
     <el-dialog :model-value="Boolean(followDialog)" title="登记供应商催货跟进" width="min(520px, 94vw)" @close="followDialog = null">
       <template v-if="followDialog">

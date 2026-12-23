@@ -1,0 +1,392 @@
+"""财务助手：每天查逾期应收、近期应付和资金、未认领流水、缺发票和对账差异。
+
+钱已经实际收付的直接入账：银行流水里已有、并且只有一种对法的，走原有的认领、匹配、核销。
+还没发生的（催款、付款）和对不准的只提醒。
+
+款项口径复用经营报表和现金流预测（payment_terms.schedule、cashflow_forecast），不另算一套。
+"""
+
+import hashlib
+from collections import defaultdict
+from datetime import date, timedelta
+from decimal import Decimal
+
+from django.db.models import Q
+from django.db.models.functions import Coalesce, TruncDate
+from rest_framework.exceptions import ValidationError
+
+from apps.core.permissions import FINANCE, has_role, projects_for
+
+from ...models import BankMatch, BankRecord, Entry, InboxEntry, Project, PurchaseOrder, Reconciliation, StockMove
+from .. import bank_suggest, cashflow_forecast, monthly
+from ..banking import with_remaining
+from ..common import RECEIPT_CREDIT_KINDS, ZERO
+from ..payment_terms import due_amount, schedule, with_balances
+from ..reconciliation import difference
+from .base import Agent, Suggestion
+
+LIMIT = 20
+FACT_ROWS = 5
+DUE_DAYS = 7
+UNCLAIMED_DAYS = 5
+INVOICE_WAIT_DAYS = 30
+BANK_LIMIT = 500  # 一次最多核对几条流水；更多时随机取，几天内轮到全部
+
+
+def _money(value):
+    return f'¥{value:,.2f}'
+
+
+def _more(facts, total):
+    if total > FACT_ROWS:
+        facts.append(('其余', f'另有 {total - FACT_ROWS} 笔，打开原单查看'))
+    return tuple(facts)
+
+
+def _overdue_receivables(user, today, projects):
+    entries = with_balances(
+        Entry.objects.filter(
+            kind='receivable', cancelled=False, due_date__lt=today, project__in=projects
+        ).select_related('project__customer', 'project__sale')
+    ).exclude(project__status='closed')
+    groups = defaultdict(list)
+    for entry in entries.order_by('due_date', 'pk'):
+        amount = due_amount(entry, today)
+        if amount > ZERO:
+            groups[entry.project.customer_id or f'p{entry.project_id}'].append((entry, amount))
+    rows = []
+    for key, items in sorted(groups.items(), key=lambda pair: (pair[1][0][0].due_date, str(pair[0])))[:LIMIT]:
+        first = items[0][0]
+        name = first.project.customer_name or first.project.name
+        total = sum((amount for _, amount in items), ZERO)
+        days = (today - first.due_date).days
+        lines = []
+        for entry, amount in items:
+            sale = getattr(entry.project, 'sale', None)
+            source = f'合同 {sale.contract_number}' if sale and sale.contract_number else entry.project.name
+            lines.append((source, entry.due_date, amount))
+        # 发给客户的文字只写合同、约定日期和金额，不带项目编号、节点备注和任何内部信息。
+        message = '\n'.join(
+            [
+                f'您好，{name}：',
+                '我们核对到以下款项已过约定付款日期：',
+                *(f'- {source}，应付日期 {day}，金额 {_money(amount)}' for source, day, amount in lines),
+                f'合计 {_money(total)}。',
+                '麻烦帮忙确认一下付款安排。如果已经付款，请告知付款日期和金额，方便我们核对。谢谢！',
+            ]
+        )
+        facts = [('逾期合计', _money(total))]
+        facts += [(f'{source}（应收 {day}）', _money(amount)) for source, day, amount in lines[:FACT_ROWS]]
+        rows.append(
+            Suggestion(
+                kind='overdue_receivable',
+                key=f'customer:{key}',
+                title=f'{name} 有逾期应收，请催款',
+                reason=f'共 {len(items)} 笔过了收款日，最早应于 {first.due_date} 收款，已过 {days} 天。',
+                facts=_more(facts, len(lines)),
+                link=f'/projects/{first.project_id}?tab=finance' if len(items) == 1 else '/finance?section=entries',
+                message=message,
+                urgent=days >= 30,
+                members=tuple(str(entry.pk) for entry, _ in items),
+            )
+        )
+    return rows
+
+
+def _payables(user, today, projects):
+    """7 天内到期（含已逾期）的采购应付按供应商合并，并和账户可用资金对照。"""
+    horizon = today + timedelta(days=DUE_DAYS - 1)
+    report = cashflow_forecast.forecast(user, {'horizon': 30}, today=today)
+    week, overdue = report['weeks'][0], report['overdue']
+    cash = report['opening_cash']['amount']
+    entries = with_balances(
+        Entry.objects.filter(kind='payable', cancelled=False, purchase__isnull=False, project__in=projects)
+        .select_related('purchase__supplier')
+        .order_by('due_date', 'pk')
+    ).exclude(project__status='cancelled')
+    groups = defaultdict(list)
+    for entry in entries:
+        for part in schedule(entry):
+            if part['due_date'] <= horizon:
+                groups[entry.purchase.supplier].append((entry, part['due_date'], part['amount']))
+    funds = _money(Decimal(cash)) if cash is not None else '未登记账户期初余额，无法对照'
+    rows = []
+    ordered = sorted(groups.items(), key=lambda pair: (min(item[1] for item in pair[1]), pair[0].pk))
+    for supplier, items in ordered[:LIMIT]:
+        items.sort(key=lambda item: (item[1], item[0].pk))
+        first = items[0][1]
+        total = sum((item[2] for item in items), ZERO)
+        facts = [('本供应商到期合计', _money(total)), ('账户可用资金', funds)]
+        facts += [(f'{entry.purchase.code}（{day} 到期）', _money(amount)) for entry, day, amount in items[:FACT_ROWS]]
+        rows.append(
+            Suggestion(
+                kind='payable_due',
+                key=f'supplier:{supplier.pk}',
+                title=f'{supplier.name} 有应付{"已逾期" if first < today else f"{DUE_DAYS} 天内到期"}',
+                reason=f'最早到期日 {first}。安排付款前请先完成对账。',
+                facts=_more(facts, len(items)),
+                link='/finance?section=entries',
+                urgent=first < today,
+                members=tuple(f'{entry.pk}:{day}' for entry, day, _ in items),
+            )
+        )
+    if cash is not None:
+        late = Decimal(overdue['payable']) + Decimal(overdue['refund_out'])
+        coming = Decimal(week['total_outflow'])
+        short = late + coming - Decimal(cash)
+        if short > ZERO:
+            rows.insert(
+                0,
+                Suggestion(
+                    kind='cash_gap',
+                    key=f'week:{today - timedelta(days=today.weekday())}',
+                    title=f'账户可用资金不够付 {DUE_DAYS} 天内的支出',
+                    reason=f'按现金流预测，到 {week["end_date"]} 要付的钱超过账户余额（不含还没到账的回款）。',
+                    facts=(
+                        ('账户可用资金', f'{funds}（截至 {report["opening_cash"]["as_of"]}）'),
+                        ('已逾期应付和待退款', _money(late)),
+                        (f'{DUE_DAYS} 天内预计支出（含工资和固定费用估算）', _money(coming)),
+                        ('缺口', _money(short)),
+                    ),
+                    link='/finance?section=cashflow',
+                    urgent=True,
+                ),
+            )
+    return rows
+
+
+def _by_hand():
+    """人处理过或有疑点的流水，助手不自动入账：解除过匹配、整份撤销、标为不用处理、识别时要人核对的。"""
+    return Q(pk__in=BankMatch.objects.filter(reversal_of__isnull=False, bank__isnull=False).values('bank')) | Q(
+        pk__in=InboxEntry.objects.filter(bank__isnull=False)
+        .filter(Q(state=InboxEntry.State.HELD) | ~Q(dismissed='') | Q(file__summary__review=True))
+        .values('bank')
+    )
+
+
+def _settled_bank():
+    """银行已经收付、系统里只对得上一笔款项的流水。"""
+    context = bank_suggest.Context()
+    rows = []
+    for bank in (
+        with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False))
+        .filter(net_remaining__gt=0)
+        .exclude(_by_hand())
+        .order_by('?')[:BANK_LIMIT]
+    ):
+        found = bank_suggest.suggest(bank, context)
+        if not (found and found['action'] and found['sure']):
+            continue
+        rows.append(
+            Suggestion(
+                kind='bank_history',
+                key=f'bank:{bank.pk}',
+                title=f'{bank.date} {bank.counterparty or "无户名"} {"到账" if bank.amount > 0 else "付款"} {_money(abs(bank.amount))}',
+                reason=f'{found["label"]}。{found["basis"]}。',
+                facts=(('流水号', bank.reference), ('账户', bank.account)),
+                link='/finance?section=bank',
+                payload={'bank': bank.pk, 'action': found['action'], 'label': found['label']},
+            )
+        )
+    return sorted(rows, key=lambda row: row.payload['bank'])
+
+
+def book(actor, key, payload):
+    """按此刻的数据重新核对，还是同一种对法才入账。"""
+    # 不先锁流水：原有入账按项目、款项、流水的顺序加锁并重新核对余额，先锁流水会和人工认领互相等待。
+    bank = BankRecord.objects.get(pk=payload['bank'])
+    found = bank_suggest.suggest(bank)
+    if not (found and found['sure'] and (found['action'], found['label']) == (payload['action'], payload['label'])):
+        raise ValidationError('这笔流水的对应关系有变化，请到银行流水核对。')
+    matches = bank_suggest.apply(actor, key, bank, found, f'财务助手入账：{found["basis"]}'[:500])
+    return {'detail': f'已入账：{found["label"]}。有误可在银行流水里解除匹配，助手不会再动这一笔。', 'matches': matches}
+
+
+def _unclaimed_bank(today, settled=()):
+    cutoff = today - timedelta(days=UNCLAIMED_DAYS)
+    groups = defaultdict(list)
+    for pk, name, amount, left, day in (
+        with_remaining(BankRecord.objects.filter(void_reason=''))
+        .filter(net_remaining__gt=0, date__lte=cutoff)
+        .exclude(pk__in=settled)
+        .order_by('date', 'pk')
+        .values_list('pk', 'counterparty', 'amount', 'net_remaining', 'date')
+    ):
+        groups[(name, amount > 0)].append((day, left, pk))
+    context = bank_suggest.Context()
+    rows = []
+    for (name, incoming), items in sorted(groups.items(), key=lambda pair: (pair[1][0][0], pair[0]))[:LIMIT]:
+        first = items[0][0]
+        total = sum((left for _, left, _ in items), ZERO)
+        word = '到账' if incoming else '付款'
+        partner, basis = context.partner_for(name, incoming)
+        hint = f'{basis}，可以到银行流水里按建议认领。' if partner else '户名没对上往来单位，需要人工确认是哪笔业务。'
+        rows.append(
+            Suggestion(
+                kind='unclaimed_bank',
+                # 户名可能很长，取摘要当标识。
+                key=f'{"in" if incoming else "out"}:'
+                + hashlib.sha256(bank_suggest.normalize(name).encode()).hexdigest()[:32],
+                title=f'{name or "无户名"} 的{word}还没认领',
+                reason=f'{len(items)} 笔超过 {UNCLAIMED_DAYS} 天没认领，最早 {first}。{hint}',
+                facts=_more(
+                    [('未认领合计', _money(total)), *((str(day), _money(left)) for day, left, _ in items[:FACT_ROWS])],
+                    len(items),
+                ),
+                link='/finance?section=bank',
+                urgent=(today - first).days >= 30,
+                members=tuple(str(pk) for _, _, pk in items),
+            )
+        )
+    return rows
+
+
+def _missing_invoices(today, projects):
+    """收货超过 30 天仍没收到发票；发票先抵最早的收货。"""
+    open_orders = {
+        pk: facts['invoiced']
+        for pk, facts in monthly.purchase_facts(f'{today:%Y-%m}').items()
+        if facts['uninvoiced'] > ZERO
+    }
+    if not open_orders:
+        return []
+    orders = {
+        order.pk: order
+        for order in PurchaseOrder.objects.filter(pk__in=open_orders, project__in=projects).select_related('supplier')
+    }
+    receipts, credits = defaultdict(list), defaultdict(lambda: ZERO)
+    for pk, source, move, kind, day, value, credit in (
+        StockMove.objects.filter(
+            Q(kind='receipt') | Q(kind__in=RECEIPT_CREDIT_KINDS), purchase_line__purchase_id__in=orders
+        )
+        .annotate(day=Coalesce('received_date', TruncDate('created_at')))
+        .order_by('day', 'pk')
+        .values_list('purchase_line__purchase_id', 'source_id', 'pk', 'kind', 'day', 'value', 'supplier_credit')
+    ):
+        if kind == 'receipt':
+            receipts[pk].append((move, day, value))
+        else:
+            credits[source] += credit
+    cutoff = today - timedelta(days=INVOICE_WAIT_DAYS)
+    groups = defaultdict(list)
+    for pk, order in orders.items():
+        covered, waiting, first = open_orders[pk], ZERO, None
+        for move, day, value in receipts[pk]:
+            net = max(ZERO, value - credits[move])
+            used = min(covered, net)
+            covered -= used
+            if net > used and day <= cutoff:
+                waiting += net - used
+                first = first or day
+        if first:
+            groups[order.supplier].append((first, order, waiting))
+    rows = []
+    ordered = sorted(groups.items(), key=lambda pair: (min(item[0] for item in pair[1]), pair[0].pk))
+    for supplier, items in ordered[:LIMIT]:
+        items.sort(key=lambda item: (item[0], item[1].pk))
+        first = items[0][0]
+        total = sum((item[2] for item in items), ZERO)
+        message = '\n'.join(
+            [
+                f'您好，{supplier.name}：',
+                '以下订单的货物我们已经收到，但还没收到发票：',
+                *(f'- 订单 {order.code}，{day} 收货，未开票金额 {_money(amount)}' for day, order, amount in items),
+                '麻烦尽快开具并寄给我们。如果已经寄出，请告知发票号码。谢谢！',
+            ]
+        )
+        facts = [('未收发票合计', _money(total))]
+        facts += [(f'{order.code}（{day} 收货）', _money(amount)) for day, order, amount in items[:FACT_ROWS]]
+        rows.append(
+            Suggestion(
+                kind='missing_invoice',
+                key=f'supplier:{supplier.pk}',
+                title=f'{supplier.name} 的发票还没收到',
+                reason=f'收货超过 {INVOICE_WAIT_DAYS} 天未开票，最早 {first} 收货。',
+                facts=_more(facts, len(items)),
+                link='/finance?section=invoices',
+                message=message,
+                urgent=(today - first).days >= 60,
+                members=tuple(str(order.pk) for _, order, _ in items),
+            )
+        )
+    return rows
+
+
+def _differences(user, today, projects):
+    rows = []
+    drafts = (
+        Reconciliation.objects.filter(status='draft', entry__project__in=projects)
+        .select_related('entry__project__customer', 'entry__purchase__supplier')
+        .order_by('pk')
+    )
+    for statement in drafts:
+        if 'balance' not in statement.snapshot or not difference(statement):
+            continue
+        entry = statement.entry
+        partner = entry.purchase.supplier.name if entry.purchase_id else entry.project.customer_name
+        rows.append(
+            Suggestion(
+                kind='reconciliation_diff',
+                key=f'statement:{statement.pk}',
+                title=f'对账单 {statement.code} 和对方金额对不上',
+                reason=f'{partner or entry.project.name} 填报的余额与系统不一致，请核对收货、发票和收付款后再确认。',
+                facts=(
+                    ('系统余额', _money(Decimal(statement.snapshot['balance']))),
+                    ('对方余额', _money(statement.counterparty_balance)),
+                    ('差额', _money(difference(statement))),
+                ),
+                link='/finance?section=reconciliations',
+                urgent=True,
+            )
+        )
+        if len(rows) == LIMIT:
+            return rows
+    last_month = f'{date(today.year, today.month, 1) - timedelta(days=1):%Y-%m}'
+    for row in monthly.overview(user, last_month)['rows']:
+        if row['status'] != 'changed':
+            continue
+        rows.append(
+            Suggestion(
+                kind='reconciliation_diff',
+                key=f'monthly:{row["supplier"]}:{last_month}',
+                title=f'{row["supplier_name"]} {last_month} 对账后又有变动',
+                reason='对账之后收退货、付款或发票变了，要请采购重新对账，之后才能按月结确认。',
+                facts=(('当前期末余额', _money(Decimal(row['closing']))), ('对账人', row['confirmed_by'])),
+                link=f'/purchases?section=monthly&month={last_month}',
+            )
+        )
+    return rows[:LIMIT]
+
+
+def collect(user, today):
+    if not has_role(user, FINANCE):
+        return []
+    projects = projects_for(user, Project.objects.all(), FINANCE)
+    settled = _settled_bank()
+    return [
+        *settled,
+        *_overdue_receivables(user, today, projects),
+        *_payables(user, today, projects),
+        *_unclaimed_bank(today, [row.payload['bank'] for row in settled]),
+        *_missing_invoices(today, projects),
+        *_differences(user, today, projects),
+    ]
+
+
+AGENT = Agent(
+    name='finance',
+    label='财务助手',
+    about='直接办：银行已经收付、只有一种对法的流水登记入账。留给人：新的付款和催款、对不准的流水、缺发票、对账差异。',
+    roles=frozenset({'finance'}),
+    kinds={
+        'bank_history': '流水入账',
+        'overdue_receivable': '逾期应收',
+        'cash_gap': '资金缺口',
+        'payable_due': '到期应付',
+        'unclaimed_bank': '未认领流水',
+        'missing_invoice': '缺发票',
+        'reconciliation_diff': '对账差异',
+    },
+    collect=collect,
+    apply={'bank_history': book},
+)

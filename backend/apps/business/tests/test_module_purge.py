@@ -427,6 +427,7 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
     def test_every_business_model_covered_by_module_purge(self):
         registered = {model for module in module_purge.MODULES for _, _, model in module['tables']}
         registered.add(models.Document)
+        registered.update(module_purge.DERIVED_MODELS, module_purge.PRESERVED_MODELS)
         actual = {model for model in apps.get_app_config('business').get_models() if not model._meta.auto_created}
         self.assertEqual(registered, actual)
 

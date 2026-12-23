@@ -21,6 +21,7 @@ from apps.core.permissions import (
     SALES,
     SALES_ADMINS,
     SALES_READERS,
+    WAREHOUSE,
     has_role,
     project_allowed,
     projects_for,
@@ -60,6 +61,9 @@ def visible_documents(user, queryset):
                 project__in=projects_for(user, Project.objects.all(), PURCHASERS | FINANCE)
             )
         )
+    if has_role(user, WAREHOUSE):
+        # 仓库收货时随单存的送货单：只看得到自己传的，看不到采购合同。
+        allowed |= Q(purchase__isnull=False, category='other', created_by=user)
     from . import expenses, hr
 
     allowed |= Q(hr_request__in=hr.visible_requests(user, HRRequest.objects.all()))
@@ -109,7 +113,7 @@ def upload(
     roles = (
         SALES
         if owner == 'sale'
-        else PURCHASERS
+        else PURCHASERS | (WAREHOUSE if category == 'other' else set())
         if owner == 'purchase'
         else ALL_ROLES
         if owner in {'hr_request', 'expense_claim'}

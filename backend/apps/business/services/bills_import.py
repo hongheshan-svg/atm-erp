@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import re
+from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -20,9 +21,9 @@ from apps.core.actions import perform
 from apps.core.permissions import FINANCE, project_allowed, require_role
 
 from ..models import AcceptanceBill, Project
-from . import bills
+from . import bills, layouts
 from .bank_suggest import Context
-from .bom_import import MAX_BYTES, message, read_xlsx
+from .bom_import import MAX_BYTES, UnknownFormat, message, read_xlsx
 from .import_feedback import template_hint
 from .import_guides import guide, template_document
 
@@ -49,6 +50,28 @@ STANDARD_COLUMNS = [
     ('备注', 'note'),
 ]
 STANDARD_HEADERS = [label for label, _ in STANDARD_COLUMNS]
+
+# 其他格式的票据清单：比标准模板多一个“处理结果”，没有它就分不清哪些票被拒签、撤回或失败。
+RESULT_HINT = '票据是否签收成功，例如 签收成功、已签收；拒绝签收、撤回、失败的会跳过。文件里没有时必须由人核实'
+FOREIGN_COLUMNS = [
+    {
+        'key': key,
+        'label': label,
+        'required': '必填'
+        if key in {'bill_type', 'direction', 'bill_no', 'amount', 'trade_date', 'counterparty'}
+        else '',
+        'hint': {
+            'bill_type': '银行承兑汇票或商业承兑汇票',
+            'direction': '收票还是付票，也可能叫操作类型；不是业务类型',
+            'bill_no': '票据（包）号码，通常 30 位',
+            'counterparty': '把票交给我方或从我方收票的单位，不是出票人或承兑人，除非文件里只有这一方',
+            'business_type': '例如 背书转让、贴现、质押、提示付款',
+            'project': '系统项目编号',
+        }.get(key, ''),
+    }
+    for label, key in STANDARD_COLUMNS
+] + [{'key': 'process_result', 'label': '处理结果', 'required': '必填', 'hint': RESULT_HINT}]
+SIGNED = {'已签收', '背书已签收', '提示收票已签收', '签收'}
 
 BILL_TYPE_MAP = {
     '银承': AcceptanceBill.BillType.BANK,
@@ -195,7 +218,7 @@ def _read_upload(upload):
         elif suffix == '.xls':
             rows = _read_xls(content)
         else:
-            raise ValidationError({'file': '仅支持 CSV、XLSX 或 XLS 格式的承兑汇票文件。'})
+            raise UnknownFormat({'file': '仅支持 CSV、XLSX 或 XLS 格式的承兑汇票文件。'})
     except ValidationError:
         raise
     except Exception as exc:
@@ -356,34 +379,78 @@ def _resolve_project(actor, code):
     return project.pk
 
 
+def _adapt(actor, upload, mapping, original):
+    upload.seek(0)
+    return layouts.adapt(actor, 'bills', '承兑汇票清单', FOREIGN_COLUMNS, upload, mapping=mapping, original=original)
+
+
+def _known(rows):
+    """既不是标准模板也不是网银原表时报错；拿错其他导入模板的直接指出，不去问 AI。"""
+    header0 = _trim_header(rows[0])
+    if header0 == STANDARD_HEADERS or _detect_bank_raw(rows)[0] is not None:
+        return
+    hint = template_hint(header0)
+    if hint:
+        raise ValidationError(
+            {
+                'file': f'这是{hint["title"]}模板，请到{hint["title"]}导入入口。{hint["entry"]}。切换后请重新选择文件。',
+                'template_hint': hint,
+            }
+        )
+    raise UnknownFormat(
+        {
+            'file': '未识别支持的承兑汇票表头。请上传系统下载的标准承兑汇票模板，或直接上传银行导出的原始电票明细表（含票据包号码、票据种类、交易金额、交易对手名称、交易日期、操作类型等列）。'
+        }
+    )
+
+
+def _foreign_result(value):
+    if not value:
+        raise ValidationError(
+            '没有处理结果，无法确认这张票是否签收成功。请对应“处理结果”列；'
+            '文件里没有这一列时，逐张核实后在“处理结果”统一填写 签收成功。'
+        )
+    if '成功' in value and re.search(r'[未不待]', value):
+        return f'失败：{value}'
+    return '签收成功' if value in SIGNED else value
+
+
 def parse(actor, upload):
-    content, rows = _read_upload(upload)
+    return _parse(actor, upload, None)[:3]
+
+
+def _parse(actor, upload, mapping):
+    adapted = None
+    if mapping:
+        adapted = _adapt(actor, upload, mapping, None)
+    else:
+        try:
+            content, rows = _read_upload(upload)
+            _known(rows)
+        except UnknownFormat as exc:
+            adapted = _adapt(actor, upload, None, exc)
+    if adapted:
+        upload.seek(0)
+        content = upload.read()
+        keys = [column['key'] for column in FOREIGN_COLUMNS]
+        rows = [[''], *adapted.padded(keys)]
+        if len(rows) > BILL_MAX_ROWS:
+            raise ValidationError({'file': f'一次最多导入 {BILL_MAX_ROWS} 行。'})
     sha = hashlib.sha256(content).hexdigest()
     filename = Path(upload.name).name
 
     header0 = _trim_header(rows[0])
-    bank_idx, col_map = _detect_bank_raw(rows)
-    if header0 == STANDARD_HEADERS:
+    bank_idx, col_map = _detect_bank_raw(rows) if not adapted else (None, None)
+    if adapted:
+        mode, start_idx = 'foreign', 1
+        col_map = defaultdict(lambda: None, {key: index for index, key in enumerate(keys)})
+        col_map.update(op_type=col_map['direction'], biz_type=col_map['business_type'])
+    elif header0 == STANDARD_HEADERS:
         mode = 'template'
         start_idx = 1
-    elif bank_idx is not None:
+    else:
         mode = 'bank_raw'
         start_idx = bank_idx + 1
-    else:
-        hint = template_hint(header0)
-        if hint:
-            raise ValidationError(
-                {
-                    'file': f'这是{hint["title"]}模板，请到{hint["title"]}导入入口。{hint["entry"]}。切换后请重新选择文件。',
-                    'template_hint': hint,
-                }
-            )
-        raise ValidationError(
-            {
-                'file': '未识别支持的承兑汇票表头。请上传系统下载的标准承兑汇票模板，或直接上传银行导出的原始电票明细表（含票据包号码、票据种类、交易金额、交易对手名称、交易日期、操作类型等列）。'
-            }
-        )
-
     records = []
     errors = []
     seen_keys = set()
@@ -399,11 +466,13 @@ def parse(actor, upload):
         if first_non_empty.startswith(FOOTER_PREFIXES):
             continue
         try:
-            if mode == 'bank_raw':
+            if mode != 'template':
                 raw_type = _cell(row, col_map['bill_type'])
                 raw_op = _cell(row, col_map['op_type'])
                 biz_type = _cell(row, col_map['biz_type'])
                 process_result = _cell(row, col_map['process_result'])
+                if adapted:
+                    process_result = _foreign_result(process_result)
                 op_action = _cell(row, col_map['op_action'])
                 bill_no = _cell(row, col_map['bill_no'])
                 sub_range = _cell(row, col_map['sub_range'])
@@ -417,7 +486,7 @@ def parse(actor, upload):
                 raw_trade_date = _cell(row, col_map['trade_date'])
                 raw_issue_date = _cell(row, col_map['issue_date'])
                 raw_maturity_date = _cell(row, col_map['maturity_date'])
-                project_code = ''
+                project_code = _cell(row, col_map['project']) if adapted else ''
 
                 skip_status = _bank_row_skip_reason(biz_type, process_result, op_action)
                 if skip_status:
@@ -453,7 +522,7 @@ def parse(actor, upload):
                     continue
 
                 source = {
-                    'mode': 'bank_raw',
+                    'mode': mode,
                     'file': filename,
                     'file_sha256': sha,
                     'row': row_no,
@@ -580,7 +649,7 @@ def parse(actor, upload):
     if not records and not errors:
         errors.append({'row': 0, 'message': '文件没有可导入明细。请确认数据行不为空。'})
 
-    mode_label = '银行原始电票明细表' if mode == 'bank_raw' else '标准承兑汇票模板'
+    mode_label = {'bank_raw': '银行原始电票明细表', 'foreign': '其他格式的票据清单'}.get(mode, '标准承兑汇票模板')
     new_count = income_count + expense_count
     skip_parts = []
     if skipped_invalid:
@@ -600,7 +669,7 @@ def parse(actor, upload):
         'skipped_existing': skipped_existing,
         'check': f'已识别为{mode_label}：本次可新增 {new_count} 笔（银行承兑 {bank_bill_count} 笔、商业承兑 {commercial_bill_count} 笔）{skip_note}。',
     }
-    return records, errors, summary
+    return records, errors, summary, adapted
 
 
 def layout(actor):
@@ -616,9 +685,9 @@ def template(actor, file_format):
     return template_document('acceptance-bills-template', layout(actor), file_format)
 
 
-def preview(actor, upload):
+def preview(actor, upload, *, mapping=None):
     require_role(actor, FINANCE)
-    records, errors, summary = parse(actor, upload)
+    records, errors, summary, adapted = _parse(actor, upload, mapping)
     token = (
         signing.dumps(
             {
@@ -634,6 +703,7 @@ def preview(actor, upload):
                     for r in records
                 ],
                 'nonce': str(uuid4()),
+                'layout': adapted.layout if adapted else None,
             },
             salt='bill-import',
             compress=True,
@@ -666,6 +736,7 @@ def preview(actor, upload):
         'summary': summary,
         'can_import': not errors,
         'token': token,
+        **({'recognized': adapted.info} if adapted else {}),
     }
 
 
@@ -711,6 +782,7 @@ def confirm(actor, token, *, key=None):
             )
             created += 1
             results.append({'id': bill.pk})
+        layouts.confirm(user, batch.get('layout'))
         return {
             'resource': 'acceptance-bills',
             'count': created,

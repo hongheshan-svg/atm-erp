@@ -1,0 +1,86 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { read, write } from '../api'
+import { user } from '../session'
+import InboxPanel from './InboxPanel.vue'
+
+vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn(), download: vi.fn() }))
+const folder = { id: 1, name: '工行流水', flow: 'bank', flow_label: '银行流水', roles: ['finance'], role_labels: ['财务'], account: '', auto_post: false, is_active: true, suffixes: ['.xlsx'], hint: '', files: 1, waiting: 1 }
+const file = { id: 7, name: '九月.xlsx', folder: 1, folder_name: '工行流水', flow: 'bank', uploaded_by: '财务', uploaded_at: '2026-09-01T00:00:00Z', status: 'done', status_label: '已处理', message: '', finished: true, rows: 3, known: 1, posted: 1, ready: 1, waiting: 0, review: false, account_required: false, gap: false, recognized: null, more: false, since: null }
+let files: object[] = [file]
+beforeEach(() => {
+  vi.resetAllMocks()
+  files = [file]
+  user.value = { id: 1, roles: ['finance'] }
+  vi.mocked(read).mockImplementation(async path => path.endsWith('folders/')
+    ? { editable: false, folders: [folder], flows: [], trial: { days: 90, accepted: 0, undone: 0 }, ai: { ready: false } }
+    : { count: path.endsWith('files/') ? files.length : 0, results: path.endsWith('files/') ? files : [] })
+})
+async function render(query = '') {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:all(.*)*', component: { template: '<i/>' } }] })
+  await router.push(`/inbox${query.replace('&', '?')}`)
+  const wrapper = mount(InboxPanel, { props: { revision: 0 }, attachTo: document.body, global: { plugins: [ElementPlus, router] } })
+  await flushPromises()
+  return wrapper
+}
+
+it('拖入文件后没做完的接着处理到完', async () => {
+  vi.mocked(write).mockResolvedValueOnce({ ...file, more: true, since: 'T1' }).mockResolvedValueOnce({ ...file, more: true, since: 'T1' }).mockResolvedValueOnce(file)
+  const wrapper = await render()
+  await wrapper.get('.inbox-folder').trigger('drop', { dataTransfer: { files: [new File(['x'], '九月.xlsx')] } })
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls.map(call => call[0])).toEqual(['/business/inbox/folders/1/upload/', '/business/inbox/files/7/process/', '/business/inbox/files/7/process/'])
+  expect(vi.mocked(write).mock.calls[2]![1]).toEqual({ since: 'T1' })
+  expect(wrapper.emitted('changed')).toHaveLength(1)
+  wrapper.unmount()
+})
+
+it('几份文件里有一份失败，其余照常处理并说明是哪一份', async () => {
+  vi.mocked(write).mockRejectedValueOnce(new Error('这份文件已经在目录里了')).mockResolvedValueOnce(file)
+  const wrapper = await render()
+  await wrapper.get('.inbox-folder').trigger('drop', { dataTransfer: { files: [new File(['x'], '甲.xlsx'), new File(['y'], '乙.xlsx')] } })
+  await flushPromises()
+  expect(write).toHaveBeenCalledTimes(2)
+  expect(wrapper.text()).toContain('甲.xlsx：这份文件已经在目录里了')
+  wrapper.unmount()
+})
+
+it('第一次见到的格式核对列后带着对应关系重新处理', async () => {
+  files = [{ ...file, status: 'rejected', status_label: '整份未处理', message: '第一次收到这种格式', posted: 0, ready: 0, recognized: { by: 'ai', provider: '甲', confirmed: false, sheet: 'S', header_row: 1, headers: [{ index: 0, name: '日期', sample: '9/1' }], columns: [{ key: 'date', label: '交易日期', required: '必填', source: [0] }], defaults: {}, notices: [] } }]
+  vi.mocked(write).mockResolvedValue(file)
+  const wrapper = await render('&file=7')
+  await wrapper.findAll('button').find(button => button.text().includes('开始处理'))!.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/inbox/files/7/process/', { mapping: { sheet: 'S', header_row: 1, columns: { date: [0] }, defaults: {} } }, expect.any(String))
+  wrapper.unmount()
+})
+
+it('业务表格先看读出的内容再导入，不提供整份撤销', async () => {
+  files = [{ ...file, flow: 'items', table: true, status: 'pending', status_label: '待处理', posted: 0, ready: 2, rows: 2, sample: { columns: ['物料名称'], rows: [{ row: 2, status: '', values: ['甲阀'] }] } }]
+  const list = await render()
+  expect(list.text()).toContain('查看并导入')
+  expect(list.text()).not.toContain('导入 2 行')
+  list.unmount()
+  const detail = await render('&file=7')
+  expect(detail.get('.inbox-sample').text()).toContain('甲阀')
+  expect(detail.text()).toContain('导入 2 行')
+  expect(detail.text()).not.toContain('整份撤销')
+  detail.unmount()
+})
+
+it('单据给出去处理的入口，标为已处理前先确认', async () => {
+  files = [{ ...file, id: 8, name: '合同.pdf', flow: 'contract', status: 'pending', status_label: '待处理', message: '对应销售单 S1', paper: true, link: '/sales?section=orders&inbox=8', posted: 0, ready: 0 }]
+  vi.mocked(write).mockResolvedValue(files[0]!)
+  const wrapper = await render()
+  expect(wrapper.get('.inbox-actions a').attributes('href')).toBe('/sales?section=orders&inbox=8')
+  expect(wrapper.text()).not.toContain('共 3 行')
+  await wrapper.findAll('button').find(button => button.text() === '标为已处理')!.trigger('click')
+  await flushPromises()
+  expect(write).not.toHaveBeenCalled()
+  document.querySelector<HTMLButtonElement>('.el-message-box .el-button--primary')!.click()
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls[0]!.slice(0, 2)).toEqual(['/business/inbox/files/8/process/', { post: true }])
+  wrapper.unmount()
+})

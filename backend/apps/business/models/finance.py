@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from django.conf import settings
+from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.db.models import F, Q
 
@@ -479,6 +480,8 @@ class ExpenseClaim(StatusFlow, BaseModel):
     amount = money()
     title = models.CharField(max_length=150)
     detail = models.TextField(blank=True, default='')
+    # 拍票识别时读出的发票号码，由服务端签名带回；报销人改明细也不会丢，查重复报销用。
+    ticket_numbers = ArrayField(models.CharField(max_length=20), default=list, blank=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
     approver = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     approved_at = models.DateTimeField(null=True, blank=True)

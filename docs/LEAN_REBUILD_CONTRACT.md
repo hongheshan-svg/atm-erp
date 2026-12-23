@@ -38,6 +38,7 @@ BOM写入/读取新增 required_date、application_date（可空日期）、appl
 - 日常确认动作的 `reason` 选填，不填时服务端写入缺省说明（动作名）并进入审计：采购收货与隔离品合格入库、领料与按 BOM 批量领料、收付款登记、批准采购、更新到货计划、期初库存、补充收付凭证、核实银行户名、登记/认领/匹配银行流水、发起与确认对账、月结确认、归档采购合同、销售报价、交付验收、完工估算、设置专业主管，以及任务开始、完成和登记工时。纠错与取消类动作仍必填原因：退回、取消余量、采购修改、隔离退回、盘点、退料、采购退货、退款、冲销、作废、取消费用、退回未认领、撤销匹配、更正开始/完成日期、改计划日期、调整到期日；管理员批准本人申请的采购、核准本人发起的预付款，按实际填写内容判断，不能用缺省说明凑数。
 - `POST /api/core/company/1/period-lock/`：`locked_through`（日期或null）、`expected_revision`、`reason`；仅管理员，幂等及版本校验，读接口返回截止日/版本。资金、工时、收货补录及旧款项变动执行期间检查，修改截止与进行中的写入互斥。
 - `purchases/{id}/contract-preview/?version=current|N`：当前资料或历史归档，默认最新归档；返回 `snapshot_hash/archived_version/signed_document/versions`，另返回 `latest_archived_version`（最近归档版本号，无归档为 null）与 `changes_since_archive`（最近归档与当前采购资料按物料编码汇总比较的变化说明：有效数量（数量−已取消）、单价、明细交期、新增物料、整单交期与付款条件，无变化或无归档为空列表，供换版改单后提醒重签）。`archive-contract/` POST `expected_snapshot/document/delivery_address/reason/confirmed=true`，仅采购权限、批准后可归档，附件须属于本采购合同，主体资料须完整，版本不可覆盖。`contract-info/` POST `code?/order_date?/project_code?/buyer_name?/buyer_address?/buyer_contact?/buyer_phone?/supplier_contact?/supplier_phone?`：`code` 为合同号即采购单号（最多30字符，不与其他采购单含已删除的重复，也不能用别的采购单改掉的旧号，默认名称的应付款项同步改名，不使已确认的付款授权失效），`order_date` 为下单日期（不晚于今天）；其余为采购权限按单改写合同上的项目号、甲方信息和乙方联系方式，存 `PurchaseOrder.contract_info`（未提交的项保留原值，空串或与默认值相同即恢复为项目编号、公司资料）；已取消拒绝，草稿与待批准单仅建单人和采购审批岗位可改，审计 `purchase.contract_info` 记录前后值。预览返回 `project_code`、`buyer.contact`，另返回 `contact_default`（本人最近一次填写的联系人和电话，只供表单带出，不进快照）；合同编号、下单日期和甲方名称变化计入 `changes_since_archive`，联系方式不计。
+- `reconciliations/supplier-monthly/payment/`（仅财务/管理员）GET `supplier/month` 返回当月已确认结算对账单的可付额度、到期批次、不可付原因、未核销的银行支出与付票、已付各方式合计；POST `supplier/month/payments[]/orders[]` 与选填 `reason`，每笔付款给 `method/amount` 加 `bank`、`bill` 或 `date/account/reference`，两边合计须相等，逐笔走原付款与核销服务，任一失败整次回滚，写 `supplier.monthly_pay` 审计。`payment/read/`（同权限，multipart `supplier/month/file`）识别银行回单与承兑票据，返回 `lines[]`（`method/amount/date/account/reference/source/warnings`）与 `skipped[]`，只读不写入，AI 只收到文件本身。月度对账 GET 另返回 `paid_methods`（当月净付款按方式汇总，冲销计入原方式，不进快照）。
 - `reconciliations/supplier-monthly/` GET `supplier/month` 返回期初、收退货、净付款、期末及快照哈希；POST 同参数加 `expected_snapshot/counterparty_balance` 与选填 `reason`（缺省“月结确认”），财务确认零差异并按原应付生成授权，返回 `reconciliations/requires_advance_review`。有预付负余额时记录核对但不自动抵扣或核准新增付款。Reconciliation 的 `settlement_month` 非空时余额口径为该月收退货净额减已付，核准额度同时受当前可结算额约束。GET 不带 `supplier` 时返回当月全部有往来或有余额的供应商（`rows`：各项合计、`active` 当月有无往来、`status` 为 `pending/confirmed/changed`、`check_hash`），可带 `file_format` 导出；金额按读取人项目范围，状态按全部项目判断。`supplier-monthly/check/` POST `supplier/month/expected_snapshot(=check_hash)/reason?` 登记“已对账”，`uncheck/` POST `supplier/month/reason` 撤销，均限财务与管理员；只作标记（`SupplierStatement`），不生成对账单或付款授权。确认月结时同时登记标记。标记后期初、收退货或本月对账单以外的付款有变化即为 `changed`，按本月对账单付款不算变化。
 - `PurchaseOrder.order_date` 为实际下单日期，新建缺省当天，升级时取原建单日；历史采购价排序、协议价有效期、供应商价格指数和补录收货原因判断均按此日期。
 - `items/similar/?name=&specification=` 以名称包含或完整规格的空格/全角归一值查找候选，仅供提示；不改写原始名称和型号。建料时同单位、同品牌、完整规格近似且名称近似或品牌非空的疑似重复需 `duplicate_reason`，已有明确不同图号/版本除外；无规格时沿用完整身份重复检查。人工确认独立建码记审计，不自动合并。
@@ -354,7 +355,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - 月结＝每批实际合格收货日期的当月月底＋天数，不按下单日期、不按整单最后收货日，也不自动顺延工作日。cash＝合格收货日；隔离品合格入库才起算。receive/quality-accept 接受 received_date（缺省今天，不得晚于今天），存入不可变 StockMove；历史缺省日期仅在投影中回退为流水本地创建日。
 - 继续一单一应付，不新增可编辑应付分账。payment_schedule 从原收货金额、原批次退货 supplier_credit 和净 Payment 计算，退货冲原批次，净付款按先到期顺序抵扣。未收货部分没有自动到期日；指定日期（manual）账期同样只对已合格收货净额在原期限到期；API due_date 为最近未结到期日，due_amount 为今天及之前到期金额，报表逾期只计今天之前的未结分批金额。数据库原 Entry.due_date 仅作为旧手工期限事实保留。
 - manual 沿用独立 payment_due_date（留空兼容原交期）；自动账期不能同时填写指定付款日期。应付 API 的 agreed_payment_date 单独展示手工账期的约定日期，未合格收货时 due_date 为空、due_amount 为零，约定日期不产生付款额度。采购账期和 bank/cash/other 支付方式独立；到期投影不跳过对账或预付款核准，也不把未来到期付款一律禁止。
-- 采购模板16列（末两列下单日期、备注，均可空；下单日期缺省导入当天，备注按物料行独立保存至 `PurchaseLine.remark`）：分组号、项目编号、供应商编码、采购账期、自定义月结天数、交期、付款到期日、说明、物料编码、数量、含税单价、明细交期、采购单号、超 BOM 采购原因、下单日期、备注（兼容8/9/10/12/13/14/15列旧模板）；往来单位模板8列：往来单位、类型、联系人、电话、采购账期、自定义月结天数、地址、往来单位编码（兼容5/7列旧模板）。同一采购分组的原号和供应商必须一致，各项目分单内条款必须一致，明细备注同组各行可独立填写。列表展示整单说明，明细、导出及导入模板支持明细备注，采购导入明细错误按实际文件行号与字段返回并标注错误表。列表、导出及对账快照保留条款，到期明细可在收付款页面查看。
+- 采购模板16列（末两列下单日期、备注，均可空；下单日期缺省导入当天，备注按物料行独立保存至 `PurchaseLine.remark`）：分组号、项目编号、供应商编码、采购账期、自定义月结天数、交期、付款到期日、说明、物料编码、数量、含税单价、明细交期、采购单号、超 BOM 采购原因、下单日期、备注（兼容8/9/10/12/13/14/15列旧模板）；往来单位模板9列：往来单位、类型、联系人、电话、采购账期、自定义月结天数、地址、往来单位编码、邮箱（兼容5/7/8列旧模板）。同一采购分组的原号和供应商必须一致，各项目分单内条款必须一致，明细备注同组各行可独立填写。列表展示整单说明，明细、导出及导入模板支持明细备注，采购导入明细错误按实际文件行号与字段返回并标注错误表。列表、导出及对账快照保留条款，到期明细可在收付款页面查看。
 - 采购应付返回 `prepaid_excess`（已付超过合格收货净额时大于0）；页面追加“视为预付”提示，仅作提示，不改变额度与对账方向。
 
 ## 模块页面布局
@@ -469,3 +470,38 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
   - 恢复在停机下进行：先生成 pre_restore 备份，再重建 public schema、pg_restore，换入附件，然后 migrate 和 init_system，最后由 `manage.py record_restore` 直接写库登记结果。
   - 失败或中断时，用 pre_restore 备份换回；换回也失败则进入 blocked。
   - `maintenance.json` 的 phase=restore 期间，`container_runtime` 不迁移、不启动 Daphne。
+
+## 收件目录、AI 识别与收款账号核实（2026-12-22）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET/POST /api/business/inbox/folders/`，`PATCH …/{id}/` | 目录与待处理数量；新建、修改仅管理员 |
+| `POST /api/business/inbox/folders/{id}/upload/` | 一次一份文件，返回处理结果；`more` 为真时带 `since` 继续调用 `process` |
+| `GET /api/business/inbox/files/`、`entries/` | 文件及逐行去向；`entries` 默认只列要人处理的，`view=all` 列全部 |
+| `POST /api/business/inbox/files/{id}/process\|revert\|remove/` | `process` 可带 `post`、`account`、`gap_reason`、`mapping`；`revert` 必填 `reason` |
+| `POST /api/business/inbox/entries/dismiss/` | `{ids, reason}` 标为不用处理，`undo` 恢复 |
+| `GET/POST /api/core/ai/settings/`，`POST …/models/`、`…/test/` | 仅管理员；密钥只写不读，换服务商或地址须重新填写 |
+| `GET /api/business/partner-bank-changes/`，`POST …/{id}/confirm\|reject\|cancel/` | 确认、驳回仅限另一位财务或管理员并必填 `note`；撤回仅限登记人 |
+| `GET/POST /api/business/purchases/read-delivery/` | 仓库识别送货单，返回对应采购单、建议数量和没对上的行；不写入、不含价格，仍经 `receive` 收货 |
+| `POST /api/business/expense-claims/read-ticket/` | 识别报销票据，返回逐张内容、提示、已报过的报销单号和签名的 `token`；不写入。创建报销单时用 `ticket_tokens` 原样交回，号码存入 `ticket_numbers` |
+| `GET/POST /api/business/sales/read-contract/` | 识别签署的合同，返回收款节点、对应销售单和不一致之处；不写入，仍经 `sign` 签约 |
+| `GET/POST /api/business/ask/` | `{question, previous?}`；AI 只返回查询条件，由程序按提问人权限取数计算，返回条件、表格和合计；只读 |
+| `GET/POST /api/business/inquiries/{id}/read-quote/` | 识别供应商报价单，返回可预填的含税单价、原值和提示；不写入，仍经 `quote` 保存 |
+| `GET/POST /api/business/reconciliations/supplier-monthly/compare/` | 供应商对账单与当月收退货比对，只列差异；只读 |
+| `GET/POST /api/business/purchases/read-reply/` | 识别供应商回复的交期，返回对应明细；不写入，仍经原跟进动作保存 |
+| `GET /api/business/items/duplicates/`，`GET/POST …/items/judge-similar/`，`POST …/items/{id}/read-title-block/` | 疑似重复物料；请 AI 判断拿不准的（只发名称、规格、品牌）；识别图纸标题栏。均不写入 |
+| `GET/POST /api/business/field-notes/` | 现场速记拆成预填卡片；保存走任务、整改项、工时草稿原接口 |
+| `GET/POST /api/business/sales/{id}/read-requirements/`，`GET …/similar-projects/` | 整理客户技术要求；按关键词找本人可见的类似项目，看不到的金额不返回 |
+| `GET/POST /api/business/reports/weekly/` | `scope=business\|project`；`GET` 为程序稿，`POST` 请 AI 润色（须 `report_polish` 已打开） |
+| `GET /api/business/agents/suggestions/`，`POST …/{id}/confirm\|done\|dismiss/`，`POST …/agents/check/` | 岗位助手建议，仅负责人本人；`items` 是要人处理的（`blocked` 为没办成的原因），`recent` 是最近 7 天自动办的；`confirm` 带 `digest`，按现状重查后走原业务服务 |
+| `GET/POST /api/core/mail/settings/`，`POST …/test/` | 仅管理员；公司邮箱：发信只允许 SSL 或 STARTTLS，授权码加密且不回显，换服务器或邮箱须重填；测试邮件只发给自己；`receive`、`imap_host`、`imap_port` 为收信，只用 SSL |
+| `GET /api/business/mail/`，`POST …/fetch/`、`…/{id}/done\|file/`，`GET …/{id}/attachments/{n}/` | 来信（管理员、总经理、采购、销售经理）；`handled=1` 列已处理的；`file` 带 `{folder, attachment}` 把附件放进收件目录 |
+| `GET /api/core/ai/usage/` | 仅管理员；按月的 AI 用量和费用 |
+| `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, owner, auto}`，另看运行情况和采用数量，看不到建议内容 |
+| `POST /api/business/hr-payroll/import-tax/preview/` | 财务预览个税文件（`month`、`run_type`、`file`，可带 `mapping`），返回 `token`；`import-tax` 凭 `token` 确认，仍接受标准格式文件 |
+
+各导入预览接口（含承兑汇票、考勤、个税）可带 `mapping`（JSON：`sheet`、`header_row`、`columns`、`defaults`），响应的 `recognized` 说明列对应关系及由谁认出。确认过的对应关系存于 `lean_import_layout`，只含表头，不含业务数据，清空业务模块时保留。
+
+岗位助手没有自己的权限：以负责人的数据范围查询，办理时以负责人本人账号重新授权并走原业务服务，每件事独立成败。对外消息在事务提交后发送，先认领再发，结果不确定的不重发。只有已发生的银行收付可以自动入账，条件与收件目录的确定匹配相同。应用进程内的后台巡查每 5 分钟一轮：收服务器文件夹、收信，并在工作日 8:30 后运行当天还没运行的助手；`BACKGROUND_TASKS=0` 关闭。也可按日幂等地运行 `python manage.py run_agents`。
+
+单据类目录（`contract`、`quote`、`statement`、`delivery`、`ticket`）只读取并返回 `link`，不写业务记录；`process` 带 `post` 表示标为已处理。报销票据只对放文件的本人和管理员可见，合同只对本人、总经理和管理员可见。服务器文件夹由 `INBOX_DROP_ROOT` 指定，以目录的 `drop_user` 名义走同一个 `upload`，不处理链接和正在写入的文件。来信只保存回复本系统的和发件人是往来单位的，只读打开邮箱，不触发任何业务动作。

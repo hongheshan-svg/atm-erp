@@ -10,6 +10,11 @@ from scripts.ci.backend_test_matrix import MODULE_TESTS, TARGETS, module_targets
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_FILES = {
     'sales': (
+        'contract_reading',
+        'ContractReader',
+        'requirement_reading',
+        'RequirementReader',
+        'similar_projects',
         'sales',
         'amendments',
         'schedules',
@@ -25,6 +30,8 @@ MODULE_FILES = {
         'ProjectProgress',
     ),
     'projects': (
+        'weekly_report',
+        'WeeklyReport',
         'projects',
         'execution',
         'delivery_ledger',
@@ -58,6 +65,7 @@ MODULE_FILES = {
         'ProjectProgress',
     ),
     'bom': (
+        'material_match',
         'bom',
         'engineering',
         'bom_export',
@@ -84,6 +92,23 @@ MODULE_FILES = {
         'MaterialTrackingTable',
     ),
     'purchases': (
+        'agents',
+        'agent_auto',
+        'MailSettingsPanel',
+        'run_agents',
+        'AgentSuggestions',
+        'AgentSettings',
+        'purchasing',
+        'agent_purchasing',
+        'agent_fixtures',
+        'supplier_reply',
+        'SupplierReplyReader',
+        'DeliveryNoteReader',
+        'quote_reading',
+        'QuoteReader',
+        'supplier_documents',
+        'statement_reading',
+        'SupplierStatementCompare',
         'procurement_rules',
         'inquiries',
         'supplier_score',
@@ -152,9 +177,24 @@ MODULE_FILES = {
         'invoices',
         'tax_invoices',
         'invoice_matching',
+        'inbox',
+        'InboxPanel',
+        'InboxPage',
+        'InboxFolderDialog',
+        'inbox_drop',
+        'bank_balance',
         'InvoiceMatchDialog',
         'InvoicePanel',
         'expenses',
+        'paper_reading',
+        'supplier_documents',
+        'statement_reading',
+        'SupplierStatementCompare',
+        'tickets',
+        'ask_data',
+        'field_notes',
+        'FieldNotes',
+        'AskDataDialog',
         'ExpenseClaimPanel',
         'CompanyExpensePanel',
         'monthly',
@@ -180,7 +220,20 @@ MODULE_FILES = {
         'cashflow_forecast',
         'business-date',
     ),
-    'masterdata': ('manual-codes', 'masterdata', 'product-categories', 'MasterdataPage', 'revision_chain'),
+    'masterdata': (
+        'material_match',
+        'title_block',
+        'SimilarHints',
+        'DuplicateItems',
+        'TitleBlockReader',
+        'manual-codes',
+        'masterdata',
+        'partner_bank_changes',
+        'PartnerBankChanges',
+        'product-categories',
+        'MasterdataPage',
+        'revision_chain',
+    ),
     'accounts': (
         'settings',
         'SettingsPage',
@@ -188,6 +241,7 @@ MODULE_FILES = {
         'BackupStatusPanel',
         'logo',
         'WeComSettingsPanel',
+        'MailSettingsPanel',
         'wecom',
         'LoginPage',
         'SetupPage',
@@ -199,6 +253,8 @@ MODULE_FILES = {
         'FeedbackPage',
     ),
     'reports': (
+        'weekly_report',
+        'WeeklyReport',
         'reports',
         'workbench',
         'exceptions_radar',
@@ -348,6 +404,8 @@ SHARED_UI_BROWSERS = (
 # 经过审阅的共享路径映射：这些文件被多个模块直接调用，改动时运行所列模块的全部关联用例。
 # 按前缀匹配、先匹配先用；只在文件名未命中 MODULE_FILES 时使用。新增的未登记路径仍然失败，不静默漏测。
 SHARED_PATHS = (
+    # 岗位助手按岗位读取各模块数据。
+    (('backend/apps/business/services/agents/',), ('sales', 'projects', 'purchases', 'finance', 'hr')),
     # This API only downloads BOM rows; generic request/download paths remain shared below.
     (('frontend/src/api/bom.ts', 'frontend/src/api/bom.spec.ts'), ('bom',)),
     # 缺料行的「已取消采购」提示，用于 BOM 缺料、选料下单和合并采购。
@@ -401,6 +459,19 @@ SHARED_PATHS = (
         ('masterdata', 'sales', 'projects', 'purchases', 'inventory', 'finance', 'reports', 'bom'),
     ),
     (
+        (
+            # 认列、读表和 PDF/图片识别：各导入入口共用。
+            'backend/apps/business/services/layouts.py',
+            'backend/apps/business/services/sheets.py',
+            'backend/apps/business/services/office_text.py',
+            'backend/apps/business/services/ai_documents.py',
+            'backend/apps/business/services/pdf_worker.py',
+            'frontend/src/components/ImportColumns.vue',
+            'frontend/src/components/ImportColumns.spec.ts',
+        ),
+        ('masterdata', 'sales', 'projects', 'purchases', 'inventory', 'finance', 'reports', 'bom', 'hr'),
+    ),
+    (
         # 管理员历史数据只读核查：读取收付款、银行、采购质保与交付的在办规则，入口在设置页。
         (
             'backend/apps/business/services/data_checks.py',
@@ -411,7 +482,17 @@ SHARED_PATHS = (
     ),
     (('frontend/src/utils/batch-selection.ts', 'frontend/src/utils/batch-selection.spec.ts'), BUSINESS),
     (('frontend/src/batch-mode.ts', 'frontend/src/batch-mode.spec.ts'), BUSINESS),
-    (('frontend/src/components/SupplierMonthly.vue',), ('purchases', 'finance')),
+    (
+        (
+            'backend/apps/business/services/monthly_payment.py',
+            'backend/apps/business/services/payment_reading.py',
+            'frontend/src/components/SupplierMonthly.vue',
+            'frontend/src/components/SupplierPayment.vue',
+            'frontend/src/components/SupplierPayment.spec.ts',
+            'frontend/src/utils/monthly-payment.ts',
+        ),
+        ('purchases', 'finance'),
+    ),
     (
         (
             'backend/apps/business/services/customer_reconciliation.py',
@@ -432,6 +513,45 @@ SHARED_PATHS = (
     (
         ('frontend/src/utils/password.ts', 'backend/apps/core/views.py', 'backend/apps/core/setup.py'),
         ('accounts',),
+    ),
+    (
+        # 公司邮箱在设置页，岗位助手用它给供应商、客户发信；来信列在工作台。
+        (
+            'backend/apps/core/mail.py',
+            'backend/apps/core/mailbox.py',
+            'backend/apps/core/tests/mail_server.py',
+            'backend/apps/core/tests/imap_server.py',
+            'backend/apps/core/tests/test_mail.py',
+            'backend/apps/business/services/mailroom.py',
+            'backend/apps/business/api/mailroom.py',
+            'backend/apps/business/models/mailroom.py',
+            'backend/apps/business/tests/test_mailroom.py',
+            'frontend/src/components/MailInbox.vue',
+            'frontend/src/components/MailInbox.spec.ts',
+        ),
+        ('accounts', 'sales', 'purchases', 'projects', 'finance'),
+    ),
+    (
+        # 收件目录里的单据交给各模块原来的识别入口。
+        (
+            'backend/apps/business/services/inbox_papers.py',
+            'backend/apps/business/tests/test_inbox_papers.py',
+            'frontend/src/utils/inbox-file.ts',
+            'frontend/src/utils/inbox-file.spec.ts',
+        ),
+        ('sales', 'purchases', 'inventory', 'finance', 'hr'),
+    ),
+    (
+        # AI 服务商设置在设置页，识别用在各导入入口和收件目录。
+        (
+            'backend/apps/core/ai.py',
+            'backend/apps/core/background.py',
+            'backend/apps/core/crypto.py',
+            'backend/apps/core/tests/ai_server.py',
+            'frontend/src/components/AISettingsPanel.vue',
+            'frontend/src/components/AISettingsPanel.spec.ts',
+        ),
+        ('accounts', 'finance', 'masterdata', 'bom'),
     ),
     (('backend/apps/core/codes.py',), ('accounts', 'masterdata', 'sales', 'projects', 'purchases', 'hr')),
     (('backend/apps/core/schema_guard.py', 'backend/apps/core/management/'), ('accounts', 'ota')),

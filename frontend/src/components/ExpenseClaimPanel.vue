@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { read } from '../api'
+import { read, write } from '../api'
 import { today } from '../forms'
 import { remote } from '../modules/shared'
+import { claimFromTickets } from '../modules/tickets'
 import { pageSize } from '../pagination'
 import { can, operations } from '../session'
 import { useNarrow } from '../utils/media'
 import { money } from '../utils/money'
-import { message } from '../utils/request'
+import { useInboxFile } from '../utils/inbox-file'
+import { shrinkPhoto } from '../utils/photo'
+import { message, requestKey } from '../utils/request'
 import type { Command, Field, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
 import AttachmentDialog from './AttachmentDialog.vue'
@@ -30,6 +33,10 @@ const busy = ref(false)
 const error = ref('')
 const command = ref<Command | null>(null)
 const attachmentRow = ref<Row | null>(null)
+const canRead = ref(false)
+const reading = ref('')
+// 识别用的原件，报销单保存后自动存为票据附件。
+let ticketFiles: File[] = []
 
 const isFinance = computed(() => can(['admin', 'finance']))
 const hasProjectScope = computed(() => operations() || isFinance.value)
@@ -54,6 +61,7 @@ async function load() {
     rows.value = Array.isArray(res?.results) ? res.results : []
     count.value = Number(res?.count) || 0
     totalAmount.value = String(res?.total_amount || '0.00')
+    canRead.value = !!res?.ai?.ready && !!res.ai.documents
   } catch (e) {
     if (current === generation) error.value = message(e)
   } finally {
@@ -126,14 +134,49 @@ function projectLink(): Command['onChange'] {
   }
 }
 
-function openCreate() {
+async function readTickets(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  if (!files.length) return
+  release()
+  await readFiles(files)
+}
+const { inboxError, release, finish } = useInboxFile('ticket', () => !props.projectId, file => readFiles([file]))
+async function readFiles(files: File[]) {
+  error.value = ''
+  const tickets: Row[] = [], failed: string[] = [], tokens: string[] = []
+  for (const [index, file] of files.entries()) {
+    reading.value = files.length > 1 ? `正在识别 ${index + 1} / ${files.length}…` : '正在识别…'
+    try {
+      const body = new FormData()
+      body.append('file', await shrinkPhoto(file))
+      const result = await write('/business/expense-claims/read-ticket/', body, requestKey())
+      tickets.push(...result.tickets)
+      if (result.token) tokens.push(result.token)
+    } catch (e) { failed.push(`${file.name}：${message(e)}`) }
+  }
+  reading.value = ''
+  if (!tickets.length) { error.value = failed.join('；'); return }
+  const { initial, warnings } = claimFromTickets(tickets)
+  const notes = [...warnings, ...failed]
+  openCreate(initial, files, tokens)
+  command.value!.notice = {
+    type: notes.length ? 'warning' : 'info',
+    text: `识别出 ${tickets.length} 张票据，请对照原件核对后提交，原件会自动存为附件。${notes.length ? `要特别核对：${notes.join('；')}` : ''}`,
+  }
+}
+
+function openCreate(values: Row = {}, files: File[] = [], tokens: string[] = []) {
+  ticketFiles = files
   command.value = {
     title: '发起费用报销',
     path: '/business/expense-claims/',
     fields: claimFields(),
-    initial: { ...(props.projectId ? { project: props.projectId } : {}) },
+    initial: { ...values, ...(props.projectId ? { project: props.projectId } : {}) },
     ...(hasProjectScope.value && !props.projectId ? { onChange: projectLink() } : {}),
-    prepare: data => ({ ...filled(data), submit: true }),
+    // 识别出的发票号码由服务端签名，原样交回；改明细不影响重复报销检查。
+    prepare: data => ({ ...filled(data), submit: true, ...(tokens.length ? { ticket_tokens: tokens } : {}) }),
     notice: { type: 'info', text: '提交后可立即点「票据附件」上传发票 PDF 或手机拍票照片；审批通过并经财务核付后自动计入项目或公司成本。' },
   }
 }
@@ -168,6 +211,8 @@ function projectSource(row: Row) {
   return String(row.project_basis || '本人选择')
 }
 
+const duplicateText = (row: Row) => `发票可能重复报销：${row.duplicate_tickets.map((item: Row) => `${item.number} 已在报销单 ${item.code} 里出现`).join('；')}。请核对原票。`
+
 function openApprove(row: Row) {
   const selfReq = Boolean(row.self_requested)
   command.value = {
@@ -183,7 +228,9 @@ function openApprove(row: Row) {
         placeholder: selfReq ? '管理员自审本人报销单须填写例外原因' : '核对票据与事由无误',
       },
     ],
-    notice: selfReq
+    notice: row.duplicate_tickets?.length
+      ? { type: 'warning', text: duplicateText(row) }
+      : selfReq
       ? { type: 'warning', text: '该报销单由您本人提交，非管理员禁止自审；管理员例外审批须记录原因。' }
       : { type: 'info', text: '审核通过后流转至财务办理核付与成本入账。' },
   }
@@ -234,7 +281,7 @@ function openPay(row: Row) {
       { key: 'reference', label: '银行流水号（选填）', optional: true },
       { key: 'note', label: '财务备注（选填）', type: 'textarea', optional: true },
     ],
-    notice: {
+    notice: row.duplicate_tickets?.length ? { type: 'warning', text: duplicateText(row) } : {
       type: 'info',
       text: row.project
         ? `核付后将原子生成项目「${row.project_code}」的实际费用与付款流水，直接落入项目成本${row.task ? '（已关联任务，售后任务自动归入质保/售后成本）' : ''}。`
@@ -251,10 +298,30 @@ function statusTone(st: string) {
   return 'tone-muted'
 }
 
-function onSaved() {
+// 关掉没提交的报销单时丢弃识别用的原件，免得挂到后面办理的另一张单子上。
+function closeCommand() {
+  command.value = null
+  ticketFiles = []
+}
+
+async function onSaved(result?: Row) {
+  const files = ticketFiles
+  ticketFiles = []
+  if (files.length) void finish()
   ElMessage.success('报销单状态已更新。')
   emit('changed')
-  void load()
+  const failed: string[] = []
+  if (result?.id) for (const file of files) {
+    try {
+      const body = new FormData()
+      body.append('expense_claim', String(result.id))
+      body.append('category', 'receipt')
+      body.append('file', file)
+      await write('/business/documents/', body, requestKey())
+    } catch (e) { failed.push(`${file.name}：${message(e)}`) }
+  }
+  await load()
+  if (failed.length) error.value = `报销单已提交，但有附件没有存上，请点“附件”补传：${failed.join('；')}`
 }
 
 watch([() => props.projectId, () => props.revision], () => { page.value = 1; void load() })
@@ -273,7 +340,8 @@ void load()
         </p>
       </div>
       <div class="toolbar">
-        <el-button type="primary" @click="openCreate">发起报销</el-button>
+        <label v-if="canRead" class="file-button">{{ reading || '拍票识别' }}<input type="file" multiple accept="image/*,.pdf,.docx,.ofd" :disabled="!!reading" aria-label="选择票据照片或 PDF" @change="readTickets" /></label>
+        <el-button type="primary" @click="openCreate()">发起报销</el-button>
         <el-button :loading="busy" @click="load">刷新</el-button>
       </div>
     </div>
@@ -296,6 +364,7 @@ void load()
       <el-button native-type="submit" :loading="busy">查询</el-button>
     </form>
 
+    <el-alert v-if="inboxError" :title="inboxError" type="warning" :closable="false" role="alert" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <p v-if="busy && !rows.length" role="status">正在加载报销单…</p>
     <p v-else-if="!rows.length && !error" class="muted" role="status">当前暂无报销单记录。</p>
@@ -367,7 +436,7 @@ void load()
     </ul>
 
     <ListPagination v-if="count > 0" :page="page" :total="count" @change="page = $event; load()" />
-    <ActionDialog :command="command" @close="command = null" @saved="onSaved" />
+    <ActionDialog :command="command" @close="closeCommand" @saved="onSaved" />
     <AttachmentDialog v-if="attachmentRow" owner="expense_claim" :record="attachmentRow" @close="attachmentRow = null; load()" />
   </section>
 </template>

@@ -14,6 +14,7 @@ import { read, write } from '../api'
 import { message, recoveryActions, requestKey } from '../utils/request'
 import type { SharedConflict } from '../modules/warehouse-lines'
 import FormFields from './FormFields.vue'
+import SimilarHints from './SimilarHints.vue'
 import StatusBadge from './StatusBadge.vue'
 import ProcessSteps from './ProcessSteps.vue'
 import ProjectProgress from './ProjectProgress.vue'
@@ -259,18 +260,24 @@ watch(
   },
 )
 const similarItems = ref<Row[]>([])
-watch(() => [props.command?.path, data.value.name, data.value.specification], async (_, __, onCleanup) => {
+watch(() => [props.command?.path, data.value.name, data.value.specification, data.value.brand, data.value.unit, data.value.drawing_number, data.value.drawing_revision], async (_, __, onCleanup) => {
   similarItems.value = []
   if (!props.command?.path.startsWith('/business/items/') || (!data.value.name && !data.value.specification)) return
   let active = true
   const timer = setTimeout(async () => {
     try {
-      const items = await read('/business/items/similar/', { name: data.value.name, specification: data.value.specification })
+      const { name, specification, brand, unit, drawing_number, drawing_revision } = data.value
+      const items = await read('/business/items/similar/', { name, specification, brand, unit, drawing_number, drawing_revision, exclude: props.command?.initial?.id })
       if (active) similarItems.value = items.filter((item: Row) => item.id !== props.command?.initial?.id)
     } catch { /* Suggestions are optional; saving still validates duplicates on the server. */ }
   }, 300)
   onCleanup(() => { active = false; clearTimeout(timer) })
 })
+const matchHints = computed(() => {
+  const found = similarItems.value.filter(item => item.match).map(item => ({ ...item, ...item.match }))
+  return found.length ? [{ target: data.value, candidates: found }] : []
+})
+const otherSimilar = computed(() => similarItems.value.filter(item => !item.match))
 const roleChange = computed(() => {
   const field = props.command?.fields.find(f => f.key === 'roles' && f.type === 'checks')
   if (!field) return ''
@@ -416,9 +423,10 @@ async function submit() {
       <FormFields v-if="!command.blocked" ref="fields" v-model="data" :fields="stepFields" :disabled="locked || command.readonly" :readonly="command.readonly" :issues="issueMap" :shared-conflicts="sharedConflicts" @touched="touch" @uploading="uploading = $event" />
       <slot v-if="command.readonly" name="context" />
       <ProjectProgress v-if="command.readonly && command.progressProject" :project-id="command.progressProject" />
-      <section v-if="similarItems.length" aria-label="相似物料">
+      <SimilarHints :hints="matchHints" note="用已有的：关掉本窗口，直接用那个编码；确实不同可以继续保存。" />
+      <section v-if="otherSimilar.length" aria-label="相似物料">
         <p>发现名称或型号相似的物料，请核对厂家完整型号后复用编码；系统不会自动合并或改写型号：</p>
-        <p v-for="item in similarItems" :key="item.id"><router-link :to="{ path: '/masterdata', query: { section: 'items', resource: 'items', focus: item.id } }">{{ item.code }} · {{ item.name }} · {{ item.specification }} · {{ item.brand }} · {{ item.unit }}</router-link></p>
+        <p v-for="item in otherSimilar" :key="item.id"><router-link :to="{ path: '/masterdata', query: { section: 'items', resource: 'items', focus: item.id } }">{{ item.code }} · {{ item.name }} · {{ item.specification }} · {{ item.brand }} · {{ item.unit }}</router-link></p>
       </section>
       <el-alert v-if="roleChange" :title="roleChange" type="warning" :closable="false" role="status" />
       <section v-if="preview" class="change-preview" aria-label="变更影响预览">

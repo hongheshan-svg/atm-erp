@@ -312,9 +312,11 @@
  "/business/partners/": [
   "address",
   "bank_account",
+  "bank_change_pending",
   "bank_name",
   "code",
   "contact",
+  "email",
   "id",
   "invoice_type",
   "is_active",

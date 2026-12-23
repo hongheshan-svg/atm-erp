@@ -4,7 +4,6 @@
 任何接口都不回显明文；推送统一经 transaction.on_commit 触发，未启用或网络异常时静默跳过，绝不阻断业务事务。
 """
 
-import base64
 import hashlib
 import json
 import logging
@@ -12,8 +11,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from cryptography.fernet import Fernet, InvalidToken
-from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q
@@ -22,37 +19,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .actions import perform, receipt_data
+from .crypto import decrypt_secret, encrypt_secret
 from .models import AuditLog, Company
 from .permissions import ADMIN, PermissionMixin, require_role
 
 logger = logging.getLogger(__name__)
-ENC_PREFIX = 'enc:v1:'
 WECOM_API = 'https://qyapi.weixin.qq.com/cgi-bin'
 WECOM_SSO_URL = 'https://login.work.weixin.qq.com/wwlogin/sso/login'
 TOKEN_TTL = 6000
-
-
-def _fernet():
-    key = base64.urlsafe_b64encode(hashlib.sha256(f'{settings.SECRET_KEY}:wecom-secret-v1'.encode()).digest())
-    return Fernet(key)
-
-
-def encrypt_secret(secret):
-    if not secret:
-        return ''
-    return ENC_PREFIX + _fernet().encrypt(secret.encode()).decode('ascii')
-
-
-def decrypt_secret(stored):
-    if not stored:
-        return ''
-    if not stored.startswith(ENC_PREFIX):
-        return stored
-    try:
-        return _fernet().decrypt(stored[len(ENC_PREFIX) :].encode('ascii')).decode()
-    except InvalidToken:
-        logger.warning('企业微信应用密钥无法用当前 SECRET_KEY 解密，请管理员重新配置。')
-        return ''
 
 
 def _company():

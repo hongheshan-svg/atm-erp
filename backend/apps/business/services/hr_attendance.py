@@ -30,7 +30,7 @@ from apps.core.permissions import (
 )
 
 from ..models import HRAttendancePeriod, HRAttendanceRecord, HRLeaveQuota, HRPayrollPeriod
-from . import hr_quota, tabular
+from . import hr_quota, layouts, tabular
 from .bom_import import MAX_BYTES
 from .common import audit, fields, identity, number, save, text
 from .hr_quota import person_label
@@ -155,6 +155,22 @@ COLUMN_ALIASES = {
     'raw_remark': ('备注', '异常说明', '说明'),
 }
 
+FOREIGN_COLUMNS = [
+    {
+        'key': key,
+        'label': names[0],
+        'required': '必填' if key in {'source_name', 'scheduled_days'} else '',
+        'repeat': key == 'other_leave_days',
+        'hint': {
+            'source_account': 'ERP 登录账号；不是身份证号',
+            'scheduled_days': '当月应出勤天数，全员相同时可以整份统一填写',
+            'other_leave_days': '婚假、产假、丧假等带薪假，可以多列，系统会相加',
+            'overtime_total_hours': '没有区分工作日、休息日、节假日时的加班总时长',
+            'overtime_comp_hours': '转成调休、不发加班费的加班时长',
+        }.get(key, ''),
+    }
+    for key, names in COLUMN_ALIASES.items()
+]
 SUMMARY_SKIP_PREFIXES = ('合计', '总计', '统计', '汇总', '制表', '导出')
 HOUR_MIN_RE = re.compile(r'^(?:(\d+(?:\.\d+)?)\s*(?:小时|时|h))?\s*(?:(\d+(?:\.\d+)?)\s*(?:分钟|分|min|m))?$', re.I)
 NUM_UNIT_RE = re.compile(r'^(-?\d+(?:\.\d+)?)\s*(?:天|次|小时|时|分钟|分|d|h|m)?$', re.I)
@@ -528,7 +544,46 @@ def _match_user(source_account, source_name, by_username, by_display_name):
     return None, '缺少员工姓名与系统账号'
 
 
-def preview_import(user, month_raw, upload):
+def staff_names():
+    return {name for pair in User.objects.values_list('username', 'display_name') for name in pair if name}
+
+
+def _recognise(user, upload, mapping):
+    """返回 (列位置, 其他带薪假的列, 明细行, 首行行号, 格式, 外来格式的识别结果)。"""
+    original = None
+    if not mapping:
+        try:
+            _, rows = _read_table_rows(upload)
+            found = _detect_columns(rows)
+            if 'scheduled_days' in found['mapping']:
+                start = found['data_start']
+                return (
+                    found['mapping'],
+                    found['other_leave_cols'],
+                    rows[start:],
+                    start + 1,
+                    found['source_format'],
+                    None,
+                )
+            original = ValidationError({'file': '考勤表没有应出勤天数，请补上这一列，或下载标准模板填写。'})
+        except ValidationError as exc:
+            original = exc
+    upload.seek(0)
+    adapted = layouts.adapt(
+        user, 'attendance', '员工月度考勤', FOREIGN_COLUMNS, upload,
+        mapping=mapping, original=original, people=staff_names(),
+    )  # fmt: skip
+    keys = [column['key'] for column in FOREIGN_COLUMNS]
+    rows = adapted.padded(keys)
+    if len(rows) > MAX_ROWS:
+        raise ValidationError({'file': f'一次最多导入 {MAX_ROWS} 行考勤数据。'})
+    filled = set(adapted.layout['columns']) | set(adapted.info['defaults'])
+    places = {key: index for index, key in enumerate(keys) if key in filled}
+    other = [places.pop('other_leave_days')] if 'other_leave_days' in places else []
+    return places, other, rows, 2, 'other', adapted
+
+
+def preview_import(user, month_raw, upload, mapping_raw=None):
     """预览解析企业微信考勤表或标准模板，不写入数据库，返回签名令牌供确认入库。"""
     require_role(user, HR_ADMINS)
     month_str, _, _ = parse_month(month_raw)
@@ -539,11 +594,11 @@ def preview_import(user, month_raw, upload):
     if existing_payroll and existing_payroll.status != HRPayrollPeriod.Status.DRAFT:
         raise Conflict(f'{month_str} 工资表已进入财务复核或已发放，不可重新导入覆盖考勤数据。')
 
-    content, rows = _read_table_rows(upload)
-    detected = _detect_columns(rows)
-    mapping = detected['mapping']
-    other_leave_cols = detected['other_leave_cols']
-    data_start = detected['data_start']
+    if upload is None or not hasattr(upload, 'read'):
+        raise ValidationError({'file': '请选择考勤文件。'})
+    mapping, other_leave_cols, rows, first_line, source_format, adapted = _recognise(user, upload, mapping_raw)
+    upload.seek(0)
+    content = upload.read()
 
     all_users = list(User.objects.all().order_by('-is_active', 'id'))
     by_username = {u.username.lower(): u for u in all_users}
@@ -562,7 +617,7 @@ def preview_import(user, month_raw, upload):
     errors = []
     seen_emp = set()
 
-    for line_no, raw_row in enumerate(rows[data_start:], start=data_start + 1):
+    for line_no, raw_row in enumerate(rows, start=first_line):
         if not raw_row or all(c is None or str(c).strip() == '' for c in raw_row):
             continue
         source_account = str(cell_at(raw_row, 'source_account') or '').strip()
@@ -599,7 +654,9 @@ def preview_import(user, month_raw, upload):
             other_leave_days = ZERO_1
             for col_i in other_leave_cols:
                 if col_i < len(raw_row):
-                    other_leave_days += _parse_decimal(raw_row[col_i], mode='day')
+                    value = raw_row[col_i]
+                    for part in value.split('；') if isinstance(value, str) else [value]:
+                        other_leave_days += _parse_decimal(part, mode='day')
             other_leave_days = other_leave_days.quantize(Decimal('0.1'))
             business_trip_days = _parse_decimal(cell_at(raw_row, 'business_trip_days'), mode='day')
             outing_days = _parse_decimal(cell_at(raw_row, 'outing_days'), mode='day')
@@ -672,7 +729,8 @@ def preview_import(user, month_raw, upload):
         token = signing.dumps(
             {
                 'month': month_str,
-                'source_format': detected['source_format'],
+                'source_format': source_format,
+                'layout': adapted.layout if adapted else None,
                 'source_filename': (upload.name or '')[:250],
                 'sha256': hashlib.sha256(content).hexdigest(),
                 'rows': serializable_rows,
@@ -682,10 +740,11 @@ def preview_import(user, month_raw, upload):
 
     return {
         'month': month_str,
-        'source_format': detected['source_format'],
-        'source_format_label': '标准考勤模板'
-        if detected['source_format'] == 'standard_template'
-        else '企业微信月度汇总表',
+        'source_format': source_format,
+        'source_format_label': {'standard_template': '标准考勤模板', 'other': '其他格式考勤表'}.get(
+            source_format, '企业微信月度汇总表'
+        ),
+        **({'recognized': adapted.info} if adapted else {}),
         'source_filename': (upload.name or '')[:250],
         'can_confirm': can_confirm,
         'matched_count': len(serializable_rows),
@@ -777,6 +836,7 @@ def confirm_import(actor, key, data):
             if stale_emp_id not in incoming_emp_ids:
                 stale_rec.soft_delete(user)
 
+        layouts.confirm(user, payload.get('layout'))
         audit(
             user,
             'hrattendance.import',

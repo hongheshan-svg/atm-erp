@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { UNIT_PRICE_SCALE } from '../utils/decimal'
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import BusinessTable from './BusinessTable.vue'
 import ActionDialog from './ActionDialog.vue'
+import QuoteReader from './QuoteReader.vue'
 import { read } from '../api'
 import { purchasing } from '../session'
 import { money } from '../utils/money'
@@ -20,6 +22,9 @@ const loading = ref(false)
 const error = ref('')
 const command = ref<Command | null>(null)
 const detail = ref<Row | null>(null)
+const reader = ref<InstanceType<typeof QuoteReader> | null>(null)
+let recognised = false
+const route = useRoute()
 const supplierField = (key = 'supplier', label = '供应商') => remote(key, label, '/business/partners/', {
   remoteParams: { is_active: true },
   remoteFilter: (p: Row) => p.kind !== 'customer',
@@ -47,12 +52,14 @@ function create() {
     prepare: data => ({ project: data.project, title: data.title, ...(data.due_date ? { due_date: data.due_date } : {}), note: data.note || '', lines: ((data.lines || []) as Row[]).map(line => ({ item: line.item, quantity: line.quantity })) }),
   }
 }
-function quote(supplier?: Row) {
+// notice：从报价单识别出来时的提示；这时 supplier 带着识别结果（单价、交期、说明和报价单原价）。
+function quote(supplier?: Row, notice?: string) {
   const current = detail.value
   if (!current) return
+  recognised = !!notice
   command.value = {
-    title: supplier ? `修改报价 · ${supplier.name}` : '登记供应商报价', path: `/business/inquiries/${current.id}/quote/`, submitLabel: '保存报价',
-    notice: { type: 'info', text: '按供应商报价单逐行填写含税单价；同一家再次登记会替换原报价。单价留空表示这一行未报价。' },
+    title: notice ? `核对识别的报价 · ${supplier?.name}` : supplier ? `修改报价 · ${supplier.name}` : '登记供应商报价', path: `/business/inquiries/${current.id}/quote/`, submitLabel: '保存报价',
+    notice: notice ? { type: 'warning', text: notice } : { type: 'info', text: '按供应商报价单逐行填写含税单价；同一家再次登记会替换原报价。单价留空表示这一行未报价。' },
     fields: [
       supplier ? { ...t('supplier_name', '供应商'), readonly: true, displayOnly: true } : supplierField(),
       { key: 'lead_days', label: '交货周期（天）', optional: true, numeric: { scale: 0, min: 0, max: 365 } },
@@ -61,7 +68,7 @@ function quote(supplier?: Row) {
     ],
     initial: {
       supplier: supplier?.supplier, supplier_name: supplier?.name, lead_days: supplier?.lead_days ?? '', note: supplier?.note || '',
-      lines: (current.lines as Row[]).map(line => ({ line: line.id, label: `${line.item_code} · ${line.item_name} × ${line.quantity}${line.unit || ''}`, unit_price: supplier?.prices?.[String(line.id)] ?? '' })),
+      lines: (current.lines as Row[]).map(line => ({ line: line.id, label: `${line.item_code} · ${line.item_name} × ${line.quantity}${line.unit || ''}${supplier?.originals?.[String(line.id)] ? `（报价单原价 ${supplier.originals[String(line.id)]}）` : ''}`, unit_price: supplier?.prices?.[String(line.id)] ?? '' })),
     },
     prepare: data => ({ supplier: supplier?.supplier ?? data.supplier, ...(data.lead_days !== '' && data.lead_days != null ? { lead_days: data.lead_days } : {}), note: data.note || '', lines: ((data.lines || []) as Row[]).map(line => ({ line: line.line, unit_price: line.unit_price })) }),
   }
@@ -85,6 +92,8 @@ function cancel() {
 }
 async function saved(result: Row) {
   command.value = null
+  if (recognised) await reader.value?.finish()
+  recognised = false
   if (result?.purchase) ElMessage.success('已生成采购草稿，请到采购订单提交审批。')
   emit('changed')
   await load()
@@ -96,6 +105,8 @@ const priceOf = (supplier: Row, line: Row) => supplier.prices?.[String(line.id)]
 watch(() => [props.projectId, props.revision], load)
 watch(status, load)
 onMounted(load)
+// 从收件目录过来时直接打开对应的询价单。
+watch(() => route?.query.inquiry, id => { if (Number(id)) void open(Number(id)) }, { immediate: true })
 </script>
 
 <template>
@@ -124,6 +135,7 @@ onMounted(load)
     <el-dialog :model-value="Boolean(detail)" :title="detail ? `${detail.code} · ${detail.title}` : ''" width="min(1000px, 96vw)" @close="detail = null">
       <template v-if="detail">
         <p class="muted">{{ detail.project_label }} · {{ detail.status_label }}{{ detail.due_date ? ` · 要求交期 ${detail.due_date}` : '' }}{{ detail.purchase_code ? ` · 已定标 ${detail.supplier_name}，采购单 ${detail.purchase_code}（${detail.award_reason}）` : '' }}</p>
+        <QuoteReader v-if="detail.can_edit" ref="reader" :key="detail.id" :inquiry-id="detail.id" @fill="quote" />
         <div class="compare-wrap">
           <table class="compare" aria-label="比价表">
             <thead>

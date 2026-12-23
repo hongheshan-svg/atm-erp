@@ -239,6 +239,15 @@ class Company(models.Model):
     procurement_rules = models.JSONField(default=dict, blank=True)
     # 网页数据备份设置：每日自动备份开关、时刻、保留份数，见 apps/core/backups.py。
     backup_settings = models.JSONField(default=dict, blank=True)
+    # AI 识别：服务商、地址、模型和开关，见 apps/core/ai.py；密钥单独加密保存，任何接口都不回显。
+    ai_settings = models.JSONField(default=dict, blank=True)
+    ai_key_encrypted = models.TextField(blank=True, default='')
+    ai_document_key_encrypted = models.TextField(blank=True, default='')
+    # 公司发件邮箱，见 apps/core/mail.py；授权码单独加密保存，不回显。
+    mail_settings = models.JSONField(default=dict, blank=True)
+    mail_password_encrypted = models.TextField(blank=True, default='')
+    # 收信进度：看到收件箱的哪一封了，见 apps/core/mailbox.py。
+    mail_state = models.JSONField(default=dict, blank=True)
 
     class Meta:
         db_table = 'lean_company'
@@ -410,3 +419,24 @@ class Comment(models.Model):
         db_table = 'lean_comment'
         ordering = ['id']
         indexes = [models.Index(fields=['resource', 'id'], name='lean_comment_resource')]
+
+
+class ImportLayout(models.Model):
+    """记住一种外来表格的列对应关系：同样表头的文件下次直接用，不再问 AI。
+
+    人确认导入成功后 confirmed 才为真；收件目录只对确认过的格式自动处理。只存表头文字，不存业务数据。
+    """
+
+    target = models.CharField(max_length=40)
+    signature = models.CharField(max_length=64)
+    # {字段: [从 0 起的列号]}
+    columns = models.JSONField(default=dict)
+    headers = models.JSONField(default=list)
+    source = models.CharField(max_length=10)
+    confirmed = models.BooleanField(default=False)
+    confirmed_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'lean_import_layout'
+        constraints = [models.UniqueConstraint(fields=['target', 'signature'], name='lean_import_layout_unique')]

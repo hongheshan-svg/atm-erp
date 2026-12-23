@@ -400,9 +400,13 @@ class ProjectView(ImportableMixin, ReadView):
 
     @action(detail=True, methods=['post'], url_path='import-preview', parser_classes=[MultiPartParser])
     def import_preview(self, request, pk=None):
-        if set(request.data) != {'file'} or len(request.FILES.getlist('file')) != 1:
+        if set(request.data) - {'file', 'mapping'} or len(request.FILES.getlist('file')) != 1:
             raise ValidationError({'file': '请提交一个表格文件。'})
-        return Response(bom_material_import.preview(request.user, self.get_object(), request.FILES['file']))
+        return Response(
+            bom_material_import.preview(
+                request.user, self.get_object(), request.FILES['file'], mapping=request.data.get('mapping')
+            )
+        )
 
     @action(detail=True, methods=['post'], url_path='bom-import-confirm')
     def bom_import_confirm(self, request, pk=None):

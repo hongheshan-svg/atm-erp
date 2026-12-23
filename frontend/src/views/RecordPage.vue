@@ -14,6 +14,7 @@ import AttachmentDialog from '../components/AttachmentDialog.vue'
 import CommentThread from '../components/CommentThread.vue'
 import FormFields from '../components/FormFields.vue'
 import ProcessSteps from '../components/ProcessSteps.vue'
+import RequirementReader from '../components/RequirementReader.vue'
 import RecordContext from '../components/RecordContext.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import type { Command, Row } from '../types'
@@ -119,6 +120,7 @@ watch(() => [route.path], () => { if (route.params.id) void load() }, { immediat
         <dl class="record-facts"><div v-for="item in facts" :key="item.key"><dt>{{ item.label }}</dt><dd :class="{ 'amount-text': item.value.startsWith('¥') }">{{ item.value }}</dd></div></dl>
         <ProcessSteps v-if="processFlow" class="record-flow" :flow="processFlow" />
       </header>
+      <RequirementReader v-if="resource === 'sales'" :key="row.id" :sale="row" @saved="saved" />
       <section class="panel record-body">
         <el-tabs :model-value="tab" @tab-change="(name: string | number) => openTab(String(name))">
           <el-tab-pane label="明细" name="detail">

@@ -71,6 +71,8 @@ RELATED_LABELS = {
     models.BankOffset: '银行退回登记',
     models.AcceptanceBill: '承兑汇票',
     models.BillMatch: '承兑汇票核销',
+    models.InboxEntry: '收件目录处理明细',
+    models.PartnerBankChange: '收款账号变更登记',
 }
 NAME_FIELDS = ('code', 'title', 'reference', 'original_name', 'name')
 OWNER_FIELDS = {

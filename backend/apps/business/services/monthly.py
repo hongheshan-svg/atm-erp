@@ -444,7 +444,11 @@ def summary(user, supplier, month):
         for code, parts in groups.items()
         if len(parts) > 1 or parts[0]['code'] != code
     ]
-    return {**result, 'po_totals': po_totals, 'snapshot_hash': fingerprint(result)}
+    from .monthly_payment import by_method
+
+    # 只作展示，不进快照：付款方式不影响对账是否一致。
+    paid_methods = by_method(Payment.objects.filter(entry_id__in=entry_ids, date__gte=start, date__lte=end))
+    return {**result, 'po_totals': po_totals, 'paid_methods': paid_methods, 'snapshot_hash': fingerprint(result)}
 
 
 def detail_rows(user, supplier, month):
@@ -482,6 +486,7 @@ def detail_rows(user, supplier, month):
                 'item_code': item.code,
                 'item_name': item.name,
                 'specification': item.specification,
+                'drawing_number': item.drawing_number,
                 'unit': item.unit,
                 'quantity': str(move.quantity),
                 'unit_price': price_text(line.unit_price),

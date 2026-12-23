@@ -1,6 +1,14 @@
 from django.urls import path
 from rest_framework.routers import SimpleRouter
 
+from .api.agents import (
+    AgentCheckView,
+    AgentSettingsView,
+    AgentSettingView,
+    AgentSuggestionActionView,
+    AgentSuggestionView,
+)
+from .api.ask_data import AskDataView
 from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
 from .api.data_checks import DataCheckView
@@ -17,7 +25,9 @@ from .api.expenses import (
     ExpenseClaimSubmitView,
     ExpenseClaimView,
     ExpenseProjectSuggestionView,
+    ExpenseTicketView,
 )
+from .api.field_notes import FieldNoteView
 from .api.finance import EntryView, PaymentView
 from .api.hr import HRRequestView
 from .api.hr_settlement import (
@@ -38,10 +48,21 @@ from .api.hr_settlement import (
     HRPayrollGenerateView,
     HRPayrollImportTaxView,
     HRPayrollItemEditView,
+    HRPayrollPreviewTaxView,
     HRPayrollRejectView,
     HRPayrollSubmitView,
     HRPayrollView,
     HRQuotaView,
+)
+from .api.inbox import (
+    InboxDismissView,
+    InboxDownloadView,
+    InboxEntryView,
+    InboxFileActionView,
+    InboxFileView,
+    InboxFolderDetailView,
+    InboxFolderView,
+    InboxUploadView,
 )
 from .api.inventory import (
     IssueSlipView,
@@ -54,12 +75,14 @@ from .api.inventory import (
     StockView,
 )
 from .api.invoices import InvoiceAttachView, InvoiceImportView, InvoiceMatchView, InvoiceView, InvoiceVoidView
-from .api.masterdata import ItemView, PartnerView
+from .api.mailroom import MailActionView, MailAttachmentView, MailFetchView, MailView
+from .api.masterdata import ItemView, PartnerBankChangeView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
 from .api.module_purge import ModulePurgeView
 from .api.procurement import (
     InquiryActionView,
     InquiryDetailView,
+    InquiryQuoteReadView,
     InquiryView,
     PriceAgreementRemoveView,
     PriceAgreementView,
@@ -74,8 +97,11 @@ from .api.reconciliation import (
     BankView,
     ReconciliationView,
     SupplierMonthlyCheckView,
+    SupplierMonthlyPaymentView,
     SupplierMonthlyUncheckView,
     SupplierMonthlyView,
+    SupplierPaymentVoucherView,
+    SupplierStatementCompareView,
 )
 from .api.task_notices import TaskNoticeView
 from .api.unit_templates import (
@@ -85,6 +111,7 @@ from .api.unit_templates import (
     UnitTemplateListView,
 )
 from .api.vouchers import VoucherAccountView, VoucherView
+from .api.weekly_report import WeeklyReportView
 from .attachments import DocumentView
 from .reports import ReportsView
 from .sales import SalesView
@@ -134,6 +161,7 @@ urlpatterns = [
     path('stocks/stocktakes/<int:batch_id>/approve/', StocktakeApproveView.as_view()),
     path('stocks/stocktakes/<int:batch_id>/cancel/', StocktakeCancelView.as_view()),
     path('reports/', ReportsView.as_view()),
+    path('reports/weekly/', WeeklyReportView.as_view()),
     path('data-checks/', DataCheckView.as_view()),
     path('module-purge/', ModulePurgeView.as_view()),
     path('material-tracking/', MaterialTrackingView.as_view()),
@@ -149,19 +177,45 @@ urlpatterns = [
     path('supplier-scorecard/', SupplierScorecardView.as_view()),
     path('inquiries/', InquiryView.as_view()),
     path('inquiries/<int:pk>/', InquiryDetailView.as_view()),
+    path('inquiries/<int:pk>/read-quote/', InquiryQuoteReadView.as_view()),
     path('inquiries/<int:pk>/<str:name>/', InquiryActionView.as_view()),
     path('price-agreements/', PriceAgreementView.as_view()),
     path('price-agreements/<int:pk>/remove/', PriceAgreementRemoveView.as_view()),
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     path('reconciliations/supplier-monthly/check/', SupplierMonthlyCheckView.as_view()),
     path('reconciliations/supplier-monthly/uncheck/', SupplierMonthlyUncheckView.as_view()),
+    path('reconciliations/supplier-monthly/payment/', SupplierMonthlyPaymentView.as_view()),
+    path('reconciliations/supplier-monthly/payment/read/', SupplierPaymentVoucherView.as_view()),
+    path('reconciliations/supplier-monthly/compare/', SupplierStatementCompareView.as_view()),
+    path('partner-bank-changes/', PartnerBankChangeView.as_view()),
+    path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),
+    path('agents/suggestions/', AgentSuggestionView.as_view()),
+    path('agents/suggestions/<int:pk>/<str:name>/', AgentSuggestionActionView.as_view()),
+    path('agents/check/', AgentCheckView.as_view()),
+    path('agents/settings/', AgentSettingsView.as_view()),
+    path('agents/settings/<str:name>/', AgentSettingView.as_view()),
+    path('mail/', MailView.as_view()),
+    path('mail/fetch/', MailFetchView.as_view()),
+    path('mail/<int:pk>/attachments/<int:index>/', MailAttachmentView.as_view()),
+    path('mail/<int:pk>/<str:name>/', MailActionView.as_view()),
+    path('inbox/folders/', InboxFolderView.as_view()),
+    path('inbox/folders/<int:pk>/', InboxFolderDetailView.as_view()),
+    path('inbox/folders/<int:pk>/upload/', InboxUploadView.as_view()),
+    path('inbox/files/', InboxFileView.as_view()),
+    path('inbox/files/<int:pk>/download/', InboxDownloadView.as_view()),
+    path('inbox/files/<int:pk>/<str:name>/', InboxFileActionView.as_view()),
+    path('inbox/entries/', InboxEntryView.as_view()),
+    path('inbox/entries/dismiss/', InboxDismissView.as_view()),
     path('invoices/', InvoiceView.as_view()),
     path('invoices/match/', InvoiceMatchView.as_view()),
     path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),
     path('invoices/<int:invoice_id>/attach/', InvoiceAttachView.as_view()),
     path('company-expenses/', CompanyExpenseView.as_view()),
     path('company-expenses/<int:expense_id>/cancel/', CompanyExpenseCancelView.as_view()),
+    path('ask/', AskDataView.as_view()),
+    path('field-notes/', FieldNoteView.as_view()),
     path('expense-claims/', ExpenseClaimView.as_view()),
+    path('expense-claims/read-ticket/', ExpenseTicketView.as_view()),
     path('expense-claims/suggest-project/', ExpenseProjectSuggestionView.as_view()),
     path('expense-claims/<int:claim_id>/edit/', ExpenseClaimEditView.as_view()),
     path('expense-claims/<int:claim_id>/submit/', ExpenseClaimSubmitView.as_view()),
@@ -185,6 +239,7 @@ urlpatterns = [
     path('hr-payroll/', HRPayrollView.as_view()),
     path('hr-payroll/generate/', HRPayrollGenerateView.as_view()),
     path('hr-payroll/items/<int:item_id>/edit/', HRPayrollItemEditView.as_view()),
+    path('hr-payroll/import-tax/preview/', HRPayrollPreviewTaxView.as_view()),
     path('hr-payroll/import-tax/', HRPayrollImportTaxView.as_view()),
     path('hr-payroll/submit/', HRPayrollSubmitView.as_view()),
     path('hr-payroll/finance-confirm/', HRPayrollFinanceConfirmView.as_view()),

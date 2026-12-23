@@ -6,6 +6,8 @@ import { canImportResource, manager, user } from '../session'
 import { message, requestKey } from '../utils/request'
 import type { Column, Row } from '../types'
 import ImportFeedback from './ImportFeedback.vue'
+import ImportColumns from './ImportColumns.vue'
+import SimilarHints from './SimilarHints.vue'
 import { exportFilename, importDestination, importResultDestination, importTitles, scopedImportProject, templateMismatch } from '../utils/import-context'
 
 const props = withDefaults(defineProps<{ resource: string; path: string; params?: Row; exportPath?: string; tableColumns?: Column[]; allowImport?: boolean; projectId?: number }>(), { allowImport: true })
@@ -22,6 +24,12 @@ const confirmRows = ref<number[]>([])
 const bankAccount = ref('')
 const accountRequired = ref(false)
 const knownAccounts = ref<string[]>([])
+// 启用 AI 后，都可以直接上传其他格式的表格；允许发送整页时还可以上传 PDF 和照片。
+const ai = ref<Row>({ ready: false, documents: false, name: '' })
+const accept = computed(() => {
+  const base = billImport.value ? ['.csv', '.xls', '.xlsx'] : bankImport.value ? ['.xls', '.xlsx'] : ['.csv', '.xlsx']
+  return [...new Set([...base, ...(ai.value.ready ? ['.xls', '.xlsx', '.csv', '.txt'] : []), ...(ai.value.documents ? ['.pdf', '.docx', '.ofd', '.jpg', '.jpeg', '.png'] : [])])].join(',')
+})
 const lastFile = ref<File | null>(null)
 const feedbackStart = ref<HTMLElement>()
 let confirmationKey = ''
@@ -88,6 +96,7 @@ async function openImport() {
   if (bankImport.value) {
     try {
       const data = await read(`${props.path}accounts/`)
+      if (data?.ai) ai.value = data.ai
       if (Array.isArray(data?.accounts)) knownAccounts.value = data.accounts.map(String)
     } catch { /* 账号联想读取失败不影响正常导入。 */ }
     return
@@ -98,6 +107,7 @@ async function openImport() {
     const data = await read(`${props.path}import-schema/`)
     if (id !== generation) return
     layout.value = data
+    if (data.ai) ai.value = data.ai
     if (scopedProject.value) {
       const context = await read(`/business/projects/${scopedProject.value}/`)
       if (id === generation) project.value = context
@@ -124,7 +134,7 @@ function isAccountRequiredError(err: unknown): boolean {
   if (raw === true || String(raw ?? '').toLowerCase() === 'true') return true
   return Array.isArray(raw) && raw.length > 0 && String(raw[0]).toLowerCase() === 'true'
 }
-async function submitFile(selected: File) {
+async function submitFile(selected: File, mapping?: Row) {
   busy.value = true
   error.value = ''
   preview.value = null
@@ -141,6 +151,7 @@ async function submitFile(selected: File) {
     const data = new FormData()
     data.append('file', selected)
     if (bankImport.value && bankAccount.value.trim()) data.append('account', bankAccount.value.trim())
+    if (mapping) data.append('mapping', JSON.stringify(mapping))
     const response = await write(`${props.path}import-file/`, data, requestKey())
     if (id === generation) preview.value = response
   } catch (e) {
@@ -253,13 +264,15 @@ async function confirm() {
         </details>
       </template>
       <el-button v-else-if="!bankImport" :loading="busy" @click="openImport">加载字段说明</el-button>
-      <div class="toolbar"><el-button v-if="!bankImport" :disabled="busy || !layout" @click="file(true)">下载模板</el-button><el-button v-if="!bankImport" :disabled="busy || !layout" @click="guide">下载填写说明</el-button><label class="file-button">{{ preview ? '重新选择文件并预览' : '选择文件并预览' }}<input type="file" :accept="bankImport ? '.xls,.xlsx' : billImport ? '.csv,.xls,.xlsx' : '.csv,.xlsx'" :disabled="busy || (!bankImport && !layout)" @change="upload" /></label><details v-if="!bankImport"><summary>更多格式</summary><el-button :disabled="busy || !layout" @click="file(true, 'csv')">下载 CSV 模板</el-button></details></div>
+      <div class="toolbar"><el-button v-if="!bankImport" :disabled="busy || !layout" @click="file(true)">下载模板</el-button><el-button v-if="!bankImport" :disabled="busy || !layout" @click="guide">下载填写说明</el-button><label class="file-button">{{ preview ? '重新选择文件并预览' : '选择文件并预览' }}<input type="file" :accept="accept" :disabled="busy || (!bankImport && !layout)" @change="upload" /></label><details v-if="!bankImport"><summary>更多格式</summary><el-button :disabled="busy || !layout" @click="file(true, 'csv')">下载 CSV 模板</el-button></details></div>
+      <p v-if="ai.ready && !billImport" class="muted">也可以直接上传其他格式的文件，由 AI（{{ ai.name }}）认出每一列，核对后再导入。{{ ai.documents ? '支持表格、PDF 和照片；PDF 和照片会整页发给' + (ai.document_name || ai.name) + '。' : '目前只发送表头和前几行；PDF 和照片需要管理员另外允许。' }}</p>
       <div ref="feedbackStart" class="import-feedback-start" aria-live="polite">
       <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
       <p v-if="mismatch"><router-link v-if="destination" :to="destination" @click="opened = false">前往{{ mismatch.title }}导入入口</router-link><span v-else>请联系具备相应权限的同事，在{{ mismatch.entry }}操作。</span> 切换入口后请核对导入对象，并重新选择文件。</p>
       <el-alert v-if="result" :title="result" type="success" :closable="false" role="status" />
       </div>
       <template v-if="preview">
+        <ImportColumns v-if="preview.recognized" :recognized="preview.recognized" :busy="busy" @submit="lastFile && submitFile(lastFile, $event)" />
         <div v-if="preview.duplicate_import" class="import-duplicate" role="alert">
           <p>{{ preview.duplicate_import.message }}</p>
           <label><input v-model="allowDuplicate" type="checkbox" :disabled="busy" />我已核对现有记录，确认再次导入并新增相同内容</label>
@@ -277,6 +290,7 @@ async function confirm() {
         <p v-if="preview.summary">{{ billImport ? '收票' : '收入' }} {{ preview.summary.income_count }} 笔 / {{ preview.summary.income }} 元；{{ billImport ? '付票' : '支出' }} {{ preview.summary.expense_count }} 笔 / {{ preview.summary.expense }} 元。{{ preview.summary.check }}</p>
         <!-- 银行导入：与已删除记录为同一笔的行照常跳过，这里说明原记录去向。 -->
         <div v-if="preview.notices?.length" class="import-notices"><p v-for="notice in preview.notices" :key="notice.row">{{ notice.message }}</p></div>
+        <SimilarHints :hints="preview.similar_hints || []" note="不影响导入；要用已有的，请从文件里删掉这一行后重新上传。" />
         <ImportFeedback :rows="(preview.rows || []).map((row: Row) => ({ ...row, data: { ...row.data, status: row.status } }))" :columns="hasStatus ? [{ key: 'status', label: '导入状态' }, ...(preview.columns || [])] : (preview.columns || [])" :errors="preview.errors || []" :error-file="preview.error_file" :busy="busy" />
       </template>
       <template #footer><el-button :disabled="busy" @click="opened = false">关闭</el-button><router-link v-if="result && resultDestination" class="el-button el-button--primary" :to="resultDestination" @click="opened = false">{{ hasResultRecord ? (Number(resultData?.count) > 1 ? '查看首条导入记录' : '查看导入记录') : '关闭并查看列表' }}</router-link><el-button v-else-if="result" type="primary" @click="opened = false">关闭并查看列表</el-button><el-button v-else type="primary" :disabled="busy || !preview?.can_import || (!!preview?.duplicate_import && !allowDuplicate) || nothingNew" :loading="busy" @click="confirm">确认导入</el-button></template>

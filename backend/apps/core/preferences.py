@@ -92,6 +92,56 @@ def _names(ids):
     return {row.pk: row.display_name or row.username for row in User.objects.filter(pk__in=set(ids))}
 
 
+def add_comment(actor, key, data):
+    if not set(data) <= {'resource', 'body', 'mentions'}:
+        raise ValidationError('评论只能提交单据、内容和提及的同事。')
+    resource = str(data.get('resource') or '').strip()
+    body = str(data.get('body') or '').strip()
+    if not body:
+        raise ValidationError({'body': '请填写评论内容。'})
+    if len(body) > MAX_BODY:
+        raise ValidationError({'body': f'评论不能超过 {MAX_BODY} 字。'})
+    raw = data.get('mentions') or []
+    if not isinstance(raw, list) or len(raw) > MAX_MENTIONS:
+        raise ValidationError({'mentions': f'一次最多提及 {MAX_MENTIONS} 位同事。'})
+    try:
+        wanted = sorted({int(value) for value in raw} - {actor.pk})
+    except (TypeError, ValueError) as exc:
+        raise ValidationError({'mentions': '提及的同事不正确。'}) from exc
+
+    def authorize(user):
+        require_role(user, ALL_ROLES)
+        _readable(user, resource)
+
+    def execute(user):
+        from . import wecom
+        from .timeline import can_read_resource
+
+        model_name, pk = _readable(user, resource)
+        people = list(get_user_model().objects.filter(pk__in=wanted, is_active=True))
+        if len(people) != len(wanted):
+            raise ValidationError({'mentions': '提及的同事不存在或已停用。'})
+        blocked = [p.display_name or p.username for p in people if not can_read_resource(p, model_name, pk)]
+        if blocked:
+            raise ValidationError({'mentions': f'{"、".join(blocked)} 无权查看这张单据，不能提及。'})
+        comment = Comment.objects.create(resource=resource, author=user, body=body, mentions=wanted)
+        if people:
+            author = user.display_name or user.username
+            wecom.notify_on_commit(
+                people, f'{author} 在单据评论中提到了你', body[:200], PAGES.get(model_name, '').format(pk=pk)
+            )
+        return _row(comment, user, _names([user.pk, *wanted]))
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='comment.create',
+        payload={'resource': resource, 'body': body, 'mentions': wanted},
+        authorize=authorize,
+        execute=execute,
+    )
+
+
 class CommentView(PermissionMixin, APIView):
     read_roles = ALL_ROLES
     write_roles = ALL_ROLES
@@ -104,54 +154,8 @@ class CommentView(PermissionMixin, APIView):
         return Response({'resource': resource, 'results': [_row(c, request.user, names) for c in comments]})
 
     def post(self, request):
-        if not set(request.data) <= {'resource', 'body', 'mentions'}:
-            raise ValidationError('评论只能提交单据、内容和提及的同事。')
-        resource = str(request.data.get('resource') or '').strip()
-        body = str(request.data.get('body') or '').strip()
-        if not body:
-            raise ValidationError({'body': '请填写评论内容。'})
-        if len(body) > MAX_BODY:
-            raise ValidationError({'body': f'评论不能超过 {MAX_BODY} 字。'})
-        raw = request.data.get('mentions') or []
-        if not isinstance(raw, list) or len(raw) > MAX_MENTIONS:
-            raise ValidationError({'mentions': f'一次最多提及 {MAX_MENTIONS} 位同事。'})
-        try:
-            wanted = sorted({int(value) for value in raw} - {request.user.pk})
-        except (TypeError, ValueError) as exc:
-            raise ValidationError({'mentions': '提及的同事不正确。'}) from exc
-
-        def authorize(user):
-            require_role(user, ALL_ROLES)
-            _readable(user, resource)
-
-        def execute(user):
-            from . import wecom
-            from .timeline import can_read_resource
-
-            model_name, pk = _readable(user, resource)
-            people = list(get_user_model().objects.filter(pk__in=wanted, is_active=True))
-            if len(people) != len(wanted):
-                raise ValidationError({'mentions': '提及的同事不存在或已停用。'})
-            blocked = [p.display_name or p.username for p in people if not can_read_resource(p, model_name, pk)]
-            if blocked:
-                raise ValidationError({'mentions': f'{"、".join(blocked)} 无权查看这张单据，不能提及。'})
-            comment = Comment.objects.create(resource=resource, author=user, body=body, mentions=wanted)
-            if people:
-                author = user.display_name or user.username
-                wecom.notify_on_commit(
-                    people, f'{author} 在单据评论中提到了你', body[:200], PAGES.get(model_name, '').format(pk=pk)
-                )
-            return _row(comment, user, _names([user.pk, *wanted]))
-
-        result = perform(
-            actor=request.user,
-            key=request.headers.get('Idempotency-Key'),
-            operation='comment.create',
-            payload={'resource': resource, 'body': body, 'mentions': wanted},
-            authorize=authorize,
-            execute=execute,
-        )
-        return Response(result, status=201)
+        key = request.headers.get('Idempotency-Key')
+        return Response(add_comment(request.user, key, request.data), status=201)
 
 
 class CommentRecallView(PermissionMixin, APIView):

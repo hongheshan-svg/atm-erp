@@ -157,6 +157,12 @@ class ItemSerializer(serializers.ModelSerializer):
 
 
 class PartnerSerializer(serializers.ModelSerializer):
+    # 收款账号有改动在等人核实；档案里显示的仍是原账号。
+    bank_change_pending = serializers.SerializerMethodField()
+
+    def get_bank_change_pending(self, obj):
+        return getattr(obj, 'bank_change_pending', False)
+
     class Meta:
         model = Partner
         fields = [
@@ -166,6 +172,7 @@ class PartnerSerializer(serializers.ModelSerializer):
             'kind',
             'contact',
             'phone',
+            'email',
             'address',
             'tax_id',
             'bank_name',
@@ -173,6 +180,7 @@ class PartnerSerializer(serializers.ModelSerializer):
             'invoice_type',
             'payment_term',
             'payment_days',
+            'bank_change_pending',
             'is_active',
             'updated_at',
         ]

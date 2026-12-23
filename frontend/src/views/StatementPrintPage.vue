@@ -105,6 +105,7 @@ function print() { window.print() }
 
       <template v-if="kind === 'supplier'">
         <p class="summary-line">本期汇总：期初应付 <strong>¥ {{ money(report.totals?.opening) }}</strong> ＋ 本期收货 <strong>¥ {{ money(report.totals?.received) }}</strong> － 本期退货 <strong>¥ {{ money(report.totals?.returned) }}</strong> － 本期净付款 <strong>¥ {{ money(report.totals?.paid) }}</strong> ＝ 期末余额 <strong>¥ {{ money(report.totals?.closing) }}</strong>（累计已收票 ¥ {{ money(report.totals?.invoiced) }}，未收票 ¥ {{ money(report.totals?.uninvoiced) }}）。</p>
+        <p v-if="report.paid_methods?.length" class="summary-line">本期付款方式：{{ report.paid_methods.map((row: Row) => `${row.label} ¥ ${money(row.amount)}`).join('，') }}。</p>
         <div class="slip-table-wrap">
           <table>
             <thead><tr><th>序号</th><th>项目</th><th>采购单号</th><th>期初</th><th>本期收货</th><th>本期退货</th><th>本期净付款</th><th>期末余额</th><th>已收票</th><th>未收票</th></tr></thead>

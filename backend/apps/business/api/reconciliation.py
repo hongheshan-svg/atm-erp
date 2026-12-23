@@ -6,6 +6,7 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.core import ai
 from apps.core.permissions import (
     FINANCE,
     MANAGERS,
@@ -18,9 +19,17 @@ from apps.core.permissions import (
 from ..bank_codes import BANKS, bank_label, masked
 from ..models import BankAccount, BankMatch, BankOffset, BankRecord, Reconciliation
 from ..serializers import person_name
-from ..services import bank_accounts, bank_import, bank_suggest, banking, reconciliation
+from ..services import (
+    bank_accounts,
+    bank_import,
+    bank_suggest,
+    banking,
+    monthly_payment,
+    payment_reading,
+    reconciliation,
+)
 from ..services.common import identity
-from .common import ImportableMixin, ReadView, key
+from .common import ImportableMixin, ImportThrottle, ReadView, key
 
 
 class ReconciliationSerializer(serializers.ModelSerializer):
@@ -165,6 +174,49 @@ class SupplierMonthlyUncheckView(PermissionMixin, APIView):
         from ..services import monthly
 
         return Response(monthly.uncheck(request.user, key(request), request.data))
+
+
+class SupplierMonthlyPaymentView(PermissionMixin, APIView):
+    """财务按已确认的月度对账登记付款，一次可以有几种付款方式。"""
+
+    read_roles = write_roles = FINANCE
+
+    def get(self, request):
+        params = request.query_params
+        return Response(monthly_payment.options(request.user, params.get('supplier'), params.get('month') or ''))
+
+    def post(self, request):
+        return Response(monthly_payment.pay(request.user, key(request), request.data))
+
+
+class SupplierPaymentVoucherView(PermissionMixin, APIView):
+    """识别银行回单、承兑票据，返回可以填进“登记付款”的内容；不写入。"""
+
+    read_roles = write_roles = FINANCE
+    parser_classes = [MultiPartParser]
+    throttle_classes = [ImportThrottle]
+
+    def get(self, request):
+        return Response(ai.status())
+
+    def post(self, request):
+        return Response(payment_reading.read(request.user, request.data, request.FILES.get('file')))
+
+
+class SupplierStatementCompareView(PermissionMixin, APIView):
+    """供应商对账单与系统收退货逐行比对，只列差异；只读，不改对账、不确认。"""
+
+    read_roles = write_roles = PURCHASE_MONEY_READERS
+    parser_classes = [MultiPartParser]
+    throttle_classes = [ImportThrottle]
+
+    def get(self, request):
+        return Response(ai.status())
+
+    def post(self, request):
+        from ..services import statement_reading
+
+        return Response(statement_reading.compare(request.user, request.data, request.FILES.get('file')))
 
 
 class BankSerializer(serializers.ModelSerializer):
@@ -399,18 +451,23 @@ class BankView(ReadView):
             .distinct()
             .order_by('account')
         )
-        return Response({'accounts': values})
+        return Response({'accounts': values, 'ai': ai.status()})
 
     @action(detail=False, methods=['post'], url_path='import-file', parser_classes=[MultiPartParser])
     def import_file(self, request):
         if (
             'file' not in request.FILES
-            or not set(request.data).issubset({'file', 'account'})
+            or not set(request.data).issubset({'file', 'account', 'mapping'})
             or len(request.FILES.getlist('file')) != 1
         ):
             raise ValidationError('请上传一个银行流水文件。')
         return Response(
-            bank_import.preview(request.user, request.FILES['file'], manual_account=request.data.get('account', ''))
+            bank_import.preview(
+                request.user,
+                request.FILES['file'],
+                manual_account=request.data.get('account', ''),
+                mapping=request.data.get('mapping'),
+            )
         )
 
     @action(detail=False, methods=['post'], url_path='import-confirm')

@@ -23,6 +23,7 @@ import ProjectMilestones from '../components/ProjectMilestones.vue'
 import ProjectReadiness from '../components/ProjectReadiness.vue'
 import FinanceTotals from '../components/FinanceTotals.vue'
 import FourFlowPanel from '../components/FourFlowPanel.vue'
+import WeeklyReport from '../components/WeeklyReport.vue'
 import { revealActiveTab } from '../utils/tabs'
 import { localStore, sessionStore } from '../utils/storage'
 import { flowFor } from '../flows'
@@ -149,6 +150,7 @@ onMounted(load)
       <div class="toolbar">
         <!-- 手机上按钮与返回同一行：概览按钮显示短字，读屏和按名称查找仍用完整名称。 -->
         <el-button @click="overview = !overview" :aria-expanded="overview" :aria-label="overview ? '收起项目概览' : '展开项目概览'"><span class="label-full">{{ overview ? '收起项目概览' : '展开项目概览' }}</span><span class="label-short" aria-hidden="true">概览 {{ overview ? '▴' : '▾' }}</span></el-button>
+        <WeeklyReport v-if="manager()" scope="project" :project-id="id" />
         <el-button @click="load">刷新</el-button
         ><el-dropdown
           v-if="actionNames('projects', project).length"

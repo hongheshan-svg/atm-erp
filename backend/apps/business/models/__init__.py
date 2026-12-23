@@ -1,5 +1,6 @@
 """业务模型按领域分文件；统一从 apps.business.models 导入，表名与迁移不受文件拆分影响。"""
 
+from .agents import AgentRun, AgentSetting, AgentSuggestion
 from .engineering import BOMLine, RevisionChange, RevisionDisposition
 from .fields import PaymentTerm, comparison_expression, money, quantity
 from .finance import (
@@ -29,8 +30,10 @@ from .hr import (
     HRPayrollPeriod,
     HRRequest,
 )
+from .inbox import InboxEntry, InboxFile, InboxFolder
 from .inventory import IssueSlip, ReservationRelease, Stock, StockMove, StockReversal, StocktakeBatch, StocktakeLine
-from .masterdata import Item, Partner, PriceAgreement, UnitTemplate, UnitTemplateLine
+from .mailroom import MailMessage
+from .masterdata import Item, Partner, PartnerBankChange, PriceAgreement, UnitTemplate, UnitTemplateLine
 from .procurement import (
     Inquiry,
     InquiryLine,
@@ -104,4 +107,12 @@ __all__ = [
     'InquiryQuote',
     'UnitTemplate',
     'UnitTemplateLine',
+    'PartnerBankChange',
+    'InboxFolder',
+    'MailMessage',
+    'InboxFile',
+    'InboxEntry',
+    'AgentSetting',
+    'AgentSuggestion',
+    'AgentRun',
 ]
