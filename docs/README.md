@@ -17,6 +17,7 @@
 - [采购合同查看与打印](PURCHASE_CONTRACT_PREVIEW.md)
 - [在线升级（OTA）操作](LEAN_OTA_OPERATIONS.md)
 - [试运行与运维](OPERATIONS_AND_PILOT.md)
+- [企业微信聊天助手试用步骤和记录表](CHAT_PILOT_GUIDE.md)
 
 ## 开发与验证
 
