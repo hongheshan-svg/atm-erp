@@ -694,7 +694,7 @@ def _read_paper(actor, file, asked):
         raise _Rejected(_reason(exc)) from exc
     link = found.link + ('&' if '?' in found.link else '?') + f'inbox={file.pk}'
     status = Status.DONE if found.finished else Status.PENDING
-    _conclude(actor, file, status, found.message, {} if found.finished else {'link': link})
+    _conclude(actor, file, status, found.message, {} if found.finished else {**found.data, 'link': link})
 
 
 def _sample(resource, preview):

@@ -198,6 +198,11 @@ class PartnerView(MasterView):
     def get_queryset(self):
         return partner_bank_changes.with_pending(partners_for(self.request.user, super().get_queryset()))
 
+    @action(detail=False, methods=['post'], url_path='emails')
+    def emails(self, request):
+        """批量填写往来单位邮箱。"""
+        return Response(masterdata.fill_emails(request.user, key(request), request.data))
+
 
 class PartnerBankChangeView(PermissionMixin, APIView):
     """供应商收款账号改动：查看待核实的，确认、驳回或撤回。"""

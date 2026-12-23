@@ -434,7 +434,7 @@ def create_claim(actor, key, data):
         data, {'category', 'project', 'task', 'expense_date', 'amount', 'title', 'detail', 'submit', 'ticket_tokens'}
     )
     values = _claim_values(data)
-    values['ticket_numbers'] = paper_reading.read_numbers(actor, data.get('ticket_tokens'))
+    values |= paper_reading.read_numbers(actor, data.get('ticket_tokens'))
     auto_submit = bool(data.get('submit', True))
 
     def execute(user):

@@ -404,3 +404,70 @@ def masterdata(actor, key, model, data, object_id=None):
         authorize=authorize,
         execute=execute,
     )
+
+
+MAX_EMAIL_LINES = 500
+
+
+def fill_emails(actor, key, data):
+    """从表格里粘贴“单位名称或编码、邮箱”两列，一次填好；有一行不对就都不保存。"""
+    from django.core.exceptions import ValidationError as InvalidEmail
+    from django.core.validators import validate_email
+
+    fields(data, {'rows'})
+    lines = [line.strip() for line in text(data, 'rows', maximum=100_000).splitlines() if line.strip()]
+    if len(lines) > MAX_EMAIL_LINES:
+        raise ValidationError({'rows': f'一次最多 {MAX_EMAIL_LINES} 行。'})
+
+    def parse(line, partners):
+        name, _, email = line.replace('，', ',').replace('\t', ',').rpartition(',')
+        name, email = name.strip().strip(','), email.strip()
+        if not name:
+            return None, None, '要有单位和邮箱两列'
+        try:
+            validate_email(email)
+        except InvalidEmail:
+            return None, None, f'邮箱“{email}”不对'
+        if len(email) > Partner._meta.get_field('email').max_length:
+            return None, None, '邮箱太长'
+        found = partners.get(normalized(name), [])
+        if len(found) != 1:
+            return None, None, f'“{name}”{"有几家同名，请改用编码" if found else "在你能修改的往来单位里没有找到"}'
+        return found[0], email, ''
+
+    def execute(user):
+        partners = {}
+        kinds = partner_write_kinds(user)
+        for partner in Partner.objects.select_for_update().filter(is_active=True, kind__in=kinds).order_by('pk'):
+            for name in {normalized(partner.name), normalized(partner.code)}:
+                partners.setdefault(name, []).append(partner)
+        chosen, problems = {}, []
+        for index, line in enumerate(lines, 1):
+            partner, email, problem = parse(line, partners)
+            if not problem and chosen.get(partner, email) != email:
+                problem = f'“{partner.name}”写了两个不同的邮箱'
+            if problem:
+                problems.append(f'第 {index} 行：{problem}')
+            else:
+                chosen[partner] = email
+        if problems:
+            more = f'；共 {len(problems)} 处' if len(problems) > 10 else ''
+            raise ValidationError({'rows': '；'.join(problems[:10]) + more})
+        changed = 0
+        for partner, email in chosen.items():
+            if partner.email == email:
+                continue
+            before, partner.email = partner.email, email
+            save(partner, user)
+            audit(user, 'partner.email', partner, before=before, after=email)
+            changed += 1
+        return {'changed': changed, 'same': len(chosen) - changed}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='partner.emails',
+        payload=data,
+        authorize=lambda user: require_role(user, PARTNER_WRITERS),
+        execute=execute,
+    )

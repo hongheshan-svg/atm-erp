@@ -1,0 +1,47 @@
+import { beforeEach, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
+import AutoRules from './AutoRules.vue'
+import AutoRecords from './AutoRecords.vue'
+import { read, write } from '../api'
+
+vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn() }))
+
+const rule = {
+  name: 'purchase', label: '小额采购自动批准', about: '限额以内', actor_label: '以谁的名义批准', enabled: false, actor: null, problem: '',
+  options: [{ name: 'order_limit', label: '单张限额（元）', kind: 'amount', value: '2000.00' }],
+  candidates: [{ id: 7, name: '李经理' }], done: 3, left: 1,
+}
+const global = { plugins: [ElementPlus], stubs: { RouterLink: { template: '<a><slot /></a>' } } }
+
+beforeEach(() => { vi.clearAllMocks(); vi.mocked(write).mockResolvedValue({}) })
+
+it('写明不会办什么，保存时提交名义和限额', async () => {
+  vi.mocked(read).mockResolvedValue({ rules: [rule] })
+  const wrapper = mount(AutoRules, { global })
+  await flushPromises()
+  expect(wrapper.text()).toContain('付款、改收款账号、选供应商、签约、收发货和验收不在这里')
+  expect(wrapper.text()).toContain('已自动办 3 件 · 留给人 1 件')
+  await wrapper.get('input[aria-label="启用小额采购自动批准"]').setValue(true)
+  await wrapper.get('select').setValue(7)
+  await wrapper.get('.auto-amount').setValue('800')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/auto-rules/purchase/', { enabled: true, actor: 7, options: { order_limit: '800' } }, expect.any(String))
+})
+
+it('工作台先列留给人的并写明原因，没有内容时不显示', async () => {
+  const row = { rule: 'purchase', rule_label: '小额采购自动批准', link: '/purchases?focus=1', at: '2026-09-30T01:00:00Z' }
+  vi.mocked(read).mockResolvedValue({ results: [
+    { ...row, id: 1, done: false, title: 'PO-1', detail: '没有自动批准：第一次向这家供应商采购。' },
+    { ...row, id: 2, done: true, title: 'PO-2', detail: '已自动批准，500.00 元。' },
+  ] })
+  const wrapper = mount(AutoRecords, { global })
+  await flushPromises()
+  expect(wrapper.get('h2').text()).toBe('自动办理（1 件留给人）')
+  expect(wrapper.text()).toContain('第一次向这家供应商采购')
+  vi.mocked(read).mockResolvedValue({ results: [] })
+  const empty = mount(AutoRecords, { global })
+  await flushPromises()
+  expect(empty.find('section').exists()).toBe(false)
+})

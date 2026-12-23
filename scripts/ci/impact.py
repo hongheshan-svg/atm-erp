@@ -98,6 +98,9 @@ MODULE_FILES = {
         'run_agents',
         'AgentSuggestions',
         'AgentSettings',
+        'autopilot',
+        'AutoRecords',
+        'AutoRules',
         'purchasing',
         'agent_purchasing',
         'agent_fixtures',
@@ -230,6 +233,7 @@ MODULE_FILES = {
         'masterdata',
         'partner_bank_changes',
         'PartnerBankChanges',
+        'PartnerEmails',
         'product-categories',
         'MasterdataPage',
         'revision_chain',
@@ -406,6 +410,7 @@ SHARED_UI_BROWSERS = (
 SHARED_PATHS = (
     # 岗位助手按岗位读取各模块数据。
     (('backend/apps/business/services/agents/',), ('sales', 'projects', 'purchases', 'finance', 'hr')),
+    (('backend/apps/business/services/autopilot/',), ('projects', 'purchases', 'finance', 'hr')),
     # This API only downloads BOM rows; generic request/download paths remain shared below.
     (('frontend/src/api/bom.ts', 'frontend/src/api/bom.spec.ts'), ('bom',)),
     # 缺料行的「已取消采购」提示，用于 BOM 缺料、选料下单和合并采购。

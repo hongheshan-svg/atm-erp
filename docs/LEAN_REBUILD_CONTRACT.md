@@ -255,7 +255,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - `time/{id}/amend/`：date/hours/reason，对应专业主管或有权项目经理/管理员更正，hours=0 撤销。冲销+替代记录保留历史与原费率，重复更正拒绝。
 - `projects/{id}/ship/`：quantity/date/installer/acceptor/note（installer/acceptor 缺省为项目负责人；所选人员或缺省负责人已停用时按该字段返回 400，任务执行人同样按 assignee 字段返回 400），原设计/装配/调试必需阶段全部完成，已安排的采购跟进和发货前手动任务完成或取消，且累计领料覆盖本批数量后才可发货，创建安装与验收任务。可选 `install_due_date`、`acceptance_due_date`（不得早于发货日期），写入自动生成的安装/验收任务期限；留空保持无期限。成功响应对金额可读人员另带 `receivables`（未收应收节点 entry/title/outstanding/due_date/overdue，无未收为空数组），其他人员不返回该字段；只提示，不改变发货规则与权限。
 - `deliveries/{id}/accept/`：date/reason，经理确认安装完成后的验收；每批独立保修截止日。`reason` 选填（缺省“交付验收”）。
-- `deliveries/{id}/ship-date/`：更正登记错误的发货日期，仅项目经理、总经理、管理员（项目范围内），项目状态 delivering/warranty。GET 返回 shipped_date、earliest/latest（日期及来源说明）和已按发货日期起算、未收清的应收 entries（不含金额，adjusted 表示财务已单独调整）。POST date/expected_date/adjust_due_dates（布尔，缺省 false）/reason（必填）：不早于签约日期，不晚于今天及本批安装、验收事实；expected_date 与当前值不符返回 409。同步发货里程碑日期；仅 adjust_due_dates 为 true 时重算 first_shipment/all_shipped 节点，跳过 adjusted 和已收清的。返回改动的 entries，审计 delivery.ship_date 与 entry.due_date。
+- `deliveries/{id}/ship-date/`：更正登记错误的发货日期，仅项目经理、总经理、管理员（项目范围内），项目状态 delivering/warranty。GET 返回 shipped_date、earliest/latest（日期及来源说明）和已按发货日期起算、未收清的应收 entries（不含金额，adjusted 表示财务已单独调整）。POST date/expected_date/adjust_due_dates（布尔，缺省 false）/reason（必填）：不早于签约日期，不晚于今天及本批安装、验收事实；expected_date 与当前值不符返回 409。同步发货里程碑日期；仅 adjust_due_dates 为 true 时重算 first_shipment/all_shipped 节点，跳过 adjusted 和已收清的。entries 的 pending_due_date 为按当前发货日期应有的到期日（已一致为 null）；date 与当前值相同时仅在 adjust_due_dates 为 true 且确有可补算节点时接受，否则 400。返回改动的 entries，审计 delivery.ship_date 与 entry.due_date。
 - `projects/{id}/service/`：delivery/date/title/description/assignee/due_date/fee/fee_due_date?。due_date 为维修截止日，收费时页面独立填写客户付款到期日 fee_due_date，保存到原售后应收；旧客户端省略时以售后业务日期兼容，不再使用维修期限。任务保留完整标题，应收摘要按字段长度截取并保留任务关联。质保期内（含截止当天）可登记收费售后，仅项目经理/管理员，且须填写 `charge_reason`（非质保责任原因，记审计）；期外收费为正数并生成应收，期外免费（fee=0）须由项目经理填写 free_reason 并记入审计，不生成应收。生产经理仅可为参与项目已验收保内批次创建fee=0售后；过保或非零费用请求403，由项目经理确认。生产经理可派工既有收费售后，指定为该专业主管后可确认完成，但其取消/重开涉及账款，必须由项目经理操作。售后材料、工时纳入实际成本。
 
 ## 收付款与附件
@@ -499,10 +499,15 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET /api/business/mail/`，`POST …/fetch/`、`…/{id}/done\|file/`，`GET …/{id}/attachments/{n}/` | 来信（管理员、总经理、采购、销售经理）；`handled=1` 列已处理的；`file` 带 `{folder, attachment}` 把附件放进收件目录 |
 | `GET /api/core/ai/usage/` | 仅管理员；按月的 AI 用量和费用 |
 | `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, owner, auto}`，另看运行情况和采用数量，看不到建议内容 |
+| `GET /api/business/auto-rules/`，`POST …/auto-rules/{name}/` | 仅管理员；自动办理规则（`purchase`、`reply`、`mail_file`、`quote`、`claim`、`time`）：`{enabled, actor, options}` |
+| `GET /api/business/auto-records/` | 最近 7 天自动办的和留给人的；本人看以自己名义办的，管理员看全部 |
+| `POST /api/business/partners/emails/` | `{rows}`，每行“名称或编码、邮箱”，按往来单位写权限匹配，有一行不对则全部不保存 |
 | `POST /api/business/hr-payroll/import-tax/preview/` | 财务预览个税文件（`month`、`run_type`、`file`，可带 `mapping`），返回 `token`；`import-tax` 凭 `token` 确认，仍接受标准格式文件 |
 
 各导入预览接口（含承兑汇票、考勤、个税）可带 `mapping`（JSON：`sheet`、`header_row`、`columns`、`defaults`），响应的 `recognized` 说明列对应关系及由谁认出。确认过的对应关系存于 `lean_import_layout`，只含表头，不含业务数据，清空业务模块时保留。
 
 岗位助手没有自己的权限：以负责人的数据范围查询，办理时以负责人本人账号重新授权并走原业务服务，每件事独立成败。对外消息在事务提交后发送，先认领再发，结果不确定的不重发。只有已发生的银行收付可以自动入账，条件与收件目录的确定匹配相同。应用进程内的后台巡查每 5 分钟一轮：收服务器文件夹、收信，并在工作日 8:30 后运行当天还没运行的助手；`BACKGROUND_TASKS=0` 关闭。也可按日幂等地运行 `python manage.py run_agents`。
 
-单据类目录（`contract`、`quote`、`statement`、`delivery`、`ticket`）只读取并返回 `link`，不写业务记录；`process` 带 `post` 表示标为已处理。报销票据只对放文件的本人和管理员可见，合同只对本人、总经理和管理员可见。服务器文件夹由 `INBOX_DROP_ROOT` 指定，以目录的 `drop_user` 名义走同一个 `upload`，不处理链接和正在写入的文件。来信只保存回复本系统的和发件人是往来单位的，只读打开邮箱，不触发任何业务动作。
+自动办理规则（`services/autopilot`）以管理员指定的人的账号调用原业务服务，权限、预算、状态和锁账照常校验；申请人不得是批准人，管理员也没有例外。规则在后台巡查里于岗位助手之后运行，每件事独立事务，结果记入 `lean_auto_record`：`done=false` 为留给人的原因，条件变化后重新判断；读来信和报价单的每封每份只判断一次。只处理 `since`（启用或换人的时间）以后的内容。付款、改收款账号、选供应商、签约、收发货和验收不得做成规则。报销单的 `ticket_total`、`ticket_clean` 来自识别时的服务端签名，不接受报销人填写。
+
+单据类目录（`contract`、`quote`、`statement`、`delivery`、`ticket`）只读取并返回 `link`，不写业务记录；`process` 带 `post` 表示标为已处理。报销票据只对放文件的本人和管理员可见，合同只对本人、总经理和管理员可见。服务器文件夹由 `INBOX_DROP_ROOT` 指定，以目录的 `drop_user` 名义走同一个 `upload`，不处理链接和正在写入的文件。来信只保存回复本系统的和发件人是往来单位的，只读打开邮箱，本身不触发业务动作；登记交期和放附件由自动办理规则办，默认停用。
