@@ -24,7 +24,6 @@ WORDS = {
     Flow.DELIVERY: r'送货单|发货单|出库单|delivery note',
     Flow.CONTRACT: r'合同|contract',
 }
-PICTURES = {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}
 
 
 def _letters(setting):
@@ -110,7 +109,7 @@ def replies(setting):
 def _flow(name, subject, partner):
     """按文件名认类型，文件名看不出时按邮件标题；图片只认文件名，免得把签名图片当单据发给 AI。"""
     allowed = {Flow.CONTRACT} if partner.kind == 'customer' else set(WORDS) - {Flow.CONTRACT}
-    for source in [name, *([] if Path(name).suffix.lower() in PICTURES else [subject])]:
+    for source in [name, *([] if Path(name).suffix.lower() in mailroom.PICTURES else [subject])]:
         found = [flow for flow, words in WORDS.items() if re.search(words, source, re.I)]
         if found:
             return found[0] if len(found) == 1 and found[0] in allowed else None

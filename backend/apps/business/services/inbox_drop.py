@@ -103,8 +103,8 @@ def _finish(user, result):
         result = inbox.process(user, result['id'], {'since': result['since']}, unattended=True)
 
 
-def _take(folder, path):
-    content = _content(path)
+def receive(folder, name, content, mailed_from=''):
+    """以目录指定的人的名义收下一份。返回收不了的原因；返回 None 表示已经收下、下一轮接着处理。"""
     digest = hashlib.sha256(content).hexdigest()
     saved = InboxFile.objects.filter(folder=folder, sha256=digest).first()
     user = folder.drop_user
@@ -112,17 +112,29 @@ def _take(folder, path):
         if saved is None:
             _finish(
                 user,
-                inbox.upload(user, f'drop:{uuid4()}', folder.pk, ContentFile(content, name=path.name), unattended=True),
+                inbox.upload(
+                    user,
+                    f'drop:{uuid4()}',
+                    folder.pk,
+                    ContentFile(content, name=name),
+                    unattended=True,
+                    mailed_from=mailed_from,
+                ),
             )
         elif saved.processed_at is None:
             # 上次收下了但没处理完（目录正忙或服务中断）。
             _finish(user, inbox.process(user, saved.pk, {}, unattended=True))
     except APIException as exc:
         if InboxFile.objects.filter(folder=folder, sha256=digest).exists():
-            return  # 已经收下，下一轮接着处理
-        _move(path, path.parent, bank_suggest.message(exc.detail).rstrip('。'))
-    else:
-        _move(path, path.parent)
+            return None
+        return bank_suggest.message(exc.detail).rstrip('。')
+    return ''
+
+
+def _take(folder, path):
+    reason = receive(folder, path.name, _content(path))
+    if reason is not None:
+        _move(path, path.parent, reason)
 
 
 def _ready_folders():

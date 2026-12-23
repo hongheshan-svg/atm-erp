@@ -370,6 +370,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
   - 日常打卡、排班与请假/出差/外出/加班审批留在企业微信；历史 `HRRequest` 表与 `/api/business/hr-requests/` 保留前向兼容，不删表。
   - `GET /api/business/hr/my-overview/?year=YYYY`（全员）：返回本人年度年假总额/已休/剩余、调休期初+企微转入-已休=当前可用余额、本人近期企微考勤明细与本人**仅已发放 (`paid`)** 的月度工资条明细。
   - 企微月度考勤：
+    - `POST /api/business/hr-attendance/fetch/` `{month}`（`admin`/`hr_admin`）：从企业微信打卡月报取已结束的月份，返回与 `preview/` 相同的结果和凭证，另有 `missing`（没取到的人和原因）；不写入，确认仍走 `confirm/`。
     - `GET /api/business/hr-attendance/`（支持 `?month=YYYY-MM&employee=&review_status=&search=&file_format=xlsx|csv`）、`GET /api/business/hr-attendance/template/?file_format=xlsx|csv`（标准模板下载）；
     - `POST /api/business/hr-attendance/preview/`（不落库，自动识别企业微信月度汇总原表或标准模板、匹配 ERP 账号并产出旷工/缺卡/年假超额/调休透支预警与签名令牌 `preview_token`）→ `POST /api/business/hr-attendance/confirm/`（`Idempotency-Key` 幂等入库）；
     - `POST /api/business/hr-attendance/{id}/resolve/`（人事核销异常并调整最终计扣/假勤/加班拆分）、`POST /api/business/hr-attendance/lock/`（待核销清零方可锁账）、`POST /api/business/hr-attendance/unlock/`（须填原因留审计，且当月工资表进入财务复核或已发放后拒绝解锁）。
@@ -476,7 +477,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET/POST /api/business/inbox/folders/`，`PATCH …/{id}/` | 目录与待处理数量；新建、修改仅管理员 |
+| `GET/POST /api/business/inbox/folders/`，`PATCH …/{id}/` | 目录与待处理数量；新建、修改仅管理员。`mail_from`：银行流水和发票目录自动收附件的发件邮箱，须同时填 `drop_user`；收下的文件带 `mailed_from`，不受 `auto_post` 影响，须人点入账 |
 | `POST /api/business/inbox/folders/{id}/upload/` | 一次一份文件，返回处理结果；`more` 为真时带 `since` 继续调用 `process` |
 | `GET /api/business/inbox/files/`、`entries/` | 文件及逐行去向；`entries` 默认只列要人处理的，`view=all` 列全部 |
 | `POST /api/business/inbox/files/{id}/process\|revert\|remove/` | `process` 可带 `post`、`account`、`gap_reason`、`mapping`；`revert` 必填 `reason` |

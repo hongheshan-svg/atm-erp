@@ -14,7 +14,7 @@ from apps.core.permissions import (
     PermissionMixin,
 )
 
-from ..services import hr_attendance, hr_payroll, hr_quota
+from ..services import hr_attendance, hr_checkin, hr_payroll, hr_quota
 from .common import key
 
 SUMMARY_OR_GM = HR_SUMMARY_READERS | MANAGERS
@@ -88,6 +88,15 @@ class HRAttendancePreviewView(PermissionMixin, APIView):
                 request.user, request.data.get('month'), request.FILES.get('file'), request.data.get('mapping')
             )
         )
+
+
+class HRAttendanceFetchView(PermissionMixin, APIView):
+    """从企业微信打卡月报取数并预览；确认仍走 confirm。"""
+
+    read_roles = write_roles = HR_ADMINS
+
+    def post(self, request):
+        return Response(hr_checkin.preview(request.user, request.data.get('month')))
 
 
 class HRAttendanceConfirmView(PermissionMixin, APIView):

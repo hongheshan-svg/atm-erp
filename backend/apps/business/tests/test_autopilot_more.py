@@ -20,7 +20,7 @@ from apps.business.models import (
     SupplierStatement,
     Task,
 )
-from apps.business.services.autopilot import plans, stock, weekly
+from apps.business.services.autopilot import plans, runner, stock, weekly
 from apps.core import mail
 from apps.core.preferences import Comment
 from apps.core.tests.mail_server import FakeMail, configure_mail
@@ -467,7 +467,7 @@ class ReadinessTests(RuleFixtures, AgentFixtures, TestCase):
         text = '\n'.join(row['title'] for row in rows)
         self.assertIn(self.supplier.name, text)
         self.assertIn('没有绑定企业微信', text)
-        self.assertIn('12 条自动办理规则没有启用', text)
+        self.assertIn(f'{len(runner.RULES)} 条自动办理规则没有启用', text)
         self.supplier.email = 'supplier@example.com'
         self.supplier.save()
         text = '\n'.join(row['title'] for row in self.get('admin', 'auto-rules/')['gaps'])

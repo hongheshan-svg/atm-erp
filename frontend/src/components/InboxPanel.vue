@@ -186,7 +186,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
 
     <h3>{{ focus ? '文件' : '收到的文件' }}</h3>
     <BusinessTable label="收到的文件" :data="files.results" empty-text="还没有收到文件">
-      <el-table-column label="文件" min-width="220"><template #default="{ row }"><router-link class="inbox-name" :to="{ query: { ...route.query, file: String(row.id) } }">{{ row.name }}</router-link><small class="inbox-sub">{{ row.folder_name }} · {{ row.uploaded_by }} · {{ dateTimeText(row.uploaded_at) }}</small></template></el-table-column>
+      <el-table-column label="文件" min-width="220"><template #default="{ row }"><router-link class="inbox-name" :to="{ query: { ...route.query, file: String(row.id) } }">{{ row.name }}</router-link><small class="inbox-sub">{{ row.folder_name }} · {{ row.mailed_from ? `邮件 ${row.mailed_from}` : row.uploaded_by }} · {{ dateTimeText(row.uploaded_at) }}</small></template></el-table-column>
       <el-table-column label="结果" min-width="280"><template #default="{ row }"><strong :class="{ 'inbox-warn': row.status === 'rejected' }">{{ row.finished || row.status !== 'done' ? row.status_label : '没有处理完' }}</strong><small v-if="row.status !== 'rejected' && !row.paper" class="inbox-sub">{{ summary(row) }}</small><small v-if="row.message" class="inbox-sub">{{ row.message }}</small></template></el-table-column>
       <el-table-column label="操作" min-width="230"><template #default="{ row }"><div class="inbox-actions">
         <el-button v-if="row.ready && row.table && !focus" type="primary" size="small" @click="open(row.id)">查看并导入</el-button>

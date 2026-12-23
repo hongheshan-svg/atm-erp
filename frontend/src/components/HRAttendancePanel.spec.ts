@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import HRAttendancePanel from './HRAttendancePanel.vue'
-import { read } from '../api'
+import { read, write } from '../api'
 
 vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn(), download: vi.fn() }))
 
@@ -80,4 +80,23 @@ it('展示企微月度考勤核对状态、待核销提示与锁账权限按钮'
   expect(wrapper.text()).toContain('导入企微考勤')
   expect(wrapper.text()).toContain('核销调整')
   expect(wrapper.text()).not.toContain('锁定本月考勤')
+})
+
+it('直接从企业微信取数后先预览，列出没取到的人，再确认', async () => {
+  const report = { month: '2026-08', through: '2026-08-31', can_manage: true, period: { status: 'open', status_label: '核对中' }, totals: {}, rows: [] }
+  vi.mocked(read).mockResolvedValue(report)
+  vi.mocked(write).mockResolvedValueOnce({ source_format_label: '企业微信打卡月报（自动取数）', matched_count: 1, pending_review_count: 0, error_count: 0, errors: [], rows: [], missing: ['李四：没有绑定企业微信'], can_confirm: true, preview_token: 'T' }).mockResolvedValueOnce(report)
+  const wrapper = mount(HRAttendancePanel, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+  unmount = () => wrapper.unmount()
+  await flushPromises()
+  const click = async (text: string) => {
+    [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === text)!.click()
+    await flushPromises()
+  }
+  await click('导入企微考勤')
+  await click('直接从企业微信取')
+  expect(vi.mocked(write).mock.calls[0][0]).toBe('/business/hr-attendance/fetch/')
+  expect(document.body.textContent).toContain('李四：没有绑定企业微信')
+  await click('确认导入')
+  expect(vi.mocked(write).mock.calls[1].slice(0, 2)).toEqual(['/business/hr-attendance/confirm/', { preview_token: 'T' }])
 })

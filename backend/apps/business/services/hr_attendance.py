@@ -400,9 +400,9 @@ def _detect_columns(rows):
     return best
 
 
-def _analyze_row(month_str, employee_id, data_row, used_generic_overtime=False):
-    findings = []
-    needs_review = False
+def _analyze_row(month_str, employee_id, data_row, used_generic_overtime=False, doubts=()):
+    findings = list(doubts)
+    needs_review = bool(findings)
     year = int(month_str[:4])
 
     if used_generic_overtime and data_row['overtime_workday_hours'] > ZERO_1:
@@ -583,8 +583,11 @@ def _recognise(user, upload, mapping):
     return places, other, rows, 2, 'other', adapted
 
 
-def preview_import(user, month_raw, upload, mapping_raw=None):
-    """预览解析企业微信考勤表或标准模板，不写入数据库，返回签名令牌供确认入库。"""
+def preview_import(user, month_raw, upload, mapping_raw=None, doubts=None):
+    """预览解析企业微信考勤表或标准模板，不写入数据库，返回签名令牌供确认入库。
+
+    doubts：{员工: [要人核对的地方]}，自动取数时拿不准的，一律标为待核销。
+    """
     require_role(user, HR_ADMINS)
     month_str, _, _ = parse_month(month_raw)
     existing_period = HRAttendancePeriod.objects.filter(month=month_str).first()
@@ -711,7 +714,9 @@ def preview_import(user, month_raw, upload, mapping_raw=None):
             'overtime_comp_hours': ot_comp,
             'raw_remark': str(cell_at(raw_row, 'raw_remark') or '').strip()[:500],
         }
-        review_status, findings = _analyze_row(month_str, emp.pk, row_data, used_generic_overtime=used_generic_ot)
+        review_status, findings = _analyze_row(
+            month_str, emp.pk, row_data, used_generic_overtime=used_generic_ot, doubts=(doubts or {}).get(emp.pk, ())
+        )
         row_data['review_status'] = review_status
         row_data['review_status_label'] = REVIEW_STATUS_LABELS.get(review_status, review_status)
         row_data['auto_findings'] = findings

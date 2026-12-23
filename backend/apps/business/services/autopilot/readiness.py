@@ -83,7 +83,7 @@ def gaps():
     rules = set(AutoRule.objects.filter(enabled=True).values_list('name', flat=True))
     off = [rule.label for name, rule in RULES.items() if name not in rules]
     if off:
-        lack(f'{len(off)} 条自动办理规则没有启用：{_names(off, 12)}', '符合条件的也要人点', '')
+        lack(f'{len(off)} 条自动办理规则没有启用：{_names(off, 20)}', '符合条件的也要人点', '')
     if not InboxFolder.objects.filter(is_active=True).exists():
         lack('没有启用收件目录', '银行流水、发票和对账单要人逐份导入', '/inbox')
     return found
