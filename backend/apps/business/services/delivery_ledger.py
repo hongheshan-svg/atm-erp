@@ -10,6 +10,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.accounts.models import User
 from apps.core.api import Conflict
 from apps.core.permissions import (
+    MANAGERS,
     OPERATION_ROLES,
     PRODUCTION_MANAGERS,
     has_role,
@@ -18,7 +19,7 @@ from apps.core.permissions import (
 )
 
 from ..models import Delivery, DeliveryPunchItem, Project
-from .common import audit, fields, identity, lookup, project_action, save, text
+from .common import ZERO, audit, day, event_date, fields, identity, lookup, project_action, save, state, text
 
 LEDGER_READERS = OPERATION_ROLES | {'sales_manager'}
 WARRANTY_FILTERS = {'in_warranty', 'expiring_30', 'expiring_60', 'expired', 'unaccepted'}
@@ -61,6 +62,137 @@ def update_metadata(actor, key, delivery_id, data):
         source.project_id,
         {'delivery': source.pk, 'data': data},
         PRODUCTION_MANAGERS,
+        execute,
+    )
+
+
+SHIP_TRIGGERS = ('first_shipment', 'all_shipped')
+
+
+def ship_date_limits(delivery):
+    """更正发货日期的允许范围：不早于签约，不晚于本批已登记的安装、验收事实；附带是哪一项卡住。"""
+    project = delivery.project
+    earliest = (project.contract_date, '签约日期') if project.contract_date else None
+    later = [(delivery.accepted_date, '本批验收日期')]
+    for task in delivery.tasks.exclude(status='cancelled').filter(kind__in=['install', 'acceptance']):
+        later += [
+            (task.started_date, f'「{task.title}」实际开始日期'),
+            (task.completed_date, f'「{task.title}」实际完成日期'),
+        ]
+    later = [row for row in later if row[0]]
+    return earliest, min(later, key=lambda row: row[0]) if later else None
+
+
+def ship_date_entries(project, *, lock=False):
+    """到期日已按发货日期起算的应收：能否随更正重算，不能时写明原因。已收清的不列。"""
+    from .finance import balance
+
+    query = project.entries.filter(
+        kind='receivable', cancelled=False, trigger__in=SHIP_TRIGGERS, triggered_on__isnull=False
+    ).order_by('due_date', 'pk')
+    result = []
+    for entry in query.select_for_update() if lock else query:
+        if balance(entry) <= ZERO:
+            continue
+        # 到期日不等于「起算日 + 天数」说明财务已单独调整过，更正发货日期不能覆盖这个约定。
+        result.append((entry, entry.due_date != entry.triggered_on + timedelta(days=entry.trigger_days)))
+    return result
+
+
+def ship_date_check(delivery):
+    """更正发货日期前的只读信息：允许范围和受影响的收款节点（不含金额）。"""
+    earliest, latest = ship_date_limits(delivery)
+    return {
+        'shipped_date': delivery.shipped_date,
+        'earliest': {'date': earliest[0], 'label': earliest[1]} if earliest else None,
+        'latest': {'date': latest[0], 'label': latest[1]} if latest else None,
+        'entries': [
+            {
+                'id': entry.pk,
+                'title': entry.title or '收款节点',
+                'trigger_label': entry.get_trigger_display(),
+                'trigger_days': entry.trigger_days,
+                'due_date': entry.due_date,
+                'adjusted': adjusted,
+            }
+            for entry, adjusted in ship_date_entries(delivery.project)
+        ],
+    }
+
+
+def correct_ship_date(actor, key, delivery_id, data):
+    """发货日期登记错误时更正：只改日期，数量、领料和验收事实不变；收款到期日仅在明确勾选后按新日期重算。"""
+    source = lookup(Delivery, delivery_id)
+
+    def execute(user, project):
+        from .finance import trigger_dates
+        from .milestones import sync_milestones
+
+        fields(data, {'date', 'expected_date', 'adjust_due_dates', 'reason'})
+        state(project, {'delivering', 'warranty'})
+        delivery = get_object_or_404(Delivery.objects.select_for_update(), pk=source.pk, project=project)
+        before = delivery.shipped_date
+        if day(data, 'expected_date') != before:
+            raise Conflict('发货日期已被他人更正，请刷新后重试。')
+        date = event_date(data)
+        if date == before:
+            raise ValidationError({'date': '新发货日期与当前登记的日期相同。'})
+        adjust = data.get('adjust_due_dates', False)
+        if not isinstance(adjust, bool):
+            raise ValidationError({'adjust_due_dates': '必须为布尔值。'})
+        reason = text(data, 'reason')
+        earliest, latest = ship_date_limits(delivery)
+        if earliest and date < earliest[0]:
+            raise ValidationError({'date': f'发货日期不能早于{earliest[1]} {earliest[0].isoformat()}。'})
+        if latest and date > latest[0]:
+            raise ValidationError({'date': f'发货日期不能晚于{latest[1]} {latest[0].isoformat()}。'})
+        delivery.shipped_date = date
+        save(delivery, user)
+        sync_milestones(user, project)
+        changed = []
+        if adjust:
+            dates = trigger_dates(project)
+            for entry, adjusted in ship_date_entries(project, lock=True):
+                happened = dates.get(entry.trigger)
+                if adjusted or happened is None or happened == entry.triggered_on:
+                    continue
+                old = entry.due_date
+                entry.triggered_on, entry.due_date = happened, happened + timedelta(days=entry.trigger_days)
+                save(entry, user)
+                audit(
+                    user,
+                    'entry.due_date',
+                    entry,
+                    before=old.isoformat(),
+                    after=entry.due_date.isoformat(),
+                    reason=f'随 {delivery.code} 更正发货日期重算：{reason}',
+                )
+                changed.append(
+                    {
+                        'id': entry.pk,
+                        'title': entry.title or '收款节点',
+                        'before': old.isoformat(),
+                        'after': entry.due_date.isoformat(),
+                    }
+                )
+        result = audit(
+            user,
+            'delivery.ship_date',
+            delivery,
+            before=before.isoformat(),
+            after=date.isoformat(),
+            adjusted_entries=len(changed),
+            reason=reason,
+        )
+        return {**result, 'shipped_date': date.isoformat(), 'entries': changed}
+
+    return project_action(
+        actor,
+        key,
+        'delivery.ship_date',
+        source.project_id,
+        {'delivery': source.pk, 'data': data},
+        MANAGERS,
         execute,
     )
 

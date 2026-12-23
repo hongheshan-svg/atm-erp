@@ -178,6 +178,7 @@ export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'deliveries') {
     a.push('查看配套清单', '打印发货/验收单', 'FAT/SAT 整改清单')
     if (r.can_edit_metadata !== false && (manager() || production())) a.push('维护交付资料')
+    if (r.can_correct_ship_date && manager()) a.push('更正发货日期')
   }
   if (resource === 'projects') {
     if (manager() && r.can_manage !== false) {
@@ -266,6 +267,11 @@ export function shipReceivableNote(result: Row): string {
   const list = rows.map(row => `${row.title} ${money(row.outstanding, { currency: true })}（${row.overdue ? '已逾期，' : ''}到期 ${row.due_date}）`).join('；')
   return `本项目有未结应收：${list}。如合同约定发货后付款，请通知财务调整到期日。`
 }
+// 更正发货日期后写明哪些收款到期日跟着变了，便于通知财务和客户。
+export function shipDateNote(result: Row): string {
+  const rows: Row[] = Array.isArray(result?.entries) ? result.entries : []
+  return rows.length ? `收款到期日已重算：${rows.map(row => `${row.title} ${row.before} → ${row.after}`).join('；')}。请告知财务。` : ''
+}
 // 发货、结项、取消项目前先读同一组推进检查：未满足项一次列全并给出跳转，不必提交后逐条试错；读取失败时仍以服务端校验为准。
 async function readinessGate(r: Row, key: 'ship' | 'close' | 'cancel', title: string): Promise<Partial<Command>> {
   let checks: Check[]
@@ -353,6 +359,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     重开任务: 'reopen',
     验收: 'accept',
     维护交付资料: 'metadata',
+    更正发货日期: 'ship-date',
     更正工时: 'amend',
     编辑任务: 'edit',
   }
@@ -460,6 +467,26 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       optionalNote('更新说明'),
     ]
     initial = { serial_numbers: r.serial_numbers || '', logistics_info: r.logistics_info || '' }
+  }
+  if (name === '更正发货日期') {
+    const check = await read(path)
+    const range = [check.earliest && `不早于${check.earliest.label} ${check.earliest.date}`, check.latest && `不晚于${check.latest.label} ${check.latest.date}`].filter(Boolean).join('，')
+    const entries: Row[] = check.entries || []
+    const movable = entries.filter(row => !row.adjusted)
+    const fixed = entries.filter(row => row.adjusted)
+    const list = movable.map(row => `${row.title}（${row.trigger_label}后 ${row.trigger_days} 天，现到期 ${row.due_date}）`).join('；')
+    fields = [
+      { ...date('date', '正确的发货日期'), hint: `当前登记为 ${check.shipped_date}。${range ? range + '。' : ''}` },
+      ...(movable.length ? [{ key: 'adjust_due_dates', label: '同时按新日期重算收款到期日', type: 'boolean' as const, optional: true, hint: `勾选后重算：${list}。到期日已经通知客户、不想变动的不要勾选。` }] : []),
+      reason,
+    ]
+    initial = { date: check.shipped_date, adjust_due_dates: false }
+    gate = {
+      submitLabel: '确认更正发货日期',
+      notice: { type: 'info', text: '只更正日期，发货数量、配套物料、安装和验收记录不变。已打印的发货单需要重新打印。' + (fixed.length ? `${fixed.map(row => row.title).join('、')} 的到期日由财务单独调整过，不会改动。` : '') },
+      prepare: data => ({ ...data, expected_date: check.shipped_date }),
+      successNote: shipDateNote,
+    }
   }
   if (name === '编辑任务') {
     fields = [t('title', '任务名称'), { key: 'description', label: '完成要求', type: 'textarea', optional: true, hint: '写明图档版本、交付物或验收标准；修改后会通知执行人。' }, reason]

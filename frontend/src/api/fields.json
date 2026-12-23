@@ -113,6 +113,7 @@
   "accepted_date",
   "acceptor_name",
   "can_accept",
+  "can_correct_ship_date",
   "can_edit_metadata",
   "code",
   "id",

@@ -255,6 +255,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - `time/{id}/amend/`：date/hours/reason，对应专业主管或有权项目经理/管理员更正，hours=0 撤销。冲销+替代记录保留历史与原费率，重复更正拒绝。
 - `projects/{id}/ship/`：quantity/date/installer/acceptor/note（installer/acceptor 缺省为项目负责人；所选人员或缺省负责人已停用时按该字段返回 400，任务执行人同样按 assignee 字段返回 400），原设计/装配/调试必需阶段全部完成，已安排的采购跟进和发货前手动任务完成或取消，且累计领料覆盖本批数量后才可发货，创建安装与验收任务。可选 `install_due_date`、`acceptance_due_date`（不得早于发货日期），写入自动生成的安装/验收任务期限；留空保持无期限。成功响应对金额可读人员另带 `receivables`（未收应收节点 entry/title/outstanding/due_date/overdue，无未收为空数组），其他人员不返回该字段；只提示，不改变发货规则与权限。
 - `deliveries/{id}/accept/`：date/reason，经理确认安装完成后的验收；每批独立保修截止日。`reason` 选填（缺省“交付验收”）。
+- `deliveries/{id}/ship-date/`：更正登记错误的发货日期，仅项目经理、总经理、管理员（项目范围内），项目状态 delivering/warranty。GET 返回 shipped_date、earliest/latest（日期及来源说明）和已按发货日期起算、未收清的应收 entries（不含金额，adjusted 表示财务已单独调整）。POST date/expected_date/adjust_due_dates（布尔，缺省 false）/reason（必填）：不早于签约日期，不晚于今天及本批安装、验收事实；expected_date 与当前值不符返回 409。同步发货里程碑日期；仅 adjust_due_dates 为 true 时重算 first_shipment/all_shipped 节点，跳过 adjusted 和已收清的。返回改动的 entries，审计 delivery.ship_date 与 entry.due_date。
 - `projects/{id}/service/`：delivery/date/title/description/assignee/due_date/fee/fee_due_date?。due_date 为维修截止日，收费时页面独立填写客户付款到期日 fee_due_date，保存到原售后应收；旧客户端省略时以售后业务日期兼容，不再使用维修期限。任务保留完整标题，应收摘要按字段长度截取并保留任务关联。质保期内（含截止当天）可登记收费售后，仅项目经理/管理员，且须填写 `charge_reason`（非质保责任原因，记审计）；期外收费为正数并生成应收，期外免费（fee=0）须由项目经理填写 free_reason 并记入审计，不生成应收。生产经理仅可为参与项目已验收保内批次创建fee=0售后；过保或非零费用请求403，由项目经理确认。生产经理可派工既有收费售后，指定为该专业主管后可确认完成，但其取消/重开涉及账款，必须由项目经理操作。售后材料、工时纳入实际成本。
 
 ## 收付款与附件

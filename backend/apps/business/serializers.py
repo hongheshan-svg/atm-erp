@@ -1143,6 +1143,7 @@ class DeliverySerializer(serializers.ModelSerializer):
 
     can_accept = serializers.SerializerMethodField()
     can_edit_metadata = serializers.SerializerMethodField()
+    can_correct_ship_date = serializers.SerializerMethodField()
     stage = serializers.SerializerMethodField()
     installer_name = serializers.SerializerMethodField()
     acceptor_name = serializers.SerializerMethodField()
@@ -1156,6 +1157,9 @@ class DeliverySerializer(serializers.ModelSerializer):
         return obj.project.status != 'cancelled' and project_read_allowed(
             self.context['request'], obj.project_id, PRODUCTION_MANAGERS
         )
+
+    def get_can_correct_ship_date(self, obj):
+        return obj.project.status in {'delivering', 'warranty'} and self.get_can_accept(obj)
 
     def get_open_punch(self, obj):
         if hasattr(obj, 'open_punch_count'):
@@ -1195,6 +1199,7 @@ class DeliverySerializer(serializers.ModelSerializer):
         fields = [
             'can_accept',
             'can_edit_metadata',
+            'can_correct_ship_date',
             'id',
             'code',
             'project',
