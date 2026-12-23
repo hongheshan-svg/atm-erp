@@ -5,6 +5,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from apps.core.permissions import (
+    MANAGERS,
     PRODUCTION_MANAGERS,
     projects_for,
 )
@@ -248,6 +249,8 @@ class DeliveryView(ImportableMixin, ReadView):
     def get_permissions(self):
         if self.action == 'ledger':
             self.read_roles = delivery_ledger.LEDGER_READERS
+        elif self.action == 'ship_date':
+            self.read_roles = self.write_roles = MANAGERS
         elif self.action in {'metadata', 'punch_items', 'punch_toggle'}:
             self.write_roles = PRODUCTION_MANAGERS
         return super().get_permissions()
@@ -268,6 +271,14 @@ class DeliveryView(ImportableMixin, ReadView):
     def metadata(self, request, pk=None):
         """维护设备序列号与物流信息。"""
         return Response(delivery_ledger.update_metadata(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get', 'post'], url_path='ship-date')
+    def ship_date(self, request, pk=None):
+        """更正登记错误的发货日期；GET 返回允许范围和受影响的收款节点。"""
+        delivery = self.get_object()
+        if request.method == 'POST':
+            return Response(delivery_ledger.correct_ship_date(request.user, key(request), delivery.pk, request.data))
+        return Response(delivery_ledger.ship_date_check(delivery))
 
     @action(detail=True, methods=['get', 'post'], url_path='punch-items')
     def punch_items(self, request, pk=None):

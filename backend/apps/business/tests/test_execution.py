@@ -1907,6 +1907,107 @@ class ReceivableTriggerTests(ExecutionFixtures, TestCase):
         self.assertEqual(self.entry('质保金').planned_date, date(2027, 6, 1))
         self.assertEqual(AuditLog.objects.filter(operation='entry.trigger').count(), 5)
 
+    def shipped_with_terms(self):
+        """10 天前签约、分两批、今天登记首批发货的合同；发货款首批发货后 30 天，到齐款全部发货当天。"""
+        project = self.signed(
+            [
+                {
+                    'title': '发货款',
+                    'amount': '600',
+                    'due_date': '2026-12-01',
+                    'trigger': 'first_shipment',
+                    'trigger_days': 30,
+                },
+                {'title': '到齐款', 'amount': '400', 'due_date': '2026-12-01', 'trigger': 'all_shipped'},
+            ]
+        )
+        self.signed_on = date.fromisoformat(TODAY) - timedelta(days=10)
+        SalesOrder.objects.filter(project=project).update(contract_date=self.signed_on)
+        project = Project.objects.get(pk=project.pk)
+        self.ready(project)
+        return project, self.deliver(project)
+
+    def correct(self, delivery, value, *, status=200, who='manager', **extra):
+        delivery.refresh_from_db()
+        body = {'date': value.isoformat(), 'expected_date': delivery.shipped_date.isoformat(), 'reason': '日期填错'}
+        return self.post(who, f'deliveries/{delivery.pk}/ship-date/', {**body, **extra}, status=status)
+
+    def test_ship_date_correction_keeps_due_dates_unless_confirmed(self):
+        project, first = self.shipped_with_terms()
+        today = date.fromisoformat(TODAY)
+        path = f'deliveries/{first.pk}/ship-date/'
+        check = self.get('manager', path)
+        self.assertEqual(check['earliest'], {'date': self.signed_on, 'label': '签约日期'})
+        self.assertIsNone(check['latest'])
+        self.assertEqual([(row['title'], row['adjusted']) for row in check['entries']], [('发货款', False)])
+        actual = today - timedelta(days=4)
+        self.assertEqual(self.correct(first, actual)['entries'], [])
+        first.refresh_from_db()
+        self.assertEqual((first.shipped_date, first.quantity), (actual, 1))
+        self.assertEqual(self.entry('发货款').due_date, today + timedelta(days=30))
+        log = AuditLog.objects.get(operation='delivery.ship_date')
+        self.assertEqual(
+            (log.detail['before'], log.detail['after'], log.detail['reason']), (TODAY, actual.isoformat(), '日期填错')
+        )
+        # 第一次没勾选，之后仍可勾选重算；未起算的到齐款不受影响。
+        moved = today - timedelta(days=5)
+        result = self.correct(first, moved, adjust_due_dates=True)
+        shipment = self.entry('发货款')
+        self.assertEqual((shipment.triggered_on, shipment.due_date), (moved, moved + timedelta(days=30)))
+        self.assertEqual([row['title'] for row in result['entries']], ['发货款'])
+        self.assertTrue(self.entry('到齐款').awaiting_trigger)
+        # 首批仍是最早一批时，更正第二批只影响按全部发货起算的款项。
+        second = self.deliver(project)
+        result = self.correct(second, today - timedelta(days=2), adjust_due_dates=True)
+        self.assertEqual([row['title'] for row in result['entries']], ['到齐款'])
+        self.assertEqual(self.entry('到齐款').due_date, today - timedelta(days=2))
+        self.assertEqual(self.entry('发货款').due_date, moved + timedelta(days=30))
+
+    def test_ship_date_correction_keeps_finance_adjusted_due_date(self):
+        _, first = self.shipped_with_terms()
+        entry = self.entry('发货款')
+        agreed = entry.due_date + timedelta(days=20)
+        self.post(
+            'finance',
+            f'entries/{entry.pk}/adjust-due-date/',
+            {'due_date': agreed.isoformat(), 'expected_due_date': entry.due_date.isoformat(), 'reason': '客户协商'},
+        )
+        self.assertTrue(self.get('manager', f'deliveries/{first.pk}/ship-date/')['entries'][0]['adjusted'])
+        result = self.correct(first, date.fromisoformat(TODAY) - timedelta(days=3), adjust_due_dates=True)
+        self.assertEqual(result['entries'], [])
+        self.assertEqual(self.entry('发货款').due_date, agreed)
+
+    def test_ship_date_correction_limits_and_roles(self):
+        project, first = self.shipped_with_terms()
+        today = date.fromisoformat(TODAY)
+        self.assertIn('签约日期', str(self.correct(first, self.signed_on - timedelta(days=1), status=400)))
+        self.correct(first, today + timedelta(days=1), status=400)
+        self.correct(first, today, status=400)
+        self.correct(first, today - timedelta(days=1), status=400, reason='')
+        self.correct(first, today - timedelta(days=1), status=400, adjust_due_dates='yes')
+        self.correct(first, today - timedelta(days=1), status=409, expected_date=self.signed_on.isoformat())
+        for who in ('member', 'finance', 'warehouse'):
+            self.correct(first, today - timedelta(days=1), status=403, who=who)
+            self.assertEqual(self.clients[who].get(f'/api/business/deliveries/{first.pk}/ship-date/').status_code, 403)
+        self.correct(first, today - timedelta(days=6))
+        # 安装、验收已经登记后，发货日期不能晚于这些事实，质保期不受影响。
+        install = first.tasks.get(kind='install')
+        self.post(
+            'manager', f'tasks/{install.pk}/complete/', {'completed_date': (today - timedelta(days=5)).isoformat()}
+        )
+        self.assertIn('实际完成日期', str(self.correct(first, today - timedelta(days=4), status=400)))
+        self.post('manager', f'deliveries/{first.pk}/accept/', {'date': (today - timedelta(days=3)).isoformat()})
+        first.refresh_from_db()
+        warranty = first.warranty_until
+        self.correct(first, today - timedelta(days=5))
+        first.refresh_from_db()
+        self.assertEqual((first.warranty_until, first.accepted_date), (warranty, today - timedelta(days=3)))
+        listed = self.get('manager', f'deliveries/{first.pk}/')
+        self.assertTrue(listed['can_correct_ship_date'])
+        force_status(project, 'closed')
+        self.correct(first, today - timedelta(days=7), status=409)
+        self.assertFalse(self.get('manager', f'deliveries/{first.pk}/')['can_correct_ship_date'])
+
     def test_started_milestone_keeps_finance_adjustment_and_awaiting_adjusts_plan(self):
         project = self.signed(
             [

@@ -327,3 +327,30 @@ it('取消项目前读同一组推进检查，未满足项一次列全并给出�
   expect(command.blocked).toBe('取消项目前还差：采购全部收货或取消（还有 2 单未处理完成）；应付与费用结清（还有 1 笔未结清或待退款）')
   expect(command.links?.map(link => link.label)).toEqual(['查看采购全部收货或取消', '查看应付与费用结清'])
 })
+
+it('更正发货日期：列出允许范围和会重算的收款到期日，财务调整过的不提供勾选', async () => {
+  const row = { id: 3, project: 7, shipped_date: '2026-12-20', can_correct_ship_date: true }
+  expect(actionNames('deliveries', row)).toContain('更正发货日期')
+  expect(actionNames('deliveries', { ...row, can_correct_ship_date: false })).not.toContain('更正发货日期')
+  const check = {
+    shipped_date: '2026-12-20', earliest: { date: '2026-12-01', label: '签约日期' }, latest: { date: '2026-12-22', label: '本批验收日期' },
+    entries: [
+      { id: 1, title: '发货款', trigger_label: '首批发货', trigger_days: 7, due_date: '2026-12-27', adjusted: false },
+      { id: 2, title: '到齐款', trigger_label: '全部发货', trigger_days: 0, due_date: '2027-01-05', adjusted: true },
+    ],
+  }
+  const reply = vi.mocked(read).getMockImplementation()
+  vi.mocked(read).mockImplementation(async (path: string, ...rest: unknown[]) => path.endsWith('/ship-date/') ? check : reply ? (reply as (...args: unknown[]) => unknown)(path, ...rest) : {})
+  const command = await actionCommand('deliveries', row, '更正发货日期')
+  expect(command.path).toBe('/business/deliveries/3/ship-date/')
+  expect(command.fields[0]?.hint).toContain('不早于签约日期 2026-12-01，不晚于本批验收日期 2026-12-22')
+  expect(command.fields.find(field => field.key === 'adjust_due_dates')?.hint).toContain('发货款（首批发货后 7 天，现到期 2026-12-27）')
+  expect(command.fields.find(field => field.key === 'reason')?.optional).toBeFalsy()
+  expect(command.notice?.text).toContain('到齐款 的到期日由财务单独调整过')
+  expect(command.prepare?.({ date: '2026-12-18' })).toEqual({ date: '2026-12-18', expected_date: '2026-12-20' })
+  expect(command.successNote?.({ entries: [{ title: '发货款', before: '2026-12-27', after: '2026-12-25' }] })).toContain('发货款 2026-12-27 → 2026-12-25')
+  expect(command.successNote?.({ entries: [] })).toBe('')
+  check.entries = check.entries.slice(1)
+  expect((await actionCommand('deliveries', row, '更正发货日期')).fields.map(field => field.key)).toEqual(['date', 'reason'])
+  if (reply) vi.mocked(read).mockImplementation(reply)
+})
