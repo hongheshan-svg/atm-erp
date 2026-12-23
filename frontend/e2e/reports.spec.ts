@@ -27,6 +27,8 @@ test('项目经理单独授权后查看筛选报表，撤销后接口和入口�
     await login(gm, name, password)
     const menuToggle = gm.getByRole('button', { name: '菜单', exact: true })
     const reportLink = gm.getByRole('navigation').getByRole('link', { name: '经营报表', exact: true })
+    // 先等页面外壳画出来，再判断是不是手机端菜单。
+    await expect(menuToggle.or(reportLink).first()).toBeVisible()
     if (await menuToggle.isVisible()) {
       // 手机端侧栏在路由变化时自动收起；登录刚完成时首个点击可能被路由更新收回，未展开就再点一次。
       await expect(async () => {
