@@ -4,19 +4,21 @@ import logging
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
+from django.db.models import Q
 from django.http import Http404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core import ai
 from apps.core.actions import perform
-from apps.core.permissions import ADMIN, has_role, require_role
+from apps.core.api import Conflict
+from apps.core.permissions import ADMIN, ALL_ROLES, has_role, require_role
 
 from ...models import AutoRecord, AutoRule
 from ...serializers import ambiguous_people, person_name
-from ..common import audit, fields, identity, save
+from ..common import audit, fields, identity, integer, save
 from ..procurement_rules import decimal_value
-from . import claims, hours, letters, purchases, quotes
+from . import claims, hours, invoices, letters, plans, purchases, quotes, statements, stock, weekly
 from .base import bool_option, options_of
 
 logger = logging.getLogger(__name__)
@@ -24,7 +26,20 @@ logger = logging.getLogger(__name__)
 RULES = {
     rule.name: rule
     # 先放附件再登记报价：同一轮就能接上。
-    for rule in (purchases.RULE, letters.REPLIES, letters.FILES, quotes.RULE, claims.RULE, hours.RULE)
+    for rule in (
+        purchases.RULE,
+        letters.REPLIES,
+        plans.DELAY,
+        letters.FILES,
+        quotes.RULE,
+        invoices.RULE,
+        statements.RULE,
+        claims.RULE,
+        hours.RULE,
+        plans.PLAN,
+        stock.RULE,
+        weekly.RULE,
+    )
 }
 SHOWN = 30
 
@@ -55,6 +70,8 @@ def run():
 
 
 def _record(row):
+    rule = RULES.get(row.rule)
+    proposal = row.data.get('proposal') or []
     return {
         'id': row.pk,
         'rule': row.rule,
@@ -64,16 +81,61 @@ def _record(row):
         'detail': row.detail,
         'link': row.link,
         'at': row.updated_at.isoformat(),
+        'apply_label': rule.apply_label if rule and rule.apply and proposal and not row.done else '',
+        'proposal': [{name: line[name] for name in ('label', 'before', 'after')} for line in proposal],
     }
+
+
+def _own(rows, user):
+    """以本人名义办的，和指明要本人处理的（如项目经理）。"""
+    return rows.filter(Q(actor=user) | Q(data__people__contains=[user.pk]))
+
+
+def apply_record(actor, key, pk):
+    """人核对后照建议办；用点的人自己的权限，不是规则指定的人。"""
+
+    def authorize(user):
+        require_role(user, ALL_ROLES)
+
+    def execute(user):
+        rows = AutoRecord.objects.select_for_update()
+        row = (rows if has_role(user, ADMIN) else _own(rows, user)).filter(pk=pk).first()
+        if row is None:
+            raise Http404
+        rule = RULES.get(row.rule)
+        if rule is None or rule.apply is None:
+            raise Conflict('这一条不能一键办理。')
+        if row.done:
+            raise Conflict('这一条已经办过。')
+        detail = rule.apply(user, row, f'record-{row.pk}-{row.updated_at.isoformat()}')
+        row.done, row.detail = True, f'{row.detail}{user.display_name or user.username}确认：{detail}'
+        save(row, user)
+        audit(user, 'autorule.apply', row, rule=row.rule, title=row.title, detail=detail)
+        return {'detail': detail}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='autorule.apply',
+        payload={'record': pk},
+        authorize=authorize,
+        execute=execute,
+    )
 
 
 def records(user):
     """工作台：以本人名义办的事和没办成的；管理员看全部。"""
     rows = AutoRecord.objects.order_by('done', '-updated_at')
     if not has_role(user, ADMIN):
-        rows = rows.filter(actor=user)
+        rows = _own(rows, user)
     since = timezone.now() - timedelta(days=7)
     return {'results': [_record(row) for row in rows.filter(updated_at__gte=since)[:SHOWN]]}
+
+
+def _suggested(rule, users):
+    """除管理员外只有一个人符合岗位时推荐他；几个人都行的由管理员定。"""
+    people = [user for user in users if has_role(user, rule.roles) and not has_role(user, ADMIN)]
+    return people[0].pk if len(people) == 1 else None
 
 
 def _row(rule, setting, users, ambiguous):
@@ -96,6 +158,7 @@ def _row(rule, setting, users, ambiguous):
             for name, option in rule.options.items()
         ],
         'candidates': [{'id': u.pk, 'name': person_name(u, ambiguous)} for u in users if has_role(u, rule.roles)],
+        'suggested': _suggested(rule, users),
         'done': shown.filter(done=True).count(),
         'left': shown.filter(done=False).count(),
     }
@@ -106,7 +169,12 @@ def settings_view(user):
     settings = {row.name: row for row in AutoRule.objects.select_related('actor')}
     users = list(get_user_model().objects.filter(is_active=True).order_by('pk'))
     ambiguous = ambiguous_people()
-    return {'rules': [_row(rule, settings.get(name), users, ambiguous) for name, rule in RULES.items()]}
+    from .readiness import gaps
+
+    return {
+        'rules': [_row(rule, settings.get(name), users, ambiguous) for name, rule in RULES.items()],
+        'gaps': gaps(),
+    }
 
 
 def _options(rule, data):
@@ -117,6 +185,10 @@ def _options(rule, data):
         value = data.get(name, option.default)
         if option.kind == 'bool':
             result[name] = bool_option(value, name)
+            continue
+        if option.kind in {'days', 'percent'}:
+            raw = {name: value if value not in (None, '') else option.default}
+            result[name] = integer(raw, name, option.default, minimum=0, maximum=365 if option.kind == 'days' else 100)
             continue
         amount = decimal_value({name: value}, name, allow_blank=False)
         if amount <= 0:

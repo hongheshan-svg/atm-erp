@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class Option:
     label: str
-    kind: str  # amount 或 bool
+    kind: str  # amount、days、percent 或 bool
     default: object
 
 
@@ -34,6 +34,8 @@ class Rule:
     run: Callable  # (setting) -> None
     options: Mapping[str, Option] = field(default_factory=dict)
     needs_ai: bool = False
+    apply: Callable | None = None  # (user, record, key) -> 说明；人核对后一键照办
+    apply_label: str = ''
 
 
 def child_key(*parts):
@@ -83,6 +85,9 @@ def note(setting, key, title, detail, *, done, link='', data=None):
 def sweep(setting, keys):
     """已经由人办完或不再等着的，去掉“留给人”的提示。"""
     for row in AutoRecord.objects.filter(rule=setting.name, done=False).exclude(key__in=keys):
+        # 发送结果不确定的要留着，删掉就会重发。
+        if 'sending' in row.data:
+            continue
         row.soft_delete(setting.actor)
 
 

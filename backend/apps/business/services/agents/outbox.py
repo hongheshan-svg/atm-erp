@@ -84,6 +84,11 @@ def _finish(rows, owner, *, detail='', problem='', unsure=False, number=''):
                 logger.exception('岗位助手已发出消息，但补记跟进失败：%s', row.pk)
 
 
+def signature(owner, company, name=''):
+    contact = ' '.join(filter(None, [name or owner.display_name or owner.username, company and company.phone]))
+    return f'\n\n{company.name if company else ""}\n联系人：{contact}\n（本邮件由系统自动发送；不涉及付款和账号变更）'
+
+
 def _mail(owner, rows):
     groups = defaultdict(list)
     for row in rows:
@@ -95,20 +100,17 @@ def _mail(owner, rows):
         return _finish(rows, owner, problem=f'没有自动发出：{exc}。')
     company = Company.objects.filter(pk=1).first()
 
-    def sign(payload):
-        name = payload.get('contact') or owner.display_name or owner.username
-        contact = ' '.join(filter(None, [name, company and company.phone]))
-        return (
-            f'\n\n{company.name if company else ""}\n联系人：{contact}\n（本邮件由系统自动发送；不涉及付款和账号变更）'
-        )
-
     try:
         for (partner_id, _), group in groups.items():
             partner = Partner.objects.get(pk=partner_id)
             subject = group[0].payload['subject']
             try:
                 number = mail.send(
-                    backend, partner.email, subject, _merged([row.message for row in group]) + sign(group[0].payload)
+                    backend,
+                    partner.email,
+                    subject,
+                    _merged([row.message for row in group])
+                    + signature(owner, company, group[0].payload.get('contact')),
                 )
             except mail.NotSent as exc:
                 _finish(group, owner, problem=f'没有自动发出：{exc}。')

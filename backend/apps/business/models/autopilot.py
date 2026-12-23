@@ -34,6 +34,10 @@ class AutoRecord(BaseModel):
     link = models.CharField(max_length=300, blank=True, default='')
     data = models.JSONField(default=dict, blank=True)
 
+    @property
+    def owner(self):
+        return self.actor
+
     class Meta(BaseModel.Meta):
         db_table = 'lean_auto_record'
         constraints = [

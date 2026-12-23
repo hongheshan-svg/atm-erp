@@ -37,7 +37,7 @@ const auditObjects: Record<string, string> = {
   invoice: '发票台账', companyexpense: '公司费用', expenseclaim: '报销单',
   inbox: '收件目录', inboxfolder: '收件目录', inboxfile: '收件文件', inboxentry: '收件明细', ai: 'AI 识别', importlayout: '导入格式', partner_bank_change: '收款账号改动', partnerbankchange: '收款账号改动',
   timedraft: '工时草稿', time_draft: '工时草稿', stocktakebatch: '批量盘点单', stocktake: '批量盘点',
-  autorule: '自动办理', autorecord: '自动办理', feedback: '问题反馈', system: '系统', upgradejob: '系统升级',
+  autorule: '自动办理', autorecord: '自动办理', chat: '聊天助手', chatitem: '聊天助手', feedback: '问题反馈', system: '系统', upgradejob: '系统升级',
 }
 const auditActions: Record<string, string> = {
   create: '新增', update: '修改', edit: '编辑', change_code: '修改项目号', delete: '删除', restore: '恢复', purge: '强制清空', quote: '报价', invalidate_quote: '需求变更后重新报价', sign: '签约', amend: '变更合同', transfer: '转交',
@@ -45,8 +45,8 @@ const auditActions: Record<string, string> = {
   complete: '完成', start: '开始', 'start-date': '补录或更正开始日期', 'completion-date': '补录或更正完成日期', revise: '变更', milestones: '调整里程碑', supervisors: '调整负责人',
   close: '结项', reopen: '重开', budget: '调整预算', delivery_plan: '交付计划', notice_read: '已读提醒', 'notice-read': '已读提醒', ship: '发货', ship_date: '更正发货日期', accept: '验收', due_date: '调整到期日', pay: '登记收付款', reverse: '冲销',
   evidence: '上传付款凭证', match: '匹配', batch_match: '批量核销应付', match_payroll: '核销工资代发', match_company_expense: '核销公司费用', match_non_operating: '非经营往来核销', unmatch: '取消匹配', void: '作废', review: '复核', batch_review: '批量核实户名', issue: '领料', return_material: '项目退料', return_batch: '批量退料', reverse_slip: '冲回领料单', reverse_receipts: '冲回收货', return_purchase: '采购退货', opening: '期初入库', register: '登记现有库存', remark: '修改备注', contract_info: '修改合同信息', contract_archive: '归档合同', count: '盘点',
-  ai: 'AI 识别设置', wecom: '企业微信集成配置', wecom_login: '企业微信扫码登录', push_reminders: '推送企微预警提醒',
-  setting: '修改规则', done: '办好', email: '批量填写邮箱', ask: '调用 AI', layout: '确认列对应关系', folder: '设置目录', process: '处理文件', revert: '整份撤销', dismiss: '标为不用处理', request: '登记改动',
+  ai: 'AI 识别设置', wecom: '企业微信集成配置', wecom_bot: '企业微信聊天助手设置', press: '点卡片按钮', bind: '绑定企业微信账号', wecom_login: '企业微信扫码登录', push_reminders: '推送企微预警提醒',
+  setting: '修改规则', done: '办好', apply: '按建议办理', email: '批量填写邮箱', ask: '调用 AI', layout: '确认列对应关系', folder: '设置目录', process: '处理文件', revert: '整份撤销', dismiss: '标为不用处理', request: '登记改动',
   upload: '上传', download: '下载', remove: '移除', confirm: '确认', monthly_confirm: '月度对账确认', monthly_check: '登记已对账', monthly_uncheck: '撤销已对账', configure: '修改规则', lock: '锁账', unlock: '解锁', unlock_login: '解除登录锁定', partners: '往来单位导入', entries: '款项导入',
   'import-evidence': '导入凭证', 'return-unclaimed.reverse': '退回未认领款项冲销', 'return-unclaimed': '退回未认领款项', 'internal-transfer': '内部账户互转核销', 'internal-transfer.reverse': '撤销内部账户互转',
   import_confirm: '企微考勤导入', resolve: '核销差异', upsert: '设置额度', batch_init: '批量初始化', adjust: '登记调账',

@@ -499,8 +499,11 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET /api/business/mail/`，`POST …/fetch/`、`…/{id}/done\|file/`，`GET …/{id}/attachments/{n}/` | 来信（管理员、总经理、采购、销售经理）；`handled=1` 列已处理的；`file` 带 `{folder, attachment}` 把附件放进收件目录 |
 | `GET /api/core/ai/usage/` | 仅管理员；按月的 AI 用量和费用 |
 | `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, owner, auto}`，另看运行情况和采用数量，看不到建议内容 |
-| `GET /api/business/auto-rules/`，`POST …/auto-rules/{name}/` | 仅管理员；自动办理规则（`purchase`、`reply`、`mail_file`、`quote`、`claim`、`time`）：`{enabled, actor, options}` |
-| `GET /api/business/auto-records/` | 最近 7 天自动办的和留给人的；本人看以自己名义办的，管理员看全部 |
+| `GET /api/business/auto-rules/`，`POST …/auto-rules/{name}/` | 仅管理员；自动办理规则（`purchase`、`reply`、`mail_file`、`quote`、`claim`、`time`、`statement`、`invoice`、`plan`、`delay`、`stock`、`weekly`）：`{enabled, actor, options}`；`gaps` 列出还缺的配置和资料 |
+| `GET/POST /api/core/wecom/bot/` | 仅管理员；聊天助手 `{enabled, bot_id, secret, reports}`，`reports` 为自动发报表，默认关，密钥加密保存不回显，换机器人须重填；另返回连接状态和未绑定企业微信的人 |
+| `GET/POST /api/business/chat/bindings/` | 仅管理员；给机器人发过话还没绑定的本公司账号，`{account, user}` 绑定到还没有绑定的在职用户 |
+| `GET /api/business/auto-records/` | 最近 7 天自动办的和留给人的；本人看以自己名义办的和指明本人处理的，管理员看全部；`proposal` 为建议的改动 |
+| `POST /api/business/auto-records/{id}/apply/` | 照建议改期或采用补货参数，按点的人本人的权限逐项办理，有一项变过则整次不改（409） |
 | `POST /api/business/partners/emails/` | `{rows}`，每行“名称或编码、邮箱”，按往来单位写权限匹配，有一行不对则全部不保存 |
 | `POST /api/business/hr-payroll/import-tax/preview/` | 财务预览个税文件（`month`、`run_type`、`file`，可带 `mapping`），返回 `token`；`import-tax` 凭 `token` 确认，仍接受标准格式文件 |
 
@@ -508,6 +511,8 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 
 岗位助手没有自己的权限：以负责人的数据范围查询，办理时以负责人本人账号重新授权并走原业务服务，每件事独立成败。对外消息在事务提交后发送，先认领再发，结果不确定的不重发。只有已发生的银行收付可以自动入账，条件与收件目录的确定匹配相同。应用进程内的后台巡查每 5 分钟一轮：收服务器文件夹、收信，并在工作日 8:30 后运行当天还没运行的助手；`BACKGROUND_TASKS=0` 关闭。也可按日幂等地运行 `python manage.py run_agents`。
 
-自动办理规则（`services/autopilot`）以管理员指定的人的账号调用原业务服务，权限、预算、状态和锁账照常校验；申请人不得是批准人，管理员也没有例外。规则在后台巡查里于岗位助手之后运行，每件事独立事务，结果记入 `lean_auto_record`：`done=false` 为留给人的原因，条件变化后重新判断；读来信和报价单的每封每份只判断一次。只处理 `since`（启用或换人的时间）以后的内容。付款、改收款账号、选供应商、签约、收发货和验收不得做成规则。报销单的 `ticket_total`、`ticket_clean` 来自识别时的服务端签名，不接受报销人填写。
+自动办理规则（`services/autopilot`）以管理员指定的人的账号调用原业务服务，权限、预算、状态和锁账照常校验；申请人不得是批准人，管理员也没有例外。规则在后台巡查里于岗位助手之后运行，每件事独立事务，结果记入 `lean_auto_record`：`done=false` 为留给人的原因，条件变化后重新判断；读来信和报价单的每封每份只判断一次。只处理 `since`（启用或换人的时间）以后的内容。规则发邮件和企业微信先在 `lean_auto_record` 认领（`data.sending`）再发，结果不确定的不重发；邮件编号存 `data.message_id`，回信据此认出。付款、改收款账号、选供应商、签约、收发货和验收不得做成规则。报销单的 `ticket_total`、`ticket_clean` 来自识别时的服务端签名，不接受报销人填写。
+
+企业微信聊天助手（`apps/core/wecom_bot.py`、`services/chat`）由应用进程主动建立长连接，多进程用数据库锁保证只连一个，`BACKGROUND_TASKS=0` 关闭。消息按 `msgid` 只收一次，发信人须唯一对应在职账号；群聊和外部企业的人不处理。每张卡片是 `lean_chat_item` 的一行，点按钮以本人账号调用原业务服务，重新授权并校验状态，幂等键由卡片编号、轮次和按钮生成；审批类卡片记下单据的 `updated_at`，变过则拒绝。AI 只把话拆成原文片段，程序核对片段确实出自原话再换算日期和数量；没有本人点按钮不写业务数据。付款、改收款账号、工资、签约、发货和验收不得做成卡片。
 
 单据类目录（`contract`、`quote`、`statement`、`delivery`、`ticket`）只读取并返回 `link`，不写业务记录；`process` 带 `post` 表示标为已处理。报销票据只对放文件的本人和管理员可见，合同只对本人、总经理和管理员可见。服务器文件夹由 `INBOX_DROP_ROOT` 指定，以目录的 `drop_user` 名义走同一个 `upload`，不处理链接和正在写入的文件。来信只保存回复本系统的和发件人是往来单位的，只读打开邮箱，本身不触发业务动作；登记交期和放附件由自动办理规则办，默认停用。

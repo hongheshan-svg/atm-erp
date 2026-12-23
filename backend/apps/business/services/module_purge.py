@@ -40,7 +40,8 @@ PRESERVED = (
     '自动办理规则的开关、限额和指定的人',
 )
 # 岗位助手的建议和运行记录是从业务数据抄出来的派生内容：清空任何模块都一并清掉，下次运行按现状重新查。
-DERIVED_MODELS = (models.AgentSuggestion, models.AgentRun, models.AutoRecord)
+# 聊天助手的卡片和对话也指着业务数据，一并清掉；员工之后要重新给机器人发一句话。
+DERIVED_MODELS = (models.AgentSuggestion, models.AgentRun, models.AutoRecord, models.ChatItem, models.ChatMessage)
 PRESERVED_MODELS = (models.AgentSetting, models.AutoRule)
 
 # 9 个核心业务模块：覆盖 business 应用全部业务模型，互不重叠。
@@ -419,6 +420,7 @@ def purge(actor, key, data):
             if doc_filter
             else []
         )
+        file_names += list(models.ChatMessage.objects.exclude(file='').values_list('file', flat=True))
         if 'finance' in cleared:
             # 收件目录的原文件和附件在同一个存储里，记录删掉后一并清理。
             file_names += list(models.InboxFile.objects.exclude(file='').values_list('file', flat=True))

@@ -1,0 +1,474 @@
+"""自动办理规则（第二批）：对账、催票、排计划、来料推迟、补货参数、周报。数据均为虚构。"""
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
+
+from apps.business.models import (
+    AutoRecord,
+    AutoRule,
+    InboxFile,
+    Invoice,
+    Item,
+    MailMessage,
+    PurchaseLine,
+    StockMove,
+    SupplierStatement,
+    Task,
+)
+from apps.business.services.autopilot import plans, stock, weekly
+from apps.core import mail
+from apps.core.preferences import Comment
+from apps.core.tests.mail_server import FakeMail, configure_mail
+
+from .agent_fixtures import AgentFixtures
+from .test_autopilot import RuleFixtures
+from .test_commercial_chain import freeze_today
+from .test_layouts import RecognitionFixtures, book
+from .test_mailroom import FakeInbox, letter
+
+PATH = 'apps.business.services.autopilot.'
+
+
+def open_hours(test, module):
+    test.enterContext(patch(f'{PATH}{module}.working_hours', return_value=True))
+
+
+class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
+    header = ['日期', '送货单号', '采购单号', '品名', '单位', '数量', '含税单价', '金额']
+
+    def setUp(self):
+        super().setUp()
+        configure_mail()
+        self.supplier.email = 'sales@supplier.example.com'
+        self.supplier.save()
+        self.item.unit = '台'
+        self.item.save()
+        self.order_ = self.purchase(self.project, '10', '100.00')
+        self.receive(4)
+        self.folder_ = self.folder('statement', roles=['purchaser'])
+        self.rule('statement', 'purchaser')
+        open_hours(self, 'statements')
+
+    def receive(self, quantity):
+        lines = [{'line': self.order_.lines.get().pk, 'quantity': str(quantity)}]
+        self.post('warehouse', f'purchases/{self.order_.pk}/receive/', {'lines': lines})
+
+    def statement(self, *rows):
+        rows = [['2026-09-30', 'SH', self.order_.code, '伺服电机', '台', *row] for row in rows]
+        return self.put(self.folder_, book([[f'供应商：{self.supplier.name}'], self.header, *rows]), role='purchaser')
+
+    def invoiced(self, amount='400.00'):
+        Invoice.objects.create(
+            direction='input',
+            invoice_number='26319000000000000001',
+            invoice_date='2026-09-30',
+            partner=self.supplier,
+            purchase=self.order_,
+            project=self.project,
+            amount=amount,
+        )
+
+    def next_month(self):
+        self.enterContext(freeze_today('2026-10-08'))
+
+    def test_identical_statement_is_checked_after_the_month_once_invoices_are_in(self):
+        self.assertEqual(self.statement([4, 100, 400])['status'], 'done')
+        self.run_rules()
+        self.assertIn('还没结束', self.record(rule='statement').detail)
+        self.next_month()
+        self.run_rules()
+        self.assertIn('400.00 元没收到发票', self.record(rule='statement').detail)
+        self.assertFalse(SupplierStatement.objects.exists())
+        self.invoiced()
+        self.run_rules()
+        statement = SupplierStatement.objects.get()
+        self.assertEqual((statement.month, statement.created_by), ('2026-09', self.users['purchaser']))
+        self.assertTrue(self.record(rule='statement').done)
+        # 人撤销以后不再自动登记。
+        self.post(
+            'purchaser',
+            'reconciliations/supplier-monthly/uncheck/',
+            {'supplier': self.supplier.pk, 'month': '2026-09', 'reason': '再核对一下'},
+        )
+        self.run_rules()
+        self.assertFalse(SupplierStatement.objects.filter(void_reason='').exists())
+
+    def test_goods_received_after_the_comparison_stop_it(self):
+        self.statement([4, 100, 400])
+        self.receive(1)
+        self.invoiced('500.00')
+        self.next_month()
+        self.run_rules()
+        self.assertIn('有变动', self.record(rule='statement').detail)
+        self.assertFalse(SupplierStatement.objects.exists())
+
+    def test_differences_are_mailed_once(self):
+        self.statement([5, 100, 500])
+        with FakeMail() as box:
+            self.run_rules()
+            self.run_rules()
+        self.assertEqual(len(box.sent), 1)
+        self.assertEqual(box.sent[0].to, ['sales@supplier.example.com'])
+        self.assertIn('数量不同：对方 5，系统 4', box.sent[0].body)
+        self.assertTrue(self.record(rule='statement').done)
+        self.assertEqual(InboxFile.objects.get().status, 'pending')
+
+    def test_unclear_statement_is_never_mailed(self):
+        rows = [['2026-09-30', 'SH', self.order_.code, '伺服电机', '台', 5, 100, 500]]
+        header = [*self.header[:6], '单价', '金额']
+        self.put(self.folder_, book([[f'供应商：{self.supplier.name}'], header, *rows]), role='purchaser')
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+
+    def test_uncertain_letter_is_not_sent_again(self):
+        self.statement([5, 100, 500])
+        with FakeMail(drop=['sales@supplier.example.com']):
+            self.run_rules()
+        self.assertIn('不确定', self.record(rule='statement').detail)
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertFalse(self.record(rule='statement').done)
+
+    def test_refused_letter_is_tried_again(self):
+        self.statement([5, 100, 500])
+        with FakeMail(refuse=True):
+            self.run_rules()
+        self.assertIn('没有自动发出', self.record(rule='statement').detail)
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(len(box.sent), 1)
+
+
+class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        configure_mail()
+        self.supplier.email = 'sales@supplier.example.com'
+        self.supplier.save()
+        self.project = self.active_project()
+        self.rule('invoice', 'finance', days=15)
+        open_hours(self, 'invoices')
+        self.order_ = self.purchase(self.project, '10', '100.00')
+        lines = [{'line': self.order_.lines.get().pk, 'quantity': '4'}]
+        self.post('warehouse', f'purchases/{self.order_.pk}/receive/', {'lines': lines})
+
+    def later(self, days):
+        self.enterContext(freeze_today(date.today() + timedelta(days=days)))
+
+    def chase(self):
+        with FakeMail() as box:
+            self.run_rules()
+        return box.sent
+
+    def test_supplier_is_asked_weekly_after_the_waiting_days(self):
+        self.assertEqual(self.chase(), [])
+        self.later(16)
+        sent = self.chase()
+        self.assertEqual(len(sent), 1)
+        self.assertIn(f'采购单 {self.order_.code}｜未开票 400.00 元', sent[0].body)
+        self.assertEqual(self.chase(), [])
+        for week in range(1, 5):
+            self.later(16 + 7 * week)
+            sent += self.chase()
+        self.assertEqual(len(sent), 4)
+        self.assertIn('请你联系对方', AutoRecord.objects.get(rule='invoice', done=False).detail)
+
+    def test_no_letter_when_no_invoice_is_expected_or_it_arrived(self):
+        self.later(16)
+        self.supplier.invoice_type = 'none'
+        self.supplier.save()
+        self.assertEqual(self.chase(), [])
+        self.supplier.invoice_type = ''
+        self.supplier.save()
+        self.invoice(purchase=self.order_, project=self.project)
+        self.assertEqual(self.chase(), [])
+
+    def invoice(self, **values):
+        return Invoice.objects.create(
+            **{
+                'direction': 'input',
+                'invoice_number': '26319000000000000001',
+                'invoice_date': date.today(),
+                'partner': self.supplier,
+                'amount': '400.00',
+                **values,
+            }
+        )
+
+    def test_registered_invoice_is_linked_when_only_one_order_fits(self):
+        invoice = self.invoice(note=self.order_.code)
+        self.run_rules()
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.purchase, self.order_)
+        self.assertTrue(self.record(rule='invoice').done)
+
+    def test_reply_to_the_letter_is_recognised(self):
+        self.later(16)
+        sent = self.chase()
+        company = mail.Company.objects.get(pk=1)
+        company.mail_settings |= {'receive': True, 'imap_host': 'imap.example.com', 'imap_port': 993}
+        company.save()
+        from apps.business.services import mailroom
+
+        box = self.enterContext(FakeInbox())
+        box.put(letter('sales@supplier.example.com', '旧信', number='<old@x>'))
+        mailroom.collect()
+        box.put(letter('other@example.com', '发票已寄', reply=sent[0].extra_headers['Message-ID']))
+        mailroom.collect()
+        message = MailMessage.objects.get()
+        self.assertEqual((message.owner, message.partner), (self.users['finance'], self.supplier))
+
+
+class ScheduleTests(SimpleTestCase):
+    def test_dates_run_backwards_from_delivery_and_avoid_weekends(self):
+        dates = plans.schedule(date(2026, 9, 1), date(2026, 12, 26))
+        order = ['design_3d', 'design_standard_bom', 'purchase_other', 'assembly_install', 'test_auto']
+        self.assertEqual([dates[code] for code in order], sorted(dates[code] for code in order))
+        self.assertEqual(dates['shipping_dispatch'], date(2026, 12, 26))
+        self.assertGreater(dates['site_acceptance'], dates['shipping_dispatch'])
+        self.assertTrue(all(day.weekday() < 5 for code, day in dates.items() if code != 'shipping_dispatch'))
+
+
+class PlanTests(RuleFixtures, AgentFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.rule('plan', 'general_manager')
+
+    def signed(self, days=100):
+        project = self.active_project()
+        project.sale.due_date = None if days is None else self.today(days)
+        project.sale.save()
+        project.refresh_from_db()
+        type(project).objects.filter(pk=project.pk).update(due_date=project.sale.due_date)
+        return project
+
+    def test_signed_project_gets_a_plan_with_people_from_the_last_one(self):
+        first = self.signed()
+        self.run_rules()
+        self.assertEqual(first.tasks.count(), 20)
+        self.assertEqual(set(first.tasks.values_list('assignee', flat=True)), {first.manager_id})
+        self.assertEqual(first.tasks.get(milestone='shipping_dispatch').due_date, self.today(100))
+        first.tasks.filter(milestone='assembly_install').update(assignee=self.users['member'])
+        first.tasks.filter(milestone='test_auto').update(assignee=self.users['production_manager'])
+        second = self.signed()
+        second.members.set([self.users['member']])
+        self.run_rules()
+        self.assertEqual(second.tasks.get(milestone='assembly_install').assignee, self.users['member'])
+        self.assertEqual(second.tasks.get(milestone='test_auto').assignee_id, second.manager_id)
+        self.assertIn('不是本项目成员', self.record(key=f'plan:{second.pk}').detail)
+        self.run_rules()
+        self.assertEqual(second.tasks.count(), 20)
+        # 项目经理在自己的工作台也能看到。
+        self.assertEqual(len(self.get('manager', 'auto-records/')['results']), 2)
+
+    def test_no_due_date_or_too_close_is_left(self):
+        self.signed(None)
+        self.signed(5)
+        self.run_rules()
+        details = ' '.join(AutoRecord.objects.values_list('detail', flat=True))
+        self.assertIn('没有填交期', details)
+        self.assertIn('不到 14 天', details)
+        self.assertFalse(Task.objects.exists())
+
+
+class DelayTests(RuleFixtures, AgentFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.project, self.bom = self.shortage(days=10)
+        self.order_ = self.order(self.project, due=5)
+        PurchaseLine.objects.filter(purchase=self.order_).update(bom_line=self.bom)
+        self.install = self.task('assembly', 12, milestone='assembly_install')
+        self.early = self.task('assembly', 3)
+        self.design = self.task('design', 15)
+        self.rule('delay', 'general_manager')
+
+    def task(self, kind, days, **values):
+        return Task.objects.create(
+            project=self.project,
+            title=f'{kind}{days}',
+            kind=kind,
+            assignee=self.users['member'],
+            due_date=self.today(days),
+            **values,
+        )
+
+    def postpone(self, days):
+        data = {'note': '供应商推迟', 'line': self.order_.lines.get().pk, 'due_date': self.today(days).isoformat()}
+        self.post('purchaser', f'purchases/{self.order_.pk}/expedite/', data)
+
+    def due(self, task):
+        task.refresh_from_db()
+        return task.due_date
+
+    def test_late_material_proposes_dates_and_the_manager_applies_them(self):
+        self.postpone(9)
+        self.run_rules()
+        self.assertFalse(AutoRecord.objects.exists())
+        self.postpone(17)
+        self.run_rules()
+        row = self.get('manager', 'auto-records/')['results'][0]
+        self.assertEqual((row['apply_label'], len(row['proposal'])), ('按建议改期', 1))
+        self.assertEqual(self.due(self.install), self.today(12))
+        self.assertEqual(Comment.objects.count(), 1)
+        self.run_rules()
+        self.assertEqual(Comment.objects.count(), 1)
+        self.post('member', f'auto-records/{row["id"]}/apply/', status=404)
+        self.post('manager', f'auto-records/{row["id"]}/apply/')
+        self.assertGreaterEqual(self.due(self.install), self.today(19))
+        self.assertEqual((self.due(self.early), self.due(self.design)), (self.today(3), self.today(15)))
+        self.post('manager', f'auto-records/{row["id"]}/apply/', status=409)
+        self.run_rules()
+        self.assertTrue(self.record(rule='delay').done)
+        # 又推迟一次，重新提出。
+        moved = self.due(self.install)
+        self.postpone(30)
+        self.run_rules()
+        row = self.record(rule='delay')
+        self.assertFalse(row.done)
+        # 第一次晚 7 天已经顺延，这次晚 20 天只补 13 天（遇周末顺到周一）。
+        extra = (date.fromisoformat(row.data['proposal'][0]['after']) - moved).days
+        self.assertIn(extra, (13, 14, 15))
+
+    def test_changed_task_stops_the_whole_batch(self):
+        self.task('test', 14)
+        self.postpone(17)
+        self.run_rules()
+        Task.objects.filter(pk=self.install.pk).update(due_date=self.today(13))
+        self.post('manager', f'auto-records/{self.record().pk}/apply/', status=409)
+        self.assertEqual(Task.objects.get(kind='test').due_date, self.today(14))
+        # 人已经改过，不再一直挂着。
+        self.run_rules()
+        self.assertTrue(self.record().done)
+
+    def test_note_disappears_when_the_date_is_good_again(self):
+        self.postpone(17)
+        self.run_rules()
+        self.postpone(8)
+        self.run_rules()
+        self.assertFalse(AutoRecord.objects.exists())
+
+
+class StockTests(RuleFixtures, AgentFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.big = Item.objects.create(code='BIG', name='大变化', unit='件', lead_days=2, safety_stock=5)
+        Item.objects.filter(pk=self.item.pk).update(lead_days=10, safety_stock=100)
+
+    def rules(self, leads, usage):
+        self.enterContext(patch.object(stock, 'lead_days', return_value=leads))
+        self.enterContext(patch.object(stock, 'daily_usage', return_value=usage))
+        self.rule('stock', 'purchaser')
+        self.run_rules()
+
+    def test_small_changes_are_saved_and_large_ones_wait(self):
+        self.rules({self.item.pk: 12, self.big.pk: 20}, {self.item.pk: Decimal('5'), self.big.pk: Decimal('1')})
+        self.item.refresh_from_db()
+        self.big.refresh_from_db()
+        self.assertEqual((self.item.lead_days, self.item.safety_stock), (12, Decimal('90')))
+        self.assertEqual((self.big.lead_days, self.big.safety_stock), (2, Decimal('5')))
+        row = AutoRecord.objects.get(done=False)
+        self.assertEqual(len(row.data['proposal']), 2)
+        self.post('purchaser', f'auto-records/{row.pk}/apply/')
+        self.big.refresh_from_db()
+        self.assertEqual((self.big.lead_days, self.big.safety_stock), (20, Decimal('30')))
+        self.run_rules()
+        self.assertEqual(AutoRecord.objects.count(), 2)
+
+    def test_items_without_safety_stock_never_start_being_stocked(self):
+        Item.objects.filter(pk=self.item.pk).update(safety_stock=0)
+        self.rules({}, {self.item.pk: Decimal('5')})
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.safety_stock, 0)
+        self.assertFalse(AutoRecord.objects.filter(done=False).exists())
+
+    def test_lead_days_and_usage_come_from_real_records(self):
+        project = self.active_project()
+        for quantity in ('2', '2', '2'):
+            purchase = self.purchase(project, quantity, '1.00')
+            type(purchase).objects.filter(pk=purchase.pk).update(order_date=self.today(-7))
+            lines = [{'line': purchase.lines.get().pk, 'quantity': quantity}]
+            self.post('warehouse', f'purchases/{purchase.pk}/receive/', {'lines': lines})
+        self.assertEqual(stock.lead_days(self.today()), {self.item.pk: 7})
+        received = StockMove.objects.filter(kind='receipt').first()
+        for _ in range(3):
+            StockMove.objects.create(
+                stock=received.stock, project=project, kind='issue', quantity=-1, value=-1, reason='领料'
+            )
+        self.assertEqual(stock.daily_usage(self.today()), {self.item.pk: Decimal('3') / 30})
+
+
+class WeeklyTests(RuleFixtures, AgentFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.active_project()
+        for role in ('general_manager', 'manager', 'member', 'sales_manager'):
+            self.users[role].wecom_userid = role
+            self.users[role].save()
+        self.rule('weekly', 'general_manager')
+
+    def run_at(self, moment, *, enabled=True, sent=1):
+        now = timezone.make_aware(datetime.fromisoformat(moment))
+        with (
+            patch.object(weekly, 'timezone', SimpleNamespace(localtime=lambda: now)),
+            patch('apps.core.wecom.settings_snapshot', return_value={'enabled': enabled}),
+            patch('apps.core.wecom.send_card', return_value={'sent': sent}) as card,
+        ):
+            self.run_rules()
+        return card
+
+    def test_everyone_gets_their_own_report_once_on_friday(self):
+        self.run_at('2026-12-24T17:00').assert_not_called()
+        self.run_at('2026-12-25T16:00').assert_not_called()
+        self.run_at('2026-12-25T17:00', sent=0)
+        card = self.run_at('2026-12-25T17:05')
+        got = {call.args[0][0].username: call.args for call in card.call_args_list}
+        self.assertEqual(set(got), {self.users['general_manager'].username, self.users['manager'].username})
+        self.assertIn('经营周报', got[self.users['general_manager'].username][1])
+        self.assertIn('项目周报', got[self.users['manager'].username][1])
+        self.assertTrue(all(len(args[2].encode()) <= 512 for args in got.values()))
+        self.run_at('2026-12-25T17:10').assert_not_called()
+
+    def test_without_wecom_it_says_so(self):
+        self.run_at('2026-12-25T17:00', enabled=False).assert_not_called()
+        self.assertIn('企业微信', self.record(rule='weekly').detail)
+
+
+class OptionTests(RuleFixtures, AgentFixtures, TestCase):
+    def test_days_and_percent_are_whole_numbers(self):
+        self.setup_business()
+        self.rule('invoice', 'finance', days='x', status=400)
+        self.rule('invoice', 'finance', days=400, status=400)
+        self.rule('stock', 'purchaser', percent=101, status=400)
+        self.rule('invoice', 'finance', days='20')
+        self.assertEqual(AutoRule.objects.get().options, {'days': 20})
+
+
+class ReadinessTests(RuleFixtures, AgentFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.project = self.active_project()
+
+    def test_gaps_name_what_is_missing_and_disappear_once_filled(self):
+        self.supplier.email = ''
+        self.supplier.save()
+        self.purchase(self.project, '1', '10.00', over_bom_reason='备件')
+        result = self.get('admin', 'auto-rules/')
+        rows, rules = result['gaps'], {row['name']: row for row in result['rules']}
+        # 财务只有一个人，推荐他；能批采购的有好几个，不替管理员选。
+        self.assertEqual(rules['invoice']['suggested'], self.users['finance'].pk)
+        self.assertIsNone(rules['purchase']['suggested'])
+        text = '\n'.join(row['title'] for row in rows)
+        self.assertIn(self.supplier.name, text)
+        self.assertIn('没有绑定企业微信', text)
+        self.assertIn('12 条自动办理规则没有启用', text)
+        self.supplier.email = 'supplier@example.com'
+        self.supplier.save()
+        text = '\n'.join(row['title'] for row in self.get('admin', 'auto-rules/')['gaps'])
+        self.assertNotIn('有采购的供应商没有邮箱', text)

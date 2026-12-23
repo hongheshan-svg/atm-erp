@@ -23,7 +23,7 @@ from apps.core.permissions import ADMIN, PURCHASERS, SALES, has_role, require_ro
 from apps.core.permissions import sales_for as visible_sales
 from apps.core.wecom import notify_on_commit
 
-from ..models import AgentSuggestion, MailMessage, Partner, SalesOrder
+from ..models import AgentSuggestion, AutoRecord, MailMessage, Partner, SalesOrder
 from .common import audit, identity, lookup, save
 
 logger = logging.getLogger(__name__)
@@ -66,7 +66,17 @@ def _partners(address):
 
 
 def _letters(numbers):
-    return list(AgentSuggestion.objects.filter(result__message_id__in=numbers).order_by('-pk')) if numbers else []
+    """我们发出的信：岗位助手发的，和自动办理规则发的。"""
+    if not numbers:
+        return []
+    return [
+        *AgentSuggestion.objects.filter(result__message_id__in=numbers).order_by('-pk'),
+        *AutoRecord.objects.filter(data__message_id__in=numbers).order_by('-pk'),
+    ]
+
+
+def _addressee(letter):
+    return (letter.data if isinstance(letter, AutoRecord) else letter.payload).get('partner')
 
 
 def _wanted(head):
@@ -138,7 +148,7 @@ def _keep(message, size):
     partners = _partners(_sender(message))
     partner = partners[0] if len(partners) == 1 else None
     if letters and (partner is None or bounce):
-        partner = Partner.objects.filter(pk=letters[0].payload.get('partner')).first()
+        partner = Partner.objects.filter(pk=_addressee(letters[0])).first()
     shared = ''
     if partner is None and partners:
         # 几家共用一个邮箱，又不是回信：记在第一家名下，并在正文前写明。

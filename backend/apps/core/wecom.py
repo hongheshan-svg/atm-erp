@@ -300,8 +300,15 @@ def send_card(users, title, description, path=''):
         return {'sent': 0, 'skipped': False, 'error': str(exc)}
 
 
-def notify_on_commit(users, title, description, path=''):
-    """在当前数据库事务提交成功后异步/非阻塞发送企业微信卡片，事务回滚不发送。"""
+def notify_on_commit(users, title, description, path='', *, in_chat=False):
+    """在当前数据库事务提交成功后异步/非阻塞发送企业微信卡片，事务回滚不发送。
+
+    in_chat：聊天助手也会为这件事发带按钮的卡片，能收到那张的人不再发这张。
+    """
+    if in_chat:
+        from .wecom_bot import outside_chat
+
+        users = outside_chat(users)
     targets = _resolve_wecom_userids(users)
     if not targets:
         return

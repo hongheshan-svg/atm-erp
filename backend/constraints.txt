@@ -178,6 +178,8 @@ u-msgpack-python==2.8.0 ; platform_python_implementation != 'CPython' and sys_pl
     # via autobahn
 ujson==6.1.0 ; sys_platform != 'darwin'
     # via autobahn
+websocket-client==1.9.2
+    # via -r backend/requirements.txt
 xlrd==2.0.2
     # via -r backend/requirements.txt
 zope-interface==8.7
