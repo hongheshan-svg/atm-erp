@@ -18,7 +18,7 @@ from ...models import AutoRecord, AutoRule
 from ...serializers import ambiguous_people, person_name
 from ..common import audit, fields, identity, integer, save
 from ..procurement_rules import decimal_value
-from . import claims, hours, invoices, letters, plans, purchases, quotes, statements, stock, weekly
+from . import attendance, claims, hours, invoices, letters, plans, purchases, quotes, statements, stock, weekly
 from .base import bool_option, options_of
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,7 @@ RULES = {
         plans.PLAN,
         stock.RULE,
         weekly.RULE,
+        attendance.RULE,
     )
 }
 SHOWN = 30

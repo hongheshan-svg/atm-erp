@@ -18,7 +18,9 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.base import ContentFile
+from django.core.validators import validate_email
 from django.db import connection, transaction
 from django.db.models import (
     BooleanField,
@@ -40,7 +42,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from apps.accounts.models import User
-from apps.core import ai
+from apps.core import ai, mailbox
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import ActionReceipt
@@ -75,6 +77,8 @@ FLOWS |= {
 }
 FLOWS |= inbox_papers.PAPERS
 PAPERS = inbox_papers.PAPERS
+# 这些流程可以指定发件邮箱自动收；供应商和客户的单据走「来信附件自动进目录」规则。
+MAILED = (BANK, INVOICE)
 ROLES = ADMIN | {role for flow in FLOWS.values() for role in flow['roles']}
 LOCK = 731960912
 # 一次请求最多连续入账多少秒；没做完返回 more，由页面接着调。
@@ -114,6 +118,7 @@ def _drop_view():
 
     return {
         'problem': inbox_drop.problem(),
+        'mail_ready': mailbox.ready(),
         'users': [
             {'value': user.pk, 'label': _person(user), 'roles': sorted({user.role, *user.additional_roles})}
             for user in User.objects.filter(is_active=True).order_by('pk')
@@ -153,6 +158,7 @@ def overview(user):
                 'auto_post': folder.auto_post,
                 'is_active': folder.is_active,
                 'drop_user': folder.drop_user_id if admin else None,
+                'mail_from': folder.mail_from if admin else [],
                 'drop_place': inbox_drop.place(folder) if admin and folder.drop_user_id else '',
                 'suffixes': sheets.SUFFIXES,
                 'hint': FLOWS[folder.flow]['hint'],
@@ -170,6 +176,7 @@ def overview(user):
                 'label': flow.label,
                 'table': flow in TABLES,
                 'paper': flow in PAPERS,
+                'mailed': flow in MAILED,
                 'roles': [{'value': r, 'label': names[r]} for r in rule['roles']],
             }
             for flow, rule in FLOWS.items()
@@ -205,7 +212,7 @@ def save_folder(actor, key, data, folder_id=None):
     from . import inbox_drop
 
     def execute(user):
-        fields(data, {'name', 'flow', 'roles', 'account', 'auto_post', 'is_active', 'drop_user'})
+        fields(data, {'name', 'flow', 'roles', 'account', 'auto_post', 'is_active', 'drop_user', 'mail_from'})
         folder = InboxFolder.objects.select_for_update().get(pk=folder_id) if folder_id else InboxFolder()
         before = _settings(folder) if folder_id else None
         name = text(data, 'name', maximum=50)
@@ -234,6 +241,7 @@ def save_folder(actor, key, data, folder_id=None):
             folder.drop_user = lookup(User, identity(data['drop_user'], 'drop_user'), 'drop_user', is_active=True)
             if not can_drop(folder.drop_user, folder):
                 raise ValidationError({'drop_user': '这个人的岗位不能使用这个目录；报销票据只能本人在网页上传。'})
+        folder.mail_from = _senders(folder, data.get('mail_from'))
         save(folder, user)
         transaction.on_commit(inbox_drop.prepare, robust=True)
         return audit(user, 'inbox.folder', folder, before=before, after=_settings(folder))
@@ -248,17 +256,39 @@ def save_folder(actor, key, data, folder_id=None):
     )
 
 
+def _senders(folder, value):
+    """自动收附件的发件邮箱；一个邮箱只能对应一个目录，否则不知道放哪里。"""
+    if value in (None, '', []):
+        return []
+    if not isinstance(value, list) or len(value) > 10 or not all(isinstance(item, str) for item in value):
+        raise ValidationError({'mail_from': '请填写发件邮箱，最多 10 个。'})
+    if folder.flow not in MAILED:
+        raise ValidationError({'mail_from': '只有银行流水和发票目录可以指定发件邮箱。'})
+    if folder.drop_user is None:
+        raise ValidationError({'drop_user': '填写发件邮箱时，请选择以谁的名义收下。'})
+    senders = sorted({item.strip().lower() for item in value if item.strip()})
+    for sender in senders:
+        try:
+            validate_email(sender)
+        except DjangoValidationError as exc:
+            raise ValidationError({'mail_from': f'“{sender[:80]}”不是完整的邮箱地址。'}) from exc
+        other = InboxFolder.objects.filter(mail_from__contains=[sender]).exclude(pk=folder.pk).first()
+        if other:
+            raise ValidationError({'mail_from': f'“{sender}”已经用在“{other.name}”目录。'})
+    return senders
+
+
 def _settings(folder):
     return {
         name: getattr(folder, name)
-        for name in ('name', 'flow', 'roles', 'account', 'auto_post', 'is_active', 'drop_user_id')
+        for name in ('name', 'flow', 'roles', 'account', 'auto_post', 'is_active', 'drop_user_id', 'mail_from')
     }
 
 
 # ---- 收文件 ----
 
 
-def upload(actor, key, folder_id, file, account='', *, unattended=False):
+def upload(actor, key, folder_id, file, account='', *, unattended=False, mailed_from=''):
     """收下一份文件并马上处理。同一份内容在一个目录里只收一次。unattended：不是本人在页面上放的。"""
     folder = lookup(InboxFolder, folder_id, 'folder')
     _require(actor, folder)
@@ -282,6 +312,7 @@ def upload(actor, key, folder_id, file, account='', *, unattended=False):
                 f'{_person(same.created_by)}放入，名为「{same.original_name}」。要再处理一次，请在那一份上点「重新处理」。'
             )
         record = InboxFile(folder=current, original_name=name, sha256=digest, size=len(content), account=account)
+        record.mailed_from = mailed_from
         record.file.save(uuid4().hex, ContentFile(content), save=False)
         written.append(record.file)
         save(record, user)
@@ -407,7 +438,7 @@ def process(actor, file_id, data, *, unattended=False):
     file = _file(actor, file_id)
     folder, more = file.folder, False
     asked = data.get('post', False)
-    post, mapping = folder.auto_post or asked, data.get('mapping')
+    post, mapping = asked or (folder.auto_post and not file.mailed_from), data.get('mapping')
     with _exclusive(folder):
         file.refresh_from_db(fields=['status', 'account', 'summary', 'processed_at'])
         if data.get('account'):
@@ -841,6 +872,7 @@ def file_views(files, *, sample=False):
                 'folder_name': file.folder.name,
                 'flow': file.folder.flow,
                 'name': file.original_name,
+                'mailed_from': file.mailed_from,
                 'size': file.size,
                 'uploaded_by': _person(file.created_by),
                 'uploaded_at': file.created_at.isoformat(),

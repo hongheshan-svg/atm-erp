@@ -113,6 +113,21 @@ async function runPreview(mapping?: Row) {
   }
 }
 
+// 从企业微信打卡月报直接取，不用先导出文件；结果同样先预览再确认。
+async function fetchWecom() {
+  previewBusy.value = true
+  importError.value = ''
+  preview.value = null
+  importFile.value = null
+  try {
+    preview.value = await write('/business/hr-attendance/fetch/', { month: month.value }, requestKey())
+  } catch (e) {
+    importError.value = message(e)
+  } finally {
+    previewBusy.value = false
+  }
+}
+
 async function confirmImport() {
   if (!preview.value?.preview_token) return
   confirmBusy.value = true
@@ -321,6 +336,7 @@ void load()
           title="支持直接上传企业微信「考勤 → 统计 → 月度汇总」导出的 XLSX/CSV 原表，或下载标准模板填写后上传；管理员启用 AI 识别后，其他考勤软件导出的月度汇总表也可以上传。先预览核对人员匹配与异常，确认后写入。"
         />
         <div class="toolbar">
+          <el-button size="small" type="primary" plain :loading="previewBusy" :disabled="confirmBusy" @click="fetchWecom">直接从企业微信取</el-button>
           <el-button size="small" @click="downloadTemplate('xlsx')">下载标准 Excel 模板</el-button>
           <el-button size="small" @click="downloadTemplate('csv')">下载标准 CSV 模板</el-button>
         </div>
@@ -343,6 +359,7 @@ void load()
               第 {{ err.line }} 行（{{ err.employee }}）：{{ err.message }}
             </li>
           </ul>
+          <p v-if="preview.missing?.length" class="record-secondary">没有取到 {{ preview.missing.length }} 人：{{ preview.missing.join('；') }}</p>
           <ul v-if="preview.rows?.length" class="hra-preview-list">
             <li v-for="r in preview.rows" :key="r.employee">
               <strong>{{ r.employee_name }}（{{ r.username }}）</strong>：出勤 {{ r.actual_days }}/{{ r.scheduled_days }} 天，请假（年 {{ r.annual_leave_days }} / 事 {{ r.personal_leave_days }} / 病 {{ r.sick_leave_days }} / 调 {{ r.comp_leave_days }}），出差 {{ r.business_trip_days }} 天，加班费 {{ r.overtime_workday_hours }}/{{ r.overtime_weekend_hours }}/{{ r.overtime_holiday_hours }}h，转调休 {{ r.overtime_comp_hours }}h

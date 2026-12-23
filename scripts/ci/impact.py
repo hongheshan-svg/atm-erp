@@ -281,6 +281,7 @@ MODULE_FILES = {
         'hr',
         'hr_quota',
         'hr_attendance',
+        'hr_checkin',
         'hr_payroll',
         'hr_settlement',
         'HRPage',

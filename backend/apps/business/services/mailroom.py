@@ -8,6 +8,7 @@ import logging
 import re
 from datetime import UTC, timedelta
 from email.utils import parseaddr
+from pathlib import Path
 from uuid import uuid4
 
 from django.core.files.base import ContentFile
@@ -23,13 +24,14 @@ from apps.core.permissions import ADMIN, PURCHASERS, SALES, has_role, require_ro
 from apps.core.permissions import sales_for as visible_sales
 from apps.core.wecom import notify_on_commit
 
-from ..models import AgentSuggestion, AutoRecord, MailMessage, Partner, SalesOrder
+from ..models import AgentSuggestion, AutoRecord, InboxFolder, MailMessage, Partner, SalesOrder
 from .common import audit, identity, lookup, save
 
 logger = logging.getLogger(__name__)
 
 READERS = PURCHASERS | SALES
 LOCK = 731960915
+PICTURES = {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}
 WAIT_DAYS = 7
 MAX_BODY = 20_000
 MAX_FILES = 10
@@ -79,12 +81,20 @@ def _addressee(letter):
     return (letter.data if isinstance(letter, AutoRecord) else letter.payload).get('partner')
 
 
+def _folder_for(address):
+    """管理员给收件目录指定的发件邮箱，如银行的对账单邮箱。"""
+    if not address:
+        return None
+    rows = InboxFolder.objects.filter(is_active=True, drop_user__is_active=True, mail_from__contains=[address])
+    return rows.select_related('drop_user').first()
+
+
 def _wanted(head):
     own = str((mail._config())['address']).lower()
     address = _sender(head)
     if not address or address == own:
         return False
-    return bool(_partners(address)) or bool(_letters(_numbers(head))) or _bounce(head)
+    return bool(_folder_for(address)) or bool(_partners(address)) or bool(_letters(_numbers(head))) or _bounce(head)
 
 
 def _plain(message):
@@ -137,6 +147,9 @@ def _keep(message, size):
     number = number or f'no-id:{hashlib.sha256(raw.encode()).hexdigest()}'
     if MailMessage.all_objects.filter(number=number).exists():
         return
+    if _folder_for(_sender(message)):
+        _keep_files(message, size, number)
+        return
     bounce = _bounce(message)
     numbers = _numbers(message)
     if bounce:
@@ -173,6 +186,12 @@ def _keep(message, size):
         owner=letters[0].owner if letters else None,
         automatic=auto or bounce,
     )
+    title = f'{partner.name}{"的邮件被退回" if bounce else "回信了"}'
+    _store(record, files, title if record.owner and not auto else '')
+
+
+def _store(record, files, title=''):
+    """信和附件一起存；title 不为空时提醒负责人。"""
     stored = []
     try:
         with transaction.atomic():
@@ -183,18 +202,72 @@ def _keep(message, size):
                 stored.append(path)
                 record.attachments.append({'name': name, 'size': len(content), 'file': path})
             save(record, None)
-            if record.owner and not auto:
-                notify_on_commit(
-                    [record.owner],
-                    f'{partner.name}{"的邮件被退回" if bounce else "回信了"}',
-                    record.subject,
-                    '/workbench',
-                )
+            if title:
+                notify_on_commit([record.owner], title, record.subject, '/workbench')
     except IntegrityError:
         _discard(stored)
     except Exception:
         _discard(stored)
         raise
+
+
+TO_FILE, FILED, NOT_FILED = '待放进收件目录', '已放进收件目录', '没有放进收件目录'
+
+
+def _keep_files(message, size, number):
+    """指定邮箱发来的信只为取附件，不当成来信等人回复。"""
+    large = size > mailbox.MAX_BYTES
+    record = MailMessage(
+        number=number,
+        received_at=_when(message),
+        sender=_sender(message),
+        subject=' '.join(str(message.get('Subject') or '').split())[:300],
+        body='（这封信太大，没有读取附件，请到邮箱里查看。）' if large else '',
+        about=TO_FILE,
+        link='/inbox',
+        automatic=True,
+    )
+    _store(record, [] if large else _safe(lambda: list(_files(message)), []))
+
+
+def file_letters():
+    """把指定邮箱发来的附件放进收件目录；收不了的只提醒一次，请人到邮箱里取。"""
+    from . import inbox_drop, sheets
+
+    for message in MailMessage.objects.filter(handled_at=None, about=TO_FILE).order_by('id')[:20]:
+        folder = _folder_for(message.sender)
+        if folder is None:
+            continue
+        problems, waiting, taken = [], False, 0
+        for item in message.attachments:
+            suffix = Path(item['name']).suffix.lower()
+            if suffix in PICTURES:
+                continue  # 多半是签名里的图标
+            if suffix not in sheets.SUFFIXES:
+                problems.append(f'{item["name"]}：不支持这种格式，压缩包请解压后放入')
+                continue
+            with default_storage.open(item['file']) as handle:
+                reason = inbox_drop.receive(folder, item['name'], handle.read(), message.sender)
+            waiting |= reason is None
+            taken += not reason
+            if reason:
+                problems.append(f'{item["name"]}：{reason}')
+        if waiting:
+            continue
+        if not taken and not problems:
+            problems.append(message.body or '信里没有附件')
+        message.about = NOT_FILED if problems else FILED
+        if problems:
+            message.body = '；'.join(problems)
+            notify_on_commit(
+                [folder.drop_user],
+                f'有邮件附件没有放进「{folder.name}」',
+                f'{message.subject}：{message.body}'[:400],
+                '/inbox',
+            )
+        else:
+            message.handled_at = timezone.now()
+        save(message, None)
 
 
 def _discard(paths):
@@ -216,9 +289,12 @@ def _collect():
 
 
 def collect():
-    """后台巡查：读新信。"""
+    """后台巡查：读新信，再把银行等指定邮箱的附件放进收件目录。"""
     if mailbox.ready():
-        _collect()
+        try:
+            _collect()
+        finally:
+            file_letters()
 
 
 def fetch_now(user):

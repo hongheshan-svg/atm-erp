@@ -197,6 +197,47 @@ def get_access_token(company):
     return token
 
 
+CHECKIN_ERRORS = {
+    48002: '这个应用没有读取打卡数据的权限：请在企业微信管理后台“打卡 → 可调用接口的应用”里加上它',
+    60020: '企业微信没有放行这台服务器的 IP：请在应用的“企业可信 IP”里加上它',
+    45009: '企业微信接口调用太频繁，请稍后再试',
+}
+
+
+class WeComError(Exception):
+    """企业微信没有给出数据，原因可以给人看。"""
+
+
+def checkin_month(userids, first, last):
+    """打卡月报：first、last 是当月第一天和最后一天零点的时间戳；接口一次最多查 100 人。"""
+    company = _company()
+    if not _is_ready(company):
+        raise WeComError('还没有启用企业微信应用，请管理员在“设置 → 公司资料”里填写')
+    found = []
+    try:
+        for start in range(0, len(userids), 100):
+            payload = {'starttime': first, 'endtime': last, 'useridlist': userids[start : start + 100]}
+            for again in (True, False):
+                query = urllib.parse.urlencode({'access_token': get_access_token(company)})
+                body = _http_json(f'{WECOM_API}/checkin/getcheckin_monthdata?{query}', payload, timeout=30)
+                code = body.get('errcode', 0)
+                if code in {40014, 42001} and again:
+                    cache.delete(_token_cache_key(company.wecom_corp_id.strip(), company.wecom_agent_id.strip()))
+                    continue
+                break
+            if code != 0:
+                raise WeComError(
+                    CHECKIN_ERRORS.get(code) or f'企业微信返回错误 {code}：{str(body.get("errmsg"))[:200]}'
+                )
+            found += body.get('datas') or []
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        logger.warning('读取企业微信打卡数据失败: %s', type(exc).__name__)
+        raise WeComError('连不上企业微信，请稍后再试') from exc
+    except ValueError as exc:
+        raise WeComError(str(exc)[:300] or '企业微信返回的内容读不了') from exc
+    return found
+
+
 def exchange_code(code):
     """使用企业微信扫码/OAuth 授权码换取企微 UserId。"""
     code_text = str(code or '').strip()

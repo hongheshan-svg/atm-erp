@@ -41,6 +41,8 @@ class InboxFolder(BaseModel):
     is_active = models.BooleanField(default=True)
     # 服务器文件夹里的文件以谁的名义收下；为空表示这个目录只能在网页上传。
     drop_user = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    # 这些邮箱发到公司邮箱的附件自动放进来，如银行的对账单邮箱、开票平台；以 drop_user 的名义收下。
+    mail_from = ArrayField(models.CharField(max_length=254), default=list, blank=True)
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_inbox_folder'
@@ -77,6 +79,8 @@ class InboxFile(StatusFlow, BaseModel):
     size = models.PositiveIntegerField()
     # 银行原文件里没有本方账号时由上传人补填。
     account = models.CharField(max_length=40, blank=True, default='')
+    # 从邮件收下的写发件人。发件人可以伪造，所以这类文件不自动入账，要人点「入账」。
+    mailed_from = models.CharField(max_length=254, blank=True, default='')
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     # 整份未处理的原因，或处理后需要让人知道的话。
     message = models.CharField(max_length=1000, blank=True, default='')
