@@ -11,7 +11,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core import ai
-from apps.core.permissions import OPERATION_ROLES, WAREHOUSE, has_role
+from apps.core.permissions import BOM_WRITERS, OPERATION_ROLES, SALES, WAREHOUSE, has_role
 
 from ...models import ChatMessage, ExpenseClaim, InboxFolder, PurchaseLine, PurchaseOrder, StockMove
 from .. import documents, expenses, inbox, paper_reading, sheets
@@ -19,14 +19,19 @@ from ..autopilot.base import child_key, reason_of
 from ..autopilot.letters import WORDS
 from ..common import DEFAULT_LOCATION
 from ..paper_reading import _object
+from . import boms, quotes, stocktakes, which
 from .items import offer
 
 Flow = InboxFolder.Flow
 TICKET, DELIVERY, NOTE = 'ticket', 'delivery', 'note'
+BOM, NEEDS, COUNT = boms.BOM, quotes.NEEDS, stocktakes.COUNT
 NAMES = {
     TICKET: '报销票据',
     DELIVERY: '送货单',
     NOTE: '现场记录',
+    BOM: 'BOM 物料清单',
+    NEEDS: '客户技术要求',
+    COUNT: '盘点表',
     Flow.STATEMENT: '供应商对账单',
     Flow.QUOTE: '供应商报价单',
     Flow.INVOICE: '进项发票',
@@ -37,6 +42,9 @@ ABOUT = {
     TICKET: '员工个人垫付的车票、餐饮、住宿、打车等票据，要报销',
     DELIVERY: '供应商随货的送货单、出库单、发货单',
     NOTE: '现场手写记录、白板、整改问题清单',
+    BOM: '设备的物料清单、零件明细表',
+    NEEDS: '客户对设备的技术要求、技术协议、需求说明',
+    COUNT: '填好的库存盘点表',
     Flow.STATEMENT: '供应商的月度对账单',
     Flow.QUOTE: '供应商报价单',
     Flow.INVOICE: '供应商开给公司的货款发票',
@@ -53,7 +61,11 @@ def choices(user):
     """本人能交的单据种类。"""
     kinds = [TICKET]
     if has_role(user, WAREHOUSE):
-        kinds.append(DELIVERY)
+        kinds += [DELIVERY, COUNT]
+    if has_role(user, BOM_WRITERS):
+        kinds.append(BOM)
+    if has_role(user, SALES):
+        kinds.append(NEEDS)
     folders = {folder.flow for folder in inbox.folders_for(user) if inbox.can_drop(user, folder)}
     kinds += [flow for flow in NAMES if flow in folders and flow not in kinds]
     if has_role(user, OPERATION_ROLES):
@@ -62,7 +74,14 @@ def choices(user):
 
 
 def _by_words(text, kinds):
-    words = {**WORDS, TICKET: r'报销|车票|打车|餐费|住宿|机票|行程单', Flow.BANK: r'流水|交易明细'}
+    words = {
+        **WORDS,
+        TICKET: r'报销|车票|打车|餐费|住宿|机票|行程单',
+        Flow.BANK: r'流水|交易明细',
+        BOM: r'(?<![a-z])bom(?![a-z])|物料清单|材料清单|零件明细',
+        NEEDS: r'技术要求|技术协议|技术规格|需求(?!量)|(?<![a-z])urs(?![a-z])',
+        COUNT: r'盘点',
+    }
     found = [kind for kind, pattern in words.items() if kind in kinds and re.search(pattern, text or '', re.I)]
     # “报销这张发票”说的是报销，不是进项发票。
     if TICKET in found:
@@ -126,6 +145,12 @@ def handle(user, message_id, kind):
         return _delivery(user, message)
     if kind == NOTE:
         return _note(user, message)
+    if kind == COUNT:
+        return stocktakes.read(user, message)
+    if kind == BOM:
+        return which.start(user, message, BOM)
+    if kind == NEEDS:
+        return quotes.start(user, message)
     return _folder(user, message, kind)
 
 

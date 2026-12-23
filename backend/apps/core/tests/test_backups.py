@@ -252,9 +252,10 @@ class RestoreTests(BackupFixtures):
         self.assertEqual(created.status_code, 201, created.data)
         self.assertNotIn('password', str(AuditLog.objects.get(operation='system.restore.request').detail))
         self.assertEqual(self.start_backup().status_code, 409)
-        upgrade = self.client.post(
-            '/api/core/upgrade/', {'target': 'v9.0.0', 'confirmed': True}, format='json', HTTP_IDEMPOTENCY_KEY='up'
-        )
+        with patch('apps.core.ota.release_info', return_value={'version': 'v9.0.0', 'assets': []}):
+            upgrade = self.client.post(
+                '/api/core/upgrade/', {'target': 'v9.0.0', 'confirmed': True}, format='json', HTTP_IDEMPOTENCY_KEY='up'
+            )
         self.assertEqual(upgrade.status_code, 409)
         job = self.poll()
         self.assertEqual((job['kind'], job['archive'], job['actor']), ('restore', self.name, self.admin.pk))

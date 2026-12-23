@@ -83,6 +83,8 @@ def receive(bot, frame):
     incomplete = bool(getattr(reply, 'incomplete', False))
     ChatMessage.objects.filter(pk=message.pk).update(reply=str(reply)[:5000], incomplete=incomplete)
     _say(bot, number, stream, str(reply), user)
+    if getattr(reply, 'content', b''):
+        _send_file(bot, user, reply)
     outgoing.flush(bot, user)
 
 
@@ -155,7 +157,7 @@ def _answer(bot, user, message, body):
                 replies.append(str(exc))
             except Exception as exc:
                 replies.append(reason_of(exc))
-        reply = '\n\n'.join(replies)
+        reply = _join(replies)
         incomplete = any(getattr(row, 'incomplete', False) for row in replies)
         return talk.ask_again(reply) if incomplete else reply
     words = message.text
@@ -168,7 +170,10 @@ def _answer(bot, user, message, body):
             waiting.asking = ''
             waiting.save(update_fields=['asking', 'updated_at'])
             return '好的，先不办。'
-        return items.press(user, waiting.pk, waiting.asking, words=words)[1]
+        button = waiting.asking
+        item, text, _ = items.press(user, waiting.pk, button, words=words)
+        more = _after(user, item, button)
+        return _join([text, more]) if more else text
     if short.lower() in HELPS:
         return talk.HELP
     if short in TODO:
@@ -188,6 +193,17 @@ def _answer(bot, user, message, body):
         words = f'{last.text}，{words}'
         ChatMessage.objects.filter(pk=message.pk).update(text=words[:5000])
     return talk.listen(user, words)
+
+
+def _join(replies):
+    """几段回话合成一段；其中带的文件不能丢。"""
+    text = '\n\n'.join(replies)
+    file = next((row for row in replies if getattr(row, 'content', b'')), None)
+    if file is None:
+        return text
+    joined = reports.Attachment(text)
+    joined.filename, joined.content = file.filename, file.content
+    return joined
 
 
 def _report(user, name, back):
@@ -252,13 +268,23 @@ def _event(bot, number, user, body, event):
     outgoing.flush(bot)
 
 
+def _send_file(bot, user, reply):
+    """返回发没发出去；没发出去时告诉本人到系统里取。"""
+    try:
+        bot.file(user.wecom_userid, reply.filename, reply.content)
+        return True
+    except NotSent:
+        _tell(bot, user, f'文件“{reply.filename}”没有发出去，请稍后再要一次，或到系统里办。')
+    except Uncertain as exc:
+        logger.warning('不确定文件有没有发出：%s', exc)
+        return True
+    return False
+
+
 def _tell(bot, user, text):
     try:
-        if getattr(text, 'content', b''):
-            try:
-                bot.file(user.wecom_userid, text.filename, text.content)
-            except NotSent:
-                text = '文件没有发出去，请到系统的“经营报表”里导出。'
+        if getattr(text, 'content', b'') and not _send_file(bot, user, text):
+            return
         bot.text(user.wecom_userid, text)
     except (NotSent, Uncertain) as exc:
         logger.warning('没有回上消息：%s', exc)
