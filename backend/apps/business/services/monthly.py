@@ -497,6 +497,16 @@ def detail_rows(user, supplier, month):
     return result
 
 
+def receipts_hash(user, supplier, month):
+    """当月收退货的指纹：比对对账单以后有没有再收货、退货或改数量。"""
+    return fingerprint(
+        [
+            [row[key] for key in ('date', 'kind', 'po_code', 'item_code', 'quantity', 'unit_price', 'amount')]
+            for row in detail_rows(user, supplier, month)
+        ]
+    )
+
+
 def export(user, supplier, month, file_format='xlsx', *, detail=False):
     """导出供应商月度对账单（与界面查询同一口径与权限范围，附带期末合计与进项收票进度；detail=True 附加物料逐行收退货明细）。"""
     report = summary(user, supplier, month)

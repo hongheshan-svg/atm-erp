@@ -13,7 +13,7 @@ from apps.core import ai
 from apps.core.permissions import ADMIN, ALL_ROLES, PURCHASERS, SALES, WAREHOUSE
 
 from ..models import InboxFolder, Partner
-from . import contract_reading, paper_reading, quote_reading, statement_reading
+from . import contract_reading, monthly, paper_reading, quote_reading, statement_reading
 
 Flow = InboxFolder.Flow
 
@@ -79,6 +79,12 @@ def _quote(actor, upload):
     )
 
 
+def _difference_text(row):
+    side = row['theirs'] or row['ours']
+    where = ' '.join(filter(None, [side.get('date') or '', side.get('order') or '', side.get('label') or '']))
+    return f'{where}：{"；".join(row["details"])}'[:300]
+
+
 def _statement(actor, upload):
     read = statement_reading.read_file(actor, upload)
     name, month = read.head.get('supplier', ''), statement_reading.month_of(read)
@@ -89,11 +95,24 @@ def _statement(actor, upload):
         return Found(f'{name or "供应商"} 的对账单，没有认出{"和".join(lacking)}，请选择后比对', link)
     found = statement_reading.compare(actor, {'supplier': supplier.pk, 'month': month}, upload, read)
     label = f'{supplier.name} {month} 对账单'
+    data = {
+        'supplier': supplier.pk,
+        'month': month,
+        'receipts': monthly.receipts_hash(actor, supplier.pk, month),
+    }
     if not found['differences'] and found['complete'] and float(found['difference']) == 0 and not found['notices']:
-        return Found(f'{label}和系统完全一致：{found["matched"]} 笔，合计 {found["ours_total"]} 元', link, True)
+        return Found(
+            f'{label}和系统完全一致：{found["matched"]} 笔，合计 {found["ours_total"]} 元',
+            link,
+            True,
+            {**data, 'matched': True},
+        )
+    # 没有任何识别疑点时，差异才可靠到能发给对方。
+    if found['differences'] and found['complete'] and not found['notices']:
+        data['differences'] = [_difference_text(row) for row in found['differences']]
     problems = [f'{len(found["differences"])} 处不一致'] if found['differences'] else []
     problems += found['notices'][:2]
-    return Found(f'{label}：对上 {found["matched"]} 笔，{"；".join(problems) or "请人工核对"}', link)
+    return Found(f'{label}：对上 {found["matched"]} 笔，{"；".join(problems) or "请人工核对"}', link, data=data)
 
 
 def _delivery(actor, upload):

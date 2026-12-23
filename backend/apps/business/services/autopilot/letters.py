@@ -84,7 +84,9 @@ def _reply(setting, message):
 
 def replies(setting):
     seen = 0
-    rows = _letters(setting).filter(owner__isnull=False, partner__kind__in=['supplier', 'both']).order_by('id')
+    rows = _letters(setting).filter(owner__isnull=False, partner__kind__in=['supplier', 'both'])
+    # 回的是催票、对账的信，里面没有交期。
+    rows = rows.exclude(link__startswith='/finance').exclude(link__contains='section=monthly').order_by('id')
     for message in rows:
         key = f'mail:{message.pk}'
         if recorded(setting.name, key):

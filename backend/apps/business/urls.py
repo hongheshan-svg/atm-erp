@@ -191,6 +191,7 @@ urlpatterns = [
     path('partner-bank-changes/', PartnerBankChangeView.as_view()),
     path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),
     path('auto-records/', AutoRecordView.as_view()),
+    path('auto-records/<int:pk>/apply/', AutoRecordView.as_view()),
     path('auto-rules/', AutoRuleView.as_view()),
     path('auto-rules/<str:name>/', AutoRuleView.as_view()),
     path('agents/suggestions/', AgentSuggestionView.as_view()),

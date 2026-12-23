@@ -99,6 +99,7 @@ MODULE_FILES = {
         'AgentSuggestions',
         'AgentSettings',
         'autopilot',
+        'autopilot_more',
         'AutoRecords',
         'AutoRules',
         'purchasing',

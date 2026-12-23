@@ -45,3 +45,20 @@ it('工作台先列留给人的并写明原因，没有内容时不显示', asyn
   await flushPromises()
   expect(empty.find('section').exists()).toBe(false)
 })
+
+it('按建议改期前列出每一项的新旧日期，失败时写明原因', async () => {
+  const row = { id: 9, rule: 'delay', rule_label: '来料推迟自动预警', done: false, title: 'P-1 来料推迟', detail: '最多晚 7 天。', link: '/projects/1', at: '2026-09-30T01:00:00Z',
+    apply_label: '按建议改期', proposal: [{ label: '安装', before: '2026-10-12', after: '2026-10-19' }] }
+  vi.mocked(read).mockResolvedValue({ results: [row] })
+  vi.mocked(write).mockRejectedValueOnce(new Error('任务已经改过')).mockResolvedValueOnce({ detail: '已把 1 项任务顺延。' })
+  const wrapper = mount(AutoRecords, { global })
+  await flushPromises()
+  expect(wrapper.text()).toContain('安装：2026-10-12 → 2026-10-19')
+  await wrapper.get('.auto-actions button').trigger('click')
+  await flushPromises()
+  expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+  await wrapper.get('.auto-actions button').trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenLastCalledWith('/business/auto-records/9/apply/', {}, expect.any(String))
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+})

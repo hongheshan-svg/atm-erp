@@ -12,10 +12,14 @@ class AutoRecordView(PermissionMixin, APIView):
     """以本人名义自动办的事；管理员看全部。"""
 
     read_roles = ALL_ROLES
-    write_roles = frozenset()
+    write_roles = ALL_ROLES
+    parser_classes = [JSONParser]
 
-    def get(self, request):
+    def get(self, request, pk=None):
         return Response(runner.records(request.user))
+
+    def post(self, request, pk):
+        return Response(runner.apply_record(request.user, key(request), pk))
 
 
 class AutoRuleView(PermissionMixin, APIView):

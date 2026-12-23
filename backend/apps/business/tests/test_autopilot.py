@@ -68,7 +68,7 @@ class SettingTests(RuleFixtures, AgentFixtures, TestCase):
 
     def test_only_admin_sets_rules_and_everything_is_off_by_default(self):
         rules = {row['name']: row for row in self.get('admin', 'auto-rules/')['rules']}
-        self.assertEqual(set(rules), {'purchase', 'reply', 'mail_file', 'quote', 'claim', 'time'})
+        self.assertEqual(set(rules), set(runner.RULES))
         self.assertFalse(any(row['enabled'] for row in rules.values()))
         self.assertEqual([row['value'] for row in rules['purchase']['options']], ['2000.00', '5000.00'])
         self.get('manager', 'auto-rules/', status=403)
