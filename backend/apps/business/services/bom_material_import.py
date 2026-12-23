@@ -588,11 +588,11 @@ def replace_row(user, project, row):
     return {'change': change.pk, 'row': row['row'], 'line': change.new_line_id, 'converted': converted}
 
 
-def confirm(actor, project, data):
+def confirm(actor, project, data, *, max_age=1800):
     if not isinstance(data, dict) or set(data) != {'token'} or not isinstance(data['token'], str):
         raise ValidationError('请提交预览确认凭据。')
     try:
-        payload = signing.loads(data['token'], salt=SALT, max_age=1800)
+        payload = signing.loads(data['token'], salt=SALT, max_age=max_age)
     except signing.BadSignature as exc:
         raise ValidationError('预览已过期或无效，请重新上传。') from exc
     if payload['actor'] != actor.pk or payload['project'] != project.pk:

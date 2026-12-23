@@ -23,17 +23,20 @@ from ..task_supervision import supervised_tasks
 from .actions import my_tasks
 from .items import CONFIRM, offer
 
-KINDS = ('query', 'record', 'done', 'leave', 'issue', 'report', 'other')
+KINDS = ('query', 'record', 'done', 'leave', 'issue', 'report', 'ship', 'stocktake', 'quote', 'other')
 WORDS = ('excerpt', 'task', 'project', 'item', 'count', 'start', 'end', 'length', 'place', 'reason')
 RULES = (
     '你负责给员工在企业微信里发来的话分类，供程序办理。\n'
     '1. 一件事一条，按原话顺序列出。kind：query 想查数据或问情况；record 记工时、安排任务、登记整改问题；'
     'done 说某项任务已经做完；leave 请假、出差、外出、加班；issue 从仓库领料，一种料一条；report 要日报、周报、月报；'
+    'ship 说设备已经发货、要登记发货；stocktake 要盘点仓库；quote 要给客户报价；'
     'other 以上都不是。拿不准写 other。\n'
     '2. excerpt 照抄这件事对应的完整原话，不要改写。\n'
     '3. task、project、item、count、start、end、length、place、reason 只能照抄原话里的词，没有就填空字符串。'
     'start、end 是开始和结束的日期说法（如“明天下午”“下周三”），length 是时长（如“两天”“3小时”），'
-    'place 是目的地，item 是要领的物料名称或型号，count 是要领的数量（如“3个”）。不要换算日期，不要计算。\n'
+    'place 是目的地，item 是要领的物料名称或型号，count 是要领的数量（如“3个”）。'
+    'ship 时 count 是发了几台，item 是设备序列号，reason 是物流公司和单号；stocktake 时 place 是库位；'
+    'quote 时 project 是销售单号或设备名称，count 是报价金额（如“58万”）。不要换算日期，不要计算。\n'
     '4. leave_kind：leave 请假，business_trip 出差，outing 外出，overtime 加班；不是这类写空字符串。'
     'leave_type：annual 年假，personal 事假，sick 病假，comp 调休，marriage 婚假，maternity 产假，'
     'bereavement 丧假；没有说是哪种假写空字符串。\n'
@@ -62,6 +65,10 @@ HELP = (
     '• **报销**：把发票或车票照片发给我\n'
     '• **收货**：仓库把送货单拍给我\n'
     '• **交文件**：对账单、报价单、发票、合同、银行流水直接转发给我\n'
+    '• **登记发货**：A 项目今天发货 1 台，顺丰 SF123\n'
+    '• **盘点**：说“盘点 A-01”，填好我发来的表再发回给我\n'
+    '• **导入 BOM**：把 BOM 表发给我，文件名写上项目\n'
+    '• **报价**：把客户的技术要求发给我，或说“拧紧工作站报价 58 万”\n'
     '• **查数据**：A 项目还缺哪些料\n'
     '回复“待办”，我把等你处理的事重新发一遍。\n付款和改收款账号请到系统里办。'
 )
@@ -95,6 +102,8 @@ def listen(user, words):
         )[0]['items'][:10]
     except ai.AIError as exc:
         raise ValidationError(exc.message) from exc
+    from . import quotes, shipping, stocktakes
+
     said, replies, records, wanted = _plain(words), [], [], []
     for row in rows:
         row = {name: str(value).strip()[:300] for name, value in row.items()}
@@ -111,6 +120,14 @@ def listen(user, words):
         if row['kind'] == 'report':
             replies.append(_report(user, row['excerpt'] or words))
             continue
+        if row['kind'] == 'ship':
+            replies.append(shipping.request(user, row))
+            continue
+        if row['kind'] in {'stocktake', 'quote'}:
+            replies.append(
+                stocktakes.request(user, row) if row['kind'] == 'stocktake' else quotes.request(user, row, words)
+            )
+            continue
         handler = {'query': _query, 'done': _done, 'leave': _leave}.get(row['kind'])
         if handler:
             replies.append(handler(user, row, words))
@@ -122,6 +139,8 @@ def listen(user, words):
         replies.append(materials.request(user, wanted))
     if not replies:
         return HELP
+    if len(replies) == 1:
+        return replies[0]
     missing = any(getattr(reply, 'incomplete', False) for reply in replies)
     text = '\n\n'.join(replies)
     return ask_again(text) if missing else text

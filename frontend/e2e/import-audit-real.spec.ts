@@ -138,6 +138,8 @@ test('生产经理真实批量导入仅接受参与项目的装配调试，混�
   const project = await create('business/projects', { name: `生产导入项目${suffix}`, customer: customer.id, manager: admin.id, members: [producer.id] })
   const detail = await page.request.get(`/api/business/projects/${project.id}/`, { headers: adminHeaders })
   const code = (await detail.json()).code
+  // 管理员工作台的请求还没回来就清登录，会在控制台留下 401。
+  await page.waitForLoadState('networkidle')
   await page.evaluate(() => localStorage.clear())
   await login(page, username, password)
   await page.goto(`/erp/projects/${project.id}?tab=tasks&section=tasks`)

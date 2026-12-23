@@ -17,7 +17,7 @@ from .. import expenses, hr, supply, workbench
 from ..autopilot import runner
 from ..autopilot.base import reason_of
 from ..task_supervision import supervisor_id
-from . import nodes, reports
+from . import nodes, reports, shipping, stocktakes
 from .actions import my_tasks, name_of, stamp
 from .items import offer, tidy
 
@@ -55,6 +55,8 @@ def run_for(person):
         _claims,
         _hours,
         _records,
+        stocktakes.waiting,
+        shipping.ready,
         _tasks,
         _fill,
         nodes.ready,
