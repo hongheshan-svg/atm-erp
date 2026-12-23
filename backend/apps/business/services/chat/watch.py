@@ -1,14 +1,15 @@
 """主动找人：有事等谁点，就把卡片发给谁。每两分钟看一次。"""
 
 from collections import defaultdict
-from datetime import time
+from datetime import time, timedelta
 from types import SimpleNamespace
 
 from django.contrib.auth import get_user_model
 from django.db.models import Sum
 from django.utils import timezone
 
-from apps.core.permissions import PURCHASE_APPROVERS, has_role
+from apps.core.models import AuditLog
+from apps.core.permissions import PURCHASE_APPROVERS, PURCHASERS, has_role
 
 from ...models import AutoRecord, ChatMessage, ExpenseClaim, HRRequest, PurchaseOrder, TimeDraft, TimeEntry
 from ...task_milestones import AUTOMATIC
@@ -49,6 +50,7 @@ def run_for(person):
     now = timezone.localtime()
     for find in (
         _purchases,
+        _drafts,
         _requests,
         _claims,
         _hours,
@@ -74,20 +76,7 @@ def _purchases(user, now):
     ids = [row['id'] for row in rows['results'] if row['status'] == 'submitted' and not row.get('self_requested')]
     orders = PurchaseOrder.objects.filter(pk__in=ids).select_related('project', 'supplier', 'created_by')
     for order in orders.prefetch_related('lines__item'):
-        lines = list(order.lines.all())
-        total = sum(line.quantity * line.unit_price for line in lines)
-        facts = [
-            f'项目：{order.project.code} {order.project.name}',
-            f'供应商：{order.supplier.name}',
-            f'申请人：{name_of(order.created_by)}　交期：{order.due_date or "未定"}',
-            *(
-                f'• {line.item.name} {line.item.specification} × {line.quantity.normalize():f}'
-                f'，单价 {line.unit_price.normalize():f}'
-                for line in lines[:12]
-            ),
-        ]
-        facts += [f'另有 {len(lines) - 12} 行，请到系统里看全。'] if len(lines) > 12 else []
-        facts += [f'注意：{warning}' for warning in supply.bom_review(order)['bom_warnings'][:5]]
+        total, facts = _order_facts(order)
         offer(
             user,
             'purchase',
@@ -95,6 +84,53 @@ def _purchases(user, now):
             f'采购待批：{order.original_po}，{total:.2f} 元',
             '\n'.join(facts),
             buttons=[['ok', '批准', 1], ['no', '退回', 2]],
+            payload={'id': order.pk, 'at': stamp(order)},
+            link=f'/purchases/{order.pk}',
+        )
+
+
+def _order_facts(order):
+    lines = list(order.lines.all())
+    total = sum(line.quantity * line.unit_price for line in lines)
+    facts = [
+        f'项目：{order.project.code} {order.project.name}',
+        f'供应商：{order.supplier.name}',
+        f'申请人：{name_of(order.created_by)}　交期：{order.due_date or "未定"}',
+        *(
+            f'• {line.item.name} {line.item.specification} × {line.quantity.normalize():f}'
+            f'，单价 {line.unit_price.normalize():f}'
+            for line in lines[:12]
+        ),
+    ]
+    facts += [f'另有 {len(lines) - 12} 行，请到系统里看全。'] if len(lines) > 12 else []
+    facts += [f'注意：{warning}' for warning in supply.bom_review(order)['bom_warnings'][:5]]
+    return total, facts
+
+
+def _drafts(user, now):
+    """采购草稿放了半小时还没提交的，问本人要不要提交；退回过的要先改，不在这里催。"""
+    if not has_role(user, PURCHASERS):
+        return
+    rows = PurchaseOrder.objects.filter(
+        created_by=user,
+        status='draft',
+        project__status__in=['active', 'delivering', 'warranty'],
+        updated_at__lt=now - timedelta(minutes=30),
+        updated_at__gt=now - timedelta(days=30),
+    )
+    for order in rows.select_related('project', 'supplier', 'created_by').prefetch_related('lines__item')[:20]:
+        submitted = AuditLog.objects.filter(operation='purchase.submit', resource=f'purchaseorder:{order.pk}')
+        lines = list(order.lines.all())
+        if not lines or any(line.unit_price <= 0 for line in lines) or submitted.exists():
+            continue
+        total, facts = _order_facts(order)
+        offer(
+            user,
+            'draft',
+            f'draft:{order.pk}:{stamp(order)}',
+            f'采购草稿要提交吗：{order.original_po}，{total:.2f} 元',
+            '\n'.join(facts),
+            buttons=[['ok', '提交审批', 1], ['no', '先不提交', 2]],
             payload={'id': order.pk, 'at': stamp(order)},
             link=f'/purchases/{order.pk}',
         )

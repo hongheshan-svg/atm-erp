@@ -417,7 +417,11 @@ SHARED_PATHS = (
     (('backend/apps/business/services/autopilot/',), ('projects', 'purchases', 'finance', 'hr')),
     # 聊天助手调用各模块已有的办理服务。
     (
-        ('backend/apps/business/services/chat/', 'backend/apps/business/models/chat.py'),
+        (
+            'backend/apps/business/services/chat/',
+            'backend/apps/business/models/chat.py',
+            'backend/apps/business/api/chat.py',
+        ),
         ('projects', 'purchases', 'inventory', 'hr'),
     ),
     # This API only downloads BOM rows; generic request/download paths remain shared below.

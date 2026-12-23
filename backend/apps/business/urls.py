@@ -12,6 +12,7 @@ from .api.ask_data import AskDataView
 from .api.autopilot import AutoRecordView, AutoRuleView
 from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
+from .api.chat import ChatBindingView
 from .api.data_checks import DataCheckView
 from .api.deletions import DeletionView
 from .api.execution import DeliveryView, TaskView, TimeView
@@ -193,6 +194,7 @@ urlpatterns = [
     path('auto-records/', AutoRecordView.as_view()),
     path('auto-records/<int:pk>/apply/', AutoRecordView.as_view()),
     path('auto-rules/', AutoRuleView.as_view()),
+    path('chat/bindings/', ChatBindingView.as_view()),
     path('auto-rules/<str:name>/', AutoRuleView.as_view()),
     path('agents/suggestions/', AgentSuggestionView.as_view()),
     path('agents/suggestions/<int:pk>/<str:name>/', AgentSuggestionActionView.as_view()),

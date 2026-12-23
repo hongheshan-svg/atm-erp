@@ -132,6 +132,12 @@ def records(user):
     return {'results': [_record(row) for row in rows.filter(updated_at__gte=since)[:SHOWN]]}
 
 
+def _suggested(rule, users):
+    """除管理员外只有一个人符合岗位时推荐他；几个人都行的由管理员定。"""
+    people = [user for user in users if has_role(user, rule.roles) and not has_role(user, ADMIN)]
+    return people[0].pk if len(people) == 1 else None
+
+
 def _row(rule, setting, users, ambiguous):
     shown = AutoRecord.objects.filter(rule=rule.name)
     return {
@@ -152,6 +158,7 @@ def _row(rule, setting, users, ambiguous):
             for name, option in rule.options.items()
         ],
         'candidates': [{'id': u.pk, 'name': person_name(u, ambiguous)} for u in users if has_role(u, rule.roles)],
+        'suggested': _suggested(rule, users),
         'done': shown.filter(done=True).count(),
         'left': shown.filter(done=False).count(),
     }

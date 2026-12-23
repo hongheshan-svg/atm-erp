@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import AutoRules from './AutoRules.vue'
 import AutoRecords from './AutoRecords.vue'
 import { read, write } from '../api'
@@ -10,7 +10,7 @@ vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn() }))
 const rule = {
   name: 'purchase', label: '小额采购自动批准', about: '限额以内', actor_label: '以谁的名义批准', enabled: false, actor: null, problem: '',
   options: [{ name: 'order_limit', label: '单张限额（元）', kind: 'amount', value: '2000.00' }],
-  candidates: [{ id: 7, name: '李经理' }], done: 3, left: 1,
+  candidates: [{ id: 1, name: '管理员' }, { id: 7, name: '李经理' }], suggested: 7, done: 3, left: 1,
 }
 const global = { plugins: [ElementPlus], stubs: { RouterLink: { template: '<a><slot /></a>' } } }
 
@@ -68,4 +68,20 @@ it('按建议改期前列出每一项的新旧日期，失败时写明原因', a
   await flushPromises()
   expect(write).toHaveBeenLastCalledWith('/business/auto-records/9/apply/', {}, expect.any(String))
   expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+})
+
+it('一次启用只含岗位上只有一个人的规则，先确认清单', async () => {
+  const many = { ...rule, name: 'claim', label: '小额报销', suggested: null }
+  vi.mocked(read).mockResolvedValue({ rules: [rule, { ...rule, name: 'plan', label: '排计划' }, many] })
+  const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as never)
+  const wrapper = mount(AutoRules, { global })
+  await flushPromises()
+  const button = wrapper.findAll('button').find(b => b.text().includes('一次启用 2 条'))!
+  await button.trigger('click')
+  await flushPromises()
+  expect(write).not.toHaveBeenCalled()
+  await button.trigger('click')
+  await flushPromises()
+  expect(confirm.mock.calls[0]![0]).toContain('小额采购自动批准：李经理，单张限额（元） 2000.00')
+  expect(vi.mocked(write).mock.calls.map(call => call[0])).toEqual(['/business/auto-rules/purchase/', '/business/auto-rules/plan/'])
 })

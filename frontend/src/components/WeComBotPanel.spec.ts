@@ -7,7 +7,10 @@ import { read, write } from '../api'
 vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn() }))
 const saved = { enabled: true, bot_id: 'bot-1', secret_configured: true, connected: false, message: '密钥错误', unbound: ['张三', '李四'] }
 
-beforeEach(() => { vi.clearAllMocks(); vi.mocked(read).mockResolvedValue(saved); vi.mocked(write).mockResolvedValue({ ...saved, connected: true }) })
+const waiting = { waiting: [{ account: 'wx-1', said: '张三', suggested: 7 }], people: [{ id: 7, name: '张三' }] }
+const answer = (bot: object) => vi.mocked(read).mockImplementation(async (path: string) => (path.includes('bindings') ? waiting : bot) as never)
+
+beforeEach(() => { vi.clearAllMocks(); answer(saved); vi.mocked(write).mockResolvedValue({ ...saved, connected: true }) })
 
 it('显示连不上的原因和还没绑定的人，密钥留空不提交', async () => {
   const wrapper = mount(WeComBotPanel, { global: { plugins: [ElementPlus] } })
@@ -26,10 +29,20 @@ it('自动更新状态时不冲掉正在填的内容', async () => {
   const wrapper = mount(WeComBotPanel, { global: { plugins: [ElementPlus] } })
   await flushPromises()
   await wrapper.get('input[type="password"]').setValue('new-secret')
-  vi.mocked(read).mockResolvedValue({ ...saved, connected: true })
+  answer({ ...saved, connected: true })
   await vi.advanceTimersByTimeAsync(10_000)
   expect(wrapper.get('[role="status"]').text()).toBe('已连上')
   expect((wrapper.get('input[type="password"]').element as HTMLInputElement).value).toBe('new-secret')
   wrapper.unmount()
   vi.useRealTimers()
+})
+
+it('同名的预选好，点一下就绑定', async () => {
+  const wrapper = mount(WeComBotPanel, { global: { plugins: [ElementPlus] } })
+  await flushPromises()
+  expect(wrapper.get('[aria-label="等待绑定"]').text()).toContain('对方自称“张三”')
+  await wrapper.findAll('button').find(b => b.text() === '绑定')!.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/chat/bindings/', { account: 'wx-1', user: 7 }, expect.any(String))
+  wrapper.unmount()
 })

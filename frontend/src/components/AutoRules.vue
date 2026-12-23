@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { read, write } from '../api'
 import { message, requestKey } from '../utils/request'
 import type { Row } from '../types'
@@ -38,6 +38,26 @@ async function save(rule: Row) {
   } catch (e) { error.value = message(e) } finally { saving.value = '' }
 }
 
+// 除管理员外只有一个人符合岗位的规则可以一次全开；有几个人可选的要管理员自己定。
+const quick = computed(() => rules.value.filter(rule => !rule.enabled && rule.suggested))
+async function enableAll() {
+  const list = quick.value
+  const lines = list.map(rule => `${rule.label}：${rule.candidates.find((person: Row) => person.id === rule.suggested)?.name}${rule.options.filter((o: Row) => o.kind !== 'bool').map((o: Row) => `，${o.label} ${o.value}`).join('')}`)
+  try {
+    await ElMessageBox.confirm(`将按默认限额启用：${lines.join('；')}。从现在起新来的才自动办。`, '一次启用', { confirmButtonText: '全部启用', cancelButtonText: '取消' })
+  } catch { return }
+  saving.value = 'all'
+  error.value = ''
+  try {
+    for (const rule of list) {
+      const options = Object.fromEntries(rule.options.map((option: Row) => [option.name, option.value]))
+      await write(`/business/auto-rules/${rule.name}/`, { enabled: true, actor: rule.suggested, options }, requestKey())
+    }
+    ElMessage.success(`已启用 ${list.length} 条。`)
+    await load()
+  } catch (e) { const reason = message(e); await load(); error.value = reason } finally { saving.value = '' }
+}
+
 onMounted(load)
 </script>
 
@@ -55,6 +75,7 @@ onMounted(load)
         </li>
       </ul>
     </section>
+    <p v-if="quick.length > 1"><el-button :loading="saving === 'all'" @click="enableAll">一次启用 {{ quick.length }} 条</el-button> <span class="muted">只含除管理员外只有一个人符合岗位的规则，点了先给你看清单。</span></p>
     <article v-for="rule in rules" :key="rule.name">
       <h3>{{ rule.label }}</h3>
       <p class="muted">{{ rule.about }}</p>

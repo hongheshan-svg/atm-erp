@@ -16,12 +16,12 @@ from apps.core.mail import NotSent, Uncertain
 
 from ...models import ChatItem, ChatMessage
 from ..autopilot.base import reason_of
-from . import actions, items, materials, outgoing, papers, reports, talk, watch
+from . import actions, binding, items, materials, outgoing, papers, reports, talk, watch
 
 assert actions and materials  # 导入时登记各种卡片
 logger = logging.getLogger(__name__)
 FOLLOW = timedelta(minutes=10)
-UNKNOWN = '你的企业微信还没有绑定 ERP 账号，请联系管理员在“用户管理”里填写。'
+OUTSIDE = '这里只给本公司的员工用。'
 PRIVATE = '这里只在单聊里办事，请点我的头像单独发给我，免得别人看到业务数据。'
 YES = {'同意', '确认', '批准', '通过'}
 NO = {'不同意', '取消', '驳回', '退回', '拒绝'}
@@ -47,6 +47,17 @@ def person(body):
     return found[0] if len(found) == 1 else None
 
 
+def _stranger(body):
+    sender = body.get('from') or {}
+    account = str(sender.get('userid') or '').strip()
+    if not account or sender.get('corpid'):
+        return OUTSIDE
+    if get_user_model().objects.filter(wecom_userid__iexact=account).exists():
+        return '你的 ERP 账号已停用，请联系管理员。'
+    text = (body.get(body.get('msgtype')) or {}).get('content', '') if body.get('msgtype') in {'text', 'voice'} else ''
+    return binding.knock(account[:100], text)
+
+
 def receive(bot, frame):
     body, number = frame.get('body') or {}, str(frame['headers']['req_id'])
     event = body.get('event') or {}
@@ -56,7 +67,7 @@ def receive(bot, frame):
         return
     stream = uuid.uuid4().hex
     if body.get('chattype') != 'single' or user is None:
-        _say(bot, number, stream, UNKNOWN if body.get('chattype') == 'single' else PRIVATE)
+        _say(bot, number, stream, _stranger(body) if body.get('chattype') == 'single' else PRIVATE)
         return
     message = _keep(user, body)
     if message is None:
@@ -210,7 +221,7 @@ def _event(bot, number, user, body, event):
     kind = event.get('eventtype')
     if kind == 'enter_chat':
         try:
-            bot.welcome(number, talk.HELP.replace('**', '') if user else UNKNOWN)
+            bot.welcome(number, talk.HELP.replace('**', '') if user else binding.ASK)
         except (NotSent, Uncertain):
             pass
         if user:

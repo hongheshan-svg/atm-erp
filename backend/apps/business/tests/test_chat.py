@@ -8,6 +8,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase
 from django.utils import timezone
 from openpyxl import load_workbook
@@ -167,7 +168,7 @@ class WhoTests(ChatFixtures, TestCase):
         text = {'msgtype': 'text', 'text': {'content': '本月收了多少钱'}}
         for change, expected in (
             ({'from': {'userid': 'nobody'}}, '还没有绑定'),
-            ({'from': {'userid': 'wx-finance', 'corpid': 'other'}}, '还没有绑定'),
+            ({'from': {'userid': 'wx-finance', 'corpid': 'other'}}, '本公司'),
             ({'chattype': 'group'}, '单聊'),
         ):
             inbound.receive(self.bot, self.frame('finance', {**text, **change}))
@@ -175,7 +176,7 @@ class WhoTests(ChatFixtures, TestCase):
         self.users['finance'].is_active = False
         self.users['finance'].save()
         inbound.receive(self.bot, self.frame('finance', text))
-        self.assertIn('还没有绑定', self.bot.said[-1])
+        self.assertIn('已停用', self.bot.said[-1])
         self.assertFalse(ChatMessage.objects.exists())
         self.assertEqual(self.ai.requests, [])
 
@@ -185,6 +186,39 @@ class WhoTests(ChatFixtures, TestCase):
         inbound.receive(self.bot, frame)
         self.assertEqual(len(self.bot.said), 1)
         self.assertIn('记工时', self.bot.said[0])
+
+
+class BindingTests(ChatFixtures, TestCase):
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        self.member = self.users['member']
+        self.member.wecom_userid, self.member.display_name = '', '王小明'
+        self.member.save()
+
+    def test_new_person_says_the_name_and_the_admin_binds_with_one_tap(self):
+        self.assertIn('回复你的姓名', self.say('member', '你好'))
+        self.assertIn('已转给管理员', self.say('member', '王小明'))
+        self.assertFalse(ChatMessage.objects.exists())
+        self.get('manager', 'chat/bindings/', status=403)
+        row = self.get('admin', 'chat/bindings/')['waiting'][0]
+        self.assertEqual((row['account'], row['said'], row['suggested']), ('wx-member', '王小明', self.member.pk))
+        data = {'account': 'wx-member', 'user': self.member.pk}
+        self.post('manager', 'chat/bindings/', data, status=403)
+        self.post('admin', 'chat/bindings/', {**data, 'user': self.users['finance'].pk}, status=409)
+        self.post('admin', 'chat/bindings/', {**data, 'account': 'never-knocked'}, status=400)
+        self.post('admin', 'chat/bindings/', data)
+        self.member.refresh_from_db()
+        self.assertEqual(self.member.wecom_userid, 'wx-member')
+        self.assertEqual(self.get('admin', 'chat/bindings/')['waiting'], [])
+        outgoing.flush(self.bot)
+        self.assertEqual(self.bot.cards[-1][0], 'wx-member')
+        self.assertIn('记工时', self.say('member', '帮助'))
+
+    def test_people_with_the_same_name_are_not_preselected(self):
+        get_user_model().objects.create_user(username='ming-2', password=uuid.uuid4().hex, display_name='王小明')
+        self.say('member', '王小明')
+        self.assertIsNone(self.get('admin', 'chat/bindings/')['waiting'][0]['suggested'])
 
 
 class TalkTests(ChatFixtures, TestCase):
@@ -336,6 +370,22 @@ class ApprovalTests(ChatFixtures, TestCase):
         self.press('manager', item)
         purchase.refresh_from_db()
         self.assertEqual(purchase.status, 'approved')
+
+    def test_purchase_draft_is_submitted_from_the_card_but_not_after_a_return(self):
+        purchase = self.purchase(self.project, '2', '10.00', approve=False, over_bom_reason='备件')
+        AuditLog.objects.filter(operation='purchase.submit').update(operation='x')
+        old = timezone.make_aware(datetime(2026, 12, 23, 9)) - timedelta(hours=1)
+        rows = type(purchase).objects.filter(pk=purchase.pk)
+        rows.update(status='draft', updated_at=old)
+        creator = next(role for role, user in self.users.items() if user.pk == purchase.created_by_id)
+        self.met(creator)
+        self.watch()
+        self.press(creator, self.pending(creator, kind='draft'))
+        purchase.refresh_from_db()
+        self.assertEqual(purchase.status, 'submitted')
+        rows.update(status='draft', updated_at=old + timedelta(minutes=1))
+        self.watch()
+        self.assertFalse(ChatItem.objects.filter(kind='draft', status='open').exists())
 
     def test_changed_order_needs_a_new_card(self):
         purchase = self.submitted()

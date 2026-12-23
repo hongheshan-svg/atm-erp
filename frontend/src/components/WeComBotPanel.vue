@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { read, write } from '../api'
 import { message, requestKey } from '../utils/request'
+import type { Row } from '../types'
 
 const loading = ref(true)
 const saving = ref(false)
@@ -11,6 +12,10 @@ const enabled = ref(false)
 const botId = ref('')
 const secret = ref('')
 const saved = ref({ enabled: false, bot_id: '', secret_configured: false, connected: false, message: '', unbound: [] as string[] })
+const waiting = ref<Row[]>([])
+const unbound = ref<Row[]>([])
+const chosen = ref<Record<string, number | ''>>({})
+const binding = ref('')
 let timer: ReturnType<typeof setInterval> | undefined
 
 const status = computed(() => {
@@ -33,11 +38,34 @@ function fill(data: Record<string, any>) {
 async function load() {
   try {
     fill(await read('/core/wecom/bot/'))
+    await loadWaiting()
   } catch (e) {
     error.value = message(e)
   } finally {
     loading.value = false
   }
+}
+
+/** 给机器人发过话、还没绑定的人；已经选好的不冲掉。 */
+async function loadWaiting() {
+  if (!saved.value.enabled) return
+  try {
+    const result = await read('/business/chat/bindings/')
+    waiting.value = result.waiting
+    unbound.value = result.people
+    chosen.value = Object.fromEntries(result.waiting.map((row: Row) => [row.account, chosen.value[row.account] || row.suggested || '']))
+  } catch { /* 下次再看 */ }
+}
+
+async function bind(row: Row) {
+  if (binding.value) return
+  binding.value = row.account
+  error.value = ''
+  try {
+    await write('/business/chat/bindings/', { account: row.account, user: chosen.value[row.account] }, requestKey())
+    ElMessage.success('已绑定，会在企业微信里通知本人。')
+    await refresh()
+  } catch (e) { error.value = message(e) } finally { binding.value = '' }
 }
 
 /** 只更新连接状态，不动正在填写的内容。 */
@@ -46,6 +74,7 @@ async function refresh() {
   try {
     saved.value = { ...saved.value, ...await read('/core/wecom/bot/') }
   } catch { /* 下次再看 */ }
+  await loadWaiting()
 }
 
 async function save() {
@@ -82,8 +111,19 @@ onBeforeUnmount(() => clearInterval(timer))
     <ol class="muted steps">
       <li>在企业微信客户端打开“工作台 → 智能机器人”，新建一个机器人，选“API 模式”里的“使用长连接”。</li>
       <li>把机器人 ID 和密钥（Secret）填在下面，勾选启用并保存。</li>
-      <li>在“用户管理”里给每个人填“企业微信 UserId”，再让每个人给机器人发一句“你好”。没发过消息的人收不到卡片。</li>
+      <li>让每个人给机器人发自己的姓名，再在这里逐个核对、点“绑定”。绑定后对方也能扫码登录，请认准是本人。</li>
     </ol>
+    <section v-if="waiting.length" class="waiting" aria-label="等待绑定">
+      <h3>等待绑定（{{ waiting.length }}）</h3>
+      <div v-for="row in waiting" :key="row.account" class="waiting-row">
+        <span>对方自称“{{ row.said || '没有写姓名' }}”，账号 {{ row.account }}</span>
+        <select v-model="chosen[row.account]" :aria-label="`${row.account} 是谁`">
+          <option value="">请选择</option>
+          <option v-for="person in unbound" :key="person.id" :value="person.id">{{ person.name }}</option>
+        </select>
+        <el-button :disabled="!chosen[row.account]" :loading="binding === row.account" @click="bind(row)">绑定</el-button>
+      </div>
+    </section>
     <form class="bot-form" @submit.prevent="save">
       <label class="inline-check">
         <input v-model="enabled" type="checkbox" :disabled="loading || saving" />
@@ -112,6 +152,9 @@ onBeforeUnmount(() => clearInterval(timer))
 .bot-form { display: grid; gap: 14px; margin-top: 12px; }
 .bot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
 .field { display: grid; gap: 6px; font-size: 13px; }
+.waiting h3 { margin: 14px 0 6px; font-size: 15px; }
+.waiting-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 6px 0; font-size: 13px; overflow-wrap: anywhere; }
+.waiting-row > select { flex: 0 1 180px; width: 180px; }
 .steps { margin: 12px 0 0; padding-left: 20px; display: grid; gap: 4px; }
 .status { flex: none; font-size: 13px; }
 </style>

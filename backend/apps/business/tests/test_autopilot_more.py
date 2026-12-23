@@ -459,7 +459,11 @@ class ReadinessTests(RuleFixtures, AgentFixtures, TestCase):
         self.supplier.email = ''
         self.supplier.save()
         self.purchase(self.project, '1', '10.00', over_bom_reason='备件')
-        rows = self.get('admin', 'auto-rules/')['gaps']
+        result = self.get('admin', 'auto-rules/')
+        rows, rules = result['gaps'], {row['name']: row for row in result['rules']}
+        # 财务只有一个人，推荐他；能批采购的有好几个，不替管理员选。
+        self.assertEqual(rules['invoice']['suggested'], self.users['finance'].pk)
+        self.assertIsNone(rules['purchase']['suggested'])
         text = '\n'.join(row['title'] for row in rows)
         self.assertIn(self.supplier.name, text)
         self.assertIn('没有绑定企业微信', text)

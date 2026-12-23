@@ -232,6 +232,17 @@ def _purchase(user, item, button, words, key):
 
 
 @register(
+    'draft', waiting=lambda user, item: PurchaseOrder.objects.filter(pk=item.payload['id'], status='draft').exists()
+)
+def _draft(user, item, button, words, key):
+    if button == 'no':
+        return '好的，草稿留着，要改请到系统里改。'
+    row = unchanged(get_object_or_404(PurchaseOrder, pk=item.payload['id']), item)
+    supply.submit(user, key, row.pk, {})
+    return f'已提交采购单 {row.original_po}，等审批。'
+
+
+@register(
     'hr',
     waiting=lambda user, item: HRRequest.objects.filter(pk=item.payload['id'], status='pending').exists(),
     asks={'no': WHY},
