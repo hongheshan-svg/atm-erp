@@ -25,6 +25,7 @@ from apps.core.views import (
     health,
 )
 from apps.core.wecom import WeComSettingsView, WeComTestView
+from apps.core.wecom_bot import WeComBotSettingsView
 from django.urls import include, path
 from rest_framework.routers import SimpleRouter
 
@@ -51,6 +52,7 @@ urlpatterns = [
     path('api/core/mail/test/', MailTestView.as_view()),
     path('api/core/wecom/settings/', WeComSettingsView.as_view()),
     path('api/core/wecom/test/', WeComTestView.as_view()),
+    path('api/core/wecom/bot/', WeComBotSettingsView.as_view()),
     path('api/core/company/logo/', CompanyLogoView.as_view()),
     path('api/core/backup-status/', BackupStatusView.as_view()),
     path('api/core/backups/', BackupView.as_view()),

@@ -5,7 +5,7 @@ from datetime import time
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 
-from apps.core import mail, wecom
+from apps.core import mail, wecom, wecom_bot
 from apps.core.permissions import GENERAL_MANAGERS, has_role, reports_allowed, roles
 
 from .. import weekly_report
@@ -45,7 +45,11 @@ def run(setting):
         note(setting, 'wecom', '周报没有发出', '还没有启用企业微信。', done=False, link='/settings?section=company')
         return
     sweep(setting, [])
+    # 聊天助手会把周报全文直接发给和它说过话的人，这里不再发。
+    outside = {person.pk for person in wecom_bot.outside_chat([person for person, *_ in _recipients()])}
     for person, scope, link in _recipients():
+        if person.pk not in outside:
+            continue
         if not person.wecom_userid:
             continue
         title = f'{weekly_report.SCOPES[scope]} {year} 年第 {week} 周：{person.display_name or person.username}'

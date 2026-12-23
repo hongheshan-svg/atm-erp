@@ -53,7 +53,7 @@ async function openSelfSubmit() {
     const res = await read('/business/tasks/', { project_open: 'true', page_size: 100 })
     const options = (res?.results || [])
       .filter((t: Row) => t.status === 'open' || t.status === 'done')
-      .map((t: Row) => ({ value: t.id, label: `${t.project_code} · ${t.title}` }))
+      .map((t: Row) => ({ value: t.id, label: `${t.project_name} · ${t.title}` }))
     if (!options.length) {
       ElMessage.info('当前没有可填报工时的项目执行任务。')
       return

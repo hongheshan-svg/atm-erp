@@ -547,6 +547,7 @@ def submit_claim(actor, key, claim_id, data):
             f'待审核员工报销：{claim.code}',
             f'申请人：{claim.applicant.display_name or claim.applicant.username}\n事由：{claim.title}\n金额：¥{claim.amount:.2f}',
             '/hr?section=expenses',
+            in_chat=True,
         )
         return serialize_claim(claim, user)
 

@@ -16,6 +16,13 @@ const global = { plugins: [ElementPlus], stubs: { RouterLink: { template: '<a><s
 
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(write).mockResolvedValue({}) })
 
+it('列出还差什么，并能直接去补', async () => {
+  vi.mocked(read).mockResolvedValue({ rules: [], gaps: [{ title: '没有配置公司邮箱', effect: '订单不能自动发', link: '/settings?section=company' }] })
+  const wrapper = mount(AutoRules, { global })
+  await flushPromises()
+  expect(wrapper.get('[aria-label="还差什么"]').text()).toContain('没有配置公司邮箱（订单不能自动发）')
+})
+
 it('写明不会办什么，保存时提交名义和限额', async () => {
   vi.mocked(read).mockResolvedValue({ rules: [rule] })
   const wrapper = mount(AutoRules, { global })

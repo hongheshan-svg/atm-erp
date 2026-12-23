@@ -1,0 +1,89 @@
+"""还差什么才能少用人：没接通的服务、没开的规则、缺的资料，一条说清影响什么、去哪里补。"""
+
+from datetime import timedelta
+
+from django.utils import timezone
+
+from apps.core import ai, mail, wecom_bot
+
+from ...models import AgentSetting, AutoRule, BOMLine, InboxFolder, Partner, Project, PurchaseOrder
+
+RECENT = timedelta(days=180)
+
+
+def _names(rows, limit=5):
+    names = [str(row) for row in rows[:limit]]
+    return '、'.join(names) + (f' 等 {len(rows)} 个' if len(rows) > limit else '')
+
+
+def gaps():
+    """按影响大小排；都补齐了返回空。"""
+    from ..agents.registry import AGENTS
+    from .runner import RULES
+
+    company, found = '/settings?section=company', []
+
+    def lack(title, effect, link):
+        found.append({'title': title, 'effect': effect, 'link': link})
+
+    status = ai.status()
+    if not status['ready']:
+        lack('没有接通 AI 服务商', '说话办事、识别票据、送货单和外来表格都用不了', '/settings?section=ai')
+    elif not status['documents']:
+        lack('没有允许 AI 读取图片', '照片和扫描件不能识别', '/settings?section=ai')
+    bot = wecom_bot.settings_snapshot()
+    if not bot['enabled']:
+        lack('没有启用企业微信聊天助手', '员工办每件事都要登录系统', company)
+    elif not bot['connected']:
+        lack(f'聊天助手没有连上：{bot["message"] or "正在连接"}', '卡片和提醒都发不出去', company)
+    if bot['unbound']:
+        lack(
+            f'{len(bot["unbound"])} 人没有绑定企业微信：{_names(bot["unbound"])}',
+            '这些人收不到提醒，也不能在聊天里办事',
+            '/settings?section=users',
+        )
+    if not mail.ready():
+        lack('没有配置公司邮箱', '订单、催货、对账单不能自动收发', company)
+
+    today = timezone.localdate()
+    ordered = PurchaseOrder.objects.filter(order_date__gte=today - RECENT).exclude(status='cancelled')
+    silent = list(
+        Partner.objects.filter(pk__in=ordered.values('supplier'), email='', is_active=True).values_list(
+            'name', flat=True
+        )
+    )
+    if silent:
+        lack(
+            f'{len(silent)} 家近半年有采购的供应商没有邮箱：{_names(silent)}',
+            '不能自动发订单、催货和认对账单',
+            '/masterdata?section=partners',
+        )
+    running = Project.objects.filter(is_stock_pool=False, status__in=['active', 'delivering'])
+    clients = list(
+        Partner.objects.filter(pk__in=running.values('customer'), email='', is_active=True).values_list(
+            'name', flat=True
+        )
+    )
+    if clients:
+        lack(
+            f'{len(clients)} 家在执行项目的客户没有邮箱：{_names(clients)}',
+            '不能自动发发货通知和验收确认',
+            '/masterdata?section=partners',
+        )
+    slow = (
+        BOMLine.objects.filter(project__in=running, item__lead_days=0).values_list('item', flat=True).distinct().count()
+    )
+    if slow:
+        lack(f'{slow} 种在用物料没有填采购周期', '算不出最晚下单日，不能提前提醒', '/masterdata?section=items')
+
+    agents = set(AgentSetting.objects.filter(enabled=True).values_list('name', flat=True))
+    asleep = [agent.label for name, agent in AGENTS.items() if name not in agents]
+    if asleep:
+        lack(f'{len(asleep)} 个岗位助手没有启用：{_names(asleep)}', '这些岗位的日常跟进还要人做', '')
+    rules = set(AutoRule.objects.filter(enabled=True).values_list('name', flat=True))
+    off = [rule.label for name, rule in RULES.items() if name not in rules]
+    if off:
+        lack(f'{len(off)} 条自动办理规则没有启用：{_names(off, 12)}', '符合条件的也要人点', '')
+    if not InboxFolder.objects.filter(is_active=True).exists():
+        lack('没有启用收件目录', '银行流水、发票和对账单要人逐份导入', '/inbox')
+    return found

@@ -23,3 +23,5 @@ cryptography==50.0.2 ; sys_platform != 'darwin'
 # 读取 PDF。5.12 起不再提供 Intel macOS 12 可用的 wheel，macOS 停在最后可用版本。
 pypdfium2==5.11.0 ; sys_platform == 'darwin'
 pypdfium2==5.16.0 ; sys_platform != 'darwin'
+# 企业微信聊天助手的长连接（纯 Python）。
+websocket-client==1.9.2

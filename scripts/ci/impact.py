@@ -246,6 +246,9 @@ MODULE_FILES = {
         'BackupStatusPanel',
         'logo',
         'WeComSettingsPanel',
+        'WeComBotPanel',
+        'wecom_bot',
+        'bot_server',
         'MailSettingsPanel',
         'wecom',
         'LoginPage',
@@ -412,6 +415,11 @@ SHARED_PATHS = (
     # 岗位助手按岗位读取各模块数据。
     (('backend/apps/business/services/agents/',), ('sales', 'projects', 'purchases', 'finance', 'hr')),
     (('backend/apps/business/services/autopilot/',), ('projects', 'purchases', 'finance', 'hr')),
+    # 聊天助手调用各模块已有的办理服务。
+    (
+        ('backend/apps/business/services/chat/', 'backend/apps/business/models/chat.py'),
+        ('projects', 'purchases', 'inventory', 'hr'),
+    ),
     # This API only downloads BOM rows; generic request/download paths remain shared below.
     (('frontend/src/api/bom.ts', 'frontend/src/api/bom.spec.ts'), ('bom',)),
     # 缺料行的「已取消采购」提示，用于 BOM 缺料、选料下单和合并采购。

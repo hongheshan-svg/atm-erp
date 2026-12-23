@@ -162,7 +162,12 @@ def settings_view(user):
     settings = {row.name: row for row in AutoRule.objects.select_related('actor')}
     users = list(get_user_model().objects.filter(is_active=True).order_by('pk'))
     ambiguous = ambiguous_people()
-    return {'rules': [_row(rule, settings.get(name), users, ambiguous) for name, rule in RULES.items()]}
+    from .readiness import gaps
+
+    return {
+        'rules': [_row(rule, settings.get(name), users, ambiguous) for name, rule in RULES.items()],
+        'gaps': gaps(),
+    }
 
 
 def _options(rule, data):

@@ -658,6 +658,7 @@ def submit(actor, key, purchase_id, data, *, notify=True):
             f'待审批采购单：{purchase.code}',
             f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{total(purchase):.2f}\n提交人：{user.display_name or user.username}',
             f'/purchases?focus={purchase.pk}',
+            in_chat=True,
         )
         return audit(user, 'purchase.submit', purchase)
 

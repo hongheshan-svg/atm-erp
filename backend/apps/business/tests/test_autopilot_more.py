@@ -448,3 +448,23 @@ class OptionTests(RuleFixtures, AgentFixtures, TestCase):
         self.rule('stock', 'purchaser', percent=101, status=400)
         self.rule('invoice', 'finance', days='20')
         self.assertEqual(AutoRule.objects.get().options, {'days': 20})
+
+
+class ReadinessTests(RuleFixtures, AgentFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.project = self.active_project()
+
+    def test_gaps_name_what_is_missing_and_disappear_once_filled(self):
+        self.supplier.email = ''
+        self.supplier.save()
+        self.purchase(self.project, '1', '10.00', over_bom_reason='备件')
+        rows = self.get('admin', 'auto-rules/')['gaps']
+        text = '\n'.join(row['title'] for row in rows)
+        self.assertIn(self.supplier.name, text)
+        self.assertIn('没有绑定企业微信', text)
+        self.assertIn('12 条自动办理规则没有启用', text)
+        self.supplier.email = 'supplier@example.com'
+        self.supplier.save()
+        text = '\n'.join(row['title'] for row in self.get('admin', 'auto-rules/')['gaps'])
+        self.assertNotIn('有采购的供应商没有邮箱', text)
