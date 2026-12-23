@@ -87,6 +87,7 @@ class FakeBot:
 class ChatFixtures(AgentFixtures, RecognitionFixtures):
     def setUp(self):
         super().setUp()
+        cache.clear()
         for role, user in self.users.items():
             user.wecom_userid = f'wx-{role}'
             user.save()
@@ -476,6 +477,35 @@ class DayTests(ChatFixtures, TestCase):
         self.assertEqual(set(TimeDraft.objects.values_list('status', flat=True)), {'confirmed'})
         self.assertEqual(len(drafts), 2)
 
+    def test_failed_card_is_not_retried_every_round_and_text_is_not_repeated(self):
+        cache.clear()
+        items.offer(self.users['member'], 'news', 'long', '今天要跟进', '内容' * 200)
+        self.bot.refuse = {'wx-member'}
+        with patch.object(self.bot, 'card', side_effect=NotSent('太频繁')) as card:
+            for _ in range(3):
+                outgoing.flush(self.bot)
+            self.assertEqual((card.call_count, len(self.bot.said)), (1, 1))
+        self.bot.refuse = set()
+        outgoing.flush(self.bot, self.users['member'])
+        self.assertEqual((len(self.bot.cards), len(self.bot.said)), (1, 1))
+
+    def test_many_cards_are_sent_in_batches(self):
+        cache.clear()
+        for number in range(8):
+            items.offer(self.users['member'], 'news', f'n{number}', f'通知 {number}')
+        for _ in range(3):
+            outgoing.flush(self.bot)
+        self.assertEqual(len(self.bot.cards), 5)
+        cache.clear()
+        outgoing.flush(self.bot)
+        self.assertEqual(len(self.bot.cards), 8)
+
+    def test_person_is_told_when_the_boss_cannot_get_the_card(self):
+        task = self.task('机械装配')
+        self.assertIn('收不到卡片', actions.report_done(self.users['member'], task, self.today(), 'k'))
+        self.met('manager')
+        self.assertNotIn('收不到卡片', actions.report_done(self.users['member'], task, self.today(), 'k'))
+
     def test_people_who_never_opened_the_bot_wait_and_todo_resends(self):
         task = self.task('机械装配', days=9)
         items.offer(self.users['member'], 'mytask', 'n', '做完了吗', '内容', payload={'task': task.pk})
@@ -483,7 +513,7 @@ class DayTests(ChatFixtures, TestCase):
         outgoing.flush(self.bot)
         self.assertIsNone(ChatItem.objects.get().sent_at)
         self.bot.refuse = set()
-        outgoing.flush(self.bot)
+        outgoing.flush(self.bot, self.users['member'])
         first = self.bot.cards[-1][1]['task_id']
         with patch.object(watch, 'run_for'):
             self.assertIn('1 件事', self.say('member', '待办'))
@@ -555,6 +585,8 @@ class MaterialTests(ChatFixtures, TestCase):
             username='warehouse-2', password=uuid.uuid4().hex, role='warehouse', wecom_userid='wx-warehouse-2'
         )
         self.users['second'] = self.second
+        self.assertIn('直接找仓库', self.ask())
+        self.met('warehouse', 'second')
 
     def ask(self, count='3个', item=None):
         item = item or self.item.name

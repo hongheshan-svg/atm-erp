@@ -13,6 +13,7 @@ from apps.core.permissions import task_management_roles
 
 from ...models import (
     AutoRecord,
+    ChatMessage,
     ExpenseClaim,
     HRRequest,
     Project,
@@ -32,6 +33,13 @@ WHY = '请回复一句原因。'
 
 def name_of(person):
     return person.display_name or person.username
+
+
+def unreachable(person):
+    """对方收不到卡片时补一句，免得以为已经通知到了。"""
+    if person.wecom_userid and ChatMessage.objects.filter(user=person).exists():
+        return ''
+    return f'{name_of(person)}还没有启用聊天助手，收不到卡片，请当面说一声，由对方到系统里办。'
 
 
 def stamp(row):
@@ -81,7 +89,8 @@ def _leave(user, item, button, words, key):
     if button.startswith('to:'):
         data['approver'] = int(button[3:])
     hr.create_request(user, key, data)
-    return f'已提交，等 {name_of(get_user_model().objects.get(pk=data["approver"]))} 审批。'
+    boss = get_user_model().objects.get(pk=data['approver'])
+    return f'已提交，等 {name_of(boss)} 审批。{unreachable(boss)}'
 
 
 # ---- 完工和改期：执行人说，专业主管或项目经理确认 ----
@@ -106,7 +115,7 @@ def report_done(user, task, day, key):
         link=f'/projects/{task.project_id}?tab=tasks',
         again=True,
     )
-    return f'已转给{name_of(boss)}确认：{task.title}。'
+    return f'已转给{name_of(boss)}确认：{task.title}。{unreachable(boss)}'
 
 
 def _open_task(user, item):
@@ -167,7 +176,7 @@ def ask_reschedule(user, task, day, words, key):
         link=f'/projects/{task.project_id}?tab=tasks',
         again=True,
     )
-    return f'已向{name_of(boss)}申请改到 {day}。'
+    return f'已向{name_of(boss)}申请改到 {day}。{unreachable(boss)}'
 
 
 @register('postpone', waiting=_open_task, asks={'no': WHY})

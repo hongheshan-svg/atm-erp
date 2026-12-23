@@ -9,7 +9,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.api import Conflict
 from apps.core.permissions import OPERATION_ROLES, WAREHOUSE, has_role
 
-from ...models import ChatItem, Project
+from ...models import ChatItem, ChatMessage, Project
 from .. import field_notes, inventory
 from ..autopilot.base import child_key
 from ..paper_reading import _key
@@ -92,7 +92,7 @@ def request(user, rows):
     ]
     keepers = [user] if has_role(user, WAREHOUSE) else _keepers()
     if not keepers:
-        return '仓库还没有人绑定企业微信，请直接找仓库领料。'
+        return '仓库还没有人启用聊天助手，请直接找仓库领料。'
     for keeper in keepers:
         offer(
             keeper,
@@ -108,7 +108,8 @@ def request(user, rows):
 
 
 def _keepers():
-    people = get_user_model().objects.filter(is_active=True).exclude(wecom_userid='')
+    people = get_user_model().objects.filter(is_active=True, pk__in=ChatMessage.objects.values('user'))
+    people = people.exclude(wecom_userid='')
     # 管理员也有仓库权限，但不该收领料卡片。
     return [person for person in people if has_role(person, {'warehouse'})]
 

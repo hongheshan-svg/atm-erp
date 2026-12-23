@@ -168,5 +168,7 @@ def tidy():
             alive = False
         if alive and (kind.waiting or item.created_at > timezone.now() - KEEP):
             continue
-        item.status, item.result = ChatItem.Status.CLOSED, '已在别处处理，或已过期。'
-        save(item, item.user)
+        # 只收还没点的；本人刚好在这时点了的不覆盖。
+        ChatItem.objects.filter(pk=item.pk, status=OPEN, round=item.round).update(
+            status=ChatItem.Status.CLOSED, result='已在别处处理，或已过期。', updated_at=timezone.now()
+        )
