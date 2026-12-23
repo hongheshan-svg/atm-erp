@@ -9,6 +9,7 @@ from .api.agents import (
     AgentSuggestionView,
 )
 from .api.ask_data import AskDataView
+from .api.autopilot import AutoRecordView, AutoRuleView
 from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
 from .api.data_checks import DataCheckView
@@ -189,6 +190,9 @@ urlpatterns = [
     path('reconciliations/supplier-monthly/compare/', SupplierStatementCompareView.as_view()),
     path('partner-bank-changes/', PartnerBankChangeView.as_view()),
     path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),
+    path('auto-records/', AutoRecordView.as_view()),
+    path('auto-rules/', AutoRuleView.as_view()),
+    path('auto-rules/<str:name>/', AutoRuleView.as_view()),
     path('agents/suggestions/', AgentSuggestionView.as_view()),
     path('agents/suggestions/<int:pk>/<str:name>/', AgentSuggestionActionView.as_view()),
     path('agents/check/', AgentCheckView.as_view()),

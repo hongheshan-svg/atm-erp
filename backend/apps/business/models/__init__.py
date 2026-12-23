@@ -1,6 +1,7 @@
 """业务模型按领域分文件；统一从 apps.business.models 导入，表名与迁移不受文件拆分影响。"""
 
 from .agents import AgentRun, AgentSetting, AgentSuggestion
+from .autopilot import AutoRecord, AutoRule
 from .engineering import BOMLine, RevisionChange, RevisionDisposition
 from .fields import PaymentTerm, comparison_expression, money, quantity
 from .finance import (
@@ -115,4 +116,6 @@ __all__ = [
     'AgentSetting',
     'AgentSuggestion',
     'AgentRun',
+    'AutoRecord',
+    'AutoRule',
 ]

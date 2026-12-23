@@ -482,6 +482,9 @@ class ExpenseClaim(StatusFlow, BaseModel):
     detail = models.TextField(blank=True, default='')
     # 拍票识别时读出的发票号码，由服务端签名带回；报销人改明细也不会丢，查重复报销用。
     ticket_numbers = ArrayField(models.CharField(max_length=20), default=list, blank=True)
+    # 识别出的票面合计，以及是否每张都核对无误；自动审核用，同样由服务端签名带回。
+    ticket_total = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    ticket_clean = models.BooleanField(default=False)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
     approver = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     approved_at = models.DateTimeField(null=True, blank=True)

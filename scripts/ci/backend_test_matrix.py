@@ -103,6 +103,7 @@ TARGETS = {
         'apps.business.tests.test_agents',
         'apps.business.tests.test_agent_purchasing',
         'apps.business.tests.test_agent_auto',
+        'apps.business.tests.test_autopilot',
         'apps.business.tests.test_supplier_reply',
     ),
     # 只是调度划分：整个模块都是多会话抢锁用例的放这里，CI（run_selected）不加 --parallel 串行执行。
@@ -257,6 +258,7 @@ MODULE_TESTS = {
         'purchase_expedite',
         'agents',
         'agent_auto',
+        'autopilot',
         'mailroom',
         'background',
         'agent_purchasing',
@@ -391,6 +393,7 @@ MODULE_TESTS = {
         'weekly_report',
         'agents',
         'agent_auto',
+        'autopilot',
         'mailroom',
         'background',
         'erp_insights',

@@ -112,12 +112,12 @@ def claim_numbers(stored, detail):
 
 
 def read_numbers(actor, tokens):
-    """取回识别时签过名的发票号码；报销人只能原样交回，不能改成别的号码。"""
-    if tokens in (None, ''):
-        return []
+    """取回识别时签过名的发票号码、票面合计和是否无疑点；报销人只能原样交回，不能改。"""
+    if tokens in (None, '', []):
+        return {}
     if not isinstance(tokens, list) or len(tokens) > 50:
         raise ValidationError({'ticket_tokens': '票据识别结果无效，请重新识别。'})
-    numbers = set()
+    numbers, total, clean = set(), Decimal(0), True
     for token in tokens:
         try:
             signed = signing.loads(str(token), salt='expense-ticket', max_age=2 * 86400)
@@ -125,8 +125,11 @@ def read_numbers(actor, tokens):
             raise ValidationError({'ticket_tokens': '票据识别结果已过期，请重新识别。'}) from exc
         if signed['user'] != actor.pk:
             raise ValidationError({'ticket_tokens': '这份票据不是你识别的，请重新识别。'})
+        # 同一张票交两次不能把票面合计算成两倍。
+        clean = clean and signed.get('clean', False) and not numbers & set(signed['numbers'])
+        total += Decimal(signed.get('total', '0'))
         numbers |= set(signed['numbers'])
-    return sorted(numbers)
+    return {'ticket_numbers': sorted(numbers), 'ticket_total': total, 'ticket_clean': clean}
 
 
 def used_tickets(numbers, exclude=None):
@@ -190,6 +193,7 @@ def read_tickets(actor, upload):
                     'amount': f'{amount:.2f}' if amount is not None else '',
                     'category': row['category'] if row['category'] in CATEGORIES else ExpenseClaim.Category.OTHER,
                     'scanned': page.scanned,
+                    'own': bool(own) and _key(row['buyer_tax_id']) == own,
                     'warnings': warnings,
                 }
             )
@@ -201,7 +205,12 @@ def read_tickets(actor, upload):
             ticket['duplicate'] = used[ticket['number']]
             ticket['warnings'].append(f'这张发票已在报销单 {used[ticket["number"]]} 里报过')
     numbers = [ticket['number'] for ticket in tickets if 8 <= len(ticket['number']) <= 20]
-    token = signing.dumps({'user': actor.pk, 'numbers': numbers}, salt='expense-ticket') if numbers else ''
+    clean = len(numbers) == len(tickets) and all(
+        ticket['own'] and ticket['amount'] and not ticket['scanned'] and not ticket['warnings'] for ticket in tickets
+    )
+    total = sum((Decimal(ticket['amount'] or 0) for ticket in tickets), Decimal(0))
+    signed = {'user': actor.pk, 'numbers': numbers, 'total': str(total), 'clean': clean}
+    token = signing.dumps(signed, salt='expense-ticket') if numbers else ''
     return {'tickets': tickets, 'token': token}
 
 

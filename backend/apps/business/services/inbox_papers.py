@@ -4,7 +4,7 @@
 由人在原来的页面核对后保存。唯一不用人看的是和系统完全一致的对账单。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
 from rest_framework.exceptions import ValidationError
@@ -36,6 +36,7 @@ class Found:
     message: str
     link: str
     finished: bool = False
+    data: dict = field(default_factory=dict)  # 供自动登记用：对应哪张单据
 
 
 def _link(path, **query):
@@ -74,6 +75,7 @@ def _quote(actor, upload):
     return Found(
         f'{who} 的报价，对应询价单「{inquiry.title}」（{total} 行里对上 {hits} 行）{others}',
         _link('/purchases', section='inquiries', inquiry=inquiry.pk, supplier=supplier and supplier.pk),
+        data={'inquiry': inquiry.pk, 'supplier': supplier and supplier.pk, 'only': len(inquiries) == 1},
     )
 
 

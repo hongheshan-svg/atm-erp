@@ -1,0 +1,29 @@
+from rest_framework.parsers import JSONParser
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.core.permissions import ADMIN, ALL_ROLES, PermissionMixin
+
+from ..services.autopilot import runner
+from .common import key
+
+
+class AutoRecordView(PermissionMixin, APIView):
+    """以本人名义自动办的事；管理员看全部。"""
+
+    read_roles = ALL_ROLES
+    write_roles = frozenset()
+
+    def get(self, request):
+        return Response(runner.records(request.user))
+
+
+class AutoRuleView(PermissionMixin, APIView):
+    read_roles = write_roles = ADMIN
+    parser_classes = [JSONParser]
+
+    def get(self, request):
+        return Response(runner.settings_view(request.user))
+
+    def post(self, request, name):
+        return Response(runner.save_setting(request.user, key(request), name, request.data))

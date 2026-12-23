@@ -639,7 +639,9 @@ def purchase_action(actor, key, operation, purchase_id, data, roles, execute, *,
     )
 
 
-def submit(actor, key, purchase_id, data):
+def submit(actor, key, purchase_id, data, *, notify=True):
+    """notify=False：紧接着就自动批准，不必再通知审批人。"""
+
     def execute(user, purchase):
         fields(data, set())
         state(purchase.project, {'active', 'delivering', 'warranty'})
@@ -650,7 +652,7 @@ def submit(actor, key, purchase_id, data):
         purchase.status = 'submitted'
         purchase.first_approved_by, purchase.first_approved_at = None, None
         save(purchase, user)
-        approvers = wecom.users_with_roles(PURCHASE_APPROVERS, exclude_ids={user.pk})
+        approvers = wecom.users_with_roles(PURCHASE_APPROVERS, exclude_ids={user.pk}) if notify else []
         wecom.notify_on_commit(
             approvers,
             f'待审批采购单：{purchase.code}',

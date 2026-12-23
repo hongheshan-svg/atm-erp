@@ -48,6 +48,7 @@ export const columns: Record<string, Column[]> = {
     C('kind', '类型'),
     C('contact', '联系人'),
     C('phone', '电话'),
+    C('email', '邮箱'),
     { key: 'invoice_type', label: '发票类型', format: r => partnerInvoiceTypes[String(r.invoice_type)] || '—' },
     C('tax_id', '纳税人识别号'),
     { key: 'payment_term', label: '采购账期', format: r => r.kind === 'customer' ? '—' : termLabel(r) },

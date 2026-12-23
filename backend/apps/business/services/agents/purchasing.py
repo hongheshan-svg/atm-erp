@@ -14,6 +14,7 @@ from apps.core.permissions import PURCHASERS, projects_for
 
 from ...models import InquiryLine, Item, Project, PurchaseLine, PurchaseOrder
 from .. import bom, inquiries
+from ..autopilot.purchases import approved_since
 from ..common import price_text
 from ..inventory import low_stocks
 from ..procurement_rules import active_agreements
@@ -24,6 +25,7 @@ from .base import Agent, Suggestion
 
 FOLLOWED_DAYS = 3  # 这几天内跟进过的订单不再催
 STALE_DRAFT_DAYS = 3
+LETTER_DAYS = 6  # 自动批准后几天内还没发出订单的继续发
 NO_BASIS = '没有协议价，也没有可参照的历史采购'
 
 
@@ -327,8 +329,59 @@ def _drafts(user, today):
         )
 
 
+def _letters(user):
+    """自动批准的采购单把订单发给供应商；人批准的仍由人发。"""
+    orders = (
+        PurchaseOrder.objects.filter(
+            pk__in=list(approved_since(LETTER_DAYS)),
+            status='approved',
+            project__in=projects_for(user, Project.objects.all(), PURCHASERS),
+        )
+        .select_related('supplier')
+        .prefetch_related('lines__item')
+        .order_by('pk')
+    )
+    for order in orders:
+        lines = [
+            f'{n}. {line.item.name}'
+            f'{f"（{line.item.specification}）" if line.item.specification else ""}'
+            f'｜{_qty(line.quantity)} {line.item.unit}｜含税单价 {price_text(line.unit_price)} 元'
+            f'｜交期 {line.due_date or order.due_date}'
+            for n, line in enumerate(order.lines.all(), 1)
+        ]
+        yield Suggestion(
+            kind='order_letter',
+            key=f'letter:{order.pk}',
+            title=f'发订单：{order.supplier.name} {order.code}',
+            reason='小额采购已自动批准，把订单发给供应商。',
+            facts=(('供应商', order.supplier.name), ('明细', f'{len(lines)} 行')),
+            link=f'/purchases?focus={order.pk}',
+            message='\n'.join(
+                [
+                    f'{order.supplier.contact or order.supplier.name}您好，请按以下订单备货，采购单号 {order.code}：',
+                    *lines,
+                    '请回复确认能否按期交货，谢谢！',
+                ]
+            ),
+            payload={
+                'to': 'partner',
+                'partner': order.supplier_id,
+                'purchase': order.pk,
+                'subject': f'采购订单 {order.code}',
+                'notice': True,
+                'times': 1,
+            },
+        )
+
+
 def collect(user, today):
-    return [*_shortages(user, today), *_chase(user, today), *_low_stock(user), *_drafts(user, today)]
+    return [
+        *_shortages(user, today),
+        *_chase(user, today),
+        *_low_stock(user),
+        *_drafts(user, today),
+        *_letters(user),
+    ]
 
 
 def _dated(payload):
@@ -370,8 +423,11 @@ def restock(actor, key, payload):
             'lines': lines,
         },
     )
-    code = PurchaseOrder.objects.get(pk=result['id']).code
-    return {'detail': f'已生成备库采购草稿 {code}，请核对交期和账期后提交审批。'}
+    order = PurchaseOrder.objects.get(pk=result['id'])
+    return {
+        'detail': f'已生成备库采购草稿 {order.code}，请核对交期和账期后提交审批。',
+        'orders': [{'id': order.pk, 'code': order.code, 'project': order.project_id}],
+    }
 
 
 def start_inquiry(actor, key, payload):
@@ -386,13 +442,14 @@ def chased(actor, key, payload, detail):
 AGENT = Agent(
     name='purchasing',
     label='采购助手',
-    about='直接办：缺料和低库存生成采购草稿、没有价格依据的建询价单、给供应商发催货邮件。留给人：选供应商定价、提交和审批采购单。',
+    about='直接办：缺料和低库存生成采购草稿、没有价格依据的建询价单、给供应商发催货邮件；开了“小额采购自动批准”的，批准后把订单发给供应商。留给人：选供应商定价、提交和审批其余采购单。',
     roles=frozenset({'purchaser', 'purchase_manager'}),
     kinds={
         'order_shortage': '缺料下单',
         'inquiry': '缺料询价',
         'shortage_manual': '缺料待定供应商',
         'chase': '催货',
+        'order_letter': '发订单',
         'restock': '安全库存补货',
         'low_stock': '安全库存',
         'returned_purchase': '退回修改',
@@ -400,5 +457,5 @@ AGENT = Agent(
     },
     collect=collect,
     apply={'order_shortage': order_shortage, 'restock': restock, 'inquiry': start_inquiry},
-    send={'chase': chased},
+    send={'chase': chased, 'order_letter': chased},
 )

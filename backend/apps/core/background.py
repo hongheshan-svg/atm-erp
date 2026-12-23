@@ -20,6 +20,7 @@ TASKS = (
     'apps.business.services.inbox_drop.scan',
     'apps.business.services.mailroom.collect',
     'apps.business.services.agents.runner.daily',
+    'apps.business.services.autopilot.runner.run',
 )
 
 

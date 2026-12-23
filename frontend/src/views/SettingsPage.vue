@@ -12,6 +12,7 @@ import ModulePurgePanel from '../components/ModulePurgePanel.vue'
 import MailSettingsPanel from '../components/MailSettingsPanel.vue'
 import WeComSettingsPanel from '../components/WeComSettingsPanel.vue'
 import AgentSettings from '../components/AgentSettings.vue'
+import AutoRules from '../components/AutoRules.vue'
 import AISettingsPanel from '../components/AISettingsPanel.vue'
 import CompanyLogoPanel from '../components/CompanyLogoPanel.vue'
 import BackupStatusPanel from '../components/BackupStatusPanel.vue'
@@ -82,7 +83,7 @@ function password() {
     <template #users><ResourcePanel v-if="can(['admin'])" resource="users" title="用户管理" /></template>
     <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /><CompanyLogoPanel v-if="can(['admin'])" /><WeComSettingsPanel v-if="can(['admin'])" /><MailSettingsPanel v-if="can(['admin'])" /></template>
     <template #ai><AISettingsPanel v-if="can(['admin'])" /></template>
-    <template #agents><AgentSettings v-if="can(['admin'])" /></template>
+    <template #agents><AgentSettings v-if="can(['admin'])" /><AutoRules v-if="can(['admin'])" /></template>
     <template #codes><CodingRules v-if="can(['admin'])" /><ResourcePanel v-if="can(['admin'])" resource="codes" title="编号规则" /></template>
     <template #audit>
       <div v-if="can(['admin'])" class="toolbar" style="margin-bottom: 10px">
