@@ -11,6 +11,7 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 from rest_framework.exceptions import ValidationError
 
+from apps.core import wecom_bot
 from apps.core.permissions import MANAGERS, has_role, projects_for, reports_allowed
 
 from ...models import ChatItem, Delivery, Entry, Payment, Project, PurchaseOrder, SalesOrder, StockMove, Task, TimeDraft
@@ -260,7 +261,7 @@ def _report(user, item, button, words, key):
 def due(user, now):
     """项目经理和管理层：工作日 18 点发日报，周五 16 点半发周报，每月 1 到 5 号发上月月报。"""
     scope, today, clock = scope_of(user), now.date(), now.hour * 60 + now.minute
-    if scope is None or clock > 21 * 60:
+    if scope is None or clock > 21 * 60 or not wecom_bot.reports_on():
         return
     wanted = []
     if now.weekday() < 5 and clock >= 18 * 60:

@@ -10,6 +10,7 @@ const saving = ref(false)
 const error = ref('')
 const enabled = ref(false)
 const botId = ref('')
+const reports = ref(false)
 const secret = ref('')
 const saved = ref({ enabled: false, bot_id: '', secret_configured: false, connected: false, message: '', unbound: [] as string[] })
 const waiting = ref<Row[]>([])
@@ -31,6 +32,7 @@ const people = computed(() => {
 function fill(data: Record<string, any>) {
   saved.value = { ...saved.value, ...data }
   enabled.value = Boolean(data.enabled)
+  reports.value = Boolean(data.reports)
   botId.value = String(data.bot_id || '')
   secret.value = ''
 }
@@ -81,7 +83,7 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    const body: Record<string, unknown> = { enabled: enabled.value, bot_id: botId.value.trim() }
+    const body: Record<string, unknown> = { enabled: enabled.value, bot_id: botId.value.trim(), reports: reports.value }
     if (secret.value.trim()) body.secret = secret.value.trim()
     fill(await write('/core/wecom/bot/', body, requestKey()))
     ElMessage.success('聊天助手设置已保存。')
@@ -128,6 +130,10 @@ onBeforeUnmount(() => clearInterval(timer))
       <label class="inline-check">
         <input v-model="enabled" type="checkbox" :disabled="loading || saving" />
         <span>启用聊天助手</span>
+      </label>
+      <label class="inline-check">
+        <input v-model="reports" type="checkbox" :disabled="loading || saving" />
+        <span>自动发日报、周报、月报（含签约、回款、付款金额，会留在个人聊天记录里，发出后收不回来）</span>
       </label>
       <div class="bot-grid">
         <label class="field">

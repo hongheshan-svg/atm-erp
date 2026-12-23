@@ -46,7 +46,8 @@ def run(setting):
         return
     sweep(setting, [])
     # 聊天助手会把周报全文直接发给和它说过话的人，这里不再发。
-    outside = {person.pk for person in wecom_bot.outside_chat([person for person, *_ in _recipients()])}
+    people = [person for person, *_ in _recipients()]
+    outside = {person.pk for person in (wecom_bot.outside_chat(people) if wecom_bot.reports_on() else people)}
     for person, scope, link in _recipients():
         if person.pk not in outside:
             continue

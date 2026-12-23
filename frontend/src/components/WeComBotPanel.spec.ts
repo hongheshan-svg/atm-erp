@@ -19,7 +19,7 @@ it('显示连不上的原因和还没绑定的人，密钥留空不提交', asyn
   expect(wrapper.text()).toContain('还没绑定企业微信：张三、李四')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(vi.mocked(write).mock.calls[0]![1]).toEqual({ enabled: true, bot_id: 'bot-1' })
+  expect(vi.mocked(write).mock.calls[0]![1]).toEqual({ enabled: true, bot_id: 'bot-1', reports: false })
   expect(wrapper.get('[role="status"]').text()).toBe('已连上')
   wrapper.unmount()
 })

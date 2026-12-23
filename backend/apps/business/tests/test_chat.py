@@ -3,7 +3,7 @@
 import io
 import json
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -28,7 +28,7 @@ from apps.business.models import (
 )
 from apps.business.services.chat import actions, inbound, items, nodes, outgoing, reports, watch
 from apps.core.mail import NotSent
-from apps.core.models import AuditLog
+from apps.core.models import AuditLog, Company
 
 from .agent_fixtures import AgentFixtures
 from .test_layouts import RecognitionFixtures, book
@@ -655,18 +655,21 @@ class ReportTests(ChatFixtures, TestCase):
             status='active', due_date=self.today(30),
         )  # fmt: skip
 
-    def test_reports_are_sent_on_time_once(self):
-        day = self.workday(4)
-        boss = self.users['general_manager']
-        reports.due(boss, self.at(15, day=day))
-        before = ChatItem.objects.exclude(key__contains='monthly').count()
-        self.assertEqual(before, 0)
-        with patch.object(reports, 'build', return_value=('报表', '内容')) as build:
+    def test_reports_are_sent_on_time_once_after_the_admin_turns_them_on(self):
+        boss, friday, new_year = self.users['general_manager'], date(2026, 12, 18), date(2027, 1, 1)
+        reports.due(boss, self.at(18, 5, day=friday))
+        self.assertFalse(ChatItem.objects.exists())
+        Company.objects.update_or_create(pk=1, defaults={'wecom_bot': {'reports': True}})
+        with patch.object(reports, 'build', return_value=('报表', '内容')):
+            reports.due(boss, self.at(15, day=friday))
+            self.assertFalse(ChatItem.objects.exists())
             for _ in range(2):
-                reports.due(boss, self.at(18, 5, day=day))
-            expected = 2 + (day.day <= 5 and not ChatItem.objects.filter(key__contains='monthly').exists())
-            self.assertEqual(build.call_count, expected)
-            reports.due(self.users['member'], self.at(18, 5, day=day))
+                reports.due(boss, self.at(18, 5, day=friday))
+            self.assertEqual(ChatItem.objects.count(), 2)
+            # 月初多一份上月月报。
+            reports.due(boss, self.at(18, 5, day=new_year))
+            self.assertEqual(ChatItem.objects.filter(key='report:monthly:2026-12').count(), 1)
+            reports.due(self.users['member'], self.at(18, 5, day=friday))
         self.assertFalse(ChatItem.objects.filter(user=self.users['member']).exists())
 
     def test_spoken_request_for_last_month(self):

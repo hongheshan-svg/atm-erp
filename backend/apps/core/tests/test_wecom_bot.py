@@ -154,6 +154,9 @@ class ServeTests(BusinessFixtures, TestCase):
         self.assertNotIn('top-secret', company.wecom_bot_secret_encrypted)
         self.assertNotIn('top-secret', str(AuditLog.objects.filter(operation='company.wecom_bot').first().detail))
         self.assertEqual(wecom_bot.ready(), {'enabled': True, 'bot_id': 'bot-1', 'secret': 'top-secret'})
+        self.assertFalse(result['reports'])
+        self.assertTrue(self.save(reports=True)['reports'])
+        self.assertTrue(self.save(enabled=True)['reports'])
         # 换了机器人，旧密钥不能跟过去。
         self.save(enabled=True, bot_id='bot-2', status=400)
         self.get('manager', '/api/core/wecom/bot/', status=403)

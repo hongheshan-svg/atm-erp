@@ -72,12 +72,19 @@ def ready():
     return config if config['enabled'] and config['bot_id'] and config['secret'] else None
 
 
+def reports_on():
+    """报表里有金额，发到个人手机上收不回来，要管理员单独打开才自动发。"""
+    company = Company.objects.filter(pk=1).only('wecom_bot').first()
+    return bool(company and (company.wecom_bot or {}).get('reports'))
+
+
 def settings_snapshot(company=None):
     config = _config(company)
     state = cache.get(STATE) or {} if config['enabled'] else {}
     return {
         'enabled': config['enabled'],
         'bot_id': config['bot_id'],
+        'reports': bool(company.wecom_bot.get('reports')) if company else reports_on(),
         'secret_configured': bool(config['secret']),
         'connected': bool(state.get('connected')),
         'message': state.get('message', ''),
@@ -100,7 +107,7 @@ def outside_chat(users):
 
 
 def update_settings(actor, key, data):
-    if not isinstance(data, dict) or set(data) - {'enabled', 'bot_id', 'secret'}:
+    if not isinstance(data, dict) or set(data) - {'enabled', 'bot_id', 'secret', 'reports'}:
         raise ValidationError('请提交机器人 ID、密钥和是否启用。')
 
     def execute(user):
@@ -111,6 +118,9 @@ def update_settings(actor, key, data):
         enabled = data.get('enabled', saved['enabled'])
         bot_id = str(data.get('bot_id', saved['bot_id']) or '').strip()
         secret = data.get('secret') or ''
+        reports = data.get('reports', bool((company.wecom_bot or {}).get('reports')))
+        if not isinstance(reports, bool):
+            raise ValidationError({'reports': '必须为布尔值。'})
         if not isinstance(enabled, bool):
             raise ValidationError({'enabled': '必须为布尔值。'})
         if not re.fullmatch(r'[\w@.\-]{0,128}', bot_id):
@@ -121,7 +131,7 @@ def update_settings(actor, key, data):
             company.wecom_bot_secret_encrypted = encrypt_secret(secret.strip(), 'wecom-bot')
         elif bot_id != saved['bot_id']:
             company.wecom_bot_secret_encrypted = ''
-        company.wecom_bot = {'enabled': enabled, 'bot_id': bot_id}
+        company.wecom_bot = {'enabled': enabled, 'bot_id': bot_id, 'reports': reports}
         if enabled and not (bot_id and _config(company)['secret']):
             raise ValidationError('启用前请填写机器人 ID 和密钥；换了机器人须重新填写密钥。')
         company.save(update_fields=['wecom_bot', 'wecom_bot_secret_encrypted'])
@@ -129,7 +139,7 @@ def update_settings(actor, key, data):
             actor=user,
             operation='company.wecom_bot',
             resource=f'company:{company.pk}',
-            detail={'enabled': enabled, 'secret_changed': bool(secret)},
+            detail={'enabled': enabled, 'reports': reports, 'secret_changed': bool(secret)},
         )
         return settings_snapshot(company)
 
