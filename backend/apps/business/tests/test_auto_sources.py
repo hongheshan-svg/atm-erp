@@ -53,7 +53,8 @@ class MailFolderTests(MailFixtures, InboxFixtures, TestCase):
 
     def test_statement_is_registered_once_but_never_posted_without_a_person(self):
         folder = self.folder(auto=True, mail_from=[BANK], drop_user=self.finance)
-        self.send(('流水.xlsx', self.statement()))
+        content = self.statement()  # 重新生成一次，文件里的时间会变
+        self.send(('流水.xlsx', content))
         file = InboxFile.objects.get()
         self.assertEqual((file.folder_id, file.mailed_from, file.created_by_id), (folder, BANK, self.finance))
         self.assertEqual(file.status, 'done')
@@ -64,7 +65,7 @@ class MailFolderTests(MailFixtures, InboxFixtures, TestCase):
         self.assertFalse(BankMatch.objects.exists())
         self.assertIsNotNone(MailMessage.objects.get().handled_at)
         # 银行重发同一份：不再登记，也不报错。
-        self.send(('流水.xlsx', self.statement()), number='<m2@bank>')
+        self.send(('流水.xlsx', content), number='<m2@bank>')
         self.assertEqual((InboxFile.objects.count(), BankRecord.objects.count()), (1, 1))
         self.assertFalse(self.mail('admin'))
 
