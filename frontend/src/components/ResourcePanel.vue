@@ -625,6 +625,14 @@ async function action(row: Row, name: string) {
       await router.push(`/sales/${row.id}/quote-print`)
       return
     }
+    if (props.resource === 'sales' && name === '送货单') {
+      await router.push({ path: '/sales', query: { section: 'delivery-notes', delivery: row.code } })
+      return
+    }
+    if (props.resource === 'deliveries' && name === '送货单') {
+      await router.push(`/projects/delivery-notes/${row.id}`)
+      return
+    }
     if (props.resource === 'deliveries' && name === '打印发货/验收单') {
       await router.push(`/projects/deliveries/${row.id}/print`)
       return

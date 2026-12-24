@@ -3,7 +3,7 @@ import { flowCommand } from './doc-flow'
 import { previewAction } from '../document-preview'
 import { all, read, download } from '../api'
 import { options } from '../catalog'
-import { can, salesAdmin, user, salesOnly, hasRoles } from '../session'
+import { can, deliveryNoteUser, salesAdmin, user, salesOnly, hasRoles } from '../session'
 import { today } from '../forms'
 import type { Command, Field, Row, Column } from '../types'
 import { customer, display } from './shared'
@@ -42,6 +42,7 @@ function salesBusinessActions(row: Row): string[] {
     return [
       '查看明细',
       '打印报价单',
+      ...(deliveryNoteUser() && row.project_code ? ['送货单'] : []),
       '交付与回款',
       '变更记录',
       '关联单据',

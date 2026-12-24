@@ -9,6 +9,7 @@ export const router = createRouter({
     { path: '/setup', component: () => import('./views/SetupPage.vue') },
     { path: '/', redirect: '/workbench' },
     { path: '/projects/deliveries/:id/print', component: () => import('./views/DeliveryPrintPage.vue') },
+    { path: '/sales/delivery-notes/:id', alias: ['/inventory/delivery-notes/:id', '/projects/delivery-notes/:id'], component: () => import('./views/DeliveryNotePage.vue') },
     { path: '/projects/:id', component: () => import('./views/ProjectPage.vue') },
     { path: '/workbench', component: () => import('./views/WorkbenchPage.vue') },
     { path: '/reports', component: () => import('./views/ReportsPage.vue') },
@@ -62,7 +63,7 @@ const pageTitles: Record<string, string> = {
 }
 export function pageTitle(path: string) {
   const [section, id, child] = path.split('/').filter(Boolean)
-  const name = section === 'projects' && id === 'deliveries' ? '发货与验收单' : section === 'projects' && id ? '项目详情' : section === 'sales' && child === 'quote-print' ? '客户报价单' : section === 'purchases' && child === 'contract' ? '采购合同' : section === 'purchases' && child === 'receipt-print' ? '采购入库单' : ['sales', 'purchases'].includes(section || '') && id && /^\d+$/.test(id) && !child ? `${section === 'sales' ? '销售' : '采购'}单` : id === 'statement-print' ? '正式对账函' : section === 'inventory' && id === 'issue-slips' ? '领料单' : pageTitles[section || ''] || ''
+  const name = id === 'delivery-notes' ? '送货单' : section === 'projects' && id === 'deliveries' ? '发货与验收单' : section === 'projects' && id ? '项目详情' : section === 'sales' && child === 'quote-print' ? '客户报价单' : section === 'purchases' && child === 'contract' ? '采购合同' : section === 'purchases' && child === 'receipt-print' ? '采购入库单' : ['sales', 'purchases'].includes(section || '') && id && /^\d+$/.test(id) && !child ? `${section === 'sales' ? '销售' : '采购'}单` : id === 'statement-print' ? '正式对账函' : section === 'inventory' && id === 'issue-slips' ? '领料单' : pageTitles[section || ''] || ''
   return name ? `${name} · 项目 ERP` : '项目 ERP'
 }
 // 只在换页面时改：页签切换只改查询参数，不能把项目页已换上的项目名称冲掉。

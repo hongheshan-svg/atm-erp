@@ -11,7 +11,8 @@ import StockSummaryPanel from '../components/StockSummaryPanel.vue'
 import DeliveryNoteReader from '../components/DeliveryNoteReader.vue'
 import WarehouseScanPanel from '../components/WarehouseScanPanel.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { can, purchaseReader } from '../session'
+import DeliveryNotesPanel from '../components/DeliveryNotesPanel.vue'
+import { can, deliveryNoteUser, purchaseReader } from '../session'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { batchReturnCommand, bomIssueCommand, slipRoute } from '../modules/inventory'
 import { message } from '../utils/request'
@@ -27,6 +28,7 @@ const tabs = computed(() => [
   { key: 'stocktake', label: '调拨与盘点' },
   ...(purchaseReader() ? [{ key: 'moves', label: '库存流水' }, { key: 'slips', label: '领料单' }] : []),
   ...(can(['admin', 'warehouse']) ? [{ key: 'receipts', label: '采购收货' }] : []),
+  ...(deliveryNoteUser() ? [{ key: 'delivery-notes', label: '客户送货单' }] : []),
   // 收发存汇总与后端同口径：仓管、采购、财务和经理可看，金额按库存成本权限显示。
   ...(can(['admin', 'warehouse', 'finance', 'purchaser', 'purchase_manager', 'general_manager', 'manager']) ? [{ key: 'summary', label: '收发存汇总' }] : []),
 ])
@@ -89,7 +91,7 @@ function closeBomIssue() {
       title="现有库存"
       :allow-create="false"
       :revision="revision"
-      @changed="refresh" /><p v-if="can(['admin'])" class="muted">安装时的期初入库请到 <router-link to="/settings?section=initialization">管理员初始化</router-link>。</p></template><template #scan><WarehouseScanPanel :revision="revision" :project-id="projectId" @changed="refresh" /></template><template #stale><StaleStockPanel :revision="revision" /></template><template #low-stock><LowStockPanel :revision="revision" @changed="refresh" /></template><template #outsource><OutsourcePanel :revision="revision" @changed="refresh" /></template><template #stocktake><StocktakePanel :revision="revision" @changed="refresh" /></template><template #summary><StockSummaryPanel :revision="revision" /></template><template #moves>
+      @changed="refresh" /><p v-if="can(['admin'])" class="muted">安装时的期初入库请到 <router-link to="/settings?section=initialization">管理员初始化</router-link>。</p></template><template #scan><WarehouseScanPanel :revision="revision" :project-id="projectId" @changed="refresh" /></template><template #stale><StaleStockPanel :revision="revision" /></template><template #low-stock><LowStockPanel :revision="revision" @changed="refresh" /></template><template #outsource><OutsourcePanel :revision="revision" @changed="refresh" /></template><template #stocktake><StocktakePanel :revision="revision" @changed="refresh" /></template><template #delivery-notes><DeliveryNotesPanel module="inventory" :revision="revision" /></template><template #summary><StockSummaryPanel :revision="revision" /></template><template #moves>
       <div v-if="can(['admin', 'warehouse'])" class="toolbar" style="margin-bottom: 10px">
         <el-button type="primary" plain @click="openBatchReturn(projectId)">项目批量退料</el-button>
       </div>
