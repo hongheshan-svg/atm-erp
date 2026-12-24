@@ -563,6 +563,82 @@ class PaperTests(ChatFixtures, TestCase):
         self.photo('warehouse', {**note, 'lines': [{**line, 'name': '没有的东西', 'code': 'X9'}]}, name='送货单2.png', content=PNG + b'3')  # fmt: skip
         self.assertIn('对不上', self.bot.said[-1])
 
+    def delivery(self, *lines, order='', content=PNG):
+        blank = {'code': '', 'specification': '', 'unit': ''}
+        note = {'supplier': self.supplier.name, 'number': 'SH-002', 'order': order, 'date': ''}
+        return self.photo('warehouse', {**note, 'lines': [{**blank, **line} for line in lines]}, name='送货单.png', content=content)  # fmt: skip
+
+    def test_short_delivery_is_corrected_in_chat_and_the_buyer_is_told(self):
+        order = self.purchase(self.project, '10', '100.00', over_bom_reason='备件')
+        order.created_by = self.users['purchaser']
+        order.save()
+        Stock.objects.create(item=self.item, location='A-01', quantity=1, value=100)
+        self.delivery({'name': self.item.name, 'quantity': '6'}, {'name': '没有的东西', 'quantity': '2'})
+        item = self.pending('warehouse')
+        self.assertIn('不会入库：没有的东西 × 2', item.detail)
+        for words, answer in (
+            ('坏了两个', '没有听懂'),
+            ('3 收 5', '没有这一行'),
+            ('11', '最多还能收 10'),
+            ('0', '实收都是 0'),
+            ('放 Z-99', '没有“Z-99”'),
+        ):
+            self.press('warehouse', item, 'fix')
+            self.assertIn(answer, self.say('warehouse', words))
+        self.press('warehouse', item, 'fix')
+        self.assertIn('核对', self.say('warehouse', '第1行收４个，放 a-01'))
+        item.refresh_from_db()
+        self.assertEqual(item.status, 'done')
+        self.assertFalse(StockMove.objects.exists())
+        fixed = self.pending('warehouse')
+        self.assertIn('× 4 ', fixed.detail)
+        self.press('warehouse', fixed)
+        move = StockMove.objects.get(kind='receipt')
+        self.assertEqual((move.quantity, move.stock.location), (4, 'A-01'))
+        told = self.pending('purchaser')
+        self.assertIn('送货单 6，实收 4', told.detail)
+        self.assertIn('没有的东西', told.detail)
+
+    def test_unread_count_must_be_given_before_receiving(self):
+        self.purchase(self.project, '10', '100.00', over_bom_reason='备件')
+        self.assertIn('没读准', self.delivery({'name': self.item.name, 'quantity': '?'}))
+        item = self.pending('warehouse')
+        self.assertNotIn('ok', [name for name, *_ in item.buttons])
+        self.press('warehouse', item, 'fix')
+        self.say('warehouse', '3')
+        self.press('warehouse', self.pending('warehouse'))
+        self.assertEqual(StockMove.objects.get(kind='receipt').quantity, 3)
+        self.assertFalse(ChatItem.objects.filter(kind='news').exists())
+
+    def test_two_open_orders_are_picked_with_one_tap(self):
+        orders = [self.purchase(self.project, '10', '100.00', over_bom_reason='备件') for _ in range(2)]
+        self.assertIn('哪一张', self.delivery({'name': self.item.name, 'quantity': '3'}))
+        item = self.pending('warehouse')
+        self.assertEqual(item.kind, 'receipt_order')
+        self.press('warehouse', item, 'p:2')
+        self.press('warehouse', self.pending('warehouse'))
+        move = StockMove.objects.get(kind='receipt')
+        self.assertIn(orders[1].original_po, item.detail.splitlines()[2])
+        self.assertEqual(move.purchase_line.purchase, orders[1])
+
+    def test_claim_project_is_picked_or_said_in_chat(self):
+        label = f'{self.project.code} · {self.project.name}'
+        nothing = {'project': None, 'label': '', 'basis': '', 'candidates': [{'id': self.project.pk, 'label': label}]}
+        with patch('apps.business.services.expenses.suggest_project', return_value=nothing):
+            self.photo('manager', {'tickets': [TICKET]}, text='报销')
+            self.press('manager', self.pending('manager'), f'p:{self.project.pk}')
+            self.assertEqual(ExpenseClaim.objects.get().project, self.project)
+            other = {**TICKET, 'number': '26312000000000000010'}
+            self.photo('manager', {'tickets': [other]}, text='报销', content=PNG + b'7')
+        self.press('manager', self.pending('manager'), 'say')
+        self.assertIn('没有找到', self.say('manager', '不存在的项目'))
+        self.press('manager', self.pending('manager'), 'say')
+        self.say('manager', self.project.code)
+        card = self.pending('manager')
+        self.assertIn(label, card.detail)
+        self.press('manager', card)
+        self.assertEqual(ExpenseClaim.objects.filter(project=self.project).count(), 2)
+
     def test_file_goes_to_the_matching_folder_or_is_asked(self):
         self.folder('statement', roles=['purchaser'])
         self.sheet = book([['对账单'], ['日期', '金额']]).read()

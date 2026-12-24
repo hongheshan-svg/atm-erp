@@ -13,13 +13,12 @@ from rest_framework.exceptions import ValidationError
 from apps.core import ai
 from apps.core.permissions import BOM_WRITERS, OPERATION_ROLES, SALES, WAREHOUSE, has_role
 
-from ...models import ChatMessage, ExpenseClaim, InboxFolder, PurchaseLine, PurchaseOrder, StockMove
+from ...models import ChatMessage, ExpenseClaim, InboxFolder
 from .. import documents, expenses, inbox, paper_reading, sheets
 from ..autopilot.base import child_key, reason_of
 from ..autopilot.letters import WORDS
-from ..common import DEFAULT_LOCATION
 from ..paper_reading import _object
-from . import boms, quotes, stocktakes, which
+from . import boms, quotes, receiving, stocktakes, which
 from .items import offer
 
 Flow = InboxFolder.Flow
@@ -142,7 +141,7 @@ def handle(user, message_id, kind):
     if kind == TICKET:
         return _ticket(user, message)
     if kind == DELIVERY:
-        return _delivery(user, message)
+        return receiving.read(user, message)
     if kind == NOTE:
         return _note(user, message)
     if kind == COUNT:
@@ -215,22 +214,45 @@ def _ticket(user, message):
         f'{len(tickets)} 张票据，合计 {total:.2f} 元',
         f'类别：{ExpenseClaim.Category(category).label}　日期：{when}',
         f'事由：{title}',
-        f'项目：{project["label"]}（{project["basis"]}）' if project['project'] else '项目：不挂项目',
         *(f'注意：{problem}' for problem in problems),
     ]
+    basis = f'{project["label"]}（{project["basis"]}）' if project['project'] else ''
+    claim_card(user, message.pk, claim, facts, basis, project['candidates'][:3], 0)
     if project['candidates']:
-        facts.append('这天你在几个项目上，挂哪个请到系统里选；直接提交就不挂项目。')
+        return '票据读好了。这天你在几个项目上，请点卡片选挂哪个项目。'
+    return '票据读好了，请核对卡片，点“提交报销”。'
+
+
+def claim_card(user, message_id, claim, facts, basis, candidates, step):
+    lines = [*facts, f'项目：{basis or "不挂项目"}']
+    if candidates:
+        lines = [*facts, '挂哪个项目：', *(f'{index}. {row["label"]}' for index, row in enumerate(candidates, 1))]
     offer(
         user,
         'claim',
-        f'claim:{message.pk}',
-        f'报销 {total:.2f} 元',
-        '\n'.join(facts),
-        buttons=[['ok', '提交报销', 1], ['no', '取消', 2]],
-        payload={'claim': claim, 'message': message.pk},
+        f'claim:{message_id}' + (f':{step}' if step else ''),
+        f'报销 {claim["amount"]} 元',
+        '\n'.join(lines),
+        buttons=[[f'p:{row["id"]}', f'挂第 {index} 个', 1] for index, row in enumerate(candidates, 1)]
+        + [['ok', '不挂项目，提交' if candidates else '提交报销', 2 if candidates else 1]]
+        + [['say', '换个项目', 2], ['no', '取消', 2]],
+        payload={'claim': claim, 'message': message_id, 'facts': facts, 'step': step},
         link='/hr?section=claims',
     )
-    return '票据读好了，请核对卡片，点“提交报销”。'
+
+
+def change_project(user, item, words):
+    """本人说挂哪个项目，对得上唯一一个就换一张卡片再确认。"""
+    from ..field_notes import _match_project
+
+    projects = list(expenses.claim_projects(user))
+    found = _match_project(words, projects)[0]
+    if found is None:
+        raise ValidationError('没有找到你能报销的这个项目，或对得上几个。请再点一次并说清项目编号。')
+    claim = {**item.payload['claim'], 'project': found.pk}
+    label = f'{found.code} · {found.name}（你指定的）'
+    claim_card(user, item.payload['message'], claim, item.payload['facts'], label, [], item.payload['step'] + 1)
+    return '已换成这个项目，请核对新卡片，点“提交报销”。'
 
 
 def attach(user, key, message_id, claim_id):
@@ -241,61 +263,3 @@ def attach(user, key, message_id, claim_id):
     except Exception as exc:
         return f'原件没有挂上（{reason_of(exc)}），请到报销单里上传。'
     return ''
-
-
-# ---- 收货 ----
-
-
-def _location(purchase):
-    """这张单子上次收到哪里，就还放哪里；没有就看物料最近放在哪里。"""
-    moves = StockMove.objects.filter(kind='receipt').select_related('stock').order_by('-pk')
-    last = moves.filter(purchase_line__purchase=purchase).first()
-    last = last or moves.filter(stock__item__in=purchase.lines.values('item')).first()
-    return last.stock.location if last else DEFAULT_LOCATION
-
-
-def _delivery(user, message):
-    found = paper_reading.read_delivery(user, upload_of(message))
-    rows = found['purchases']
-    exact = [row for row in rows if row['by_order']] or rows
-    link = '，请到“库存 → 待收货”里手工收货。'
-    if len(exact) != 1:
-        codes = '、'.join(row['code'] for row in exact[:5])
-        return (f'这家供应商有几张待收货的采购单：{codes}' if exact else '没有找到对应的待收货采购单') + link
-    row = exact[0]
-    if row['unmatched']:
-        labels = '、'.join(line['label'] for line in row['unmatched'][:5])
-        return f'采购单 {row["code"]} 里对不上：{labels}{link}'
-    lines = [line for line in row['lines'] if Decimal(line['quantity']) > 0]
-    if len(lines) != len(row['lines']) or not lines:
-        notes = '；'.join(line['note'] for line in row['lines'] if line['note'])
-        return f'采购单 {row["code"]} 有数量没读准：{notes}{link}'
-    items = {line.pk: line.item for line in PurchaseLine.objects.filter(purchase=row['id']).select_related('item')}
-    location = _location(PurchaseOrder.objects.get(pk=row['id']))
-    facts = [f'供应商：{row["supplier"]}', f'项目：{row["project"]}', f'放到：{location}']
-    for line in lines:
-        item = items[line['line']]
-        facts.append(
-            f'• {item.name} {item.specification} × {line["quantity"]} {item.unit}'
-            + (f'（{line["note"]}）' if line['note'] else '')
-        )
-    facts += [f'注意：{notice}' for notice in found['notices']]
-    number = found['number']
-    offer(
-        user,
-        'receipt',
-        f'receipt:{message.pk}',
-        f'收货：采购单 {row["code"]}',
-        '\n'.join(facts),
-        buttons=[['ok', '数量一致，入库', 1], ['no', '有出入', 2]],
-        payload={
-            'purchase': row['id'],
-            'data': {
-                'location': location,
-                'lines': [{'line': line['line'], 'quantity': line['quantity']} for line in lines],
-                **({'reason': f'送货单 {number}'} if number else {}),
-            },
-        },
-        link='/inventory?section=receipts',
-    )
-    return '送货单读好了。请清点实物，数量一致再点“入库”。'
