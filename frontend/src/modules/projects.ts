@@ -45,7 +45,7 @@ export const taskFields = (c: Catalog, canDesign = manager(), scope?: Row | null
 import { all, read } from '../api'
 import { catalog } from '../catalog'
 import { options } from '../catalog'
-import { manager, hasRoles, production, productionProject, taskManager, taskConfirmer, timeAmender, serviceRegistrar } from '../session'
+import { deliveryNoteUser, manager, hasRoles, production, productionProject, taskManager, taskConfirmer, timeAmender, serviceRegistrar } from '../session'
 import { can, user } from '../session'
 import type { Command } from '../types'
 import type { Field } from '../types'
@@ -176,7 +176,7 @@ export async function createCommand(resource: string, projectId?: number): Promi
 export function actionNames(resource: string, r: Row): string[] {
   const a: string[] = []
   if (resource === 'deliveries') {
-    a.push('查看配套清单', '打印发货/验收单', 'FAT/SAT 整改清单')
+    a.push('查看配套清单', ...(deliveryNoteUser() ? ['送货单'] : []), '打印发货/验收单', 'FAT/SAT 整改清单')
     if (r.can_edit_metadata !== false && (manager() || production())) a.push('维护交付资料')
     if (r.can_correct_ship_date && manager()) a.push('更正发货日期')
   }

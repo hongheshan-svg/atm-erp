@@ -155,6 +155,11 @@ class Delivery(BaseModel):
     warranty_until = models.DateField(null=True, blank=True)
     serial_numbers = models.TextField(blank=True, default='')
     logistics_info = models.CharField(max_length=500, blank=True, default='')
+    # 送货单上的收货信息：未填时送货单先带出同项目上一批或客户档案的，保存后以这里为准，不回写客户档案。
+    receiver_company = models.CharField(max_length=150, blank=True, default='')
+    receiver_name = models.CharField(max_length=80, blank=True, default='')
+    receiver_phone = models.CharField(max_length=50, blank=True, default='')
+    receiver_address = models.CharField(max_length=250, blank=True, default='')
     note = models.CharField(max_length=500, blank=True)
 
     class Meta(BaseModel.Meta):

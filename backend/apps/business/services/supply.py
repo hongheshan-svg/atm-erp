@@ -51,6 +51,7 @@ from .common import (
     state,
     text,
 )
+from .cost_reasons import reason_value, recognise
 from .payment_terms import terms
 from .procurement_rules import agreement_overruns, check_second_approver, second_approval_line
 from .purchase_changes import pending_requests, require_no_request
@@ -492,10 +493,12 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
             'code',
             'warranty_months',
             'over_bom_reason',
+            'cost_reason',
         },
     )
     state(project, {'active', 'delivering', 'warranty'})
     over_bom_reason = text(data, 'over_bom_reason', default='')
+    order_reason = reason_value(data)
     supplier = lookup(Partner, data.get('supplier'), 'supplier', is_active=True, kind__in=['supplier', 'both'])
     agreed = terms(data, supplier)
     if agreed['payment_term'] != 'manual' and data.get('payment_due_date'):
@@ -507,7 +510,7 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
         raise ValidationError({'from_demand': '安全库存补货采购不关联项目 BOM 缺口。'})
     prepared = {}
     for index, row in enumerate(rows(data)):
-        fields(row, {'item', 'bom_line', 'quantity', 'unit_price', 'due_date', 'remark'})
+        fields(row, {'item', 'bom_line', 'quantity', 'unit_price', 'due_date', 'remark', 'cost_reason'})
         item_id = identity(row.get('item'), 'item')
         bom_id = identity(row['bom_line'], 'bom_line') if row.get('bom_line') is not None else None
         row_key = (item_id, bom_id)
@@ -545,6 +548,7 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
             price = purchase_price(row.get('unit_price'))
             line_due = day(row, 'due_date') if row.get('due_date') else purchase.due_date
             line_remark = text(row, 'remark', default='')
+            line_reason = reason_value(row) or order_reason
             number(rounded(qty * price), 'line_amount')
         except ValidationError as exc:
             raise ValidationError({'lines': {index: exc.detail}}) from exc
@@ -563,6 +567,7 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
                 raise Conflict('采购数量超过当前 BOM 剩余需求，请刷新后重新确认。')
         if from_demand and (not bom or qty > gaps.get(bom.pk, ZERO)):
             raise Conflict('采购数量超过当前缺口，请刷新需求后重试。')
+        overrun = None
         if bom is None:
             # 先于本行落库计算，本单前面已保存的同物料明细计入在途。
             cover = supply_cover(supply, item_id, written)
@@ -578,6 +583,11 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
                 unit_price=price,
                 due_date=line_due,
                 remark=line_remark,
+                # 没有选归类时按行备注识别。整单说明、超 BOM 原因不一定说的是每一行：只有一行时才直接采用，
+                # 多行的留空（按正常采购计），由成本页列为建议逐行确认。
+                cost_reason=line_reason
+                or recognise(line_remark)
+                or (recognise(over_bom_reason if overrun else '', purchase.note) if len(prepared) == 1 else ''),
             ),
             user,
         )
@@ -1229,7 +1239,7 @@ def edit(actor, key, purchase_id, data):
         seen_keys = set()
         for index, row in enumerate(raw_lines):
             if row.get('id') not in (None, ''):
-                fields(row, {'id', 'item', 'bom_line', 'quantity', 'unit_price', 'due_date', 'remark'})
+                fields(row, {'id', 'item', 'bom_line', 'quantity', 'unit_price', 'due_date', 'remark', 'cost_reason'})
                 pk = identity(row.get('id'), 'id')
                 if pk not in lines or pk in selected:
                     raise ValidationError('采购明细不属于本单或重复。')
@@ -1240,7 +1250,7 @@ def edit(actor, key, purchase_id, data):
                 seen_keys.add(row_key)
                 selected[pk] = (index, row)
             else:
-                fields(row, {'id', 'item', 'bom_line', 'quantity', 'unit_price', 'due_date', 'remark'})
+                fields(row, {'id', 'item', 'bom_line', 'quantity', 'unit_price', 'due_date', 'remark', 'cost_reason'})
                 try:
                     item_id = identity(row.get('item'), 'item')
                     bom_id = identity(row['bom_line'], 'bom_line') if row.get('bom_line') not in (None, '') else None
@@ -1290,6 +1300,7 @@ def edit(actor, key, purchase_id, data):
                 price = purchase_price(row.get('unit_price'))
                 line_due = day(row, 'due_date')
                 line_remark = text(row, 'remark', default='') if 'remark' in row else line.remark
+                line_reason = reason_value(row) if 'cost_reason' in row else line.cost_reason
             except ValidationError as exc:
                 raise ValidationError({'lines': {index: exc.detail}}) from exc
             others = [(purchase.status, other) for other in active_lines.values() if other.pk != pk]
@@ -1324,6 +1335,7 @@ def edit(actor, key, purchase_id, data):
             line.unit_price = price
             line.due_date = line_due
             line.remark = line_remark
+            line.cost_reason = line_reason
             number(rounded(qty * line.unit_price), 'line_amount')
             save(line, user)
         added_ids = []
@@ -1336,6 +1348,7 @@ def edit(actor, key, purchase_id, data):
                 price = purchase_price(row.get('unit_price'))
                 line_due = day(row, 'due_date') if row.get('due_date') else purchase.due_date
                 line_remark = text(row, 'remark', default='')
+                line_reason = reason_value(row) or recognise(line_remark)
             except ValidationError as exc:
                 raise ValidationError({'lines': {index: exc.detail}}) from exc
             others = [(purchase.status, other) for other in active_lines.values()]
@@ -1367,6 +1380,7 @@ def edit(actor, key, purchase_id, data):
                     unit_price=price,
                     due_date=line_due,
                     remark=line_remark,
+                    cost_reason=line_reason,
                 ),
                 user,
             )

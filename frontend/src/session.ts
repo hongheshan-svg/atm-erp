@@ -46,6 +46,8 @@ export const salesOnly = () => can(['sales_manager']) && !salesAdmin()
 export const customerReader = () => can(['admin', 'general_manager', 'manager', 'sales_manager', 'finance'])
 export const customerWriter = () => can(['admin', 'general_manager', 'manager', 'sales_manager'])
 export const operations = () => purchaseReader() || can(['member']) || engineer() || production()
+// 与后端 delivery_notes.NOTE_ROLES 一致：客户送货单可看可改收货信息的岗位。
+export const deliveryNoteUser = () => manager() || production() || can(['admin', 'warehouse', 'sales_manager'])
 export const hrAdmin = () => can(['admin', 'hr_admin'])
 export const hrApprover = () => can(['admin', 'hr_admin', 'general_manager', 'manager', 'production_manager', 'sales_manager', 'purchase_manager'])
 export const hrSummaryReader = () => can(['admin', 'hr_admin', 'finance']) || reports()

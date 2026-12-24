@@ -147,6 +147,7 @@ def convert_purchases(user, change, lines):
                     quantity=remainder,
                     unit_price=line.unit_price,
                     due_date=line.due_date,
+                    cost_reason=line.cost_reason,
                     revision=change,
                     revision_role='converted',
                     revision_pending=True,

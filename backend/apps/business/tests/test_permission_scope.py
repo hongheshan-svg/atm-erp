@@ -468,6 +468,7 @@ NARROW_ROLE_ROUTES = {
         'api/business/mail/',
         'api/business/sales/read-contract/',
         'api/business/deliveries/ledger/',
+        'api/business/delivery-notes/',
         'api/business/documents/',
         'api/business/documents/export/',
         'api/business/expense-claims/',

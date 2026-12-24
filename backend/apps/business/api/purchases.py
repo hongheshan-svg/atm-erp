@@ -279,6 +279,7 @@ class PurchaseView(ImportableMixin, ReadView):
                 'purchase.revision_cancel',
                 'purchase.amend',
                 'purchase.note',
+                'purchase.cost_reason',
                 'purchase.expedite',
             ],
         ).select_related('actor')
@@ -322,6 +323,8 @@ class PurchaseView(ImportableMixin, ReadView):
                                 'remark',
                                 'before_price',
                                 'after_price',
+                                'before_reason',
+                                'after_reason',
                             }
                             and (money_visible or key not in money_keys)
                         }

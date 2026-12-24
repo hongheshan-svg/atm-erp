@@ -15,6 +15,7 @@ from .api.bom import BOMView, RevisionChangeView
 from .api.chat import ChatBindingView
 from .api.data_checks import DataCheckView
 from .api.deletions import DeletionView
+from .api.delivery_notes import DeliveryNoteListView, DeliveryNoteView
 from .api.execution import DeliveryView, TaskView, TimeView
 from .api.expenses import (
     CompanyExpenseCancelView,
@@ -173,6 +174,8 @@ urlpatterns = [
     path('reports/', ReportsView.as_view()),
     path('reports/weekly/', WeeklyReportView.as_view()),
     path('data-checks/', DataCheckView.as_view()),
+    path('delivery-notes/', DeliveryNoteListView.as_view()),
+    path('delivery-notes/<int:delivery_id>/', DeliveryNoteView.as_view()),
     path('module-purge/', ModulePurgeView.as_view()),
     path('material-tracking/', MaterialTrackingView.as_view()),
     path('material-tracking/export/', MaterialTrackingExportView.as_view()),

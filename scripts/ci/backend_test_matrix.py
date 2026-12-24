@@ -76,6 +76,8 @@ TARGETS = {
         'apps.business.tests.test_p0_core_loops',
         'apps.business.tests.test_p1a_wecom_supply',
         'apps.business.tests.test_p1b_eng_prints_ledger',
+        'apps.business.tests.test_delivery_notes',
+        'apps.business.tests.test_cost_reasons',
         'apps.business.tests.test_p2_search_gantt_warehouse_ops',
         'apps.business.tests.test_four_flow',
         'apps.business.tests.test_purchase_expedite',
@@ -127,6 +129,7 @@ TARGETS = {
 # concurrency 同时匹配 core 与 business 的并发用例。
 MODULE_TESTS = {
     'sales': (
+        'delivery_notes',
         'inbox_papers',
         'contract_reading',
         'requirement_reading',
@@ -154,6 +157,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'projects': (
+        'delivery_notes',
         'weekly_report',
         'agent_checks',
         'field_notes',
@@ -174,6 +178,7 @@ MODULE_TESTS = {
         'task_supervision',
         'milestones',
         'budgets',
+        'cost_reasons',
         'production_roles',
         'commercial_chain',
         'audit_remediation',
@@ -246,6 +251,7 @@ MODULE_TESTS = {
         'commercial_chain',
         'inventory',
         'budgets',
+        'cost_reasons',
         'payment_terms',
         'review_remediation',
         'audit_remediation',
