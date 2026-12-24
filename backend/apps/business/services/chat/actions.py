@@ -293,23 +293,18 @@ def _auto(user, item, button, words, key):
 # ---- 照片和文件 ----
 
 
-@register('claim')
+@register('claim', asks={'say': '请回复项目编号或名称。'})
 def _claim(user, item, button, words, key):
-    from .papers import attach
+    from .papers import attach, change_project
 
     if button == 'no':
         return SKIPPED
-    claim = expenses.create_claim(user, key, {**item.payload['claim'], 'submit': True})
+    if button == 'say':
+        return change_project(user, item, words)
+    project = {'project': int(button[2:])} if button.startswith('p:') else {}
+    claim = expenses.create_claim(user, key, {**item.payload['claim'], **project, 'submit': True})
     note = attach(user, child_key(key, 'file'), item.payload['message'], claim['id'])
     return f'已提交报销单 {claim["code"]}，{claim["amount"]} 元，等审批。{note}'
-
-
-@register('receipt')
-def _receipt(user, item, button, words, key):
-    if button == 'no':
-        return '好的，没有入库。数量有出入的，请到“库存 → 待收货”按实数收货。'
-    supply.receive(user, key, item.payload['purchase'], item.payload['data'])
-    return '已收货入库。'
 
 
 def _read_paper(user, item, button):

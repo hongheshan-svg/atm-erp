@@ -356,15 +356,20 @@ def _project_label(project):
     return f'{project.code} · {project.name}'
 
 
+def claim_projects(user):
+    """本人报销可以挂的项目。"""
+    allowed = Project.objects.filter(status__in=OPEN_PROJECTS)
+    if not has_role(user, ADMIN | FINANCE):
+        allowed = allowed.filter(Q(manager=user) | Q(members=user)).distinct()
+    return allowed
+
+
 def suggest_project(user, when):
     """报销日期当天该员工最可能归属的项目：已批准出差申请 > 当天工时 > 当天在办任务，只取唯一结果。
 
     返回 {'project', 'label', 'basis', 'candidates'}；多个候选时不替员工选，只列出候选。
     """
-    allowed = Project.objects.filter(status__in=OPEN_PROJECTS)
-    if not has_role(user, ADMIN | FINANCE):
-        allowed = allowed.filter(Q(manager=user) | Q(members=user))
-    allowed_ids = set(allowed.values_list('pk', flat=True))
+    allowed_ids = set(claim_projects(user).values_list('pk', flat=True))
     trips = list(
         HRRequest.objects.filter(
             applicant=user,
