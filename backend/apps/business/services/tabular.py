@@ -249,6 +249,7 @@ LABELS = {
     'confirmed_at': '确认时间',
     'size': '文件大小（字节）',
     'supplier_credit': '退货冲减货款',
+    'cost_reason': '成本归类',
     'revision_role': '换版来源',
     'revision_pending': '换版待确认',
     'revision_from': '原物料编码',

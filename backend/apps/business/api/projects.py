@@ -107,6 +107,8 @@ class ProjectView(ImportableMixin, ReadView):
         elif self.action == 'unit_budgets':
             self.read_roles = MONEY_READERS | PURCHASERS
             self.write_roles = MANAGERS
+        elif self.action == 'cost_reasons':
+            self.read_roles = self.write_roles = PURCHASERS
         return super().get_permissions()
 
     # BOM 项目入口在分页前分组，保留原始状态和项目读取范围。
@@ -371,10 +373,23 @@ class ProjectView(ImportableMixin, ReadView):
                 or Entry.objects.filter(project=project, kind='expense', updated_at__gt=project.forecast_at).exists()
                 or project.bom_lines.filter(updated_at__gt=project.forecast_at).exists()
             )
+        from ..services import cost_reasons
         from ..services.performance import performance
 
+        report['materials_split'] = cost_reasons.split(project, report['rows'][0])
+        if cost_reasons.can_mark(request.user, project):
+            report['materials_split']['suggested'] = cost_reasons.form(request.user, project, {})['count']
         report['performance'] = performance(project, report)
         return Response(report)
+
+    @action(detail=True, methods=['get', 'post'], url_path='cost-reasons')
+    def cost_reasons(self, request, pk=None):
+        from ..services import cost_reasons
+
+        project = self.get_object()
+        if request.method == 'POST':
+            return Response(cost_reasons.mark(request.user, key(request), project.pk, request.data))
+        return Response(cost_reasons.form(request.user, project, request.query_params))
 
     @action(detail=True, methods=['get'], url_path='variance-analysis')
     def variance_analysis(self, request, pk=None):

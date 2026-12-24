@@ -6,6 +6,7 @@ import { read } from '../api'
 import { manager } from '../session'
 import { message } from '../utils/request'
 import { money } from '../utils/money'
+import { costReasonCommand } from '../modules/purchases'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
 import CostSources from './CostSources.vue'
@@ -22,6 +23,11 @@ const chart = computed(() => (report.value?.rows?.length ? budgetOption(report.v
 const perf = computed(() => report.value?.performance as Row | undefined)
 const error = ref('')
 const command = ref<Command | null>(null)
+// 材料一行下面列出采购、设计变更、客户新增三部分；预算按材料整体控制，所以三行没有预算和余量。
+const tableRows = computed(() => (report.value?.rows || []).flatMap((row: Row) => (row.key === 'materials' && report.value?.materials_split ? [row, ...report.value.materials_split.rows.map((part: Row) => ({ ...part, part: true }))] : [row])))
+async function classify() {
+  try { command.value = await costReasonCommand(props.projectId) } catch (e) { error.value = message(e) }
+}
 let generation = 0
 async function load() {
   const current = ++generation
@@ -100,14 +106,15 @@ function estimate() {
       <el-alert v-if="!report.configured" title="尚未设置预算，当前仅展示成本，不拦截采购审批。" type="info" :closable="false" />
       <el-alert v-else-if="report.over_budget" :title="report.warnings.join('；')" type="warning" :closable="false" show-icon role="alert" />
       <EChart v-if="chart" :option="chart" :label="report.configured ? '各类别预算与实际＋在途成本对比，红色为超出预算' : '各类别实际与在途成本'" :height="80 + report.rows.length * 46" class="budget-chart" />
-      <BusinessTable label="项目预算" :data="report.rows" style="width:100%">
-        <el-table-column prop="label" label="类别" min-width="95" />
-        <el-table-column label="预算（元）" min-width="135" align="right"><template #default="{row}">{{ amount(row.budget) }}</template></el-table-column>
+      <BusinessTable label="项目预算" :data="tableRows" style="width:100%">
+        <el-table-column label="类别" min-width="140"><template #default="{row}"><span :class="{ 'cost-part': row.part }">{{ row.label }}</span></template></el-table-column>
+        <el-table-column label="预算（元）" min-width="135" align="right"><template #default="{row}">{{ row.part ? '' : amount(row.budget) }}</template></el-table-column>
         <el-table-column prop="actual" :formatter="(row: Row) => amount(row.actual)" label="实际成本" min-width="135" align="right" />
         <el-table-column prop="committed" :formatter="(row: Row) => amount(row.committed)" label="已承诺（在途）" min-width="145" align="right" />
         <el-table-column prop="occupied" :formatter="(row: Row) => amount(row.occupied)" label="实际＋在途" min-width="140" align="right" />
-        <el-table-column label="预算余量" min-width="135" align="right"><template #default="{row}"><span :class="{ 'budget-overrun': Number(row.remaining) < 0 }">{{ amount(row.remaining) }}</span></template></el-table-column>
+        <el-table-column label="预算余量" min-width="135" align="right"><template #default="{row}"><span :class="{ 'budget-overrun': Number(row.remaining) < 0 }">{{ row.part ? '' : amount(row.remaining) }}</span></template></el-table-column>
       </BusinessTable>
+      <div v-if="report.materials_split" class="cost-split-note muted" data-testid="cost-split-note"><span>材料按采购单的「成本归类」拆分，三项相加等于材料。同一物料几类都买过时，按各类到货数量分摊；公司库存领用算采购成本。<template v-if="report.materials_split.unmarked">有 {{ report.materials_split.unmarked }} 行采购没有归类，暂算采购成本。</template></span><el-button v-if="report.materials_split.suggested" size="small" type="primary" plain @click="classify">确认 {{ report.materials_split.suggested }} 行疑似变更采购</el-button></div>
       <div class="budget-totals"><span>预算合计 <strong>{{ amount(report.budget_total) }}</strong></span><span>实际＋在途合计 <strong>{{ money(report.occupied_total, { currency: true }) }}</strong></span><span>累计采购净额 <strong>{{ money(report.purchase_net, { currency: true }) }}</strong></span><span v-if="report.delivery_total != null">交付实绩成本 <strong>{{ money(report.delivery_total, { currency: true }) }}</strong></span><span v-if="report.service_total != null">质保 / 售后成本 <strong :class="{ 'budget-overrun': Number(report.service_total) > 0 }">{{ money(report.service_total, { currency: true }) }}</strong></span></div>
       <p class="muted budget-basis">已承诺仅含已批准未收货采购；实际材料含退货价差。人工、费用仅计已有实际记录，未付款费用不重复计入承诺。累计采购净额另与材料预算比较，收货不会释放采购额度；以上不代表完工成本预测。</p>
       <div v-if="report.quote_estimate" class="budget-totals" data-testid="quote-estimate"><span>报价测算 <strong>{{ money(report.quote_estimate.total, { currency: true }) }}</strong></span><span v-for="row in report.quote_estimate.rows" :key="row.key">{{ row.label }} 测算 {{ money(row.estimate) }} / 实际 {{ money(row.actual) }}</span><span v-if="report.quote_estimate.margin != null">测算毛利率 <strong>{{ report.quote_estimate.margin }}%</strong></span></div>
@@ -143,6 +150,8 @@ function estimate() {
 .budget-chart { margin: 4px 0 14px; }
 .budget-totals { display: flex; flex-wrap: wrap; gap: 16px 28px; margin-top: 20px; font-size: 13px; }
 .budget-totals strong { margin-left: 8px; font-variant-numeric: tabular-nums; }
+.cost-part { padding-left: 1.2em; color: var(--mute); }
+.cost-split-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 10px; font-size: 12px; line-height: 1.8; }
 .budget-basis { font-size: 12px; line-height: 1.8; margin-bottom: 0; }
 .budget-overrun { color: var(--risk); font-weight: 600; }
 .performance { margin-top: 20px; }

@@ -398,6 +398,7 @@ class PurchaseLineSerializer(MoneyFilter, serializers.ModelSerializer):
             'assembly_unit',
             'due_date',
             'remark',
+            'cost_reason',
             'pending_quantity',
             'quantity',
             'unit_price',

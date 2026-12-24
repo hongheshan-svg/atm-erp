@@ -231,7 +231,7 @@ it('采购列表展示整单说明，新建、修改草稿及审批内容支持�
     ],
   })
   expect(body.lines).toEqual([
-    { id: 1, quantity: '5', unit_price: '100', due_date: '2026-12-01', remark: '已确认加急' },
+    { id: 1, quantity: '5', unit_price: '100', due_date: '2026-12-01', remark: '已确认加急', cost_reason: '' },
     { item: 2, quantity: '1', unit_price: '0', due_date: '2026-12-01', remark: '供应商赠送' },
   ])
 

@@ -139,6 +139,7 @@ MODULE_FILES = {
         'purchase_warranty',
         'purchase_changes',
         'purchase_amend',
+        'cost_reasons',
         'purchase_expedite',
         'purchase-changes',
         'PurchaseExpeditePanel',
