@@ -16,6 +16,16 @@ const mount = () => shallowMount(InvoiceMatchDialog, { props: { modelValue: true
 } } })
 beforeEach(() => vi.clearAllMocks())
 
+it('合开几张采购单的票按各单金额提交', async () => {
+  const allocations = [{ purchase: 9, amount: '20.00' }, { purchase: 10, amount: '30.00' }]
+  vi.mocked(read).mockResolvedValue({ results: [{ ...results[1], target: null, target_code: 'PO9、PO10', allocations }], unmatched: [] })
+  vi.mocked(write).mockResolvedValue({ count: 1 })
+  const wrapper = mount()
+  await flushPromises()
+  await wrapper.findAll('button').find(item => item.text().includes('关联所选 1 张'))!.trigger('click')
+  expect(write).toHaveBeenCalledWith('/business/invoices/match/', { links: [{ invoice: 2, allocations }] }, expect.any(String))
+})
+
 it('默认全选匹配结果，按方向提交销售单或采购单', async () => {
   vi.mocked(read).mockResolvedValue({ results, unmatched: [{ invoice: 3, invoice_number: 'C3', partner_name: '甲', amount: '1' }] })
   vi.mocked(write).mockResolvedValue({ count: 2 })

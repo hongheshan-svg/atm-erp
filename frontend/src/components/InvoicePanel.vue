@@ -14,6 +14,7 @@ import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
 import BusinessTable from './BusinessTable.vue'
 import InvoiceMatchDialog from './InvoiceMatchDialog.vue'
+import InvoicePurchaseDialog from './InvoicePurchaseDialog.vue'
 import ListPagination from './ListPagination.vue'
 import TransferTools from './TransferTools.vue'
 
@@ -35,6 +36,7 @@ const busy = ref(false)
 const error = ref('')
 const command = ref<Command | null>(null)
 const matching = ref(false)
+const choosing = ref<Row | null>(null)
 
 let generation = 0
 onBeforeUnmount(() => { generation++ })
@@ -174,27 +176,28 @@ function openCreate(dir: 'output' | 'input') {
 
 const linked = (row: Row) => Boolean(row.sale || row.purchase || row.entry)
 function openLink(row: Row) {
-  const isOut = row.direction === 'output'
+  if (row.direction === 'input') {
+    choosing.value = row
+    return
+  }
   command.value = {
     title: `${linked(row) ? '更换关联单据' : '关联单据'} · ${row.invoice_number}`,
     path: '/business/invoices/match/',
     subject: `${row.direction_label} · ${row.partner_name} · ¥ ${money(row.amount)}`,
-    fields: isOut
-      ? [
-          remote('sale', '销售单', '/business/sales/', { remoteParams: { customer: row.partner, status: 'signed' } }),
-          remote('entry', '收款节点（选填，按预付款、验收款等节点开票）', '/business/entries/', {
-            optional: true,
-            remoteParams: { kind: 'receivable' },
-            remoteLabel: (entry: Row) => `${entry.project_name} · ${entry.title} · ¥ ${money(entry.amount)}`,
-            hint: '须属于所选销售单，否则不能保存。',
-          }),
-        ]
-      : [remote('purchase', '采购单', '/business/purchases/', { remoteParams: { supplier: row.partner } })],
-    initial: isOut ? { ...(row.sale ? { sale: row.sale } : {}), ...(row.entry ? { entry: row.entry } : {}) } : { ...(row.purchase ? { purchase: row.purchase } : {}) },
+    fields: [
+      remote('sale', '销售单', '/business/sales/', { remoteParams: { customer: row.partner, status: 'signed' } }),
+      remote('entry', '收款节点（选填，按预付款、验收款等节点开票）', '/business/entries/', {
+        optional: true,
+        remoteParams: { kind: 'receivable' },
+        remoteLabel: (entry: Row) => `${entry.project_name} · ${entry.title} · ¥ ${money(entry.amount)}`,
+        hint: '须属于所选销售单，否则不能保存。',
+      }),
+    ],
+    initial: { ...(row.sale ? { sale: row.sale } : {}), ...(row.entry ? { entry: row.entry } : {}) },
     prepare: data => ({
       links: [{ invoice: row.id, ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== '' && v != null)) }],
     }),
-    notice: { type: 'info', text: `关联后计入${isOut ? '该合同的已开票' : '该采购单的已收票'}金额，项目随单据带出，并记录审计。` },
+    notice: { type: 'info', text: '关联后计入该合同的已开票金额，项目随单据带出，并记录审计。' },
   }
 }
 
@@ -214,6 +217,7 @@ function onImported() {
 }
 
 function onSaved() {
+  choosing.value = null
   ElMessage.success('发票台账已更新。')
   emit('changed')
   void load()
@@ -344,6 +348,7 @@ void load()
     </ul>
 
     <ListPagination v-if="count > 0" :page="page" :total="count" @change="page = $event; load()" />
+    <InvoicePurchaseDialog v-if="choosing" :key="choosing.id" :invoice="choosing" @close="choosing = null" @saved="onSaved" />
     <InvoiceMatchDialog v-if="matching" v-model="matching" @saved="onSaved" />
     <ActionDialog :command="command" @close="command = null" @saved="onSaved" />
   </section>

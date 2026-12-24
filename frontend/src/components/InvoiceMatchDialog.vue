@@ -48,7 +48,7 @@ async function submit() {
   error.value = ''
   const links = rows.value.filter(row => chosen.value.includes(row.invoice)).map(row => ({
     invoice: row.invoice,
-    [row.direction === 'output' ? 'sale' : 'purchase']: row.target,
+    ...(row.allocations ? { allocations: row.allocations } : { [row.direction === 'output' ? 'sale' : 'purchase']: row.target }),
     ...(row.entry ? { entry: row.entry } : {}),
   }))
   try {

@@ -53,6 +53,65 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         }
         return self.post(role, PATH + 'check/', data, status=status)
 
+    def bill(self, amount, number='HB-1', **extra):
+        data = {
+            'direction': 'input',
+            'invoice_date': str(timezone.localdate()),
+            'invoice_number': number,
+            'amount': amount,
+        }
+        return self.post('finance', 'invoices/', {**data, 'partner': self.supplier.pk, **extra}, status=201)['id']
+
+    def link(self, invoice, *parts, status=200, role='finance'):
+        parts = [{'purchase': order.pk, 'amount': amount} for order, amount in parts]
+        data = {'links': [{'invoice': invoice, 'allocations': parts}]}
+        return self.post(role, 'invoices/match/', data, status=status)
+
+    def test_one_invoice_is_shared_by_several_purchase_orders(self):
+        from apps.business.models import Invoice, InvoiceAllocation
+
+        first, second = self.received(), self.received(self.active_project())
+        invoice = self.bill('400.00', purchase=first.pk)
+        options = self.get('finance', f'invoices/{invoice}/purchases/')['results']
+        self.assertEqual({row['id']: (row['uninvoiced'], row['linked']) for row in options},
+                         {first.pk: ('500.00', True), second.pk: ('500.00', False)})  # fmt: skip
+        self.get('purchaser', f'invoices/{invoice}/purchases/', status=403)
+        parts = (first, '150.00'), (second, '250.00')
+        self.link(invoice, *parts, status=403, role='purchaser')
+        self.link(invoice, (first, '400.00'), status=400)
+        self.link(invoice, (first, '150.00'), (second, '249.99'), status=400)
+        self.link(invoice, (first, '150.00'), (first, '250.00'), status=400)
+        draft = self.purchase(self.project, approve=False, over_bom_reason='测试')
+        self.link(invoice, (first, '150.00'), (draft, '250.00'), status=409)
+        foreign = self.received(self.active_project())
+        other = Partner.objects.create(code='SUP-X', name='另一家', kind='supplier')
+        type(foreign).objects.filter(pk=foreign.pk).update(supplier=other)
+        self.link(invoice, (first, '150.00'), (foreign, '250.00'), status=409)
+        self.assertEqual(Invoice.objects.get().purchase, first)
+
+        self.link(invoice, *parts)
+        row = Invoice.objects.get()
+        self.assertEqual((row.purchase, row.entry, row.project), (None, None, None))
+        self.assertEqual(monthly.invoiced_totals([first.pk, second.pk]), {first.pk: 150, second.pk: 250})
+        listed = self.get('finance', 'invoices/', {'purchase': second.pk})['results'][0]
+        self.assertEqual(listed['purchase_code'], f'{first.code}、{second.code}')
+        # 分配记录不能改；作废后额度放回，可以重新登记。
+        self.link(invoice, *parts, status=409)
+        self.post('finance', f'invoices/{invoice}/void/', {'reason': '分错了'})
+        self.assertEqual(monthly.invoiced_totals([first.pk, second.pk]), {})
+        self.link(self.bill('400.00'), (first, '200.00'), (second, '200.00'))
+        self.assertEqual(InvoiceAllocation.objects.filter(invoice__void_reason='').count(), 2)
+
+    def test_note_naming_every_order_with_equal_total_is_suggested(self):
+        first, second = self.received(), self.received(self.active_project())
+        named = self.bill('1000.00', note=f'{first.code} {second.code}')
+        self.bill('900.00', 'HB-2', note=f'{first.code} {second.code}')
+        found = self.get('finance', 'invoices/match/')
+        [row] = found['results']
+        self.assertEqual((row['invoice'], len(found['unmatched'])), (named, 1))
+        self.post('finance', 'invoices/match/', {'links': [{'invoice': named, 'allocations': row['allocations']}]})
+        self.assertEqual(monthly.invoiced_totals([first.pk, second.pk]), {first.pk: 500, second.pk: 500})
+
     def test_all_suppliers_are_listed_with_the_same_totals_as_the_single_report(self):
         second = Partner.objects.create(code='S-2', name='第二供应商', kind='supplier')
         idle = Partner.objects.create(code='S-3', name='无往来供应商', kind='supplier')
