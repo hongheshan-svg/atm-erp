@@ -34,12 +34,11 @@ export async function costReasonCommand(projectId: number, purchase?: { id: numb
     blocked: form.lines.length ? undefined : '没有需要归类的采购明细。',
     notice: { type: 'info', text: `${suggested ? `有 ${suggested} 行按备注、说明或超 BOM 原因认出了归类，请核对。` : ''}归类只用于成本页拆分材料成本，不改数量、金额、收货和应付。${form.count > form.lines.length ? `共 ${form.count} 行，本次先处理 ${form.lines.length} 行。` : ''}` },
     fields: [
-      { ...rows('lines', '采购明细', [{ key: 'id', label: '明细ID', hidden: true }, { key: 'before', label: '原归类', hidden: true }, ...(purchase ? [] : [{ ...t('purchase_code', '采购单'), readonly: true, displayOnly: true }]), { ...t('item', '物料'), readonly: true, displayOnly: true }, { ...t('quantity', '数量'), readonly: true, displayOnly: true }, { ...t('remark', '备注 / 说明'), readonly: true, displayOnly: true }, select('cost_reason', '成本归类', costReasonOptions)]), readonly: true },
+      { ...rows('lines', '采购明细', [{ key: 'id', label: '明细ID', hidden: true }, { key: 'before', label: '原归类', hidden: true }, ...(purchase ? [] : [{ ...t('purchase_code', '采购单'), readonly: true, displayOnly: true, width: 120 }]), { ...t('item', '物料'), readonly: true, displayOnly: true }, { ...t('quantity', '数量'), readonly: true, displayOnly: true, width: 90 }, { ...t('remark', '备注 / 说明'), readonly: true, displayOnly: true }, { ...select('cost_reason', '成本归类', costReasonOptions), width: 130 }]), readonly: true, dense: true },
       optionalReason(),
     ],
     initial: { lines: form.lines.map((line: Row) => ({ ...line, quantity: quantityText(line.quantity), remark: line.remark || '—' })) },
     prepare: data => ({ ...(data.reason ? { reason: data.reason } : {}), lines: (data.lines || []).map((line: Row) => ({ id: line.id, before: line.before || '', cost_reason: line.cost_reason })) }),
-    successNote: result => `已归类 ${result.count} 行采购。`,
   }
 }
 export const purchaseFields = (): Field[] => [
