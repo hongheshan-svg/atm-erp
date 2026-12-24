@@ -47,6 +47,15 @@ class InvoiceMatchView(PermissionMixin, APIView):
         return Response(invoices.link_invoices(request.user, key(request), request.data))
 
 
+class InvoicePurchaseOptionsView(PermissionMixin, APIView):
+    """进项发票可以关联的采购单，合开的可以选几张。"""
+
+    read_roles = FINANCE
+
+    def get(self, request, invoice_id):
+        return Response(invoices.purchase_options(request.user, invoice_id))
+
+
 class InvoiceAttachView(PermissionMixin, APIView):
     read_roles = FINANCE
     write_roles = FINANCE

@@ -116,6 +116,21 @@ class Matcher:
             'basis': basis,
         }
 
+    def find_many(self, direction, partner, note, amount):
+        """供应商几张采购单合开一张票：备注写明了每张单号，且未收票余额合计正好等于票面才给出。"""
+        if direction != 'input':
+            return None
+        candidates = self._candidates(direction, partner)
+        if any(c['source_po'] and mentions(note or '', c['source_po']) for c in candidates):
+            return None
+        named = [c for c in candidates if len(c['code']) >= 4 and mentions(note or '', c['code'])]
+        if len(named) < 2 or any(c['remaining'] <= 0 for c in named) or sum(c['remaining'] for c in named) != amount:
+            return None
+        parts = [{'id': c['id'], 'code': c['code'], 'amount': c['remaining']} for c in named]
+        for order in named:
+            order['remaining'] = ZERO
+        return parts
+
     @staticmethod
     def _choose(direction, candidates, note, amount):
         named = [c for c in candidates if any(name and len(name) >= 4 and mentions(note, name) for name in c['names'])]

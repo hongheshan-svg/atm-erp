@@ -77,7 +77,14 @@ from .api.inventory import (
     StocktakeSubmitView,
     StockView,
 )
-from .api.invoices import InvoiceAttachView, InvoiceImportView, InvoiceMatchView, InvoiceView, InvoiceVoidView
+from .api.invoices import (
+    InvoiceAttachView,
+    InvoiceImportView,
+    InvoiceMatchView,
+    InvoicePurchaseOptionsView,
+    InvoiceView,
+    InvoiceVoidView,
+)
 from .api.mailroom import MailActionView, MailAttachmentView, MailFetchView, MailView
 from .api.masterdata import ItemView, PartnerBankChangeView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
@@ -216,6 +223,7 @@ urlpatterns = [
     path('inbox/entries/dismiss/', InboxDismissView.as_view()),
     path('invoices/', InvoiceView.as_view()),
     path('invoices/match/', InvoiceMatchView.as_view()),
+    path('invoices/<int:invoice_id>/purchases/', InvoicePurchaseOptionsView.as_view()),
     path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),
     path('invoices/<int:invoice_id>/attach/', InvoiceAttachView.as_view()),
     path('company-expenses/', CompanyExpenseView.as_view()),

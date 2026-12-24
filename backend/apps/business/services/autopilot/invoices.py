@@ -29,11 +29,14 @@ def _link(setting):
         if row['invoice'] not in fresh or row['direction'] != 'input':
             continue
         key, title = f'link:{row["invoice"]}', f'{row["partner_name"]} 发票 {row["invoice_number"]}'
+        parts = row.get('allocations')
+        link = {'allocations': parts} if parts else {'purchase': row['target'], 'entry': row['entry']}
+        chosen = '-'.join(str(part['purchase']) for part in parts) if parts else row['target']
         try:
             invoices.link_invoices(
                 setting.actor,
-                child_key('invoice', row['invoice'], row['target']),
-                {'links': [{'invoice': row['invoice'], 'purchase': row['target'], 'entry': row['entry']}]},
+                child_key('invoice', row['invoice'], chosen),
+                {'links': [{'invoice': row['invoice'], **link}]},
             )
         except Exception as exc:
             detail, done = f'没有自动关联：{reason_of(exc)}', False
@@ -113,7 +116,7 @@ def run(setting):
 RULE = Rule(
     name='invoice',
     label='催发票和自动关联',
-    about='启用以后收的货，过了下面的天数还没收到发票的，每周给供应商发一封邮件，60 天内最多 4 封，之后转给人。已登记的进项发票，只有一张采购单对得上的自动关联。对方发来的电子发票由“来信附件自动进目录”放进发票目录登记。档案里写“无需开票”的不催。',
+    about='启用以后收的货，过了下面的天数还没收到发票的，每周给供应商发一封邮件，60 天内最多 4 封，之后转给人。已登记的进项发票，只有一张采购单对得上的，或备注写明几张采购单号、金额合计正好的，自动关联。对方发来的电子发票由“来信附件自动进目录”放进发票目录登记。档案里写“无需开票”的不催。',
     actor_label='以谁的名义催票',
     roles=frozenset(FINANCE),
     run=run,

@@ -12,6 +12,7 @@ from apps.business.models import (
     ChatItem,
     Delivery,
     Item,
+    Partner,
     Project,
     SalesOrder,
     Stock,
@@ -21,7 +22,7 @@ from apps.business.models import (
 )
 from apps.business.services import execution
 from apps.business.services.bom_material_import import HEADERS
-from apps.business.services.chat import quotes, shipping
+from apps.business.services.chat import customers, quotes, shipping
 from apps.core.mail import NotSent
 
 from .test_chat import ChatFixtures, said
@@ -221,6 +222,82 @@ class StocktakeTests(MoreFixtures, TestCase):
         words = '盘点 Z-9'
         self.assertIn('没有找到这个库位', self.say('warehouse', words, {'items': [said('stocktake', excerpt=words, place='Z-9')]}))  # fmt: skip
         self.assertIn('由仓库办理', self.say('member', words, {'items': [said('stocktake', excerpt=words)]}))
+
+    def moved(self):
+        self.stock.quantity, self.stock.value = 9, 900
+        self.stock.save()
+
+    def recount(self):
+        item = self.pending('warehouse', kind='recount')
+        self.assertIn(self.item.name, item.detail)
+        self.press('warehouse', item)
+        old, new = StocktakeBatch.objects.order_by('pk')
+        self.assertEqual((old.status, new.status, new.location), ('cancelled', 'draft', 'A-01'))
+        _, name, content = self.bot.files[-1]
+        workbook = load_workbook(io.BytesIO(content))
+        # 没动过的带上数，动过的空着重新数。
+        self.assertEqual([workbook.active['H2'].value, workbook.active['H3'].value], [None, 3])
+        workbook.active['H2'] = 9
+        self.back(name, workbook)
+        self.press('warehouse', self.pending('warehouse', kind='counted'))
+        self.watch(9)
+        self.press('general_manager', self.pending('general_manager', kind='posting'))
+        new.refresh_from_db()
+        self.assertEqual(new.status, 'approved')
+        self.assertEqual(StockMove.objects.get(kind='count').quantity, -1)
+
+    def test_stock_moved_while_counting_only_those_rows_are_counted_again(self):
+        name, workbook = self.sheet()
+        workbook.active['H2'], workbook.active['H3'] = 10, 3
+        self.moved()
+        self.assertIn('又收发过', self.back(name, workbook))
+        self.assertFalse(ChatItem.objects.filter(kind='counted').exists())
+        self.recount()
+
+    def test_stock_moved_before_posting_goes_back_to_the_counter(self):
+        name, workbook = self.sheet()
+        workbook.active['H2'], workbook.active['H3'] = 10, 3
+        self.back(name, workbook)
+        self.press('warehouse', self.pending('warehouse', kind='counted'))
+        self.moved()
+        self.watch(9)
+        self.watch(10)
+        self.assertFalse(ChatItem.objects.filter(kind='posting').exists())
+        self.assertEqual(self.pending('warehouse', kind='recount').round, 1)
+        self.recount()
+
+
+class CustomerTests(MoreFixtures, TestCase):
+    def new(self, name):
+        return Partner.objects.get(name=name)
+
+    def test_spoken_customer_is_checked_and_saved_once(self):
+        words = '登记新客户 虚构精机有限公司，联系人王工 13800000000'
+        self.assertIn('请核对', self.say('sales_manager', words))
+        self.assertFalse(Partner.objects.filter(name='虚构精机有限公司').exists())
+        self.press('sales_manager', self.pending('sales_manager'))
+        row = self.new('虚构精机有限公司')
+        self.assertEqual((row.kind, row.contact, row.phone), ('customer', '王工', '13800000000'))
+        self.assertIn('已经登记过', self.say('sales_manager', words))
+        self.say('sales_manager', '新客户：虚构精机')
+        self.assertIn('名称相近', self.pending('sales_manager').detail)
+        self.assertIn('由销售', self.say('member', words))
+
+    def test_other_sentences_and_suppliers_are_not_taken_as_new_customers(self):
+        for words in ('添加客户反馈的问题', '客户：明天到', '新客户那边进度怎么样'):
+            self.assertIsNone(customers.SPOKEN.fullmatch(words), words)
+        self.assertIn('登记为供应商', self.say('sales_manager', f'登记新客户{self.supplier.name}'))
+
+    def test_requirements_from_a_new_customer_go_all_the_way_to_a_sale(self):
+        self.document('sales_manager', '涂胶机技术要求.pdf', pdf([QuoteTests.TEXT]))
+        item = self.pending('sales_manager', kind='which')
+        self.press('sales_manager', item, 'new')
+        self.say('sales_manager', '虚构科技，涂胶机，李工 13900000000')
+        self.script(QuoteTests.READ)
+        self.press('sales_manager', self.pending('sales_manager', kind='customer'))
+        self.press('sales_manager', self.pending('sales_manager', kind='needs'))
+        sale = SalesOrder.objects.get(name='涂胶机')
+        self.assertEqual((sale.customer, sale.manager), (self.new('虚构科技'), self.users['sales_manager']))
 
 
 class QuoteTests(MoreFixtures, TestCase):

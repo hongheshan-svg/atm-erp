@@ -209,6 +209,14 @@ class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
         self.assertEqual(invoice.purchase, self.order_)
         self.assertTrue(self.record(rule='invoice').done)
 
+    def test_invoice_naming_several_orders_is_shared_automatically(self):
+        other = self.purchase(self.active_project(), '10', '30.00')
+        invoice = self.invoice(note=f'{self.order_.code}，{other.code}', amount='1300.00')
+        self.run_rules()
+        shares = {part.entry.purchase: part.amount for part in invoice.allocations.select_related('entry__purchase')}
+        self.assertEqual(shares, {self.order_: 1000, other: 300})
+        self.assertTrue(self.record(rule='invoice').done)
+
     def test_reply_to_the_letter_is_recognised(self):
         self.later(16)
         sent = self.chase()

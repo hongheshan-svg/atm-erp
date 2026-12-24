@@ -4,6 +4,7 @@ import io
 from decimal import Decimal, InvalidOperation
 
 from django.contrib.auth import get_user_model
+from django.db.models import F
 from django.shortcuts import get_object_or_404
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -12,8 +13,9 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.permissions import WAREHOUSE, has_role, roles
 
-from ...models import ChatMessage, Stock, StocktakeBatch
+from ...models import ChatItem, ChatMessage, Stock, StocktakeBatch
 from .. import bom_import, warehouse_ops
+from ..autopilot.base import child_key
 from ..common import ZERO
 from ..paper_reading import _key
 from .actions import WHY, _tell, name_of, stamp, unchanged
@@ -25,8 +27,9 @@ HEAD = ['盘点单号', '行号', '物料编码', '名称', '规格', '单位', 
 LIMIT = 1000
 
 
-def sheet_of(batch):
-    """不写账面数：看着账面数填，容易照抄。"""
+def sheet_of(batch, counted=None):
+    """不写账面数：看着账面数填，容易照抄。counted：重盘时带上没动过的几行已经数好的数。"""
+    counted = counted or {}
     book = Workbook()
     sheet = book.active
     sheet.title = '盘点表'
@@ -36,7 +39,7 @@ def sheet_of(batch):
     for line in batch.lines.select_related('stock__item').order_by('stock__location', 'stock__item__code', 'pk'):
         item = line.stock.item
         texts = [batch.code, line.pk, item.code, item.name, item.specification, item.unit, line.stock.location]
-        sheet.append([*map(str, texts), None, None])
+        sheet.append([*map(str, texts), counted.get(line.stock_id), None])
         for cell in sheet[sheet.max_row][: len(texts)]:
             cell.data_type = 's'
     for index, width in enumerate((22, 10, 18, 24, 24, 8, 16, 12, 24), 1):
@@ -144,13 +147,11 @@ def read(user, message):
         more = f'\n……共 {len(problems)} 处' if len(problems) > 8 else ''
         raise ValidationError('盘点表还不能提交：\n' + '\n'.join(problems[:8]) + more + '\n没有货请填 0。')
     different = [(line, number, note) for line, number, note in counted.values() if number != line.book_quantity]
-    moved = [line for line, *_ in counted.values() if line.stock.quantity != line.book_quantity]
+    if _moved(batch):
+        return _ask_again(user, batch, {str(line.stock_id): f'{number:f}' for line, number, _ in counted.values()})
     facts = [f'共 {len(counted)} 行，{len(different)} 行有差异']
     facts += [f'• {_difference(line, number)}{f"（{note}）" if note else ""}' for line, number, note in different[:20]]
     facts += [f'另有 {len(different) - 20} 行差异，请到系统里看全。'] if len(different) > 20 else []
-    if moved:
-        names = '、'.join(line.stock.item.name for line in moved[:5])
-        facts.append(f'注意：盘点期间库存变过：{names}。这张盘点单过不了账，请到系统里取消后重新盘。')
     offer(
         user,
         'counted',
@@ -168,6 +169,69 @@ def read(user, message):
         link='/inventory?section=stocktake',
     )
     return '盘点表读好了，请核对差异，没有问题点“提交”。'
+
+
+def _moved(batch):
+    """盘点以后又收发过的行；有一行变过，整张都过不了账。"""
+    return list(batch.lines.exclude(book_quantity=F('stock__quantity')).select_related('stock__item'))
+
+
+def _ask_again(user, batch, counted, *, again=True):
+    moved = _moved(batch)
+    names = [
+        f'• {line.stock.item.name} {line.stock.item.specification}（{line.stock.location}）' for line in moved[:15]
+    ]
+    offer(
+        user,
+        'recount',
+        f'recount:{batch.pk}',
+        f'要重盘 {len(moved)} 行：{batch.code}',
+        '\n'.join(
+            [
+                '盘点期间这些物料又收发过，这张盘点单过不了账：',
+                *names,
+                *([f'另有 {len(moved) - 15} 行'] if len(moved) > 15 else []),
+                '点“重盘这几行”，我取消这张单、另建一张，没动过的行带上你数好的数。',
+            ]
+        ),
+        buttons=[['ok', '重盘这几行', 1], ['no', '先不重盘', 2]],
+        payload={'batch': batch.pk, 'counted': counted},
+        link='/inventory?section=stocktake',
+        again=again,
+    )
+    return '盘点期间有物料又收发过，这张单过不了账，请看卡片。'
+
+
+def _send_again(user, item, button):
+    if button != 'ok':
+        return ''
+    old = {line.stock_id: line.book_quantity for line in StocktakeBatch.objects.get(pk=item.payload['batch']).lines.all()}  # fmt: skip
+    batch = StocktakeBatch.objects.get(pk=item.payload['new'])
+    counted = {
+        line.stock_id: Decimal(item.payload['counted'][str(line.stock_id)])
+        for line in batch.lines.all()
+        if str(line.stock_id) in item.payload['counted'] and old.get(line.stock_id) == line.book_quantity
+    }
+    blank = batch.lines.count() - len(counted)
+    sheet = sheet_of(batch, counted)
+    text = f'只要填空着的 {blank} 行，填好发回给我。' if blank else '没有要重新数的，直接把文件发回给我。'
+    reply = Attachment(f'新的盘点表 {batch.code} 发给你了，没动过的 {len(counted)} 行已经带上数。{text}')
+    reply.filename, reply.content = sheet.filename, sheet.content
+    return reply
+
+
+@register('recount', waiting=lambda user, item: _open(user, item), after=_send_again)
+def _recount(user, item, button, words, key):
+    if button == 'no':
+        return '好的，这张盘点单先留着。要重盘时把盘点表再发给我一次。'
+    old = get_object_or_404(StocktakeBatch, pk=item.payload['batch'])
+    zero = old.lines.filter(book_quantity=ZERO).exists()
+    reason = '盘点期间库存有变动，重新盘点'
+    warehouse_ops.cancel_stocktake(user, child_key(key, 'cancel'), old.pk, {'reason': reason})
+    data = {'location': old.location, 'note': f'接 {old.code} 重盘', 'include_zero': zero}
+    result = warehouse_ops.create_stocktake(user, key, data)
+    item.payload['new'] = result['id']
+    return f'已取消 {old.code}，新建盘点单 {result["code"]}。'
 
 
 def _difference(line, number):
@@ -199,11 +263,26 @@ def _checkers():
 
 def waiting(user, now):
     """别人提交的盘点单，请总经理或另一位仓管核对。"""
+    for batch in StocktakeBatch.objects.filter(status='submitted', updated_by=user):
+        # 提交以后又收发过，核对的人也过不了账，请提交的人重盘。
+        if _moved(batch) and not ChatItem.objects.filter(user=user, key=f'recount:{batch.pk}').exists():
+            _ask_again(
+                user,
+                batch,
+                {
+                    str(n.stock_id): f'{n.counted_quantity:f}'
+                    for n in batch.lines.all()
+                    if n.counted_quantity is not None
+                },
+                again=False,
+            )
     if not roles(user) & {'general_manager', 'warehouse'}:
         return
     for batch in (
         StocktakeBatch.objects.filter(status='submitted').exclude(updated_by=user).select_related('updated_by')
     ):
+        if _moved(batch):
+            continue
         lines = list(batch.lines.exclude(variance_quantity=ZERO).select_related('stock__item'))
         facts = [f'提交人：{name_of(batch.updated_by)}', f'库位：{batch.location or "全部"}　有差异 {len(lines)} 行']
         if 'general_manager' in roles(user) and lines:

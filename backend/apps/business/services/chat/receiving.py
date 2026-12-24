@@ -9,7 +9,7 @@ from rest_framework.exceptions import ValidationError
 
 from ...models import PurchaseLine, PurchaseOrder, Stock, StockMove
 from .. import paper_reading, supply
-from ..common import DEFAULT_LOCATION
+from ..common import DEFAULT_LOCATION, location_value
 from ..paper_reading import _key, _remaining
 from .items import offer, register
 
@@ -113,7 +113,7 @@ def _card(user, state, step):
     facts = [
         f'供应商：{purchase.supplier.name}',
         f'项目：{purchase.project.code} · {purchase.project.name}',
-        f'放到：{state["location"]}',
+        f'放到：{state["location"]}' + ('（新库位，以前没用过，请核对没有写错）' if state.get('new') else ''),
     ]
     for index, line in enumerate(state['lines'], 1):
         item, count = items[line['line']], line['quantity']
@@ -127,6 +127,7 @@ def _card(user, state, step):
     ready = not unread
     data = {
         'location': state['location'],
+        **({'new_location': True} if state.get('new') else {}),
         'lines': [
             {
                 'line': line['line'],
@@ -148,7 +149,7 @@ def _card(user, state, step):
         f'receipt:{state["message"]}' + (f':{step}' if step else ''),
         f'收货：采购单 {purchase.original_po}',
         '\n'.join(facts),
-        buttons=([['ok', '数量一致，入库', 1]] if ready else [])
+        buttons=([['ok', '建新库位并入库' if state.get('new') else '数量一致，入库', 1]] if ready else [])
         + [['fix', '改数量或库位' if ready else '报实收数', 2 if ready else 1], ['no', '先不入库', 2]],
         payload={'purchase': purchase.pk, 'data': data, 'state': state, 'step': step},
         link=LINK,
@@ -169,9 +170,11 @@ def _corrected(state, words):
         if place:
             names = Stock.objects.order_by().values_list('location', flat=True).distinct()
             found = [name for name in names if _key(name) == _key(place[1])]
-            if len(found) != 1:
-                raise ValidationError(f'没有“{place[1]}”这个库位。新库位请先在系统里建。')
-            state['location'] = found[0]
+            if len(found) > 1:
+                raise ValidationError(f'“{place[1]}”对得上几个库位：{"、".join(found[:5])}，请说准确的写法。')
+            # 没用过的库位照写，在新卡片上标明，由本人再确认。
+            state['new'] = not found and place[1] != DEFAULT_LOCATION
+            state['location'] = location_value({'location': found[0] if found else place[1]}, allow_new=True)
             continue
         if not count and not alone:
             raise ValidationError(f'“{part}”没有听懂。请再点一次，{HOW[1:]}')

@@ -86,8 +86,10 @@ def serialize_invoice(inv):
             'original_po': part.entry.purchase.original_po,
             'amount': str(part.amount),
         }
-        for part in inv.allocations.all()
+        for part in sorted(inv.allocations.all(), key=lambda part: part.pk)
     ]
+    orders = list(dict.fromkeys(part['original_po'] for part in allocations))
+    shared = '、'.join(orders) if len(orders) <= 3 else f'{orders[0]} 等 {len(orders)} 张'
     return {
         'id': inv.pk,
         'direction': inv.direction,
@@ -109,7 +111,7 @@ def serialize_invoice(inv):
         'sale': inv.sale_id,
         'sale_code': inv.sale.code if inv.sale_id else '',
         'purchase': inv.purchase_id,
-        'purchase_code': inv.purchase.code if inv.purchase_id else allocations[0]['original_po'] if allocations else '',
+        'purchase_code': inv.purchase.code if inv.purchase_id else shared,
         'allocations': allocations,
         'entry': inv.entry_id,
         'entry_title': inv.entry.title if inv.entry_id else '',
@@ -403,6 +405,81 @@ def _allocation_plan(data, amount, partner):
     return values
 
 
+def _purchase_shares(inv, parts):
+    """供应商把几张采购单合开一张票：同一供应商的几张采购单各分多少，合计等于票面。返回 {应付: 金额}。"""
+    label = f'发票 {inv.invoice_number}'
+    if inv.direction != Invoice.Direction.INPUT:
+        raise ValidationError({'allocations': '只有进项收票可以关联几张采购单。'})
+    if not isinstance(parts, list) or not 2 <= len(parts) <= 200 or not all(isinstance(row, dict) for row in parts):
+        raise ValidationError({'allocations': '请选择 2 至 200 张采购单；只有一张时直接关联。'})
+    values = {}
+    for row in parts:
+        fields(row, {'purchase', 'amount'})
+        pk = identity(row.get('purchase'), 'purchase')
+        if pk in values:
+            raise ValidationError({'allocations': '同一张采购单不能重复选择。'})
+        values[pk] = number(row.get('amount'), 'amount', positive=True, places=2)
+    total = sum(values.values(), ZERO)
+    if total != inv.amount:
+        raise ValidationError({'allocations': f'{label} 票面 {inv.amount:.2f}，各采购单合计 {total:.2f}，两边要相等。'})
+    query = Entry.objects.filter(
+        purchase_id__in=values,
+        purchase__supplier_id=inv.partner_id,
+        purchase__is_deleted=False,
+        kind='payable',
+        cancelled=False,
+    )
+    list(Project.objects.select_for_update().filter(pk__in=query.values('project_id')).order_by('pk'))
+    entries = list(query.select_for_update(of=('self',)).select_related('purchase', 'project').order_by('pk'))
+    if len(entries) != len(values):
+        raise Conflict(f'{label} 的供应商是「{inv.partner.name}」，有采购单不是这家的，或应付已取消，请重新选择。')
+    for entry in entries:
+        if entry.purchase.status in {'draft', 'submitted', 'cancelled'}:
+            raise Conflict(f'{entry.purchase.code} 还没有批准，不能关联发票。')
+        _check_single_input(entry.purchase, entry, values[entry.purchase_id], previous=inv)
+    projects = {entry.project_id for entry in entries}
+    had_link = inv.purchase_id or inv.entry_id
+    if inv.project_id and not had_link and inv.project_id not in projects:
+        raise ValidationError({'allocations': f'{label} 登记时选的项目不在这几张采购单里，请核对。'})
+    if inv.document_id and inv.document.project_id not in projects:
+        raise ValidationError({'document': '发票附件所在的项目不在这几张采购单里，请核对。'})
+    return {entry.pk: values[entry.purchase_id] for entry in entries}
+
+
+def purchase_options(user, invoice_id):
+    """这张进项票可以关联的采购单：同一供应商、已批准的，没收完票的排前面。"""
+    require_role(user, FINANCE)
+    inv = get_object_or_404(Invoice.objects.select_related('partner'), pk=invoice_id, direction='input')
+    from .monthly import invoiced_totals
+
+    orders = list(
+        PurchaseOrder.objects.filter(supplier=inv.partner_id, entry__isnull=False, entry__cancelled=False)
+        .exclude(status__in=['draft', 'submitted', 'cancelled'])
+        .select_related('entry', 'project')
+        .order_by('-order_date', '-pk')
+    )
+    invoiced = invoiced_totals(order.pk for order in orders)
+    rows = []
+    for order in orders:
+        amount = order.entry.amount - order.entry.credit_amount
+        own = inv.amount if order.pk == inv.purchase_id and not inv.void_reason else ZERO
+        rows.append(
+            {
+                'id': order.pk,
+                'code': order.code,
+                'original_po': order.original_po,
+                'project_code': order.project.code,
+                'project_name': order.project.name,
+                'order_date': order.order_date.isoformat(),
+                'amount': f'{amount:.2f}',
+                'uninvoiced': f'{max(ZERO, amount - invoiced.get(order.pk, ZERO) + own):.2f}',
+                'linked': order.pk == inv.purchase_id,
+            }
+        )
+    rows.sort(key=lambda row: (not row['linked'], row['uninvoiced'] == '0.00'))
+    return {'results': rows}
+
+
 def create_invoice(actor, key, data):
     """登记销项开票或进项收票（仅财务/管理员）。"""
     fields(
@@ -600,7 +677,22 @@ def match_suggestions(user):
             if not model.objects.filter(pk=found['id'], project_id=inv.project_id).exists():
                 found = None
         if found is None:
-            unmatched.append(row)
+            parts = None if inv.project_id else matcher.find_many(inv.direction, inv.partner, inv.note, inv.amount)
+            if parts is None:
+                unmatched.append(row)
+                continue
+            results.append(
+                {
+                    **row,
+                    'target': None,
+                    'target_code': '、'.join(part['code'] for part in parts),
+                    'target_name': f'合开 {len(parts)} 张采购单',
+                    'entry': None,
+                    'entry_title': '',
+                    'basis': '备注写了这几张采购单号，未收票余额合计等于票面',
+                    'allocations': [{'purchase': part['id'], 'amount': f'{part["amount"]:.2f}'} for part in parts],
+                }
+            )
             continue
         results.append(
             {
@@ -623,7 +715,9 @@ def link_invoices(actor, key, data):
     if not isinstance(links, list) or not 1 <= len(links) <= 1000 or not all(isinstance(row, dict) for row in links):
         raise ValidationError({'links': '请选择 1 至 1000 张要关联的发票。'})
     for row in links:
-        fields(row, {'invoice', 'sale', 'purchase', 'entry'})
+        fields(row, {'invoice', 'sale', 'purchase', 'entry', 'allocations'})
+        if 'allocations' in row and any(row.get(name) for name in ('sale', 'purchase', 'entry')):
+            raise ValidationError({'allocations': '选了几张采购单时，不能再单独填写单据。'})
     ids = [identity(row.get('invoice'), 'invoice') for row in links]
     if len(set(ids)) != len(ids):
         raise ValidationError({'links': '同一张发票不能重复提交。'})
@@ -644,7 +738,28 @@ def link_invoices(actor, key, data):
             if inv.void_reason:
                 raise Conflict(f'{label} 已作废，不能关联单据。')
             if inv.allocations.exists():
-                raise Conflict('合并收票已按项目分配，不能改挂单张采购单。')
+                raise Conflict(f'{label} 已分到几张采购单，不能直接更换；分错了请作废后重新登记。')
+            before = {
+                'sale': inv.sale_id,
+                'purchase': inv.purchase_id,
+                'entry': inv.entry_id,
+                'project': inv.project_id,
+            }
+            if 'allocations' in row:
+                shares = _purchase_shares(inv, row['allocations'])
+                inv.purchase = inv.entry = inv.project = None
+                save(inv, user)
+                for entry_id, amount in shares.items():
+                    save(InvoiceAllocation(invoice=inv, entry_id=entry_id, amount=amount), user)
+                audit(
+                    user,
+                    'invoice.link',
+                    inv,
+                    invoice_number=inv.invoice_number,
+                    before=before,
+                    allocations={str(pk): str(value) for pk, value in shares.items()},
+                )
+                continue
             target = 'sale' if inv.direction == Invoice.Direction.OUTPUT else 'purchase'
             if row.get(target) in (None, ''):
                 raise ValidationError({target: f'{label} 请选择要关联的{"销售单" if target == "sale" else "采购单"}。'})
@@ -666,12 +781,6 @@ def link_invoices(actor, key, data):
                 _check_single_input(purchase, entry, inv.amount, previous=inv)
             if inv.document_id:
                 _check_document(inv.document, project)
-            before = {
-                'sale': inv.sale_id,
-                'purchase': inv.purchase_id,
-                'entry': inv.entry_id,
-                'project': inv.project_id,
-            }
             inv.sale, inv.purchase, inv.entry, inv.project = sale, purchase, entry, project
             save(inv, user)
             audit(
