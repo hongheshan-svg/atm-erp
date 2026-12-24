@@ -100,13 +100,14 @@ it('质保期内收费售后须填写非质保责任原因，质保外或免费�
   expect(payload(command.fields, data)).not.toHaveProperty('charge_reason')
 })
 
-it('发货可选填安装完成期限与验收期限，留空不提交', async () => {
+it('发货日期写明是实际的，安装和验收日期写明是计划的，留空不提交', async () => {
   vi.mocked(read).mockResolvedValue({ lines: [] })
   const command = industryCommand(await projectAction('projects', { id: 9, manager: 1, members: [], can_manage: true }, '发货'))
   const install = command.fields.find(field => field.key === 'install_due_date')
   const acceptance = command.fields.find(field => field.key === 'acceptance_due_date')
-  expect([install?.label, install?.type, install?.optional]).toEqual(['安装完成期限', 'date', true])
-  expect([acceptance?.label, acceptance?.type, acceptance?.optional]).toEqual(['验收期限', 'date', true])
+  expect(command.fields.find(field => field.key === 'date')?.label).toBe('实际发货日期')
+  expect([install?.label, install?.type, install?.optional]).toEqual(['计划安装完成日期（最晚）', 'date', true])
+  expect([acceptance?.label, acceptance?.type, acceptance?.optional]).toEqual(['计划验收日期（最晚）', 'date', true])
   expect(install?.hint).toContain('不得早于发货日期')
   expect(acceptance?.hint).toContain('逾期')
   const data = defaults(command.fields, command.initial)

@@ -1079,8 +1079,8 @@ def ship(actor, key, project_id, data):
         # 可选的安装、验收期限写入随批次生成的任务，流程进度与工作台据此提示逾期；留空则不设期限。
         deadlines = {}
         for kind, field, label in [
-            ('install', 'install_due_date', '安装完成期限'),
-            ('acceptance', 'acceptance_due_date', '验收期限'),
+            ('install', 'install_due_date', '计划安装完成日期'),
+            ('acceptance', 'acceptance_due_date', '计划验收日期'),
         ]:
             deadlines[kind] = day(data, field, optional=True)
             if deadlines[kind] and deadlines[kind] < date:
