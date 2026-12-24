@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import { read, write } from '../api'
 import type { Row } from '../types'
+import { useNarrow } from '../utils/media'
 import { money } from '../utils/money'
 import { message, requestKey } from '../utils/request'
 import BusinessTable from './BusinessTable.vue'
@@ -10,6 +10,7 @@ import BusinessTable from './BusinessTable.vue'
 const props = defineProps<{ invoice: Row }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 
+const narrow = useNarrow()
 const rows = ref<Row[]>([])
 const search = ref('')
 const showDone = ref(false)
@@ -89,7 +90,6 @@ async function submit() {
   if (content !== submitted) { submitKey = requestKey(); submitted = content }
   try {
     await write('/business/invoices/match/', { links: [link] }, submitKey)
-    ElMessage.success(several.value ? `已关联 ${chosen.value.length} 张采购单。` : '已关联采购单。')
     emit('saved')
   } catch (e) { error.value = message(e) } finally { busy.value = false }
 }
@@ -108,7 +108,15 @@ void load()
         <input v-model="search" type="search" aria-label="搜索采购单" placeholder="单号或项目，可一次粘贴几个单号" />
         <label><input v-model="showDone" type="checkbox" />显示已收完票的</label>
       </div>
-      <BusinessTable label="可关联的采购单" :data="visible" max-height="380">
+      <ul v-if="narrow" class="link-cards" aria-label="可关联的采购单">
+        <li v-for="row in visible" :key="row.id">
+          <label><input type="checkbox" :checked="row.id in amounts" :disabled="busy" :aria-label="`选择 ${row.code}`" @change="toggle(row)" /><strong>{{ row.code }}</strong></label>
+          <small class="record-secondary">{{ row.project_code }} · {{ row.project_name }} · {{ row.order_date }}</small>
+          <small class="record-secondary">采购 ¥ {{ money(row.amount) }} · 未收票 ¥ {{ money(row.uninvoiced) }}</small>
+          <label v-if="row.id in amounts && several" class="card-share">这张票占<input v-model="amounts[row.id]" class="share" inputmode="decimal" :disabled="busy" :aria-label="`${row.code} 金额`" /></label>
+        </li>
+      </ul>
+      <BusinessTable v-else label="可关联的采购单" :data="visible" max-height="380">
         <el-table-column label="选" width="46">
           <template #default="{ row }"><input type="checkbox" :checked="row.id in amounts" :disabled="busy" :aria-label="`选择 ${row.code}`" @change="toggle(row)" /></template>
         </el-table-column>
@@ -143,7 +151,11 @@ void load()
 h3 { margin: 0 0 8px; }
 .link-tools { margin: 8px 0; }
 .link-tools label { display: inline-flex; align-items: center; gap: 6px; }
-.link-tools input[type='search'] { flex: 1 1 240px; }
+.link-tools input[type='search'] { flex: 1 1 260px; width: auto; max-width: 420px; }
+.link-cards { max-height: 50vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.link-cards li { padding: 10px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
+.link-cards label { display: flex; align-items: center; gap: 8px; }
+.card-share { margin-top: 6px; white-space: nowrap; }
 .share { width: 100%; text-align: right; }
 .link-sum { margin: 10px 0 4px; }
 .link-sum strong, .link-warn { color: var(--el-color-danger); }

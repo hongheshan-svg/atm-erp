@@ -189,6 +189,7 @@ MODULE_FILES = {
         'bank_balance',
         'InvoiceMatchDialog',
         'InvoicePanel',
+        'InvoicePurchaseDialog',
         'expenses',
         'paper_reading',
         'supplier_documents',
