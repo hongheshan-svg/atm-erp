@@ -72,10 +72,8 @@ def start(user, message):
             return _read(user, message, SalesOrder(name=name[:150], customer=customer, manager=user, status='draft'))
         if len(own) == 1:
             return _read(user, message, own[0])
-        break
-    if not rows:
-        return '没有对上销售单或客户。请重新发文件，并在文件名里写上客户名称；新客户请先在系统里登记。'
-    return which.start(user, message, NEEDS)
+        return which.start(user, message, NEEDS)
+    return which.start(user, message, NEEDS, new=True)
 
 
 @which.handler(NEEDS, _open_sales, _match, '张销售单')

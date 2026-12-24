@@ -6,6 +6,7 @@ from pathlib import Path
 from rest_framework.exceptions import ValidationError
 
 from ...models import ChatMessage
+from . import customers
 from .items import offer, register
 
 HANDLERS = {}  # {单据种类: (列出可选的, 按一句话找, 选定以后怎么办, 叫什么)}
@@ -26,30 +27,34 @@ def words_of(message):
     return [text for text in (re.sub(NOISE, ' ', text or '', flags=re.I).strip() for text in texts) if text]
 
 
-def start(user, message, kind):
+def start(user, message, kind, *, new=False):
+    """new：可以点“新客户”，先登记客户再接着办。"""
     options, match, run, label = HANDLERS[kind]
     rows = options(user)
-    if not rows:
+    if not rows and not new:
         return f'你名下没有可以办的{label}。'
     for words in words_of(message):
         found = match(words, rows)
         if found is not None:
             return run(user, message, found)
+    shown = rows[: 3 if new else 4]
     offer(
         user,
         'which',
         f'which:{message.pk}',
         f'这份文件是哪{label}的？',
-        '\n'.join([message.filename, *(f'• {row.code} {row.name}' for row in rows[:4])]),
-        buttons=[[f'p:{row.pk}', row.name[:10], 1] for row in rows[:4]]
-        + [['say', '都不是，我来说', 2], ['no', '不用处理', 2]],
+        '\n'.join([message.filename, *(f'• {row.code} {row.name}' for row in shown)]),
+        buttons=[[f'p:{row.pk}', row.name[:10], 1] for row in shown]
+        + ([['new', '是新客户', 1]] if new else [])
+        + ([['say', '都不是，我来说', 2]] if rows else [])
+        + [['no', '不用处理', 2]],
         payload={'message': message.pk, 'kind': kind},
     )
     return f'收到。请点卡片告诉我是哪{label}的。'
 
 
 def _go(user, item, button):
-    if button == 'no':
+    if button in {'no', 'new'}:
         return ''
     options, _, run, _ = HANDLERS[item.payload['kind']]
     found = next((row for row in options(user) if row.pk == item.payload['chosen']), None)
@@ -59,10 +64,12 @@ def _go(user, item, button):
     return run(user, message, found)
 
 
-@register('which', after=_go, asks={'say': '请回复编号或名称。'})
+@register('which', after=_go, asks={'say': '请回复编号或名称。', 'new': customers.HOW})
 def _which(user, item, button, words, key):
     if button == 'no':
         return '好的，没有办理。'
+    if button == 'new':
+        return customers.propose(user, words, item.payload['message'])
     options, match, _, label = HANDLERS[item.payload['kind']]
     if button == 'say':
         found = match(words, options(user))

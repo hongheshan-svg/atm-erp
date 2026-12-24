@@ -581,7 +581,6 @@ class PaperTests(ChatFixtures, TestCase):
             ('3 收 5', '没有这一行'),
             ('11', '最多还能收 10'),
             ('0', '实收都是 0'),
-            ('放 Z-99', '没有“Z-99”'),
         ):
             self.press('warehouse', item, 'fix')
             self.assertIn(answer, self.say('warehouse', words))
@@ -598,6 +597,18 @@ class PaperTests(ChatFixtures, TestCase):
         told = self.pending('purchaser')
         self.assertIn('送货单 6，实收 4', told.detail)
         self.assertIn('没有的东西', told.detail)
+
+    def test_new_place_is_marked_and_confirmed(self):
+        self.purchase(self.project, '10', '100.00', over_bom_reason='备件')
+        self.delivery({'name': self.item.name, 'quantity': '5'})
+        self.press('warehouse', self.pending('warehouse'), 'fix')
+        self.say('warehouse', '放 C-03')
+        card = self.pending('warehouse')
+        self.assertIn('C-03（新库位', card.detail)
+        self.assertEqual(card.buttons[0][1], '建新库位并入库')
+        self.press('warehouse', card)
+        move = StockMove.objects.get(kind='receipt')
+        self.assertEqual((move.quantity, move.stock.location), (5, 'C-03'))
 
     def test_unread_count_must_be_given_before_receiving(self):
         self.purchase(self.project, '10', '100.00', over_bom_reason='备件')

@@ -69,6 +69,7 @@ HELP = (
     '• **盘点**：说“盘点 A-01”，填好我发来的表再发回给我\n'
     '• **导入 BOM**：把 BOM 表发给我，文件名写上项目\n'
     '• **报价**：把客户的技术要求发给我，或说“拧紧工作站报价 58 万”\n'
+    '• **登记新客户**：登记新客户某某精机，联系人王工 13800000000\n'
     '• **查数据**：A 项目还缺哪些料\n'
     '回复“待办”，我把等你处理的事重新发一遍。\n付款和改收款账号请到系统里办。'
 )
@@ -88,6 +89,11 @@ def ask_again(text):
 
 def listen(user, words):
     """返回要回给本人的话；需要确认的另外建卡片。"""
+    from . import customers
+
+    new = customers.SPOKEN.fullmatch(words.strip())
+    if new:
+        return customers.propose(user, new[1])
     if not ai.status()['ready']:
         raise ValidationError('还没有启用 AI，我暂时听不懂整句话。请管理员在“设置 → AI 识别”里选择服务商。')
     if len(words) > field_notes.MAX_TEXT:
