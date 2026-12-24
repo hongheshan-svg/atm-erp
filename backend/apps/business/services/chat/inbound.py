@@ -16,9 +16,9 @@ from apps.core.mail import NotSent, Uncertain
 
 from ...models import ChatItem, ChatMessage
 from ..autopilot.base import reason_of
-from . import actions, binding, items, materials, outgoing, papers, reports, talk, watch
+from . import actions, binding, dues, items, materials, outgoing, papers, reports, returns, talk, watch
 
-assert actions and materials  # 导入时登记各种卡片
+assert actions and dues and materials and returns  # 导入时登记各种卡片
 logger = logging.getLogger(__name__)
 FOLLOW = timedelta(minutes=10)
 OUTSIDE = '这里只给本公司的员工用。'

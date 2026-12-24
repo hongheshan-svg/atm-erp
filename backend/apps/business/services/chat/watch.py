@@ -17,7 +17,7 @@ from .. import expenses, hr, supply, workbench
 from ..autopilot import runner
 from ..autopilot.base import reason_of
 from ..task_supervision import supervisor_id
-from . import nodes, reports, shipping, stocktakes
+from . import awards, costs, nodes, punches, reports, shipping, slips, stocktakes
 from .actions import my_tasks, name_of, stamp
 from .items import offer, tidy
 
@@ -51,16 +51,20 @@ def run_for(person):
     for find in (
         _purchases,
         _drafts,
+        awards.ready,
         _requests,
         _claims,
         _hours,
         _records,
         stocktakes.waiting,
         shipping.ready,
+        slips.ready,
+        punches.ready,
         _tasks,
         _fill,
         nodes.ready,
         nodes.morning,
+        costs.ready,
         reports.due,
     ):
         try:
