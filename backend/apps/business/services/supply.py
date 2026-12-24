@@ -583,10 +583,11 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
                 unit_price=price,
                 due_date=line_due,
                 remark=line_remark,
-                # 没有选归类时，按备注、说明里的明确说法识别；认不出的留空，按正常采购计。
+                # 没有选归类时按行备注识别。整单说明、超 BOM 原因不一定说的是每一行：只有一行时才直接采用，
+                # 多行的留空（按正常采购计），由成本页列为建议逐行确认。
                 cost_reason=line_reason
                 or recognise(line_remark)
-                or recognise(over_bom_reason if overrun else '', purchase.note),
+                or (recognise(over_bom_reason if overrun else '', purchase.note) if len(prepared) == 1 else ''),
             ),
             user,
         )

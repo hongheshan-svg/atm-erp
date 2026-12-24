@@ -50,7 +50,7 @@ export const purchaseFields = (): Field[] => [
   ...termFields(true),
   { ...date('payment_due_date', '付款到期日'), optional: true, initial: '', hint: '仅指定日期账期填写；现付/月结请留空，实际到期明细在应收应付中查看。历史手工账期留空仍沿用订单交期。' },
   t('note', '说明', true),
-  { ...costReason('成本归类（整单）'), hint: '不选时按备注、说明和超 BOM 原因识别，认不出的算正常采购；个别行不同的在明细里单独选。' },
+  { ...costReason('成本归类（整单）'), hint: '选了就用于整单；不选时按每行备注识别，认不出的算正常采购。多行单子只在整单说明里写了变更的，由成本页列出逐行确认。' },
   overBomReason,
   { key: 'warranty_months', label: '供应商质保月数', initial: '12', numeric: { scale: 0, min: 1, max: 120 }, hint: '按每批合格收货日起算，写入采购合同质保条款；默认 12 个月。' },
   rows('lines', '采购明细', [item(), { ...qty, numeric: { scale: 3, min: 0.001 } }, price, { ...date('due_date', '明细交期'), optional: true }, t('remark', '备注', true), costReason()]),

@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.test import SimpleTestCase, TestCase
 
-from apps.business.models import PurchaseLine, PurchaseOrder, StockMove
+from apps.business.models import Item, PurchaseLine, PurchaseOrder, StockMove
 from apps.business.services.cost_reasons import effective, recognise
 from apps.core.models import AuditLog
 
@@ -138,6 +138,29 @@ class CostReasonTests(BusinessFixtures, TestCase):
                 'lines': [{'item': self.item.pk, 'quantity': '1', 'unit_price': '1'}],
             },
             status=400,
+        )
+
+    def test_order_note_does_not_classify_every_line_of_a_longer_order(self):
+        extra = [Item.objects.create(code=f'X{n}', name=f'零件{n}') for n in range(2)]
+        lines = [{'item': item.pk, 'quantity': '1', 'unit_price': '10'} for item in (self.item, *extra)]
+        lines[1]['remark'] = '设计变更补买'
+        data = self.post(
+            'purchaser',
+            'purchases/',
+            {
+                'project': self.project.pk,
+                'supplier': self.supplier.pk,
+                'due_date': TODAY,
+                'note': '客户新增一台设备',
+                'lines': lines,
+            },
+            status=201,
+        )
+        saved = PurchaseLine.objects.filter(purchase=data['id']).order_by('pk')
+        self.assertEqual([line.cost_reason for line in saved], ['', 'design', ''])
+        form = self.get('purchaser', f'projects/{self.project.pk}/cost-reasons/')
+        self.assertEqual(
+            {row['id']: row['cost_reason'] for row in form['lines']}, {saved[0].pk: 'customer', saved[2].pk: 'customer'}
         )
 
     def test_received_orders_are_reclassified_without_touching_money(self):
