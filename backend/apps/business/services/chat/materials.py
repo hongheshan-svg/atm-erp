@@ -115,7 +115,7 @@ def _keepers():
 
 
 def _others(item):
-    return ChatItem.objects.filter(kind='issue', payload__ask=item.payload['ask'], status='done').exclude(pk=item.pk)
+    return ChatItem.objects.filter(kind=item.kind, payload__ask=item.payload['ask'], status='done').exclude(pk=item.pk)
 
 
 @register('issue', waiting=lambda user, item: not _others(item).exists(), asks={'no': WHY})

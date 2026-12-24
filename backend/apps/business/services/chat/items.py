@@ -23,7 +23,7 @@ REASON_WAIT = timedelta(minutes=30)
 KEEP = timedelta(days=7)
 SHORT = 200  # 卡片里放得下的字数；更长的另发一条正文
 OPEN = ChatItem.Status.OPEN
-INFO = ('news', 'report')  # 只是告诉一声，不算等人办的事
+INFO = ('news', 'report', 'slip')  # 只是告诉一声，不算等人办的事
 
 
 @dataclass(frozen=True)

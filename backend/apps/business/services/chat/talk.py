@@ -23,18 +23,23 @@ from ..task_supervision import supervised_tasks
 from .actions import my_tasks
 from .items import CONFIRM, offer
 
-KINDS = ('query', 'record', 'done', 'leave', 'issue', 'report', 'ship', 'stocktake', 'quote', 'other')
+KINDS = (
+    'query', 'record', 'done', 'leave', 'issue', 'return', 'report', 'ship', 'slip', 'due', 'stocktake', 'quote', 'other',
+)  # fmt: skip
 WORDS = ('excerpt', 'task', 'project', 'item', 'count', 'start', 'end', 'length', 'place', 'reason')
 RULES = (
     '你负责给员工在企业微信里发来的话分类，供程序办理。\n'
     '1. 一件事一条，按原话顺序列出。kind：query 想查数据或问情况；record 记工时、安排任务、登记整改问题；'
-    'done 说某项任务已经做完；leave 请假、出差、外出、加班；issue 从仓库领料，一种料一条；report 要日报、周报、月报；'
-    'ship 说设备已经发货、要登记发货；stocktake 要盘点仓库；quote 要给客户报价；'
+    'done 说某项任务或整改问题已经做完、改好；leave 请假、出差、外出、加班；issue 从仓库领料，一种料一条；'
+    'return 把领过的料退回仓库，一种料一条；report 要日报、周报、月报；'
+    'ship 说设备已经发货、要登记发货；slip 要某个项目给客户的送货单；due 供应商说了新的到货日期、要改采购交期；stocktake 要盘点仓库；quote 要给客户报价；'
     'other 以上都不是。拿不准写 other。\n'
     '2. excerpt 照抄这件事对应的完整原话，不要改写。\n'
     '3. task、project、item、count、start、end、length、place、reason 只能照抄原话里的词，没有就填空字符串。'
     'start、end 是开始和结束的日期说法（如“明天下午”“下周三”），length 是时长（如“两天”“3小时”），'
     'place 是目的地，item 是要领的物料名称或型号，count 是要领的数量（如“3个”）。'
+    'done 时 task 是做完的任务或改好的问题；return 时 item 是退的物料，count 是退几个，reason 是为什么退；'
+    'due 时 start 是新的到货日期，place 是供应商名称，item 是物料名称，reason 是对方说的原因；'
     'ship 时 count 是发了几台，item 是设备序列号，reason 是物流公司和单号；stocktake 时 place 是库位；'
     'quote 时 project 是销售单号或设备名称，count 是报价金额（如“58万”）。不要换算日期，不要计算。\n'
     '4. leave_kind：leave 请假，business_trip 出差，outing 外出，overtime 加班；不是这类写空字符串。'
@@ -57,15 +62,18 @@ SCHEMA = _object(
 HELP = (
     '我能帮你办这些事，直接说或发过来就行：\n'
     '• **记工时**：今天 A 项目接线 5 小时\n'
-    '• **报完工**：A 项目的机械装配做完了\n'
+    '• **报完工**：A 项目的机械装配做完了，护罩松动改好了\n'
     '• **派任务、记整改**：让小王明天去 A 项目换传感器\n'
     '• **领料**：给 A 项目领 3 个气缸，仓库点一下就出库\n'
     '• **要报表**：说“日报”“周报”“月报”或“上个月月报”，可以要 Excel\n'
     '• **请假、出差、加班**：明天下午请半天事假，家里有事\n'
     '• **报销**：把发票或车票照片发给我\n'
+    '• **退料**：A 项目退 2 个气缸，仓库点一下就入库\n'
     '• **收货**：仓库把送货单拍给我\n'
+    '• **改供应商交期**：PO123 改到 1 月 5 日到\n'
     '• **交文件**：对账单、报价单、发票、合同、银行流水直接转发给我\n'
     '• **登记发货**：A 项目今天发货 1 台，顺丰 SF123\n'
+    '• **送货单**：A 项目的送货单，收货信息可以直接改\n'
     '• **盘点**：说“盘点 A-01”，填好我发来的表再发回给我\n'
     '• **导入 BOM**：把 BOM 表发给我，文件名写上项目\n'
     '• **报价**：把客户的技术要求发给我，或说“拧紧工作站报价 58 万”\n'
@@ -108,9 +116,9 @@ def listen(user, words):
         )[0]['items'][:10]
     except ai.AIError as exc:
         raise ValidationError(exc.message) from exc
-    from . import quotes, shipping, stocktakes
+    from . import dues, quotes, shipping, slips, stocktakes
 
-    said, replies, records, wanted = _plain(words), [], [], []
+    said, replies, records, wanted, back = _plain(words), [], [], [], []
     for row in rows:
         row = {name: str(value).strip()[:300] for name, value in row.items()}
         for name in WORDS:
@@ -123,11 +131,17 @@ def listen(user, words):
         if row['kind'] == 'issue':
             wanted.append(row)
             continue
+        if row['kind'] == 'return':
+            back.append(row)
+            continue
         if row['kind'] == 'report':
             replies.append(_report(user, row['excerpt'] or words))
             continue
         if row['kind'] == 'ship':
             replies.append(shipping.request(user, row))
+            continue
+        if row['kind'] in {'slip', 'due'}:
+            replies.append(slips.request(user, row) if row['kind'] == 'slip' else dues.request(user, row, words))
             continue
         if row['kind'] in {'stocktake', 'quote'}:
             replies.append(
@@ -143,6 +157,10 @@ def listen(user, words):
         from . import materials
 
         replies.append(materials.request(user, wanted))
+    if back:
+        from . import returns
+
+        replies.append(returns.request(user, back))
     if not replies:
         return HELP
     if len(replies) == 1:
@@ -283,12 +301,12 @@ def _done(user, row, words):
     if day > today:
         return '完成日期不能晚于今天。'
     text = _key(row['task'])
+    wanted = _key(re.sub(r'(项目|那边|的)', '', row['project']))
     # 自己在做的优先；主管也可以替自己分管的任务报完工。
     pools = [list(my_tasks(user)), list(supervised_tasks(user.pk, Task.objects.filter(status='open')).select_related('project__manager'))]  # fmt: skip
     for pool in pools:
         pool = [task for task in pool if task.milestone not in AUTOMATIC]
         if row['project']:
-            wanted = _key(re.sub(r'(项目|那边|的)', '', row['project']))
             pool = [
                 task
                 for task in pool
@@ -313,7 +331,15 @@ def _done(user, row, words):
         if found:
             titles = '、'.join(f'{task.project.name} {task.title}' for task in found[:5])
             return ask_again(f'对得上几项任务：{titles}。请说清是哪一项。')
-    return ask_again('没有在你名下找到这项未完成的任务，请说清项目和任务名称。')
+    from . import punches
+
+    fixed = punches.said_done(user, wanted, text)
+    if len(fixed) == 1:
+        return punches.confirm(user, fixed[0], again=True)
+    if fixed:
+        titles = '、'.join(f'{punch.delivery.project.name} {punch.title}' for punch in fixed[:5])
+        return ask_again(f'对得上几项整改：{titles}。请说清是哪一项。')
+    return ask_again('没有在你名下找到这项未完成的任务或整改，请说清项目和名称。')
 
 
 # ---- 请假、出差、外出、加班 ----
