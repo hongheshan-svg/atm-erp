@@ -146,6 +146,7 @@ def run(setting):
 RULE = Rule(
     name='time',
     label='工时自动确认',
+    brief='每月工时没超过考勤的，自动确认入账',
     about='导入上月考勤后，每人当月工时合计不超过考勤工时的，草稿自动确认入账，并计入项目成本；超过的留给主管。考勤只有整月合计，对不出具体哪一天。',
     actor_label='以谁的名义确认',
     roles=frozenset(MANAGERS),

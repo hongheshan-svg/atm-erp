@@ -17,6 +17,7 @@ from openpyxl.worksheet.hyperlink import Hyperlink
 from rest_framework.exceptions import ValidationError
 
 from ..models import Item, Partner
+from .cost_reasons import LABELS
 from .tabular import document
 
 GUIDE_SHEET = '填写说明'
@@ -452,7 +453,7 @@ FIELDS = {
         '填写实际装配单元，最多100字符。同料可分属不同单元；相同编码和单元的重复行会合并数量，空单元也算同一单元。',
         '上料单元',
     ),
-    'change_note': ('修改已有BOM时必填', '填写变更原因，最多500字符；新行可空，不是物料备注。', '设计变更，增加支撑件'),
+    'change_note': ('修改已有BOM时必填', '最多500字符；新行可空，不是物料备注。', '设计更改：增加支撑件'),
     'required_date': ('可空', DATE_HINT + '表示物料需求日期。', '2026-10-20'),
     'application_date': ('可空', DATE_HINT + '表示申请日期。', '2026-10-19'),
     'applicant': ('可空', '填写纸面申请人姓名，最多80字符；本列不是任务的执行人账号。', '张工'),
@@ -504,6 +505,11 @@ OVERRIDES = {
         '可空',
         '填写本行物料明细备注，最多500字符；同组不同行可分别填写，与整单“说明”分开（如赠品、库存调拨、加急要求）。',
         '供应商赠送，单价按0计',
+    ),
+    ('purchases', 'cost_reason'): (
+        '可空',
+        '本行为什么买，成本页据此拆分材料成本。留空时按备注识别，认不出的算采购物料；同组各行可以不同。',
+        '设计更改',
     ),
     ('projects', 'project_type'): (
         '选填',
@@ -764,6 +770,13 @@ BOM_COLUMNS = [
 ]
 
 
+# 有下拉、也可以自己写的列。
+CUSTOM = {
+    'unit': '可从下拉选择常用单位，也可直接输入实际单位。',
+    'change_note': '可从下拉选择变更原因，也可以接着写说明，例如“设计更改：ECN-12”。',
+}
+
+
 def choices(resource, key):
     # Reuse the importer's accepted Chinese values; avoid a second enum vocabulary.
     from .transfers import ENUMS
@@ -772,6 +785,10 @@ def choices(resource, key):
         return list(Item.ProductCategory.labels)
     if key == 'method':
         return ['银行转账', '银行承兑', '商业承兑', '现金', '其他']
+    if key == 'cost_reason':
+        return list(LABELS.values())
+    if key == 'change_note':
+        return [*(label for value, label in LABELS.items() if value != 'normal'), '新增用料']
     if key in ('part_type', 'payment_term', 'project_type'):
         return list(ENUMS[key])
     if (resource, key) == ('acceptance-bills', 'bill_type'):
@@ -800,9 +817,7 @@ def guide(resource, columns):
         required, hint, example = OVERRIDES[(resource, key)] if (resource, key) in OVERRIDES else FIELDS[key]
         options = choices(resource, key)
         if options:
-            hint = (
-                '可从下拉选择常用单位，也可直接输入实际单位。' if key == 'unit' else 'Excel请从下拉选项中选择。'
-            ) + hint
+            hint = CUSTOM.get(key, 'Excel请从下拉选项中选择。') + hint
         fields.append(
             {
                 'key': key,
@@ -811,7 +826,7 @@ def guide(resource, columns):
                 'hint': hint,
                 'example': example,
                 'options': options,
-                'allow_custom': key == 'unit',
+                'allow_custom': key in CUSTOM,
                 'source': field_source(resource, key, options),
                 'cell': f'{get_column_letter(index)}2',
             }

@@ -30,6 +30,16 @@ export const columns: Record<string, Column[]> = {
     C('remark', '备注'),
   ],
 }
+// BOM 为什么改：先选原因，细节选填；写成“设计更改：ECN-12”存进变更说明，采购的变更原因据此给出建议。
+// 前三项与采购的变更原因同名（后端 PurchaseLine.CostReason）。
+const KINDS = ['设计更改', '客户更改', '生产丢失/损坏', '新增用料', '其他']
+const changeFields = (hint = '如 ECN 编号、改了什么。', optional = false): Field[] => [
+  { key: 'change_kind', label: '变更原因', type: 'select', options: KINDS.map(value => ({ value, label: value })), optional },
+  // 选“其他”必须写明；其余选填。明细表格里是可选列，由保存时校验。
+  { ...t('change_note', '变更说明', true), hint, ...(optional ? {} : { visibleWhen: data => data.change_kind !== '其他' }) },
+  ...(optional ? [] : [{ ...t('change_other', '变更说明'), hint, visibleWhen: (data: Row) => data.change_kind === '其他' }]),
+]
+export const changeNote = (data: Row): string => [data.change_kind, String((data.change_kind === '其他' && data.change_other) || data.change_note || '').trim()].filter(Boolean).join('：')
 // 本项目已用的单元名做输入候选：同一工位只差一个空格也会被当成新单元，新增一行、需求虚增。
 export const unitNames = (lines: Row[]) => [...new Set<string>(lines.map(line => String(line.assembly_unit || '')).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
 const unitField = (lines: Row[], optional = true): Field => ({ ...t('assembly_unit', '单元', optional), suggestions: unitNames(lines), placeholder: '可下拉选择现有单元' })
@@ -78,7 +88,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         { key: 'required_date', label: '需求日期', type: 'date', optional: true },
         { key: 'application_date', label: '申请日期', type: 'date', optional: true },
         t('applicant', '申请人', true),
-        { ...t('change_note', '变更说明'), hint: 'ECN 请注明图档升级或新增及对应版本。' },
+        ...changeFields('ECN 请注明图档升级或新增及对应版本。'),
       ],
       initial: {
         item_label: [r.item_code, r.item_name, r.specification].filter(Boolean).join(' · '),
@@ -96,7 +106,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
           item: r.item,
           quantity: data.quantity,
           assembly_unit: data.assembly_unit ?? '',
-          change_note: data.change_note,
+          change_note: changeNote(data),
           required_date: data.required_date || null,
           application_date: data.application_date || null,
           applicant: data.applicant || '',
@@ -120,7 +130,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         { key: 'required_date', label: '需求日期', type: 'date', optional: true },
         { key: 'application_date', label: '申请日期', type: 'date', optional: true },
         t('applicant', '申请人', true),
-        { ...t('change_note', '变更说明'), hint: '写明替换原因，如 ECN 编号、图档版本或停产替代。' },
+        ...changeFields('如 ECN 编号、图档版本或停产替代。'),
       ],
       initial: {
         item_label: [r.item_code, r.item_name, r.specification, r.assembly_unit || '未分单元'].filter(Boolean).join(' · '),
@@ -130,7 +140,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         applicant: r.applicant || '',
         change_note: '',
       },
-      prepare: data => ({ ...data, required_date: data.required_date || null, application_date: data.application_date || null, applicant: data.applicant || '' }),
+      prepare: ({ change_kind, change_other, ...data }) => ({ ...data, change_note: changeNote({ change_kind, change_other, change_note: data.change_note }), required_date: data.required_date || null, application_date: data.application_date || null, applicant: data.applicant || '' }),
     }
   }
   // 一步升版：复制原物料资料建新版本物料（同图号同版本已有则复用），在原单元换版；可勾选同物料的其他项目一并换版。
@@ -157,7 +167,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         { ...t('name', '物料名称', true), hint: '留空沿用原名称。' },
         { ...t('specification', '规格', true), hint: '新版规格有变化时填写，留空沿用原规格。' },
         qty,
-        { ...t('change_note', '变更说明'), hint: '写明 ECN 编号、改了什么。' },
+        ...changeFields(),
         ...(writable.length ? [{
           key: 'projects',
           label: '同时换版的其他项目',
@@ -177,7 +187,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         projects: [],
       },
       prepare: data => {
-        const payload: Row = { drawing_revision: data.drawing_revision, quantity: data.quantity, change_note: data.change_note, projects: data.projects || [] }
+        const payload: Row = { drawing_revision: data.drawing_revision, quantity: data.quantity, change_note: changeNote(data), projects: data.projects || [] }
         if (data.name) payload.name = data.name
         if (data.specification) payload.specification = data.specification
         return payload
@@ -240,8 +250,8 @@ export async function bomCommand(projectId: number): Promise<Command> {
     previewPath: `/business/projects/${projectId}/bom-change-preview/`,
     // 以前这里把整张 BOM 灌进表单，几百行的项目根本改不动，而服务端本来就只更新提交到的行。
     notice: { type: 'info', text: `本项目现有 ${demand.lines.length} 行。这里只填要新增或修改的物料，没有列出的行保持不变；改单条用量可直接在列表行尾「操作」里用「修改此行」。批量新增或修改请用导入（不会移除未列出的行）。单元可下拉选现有单元：填现有单元名即修改该行，填新单元名才新增一行；单元留空＝沿用该物料原单元，物料已在多个单元有用料时不能留空。` },
-    fields: [{ ...rows('lines', '本次变更', [item(), qty, unitField(demand.lines), { key: 'required_date', label: '需求日期', type: 'date', optional: true }, { key: 'application_date', label: '申请日期', type: 'date', optional: true }, t('applicant', '申请人', true), t('change_note', '变更说明', true)]), dense: true, hint: '数量填整个项目本单元的总需求（含全部设备，系统不再乘设备台数）；同一项目统一单元名称。变更说明：ECN 请注明图档升级或新增及对应版本，修改已有行必填，新增行可留空。' }],
-    prepare: (data) => ({ ...data, lines: data.lines.map(({ assembly_unit, ...r }: Row) => ({ ...r, ...(assembly_unit ? { assembly_unit } : {}), required_date: r.required_date || null, application_date: r.application_date || null, applicant: r.applicant || '' })), expected_revision: demand.revision }),
+    fields: [{ ...rows('lines', '本次变更', [item(), qty, unitField(demand.lines), { key: 'required_date', label: '需求日期', type: 'date', optional: true }, { key: 'application_date', label: '申请日期', type: 'date', optional: true }, t('applicant', '申请人', true), ...changeFields('', true)]), dense: true, hint: '数量填整个项目本单元的总需求（含全部设备，系统不再乘设备台数）；同一项目统一单元名称。修改已有行要选变更原因，新增行可留空；ECN 请在变更说明里注明图档版本。' }],
+    prepare: (data) => ({ ...data, lines: data.lines.map(({ assembly_unit, change_kind, change_note, ...r }: Row) => ({ ...r, change_note: changeNote({ change_kind, change_note }), ...(assembly_unit ? { assembly_unit } : {}), required_date: r.required_date || null, application_date: r.application_date || null, applicant: r.applicant || '' })), expected_revision: demand.revision }),
   }
 }
 // 工程师按筛选结果批量改需求日期或单元：前端把所选行组成一次修订提交，一次预览、一次说明。
@@ -255,14 +265,14 @@ export function batchReviseCommand(projectId: number, revision: string, lines: R
     path: `/business/projects/${projectId}/revise-bom/`,
     previewPath: `/business/projects/${projectId}/bom-change-preview/`,
     notice: { type: 'info', text: `只改所选 ${lines.length} 行的${kind === 'date' ? '需求日期' : '单元'}，数量和其他信息不变；变更说明对每行生效并记入变更记录。` },
-    fields: [field, { ...t('change_note', '变更说明'), hint: '如“03 单元整体延期两周”。' }],
+    fields: [field, ...changeFields('如“03 单元整体延期两周”。')],
     prepare: data => ({
       expected_revision: revision,
       lines: lines.map(line => ({
         id: line.bom_line,
         item: line.item,
         quantity: line.quantity,
-        change_note: data.change_note,
+        change_note: changeNote(data),
         ...(kind === 'date' ? { required_date: data.required_date || null } : { assembly_unit: data.assembly_unit }),
       })),
     }),

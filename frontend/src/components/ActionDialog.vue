@@ -372,6 +372,7 @@ async function submit() {
     const result = await write(c.path, upload || body, key, c.method)
     clearTimeout(draftTimer); clearDraft(currentDraftKey.value)
     baseline.value = formSignature(data.value)
+    c.learn?.(data.value)
     emit('saved', result)
     emit('close')
     ElMessage.success(`${c.title}成功${result?.code ? ` · ${result.code}` : ''}`)

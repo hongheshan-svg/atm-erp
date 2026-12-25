@@ -35,7 +35,7 @@ def ready(user, now):
             user,
             'costs',
             f'costs:{project.pk}:{child_key(*[(row["id"], row["cost_reason"]) for row in rows])[:12]}',
-            f'这 {len(rows)} 行采购是不是变更：{project.name}',
+            f'这 {len(rows)} 行采购的变更原因对不对：{project.name}',
             '\n'.join(
                 [
                     f'项目：{project.code} {project.name}',
@@ -47,7 +47,7 @@ def ready(user, now):
                     '只影响成本怎么分，不动数量、金额和应付。有的对有的不对，请到系统里逐行改。',
                 ]
             ),
-            buttons=[['ok', '都对，按这个', 1], ['normal', '都不是变更', 2], ['no', '先不改', 2]],
+            buttons=[['ok', '都对，按这个', 1], ['normal', '都是采购物料', 2], ['no', '先不改', 2]],
             payload={'project': project.pk, 'lines': [[row['id'], row['cost_reason']] for row in rows]},
             link=f'/projects/{project.pk}?tab=cost',
         )

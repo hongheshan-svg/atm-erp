@@ -89,6 +89,7 @@ def receive(bot, frame):
 
 
 def _say(bot, number, stream, text, user=None):
+    text = items.linked(text)
     try:
         bot.stream(number, stream, text, finish=True)
     except Uncertain:
@@ -160,6 +161,11 @@ def _answer(bot, user, message, body):
         reply = _join(replies)
         incomplete = any(getattr(row, 'incomplete', False) for row in replies)
         return talk.ask_again(reply) if incomplete else reply
+    return respond(user, message)
+
+
+def respond(user, message):
+    """对一句文字的回话；企业微信和网页共用。"""
     words = message.text
     if not words:
         return '我能看文字、语音、照片和文件，这一条看不了。'
@@ -175,7 +181,7 @@ def _answer(bot, user, message, body):
         more = _after(user, item, button)
         return _join([text, more]) if more else text
     if short.lower() in HELPS:
-        return talk.HELP
+        return talk.help_for(user)
     if short in TODO:
         watch.run_for(user)
         count = outgoing.resend(user)
@@ -184,15 +190,17 @@ def _answer(bot, user, message, body):
         return _report(user, *REPORTS[short])
     if short in YES | NO:
         return _short(user, short)
-    last = (
+    recent = list(
         ChatMessage.objects.filter(user=user, created_at__gte=timezone.now() - FOLLOW, pk__lt=message.pk)
-        .order_by('-pk')
-        .first()
+        .exclude(text='')
+        .order_by('-pk')[:4]
     )
+    last = recent[0] if recent else None
     if last and last.incomplete:
+        recent = recent[1:]
         words = f'{last.text}，{words}'
         ChatMessage.objects.filter(pk=message.pk).update(text=words[:5000])
-    return talk.listen(user, words)
+    return talk.listen(user, words, [row.text[:300] for row in reversed(recent[:3])])
 
 
 def _join(replies):
@@ -237,7 +245,7 @@ def _event(bot, number, user, body, event):
     kind = event.get('eventtype')
     if kind == 'enter_chat':
         try:
-            bot.welcome(number, talk.HELP.replace('**', '') if user else binding.ASK)
+            bot.welcome(number, talk.help_for(user).replace('**', '') if user else binding.ASK)
         except (NotSent, Uncertain):
             pass
         if user:

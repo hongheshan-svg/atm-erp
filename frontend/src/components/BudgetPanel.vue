@@ -23,7 +23,7 @@ const chart = computed(() => (report.value?.rows?.length ? budgetOption(report.v
 const perf = computed(() => report.value?.performance as Row | undefined)
 const error = ref('')
 const command = ref<Command | null>(null)
-// 材料一行下面列出采购、设计变更、客户新增三部分；预算按材料整体控制，所以三行没有预算和余量。
+// 材料一行下面按变更原因列出各部分；预算按材料整体控制，所以子行没有预算和余量。
 const tableRows = computed(() => (report.value?.rows || []).flatMap((row: Row) => (row.key === 'materials' && report.value?.materials_split ? [row, ...report.value.materials_split.rows.map((part: Row) => ({ ...part, part: true }))] : [row])))
 async function classify() {
   try { command.value = await costReasonCommand(props.projectId) } catch (e) { error.value = message(e) }
@@ -114,7 +114,7 @@ function estimate() {
         <el-table-column prop="occupied" :formatter="(row: Row) => amount(row.occupied)" label="实际＋在途" min-width="140" align="right" />
         <el-table-column label="预算余量" min-width="135" align="right"><template #default="{row}"><span :class="{ 'budget-overrun': Number(row.remaining) < 0 }">{{ row.part ? '' : amount(row.remaining) }}</span></template></el-table-column>
       </BusinessTable>
-      <div v-if="report.materials_split" class="cost-split-note muted" data-testid="cost-split-note"><span>材料按采购单的「成本归类」拆分，三项相加等于材料。同一物料几类都买过时，按各类到货数量分摊；公司库存领用算采购成本。<template v-if="report.materials_split.unmarked">有 {{ report.materials_split.unmarked }} 行采购没有归类，暂算采购成本。</template></span><el-button v-if="report.materials_split.suggested" size="small" type="primary" plain @click="classify">确认 {{ report.materials_split.suggested }} 行疑似变更采购</el-button></div>
+      <div v-if="report.materials_split" class="cost-split-note muted" data-testid="cost-split-note"><span>材料按采购单的「变更原因」拆分，各项相加等于材料。同一物料几类都买过时，按各类到货数量分摊；公司库存领用算采购物料。「生产丢失/损坏」只含重新采购的，从仓库直接补领的不在内。<template v-if="report.materials_split.unmarked">有 {{ report.materials_split.unmarked }} 行采购没有选变更原因，暂算采购物料。</template></span><el-button v-if="report.materials_split.suggested" size="small" type="primary" plain @click="classify">确认 {{ report.materials_split.suggested }} 行疑似变更采购</el-button></div>
       <div class="budget-totals"><span>预算合计 <strong>{{ amount(report.budget_total) }}</strong></span><span>实际＋在途合计 <strong>{{ money(report.occupied_total, { currency: true }) }}</strong></span><span>累计采购净额 <strong>{{ money(report.purchase_net, { currency: true }) }}</strong></span><span v-if="report.delivery_total != null">交付实绩成本 <strong>{{ money(report.delivery_total, { currency: true }) }}</strong></span><span v-if="report.service_total != null">质保 / 售后成本 <strong :class="{ 'budget-overrun': Number(report.service_total) > 0 }">{{ money(report.service_total, { currency: true }) }}</strong></span></div>
       <p class="muted budget-basis">已承诺仅含已批准未收货采购；实际材料含退货价差。人工、费用仅计已有实际记录，未付款费用不重复计入承诺。累计采购净额另与材料预算比较，收货不会释放采购额度；以上不代表完工成本预测。</p>
       <div v-if="report.quote_estimate" class="budget-totals" data-testid="quote-estimate"><span>报价测算 <strong>{{ money(report.quote_estimate.total, { currency: true }) }}</strong></span><span v-for="row in report.quote_estimate.rows" :key="row.key">{{ row.label }} 测算 {{ money(row.estimate) }} / 实际 {{ money(row.actual) }}</span><span v-if="report.quote_estimate.margin != null">测算毛利率 <strong>{{ report.quote_estimate.margin }}%</strong></span></div>

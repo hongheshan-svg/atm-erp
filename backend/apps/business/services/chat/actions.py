@@ -35,9 +35,19 @@ def name_of(person):
     return person.display_name or person.username
 
 
+def reachable():
+    """看得到卡片的在职人员：和企业微信机器人说过话的，或用过网页助手的。"""
+    said = ChatMessage.objects.order_by()
+    on_web = said.filter(msgid__startswith=ChatMessage.WEB).values('user')
+    on_wecom = said.exclude(msgid__startswith=ChatMessage.WEB).values('user')
+    return get_user_model().objects.filter(
+        Q(pk__in=on_web) | (Q(pk__in=on_wecom) & ~Q(wecom_userid='')), is_active=True
+    )
+
+
 def unreachable(person):
     """对方收不到卡片时补一句，免得以为已经通知到了。"""
-    if person.wecom_userid and ChatMessage.objects.filter(user=person).exists():
+    if reachable().filter(pk=person.pk).exists():
         return ''
     return f'{name_of(person)}还没有启用聊天助手，收不到卡片，请当面说一声，由对方到系统里办。'
 
@@ -310,11 +320,15 @@ def _claim(user, item, button, words, key):
 def _read_paper(user, item, button):
     from .papers import handle
 
-    return handle(user, item.payload['message'], button) if button != 'no' else ''
+    return handle(user, item.payload['message'], item.payload.get('named') or button) if button != 'no' else ''
 
 
-@register('paper', after=_read_paper)
+@register('paper', after=_read_paper, asks={'say': '请回复是什么文件，例如“供应商名单”“送货单”。'})
 def _paper(user, item, button, words, key):
+    if button == 'say':
+        from .papers import named
+
+        item.payload['named'] = named(user, item.payload['message'], words)
     return SKIPPED if button == 'no' else '收到，正在识别。'
 
 

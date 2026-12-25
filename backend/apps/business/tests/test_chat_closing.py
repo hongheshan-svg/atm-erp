@@ -345,7 +345,7 @@ class CostTests(ClosingFixtures, TestCase):
     def test_buyer_confirms_what_was_recognised(self):
         self.watch()
         item = self.pending('purchaser', kind='costs')
-        self.assertIn('客户新增成本', item.detail)
+        self.assertIn('客户更改', item.detail)
         self.assertNotIn('PO-C2', item.detail)
         self.assertEqual(self.reason(self.first), '')
         self.press('purchaser', item)

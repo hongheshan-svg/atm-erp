@@ -203,7 +203,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - `purchases/` POST：project/supplier/due_date/note/lines[{item,bom_line?,quantity,unit_price,due_date?}]/from_demand。按缺料采购必须关联 BOM 并在服务端重新检查缺口。
 - 手工采购超出 BOM：`purchases/` POST 与草稿 `edit/` 的未关联 `bom_line` 明细，数量超过本项目该物料缺口（BOM 需求、已领、本项目已到货未领与在途后的还可采购量，共享库存不计）时，须在请求中填写 `over_bom_reason`（选填字段，超出时必填），否则返回 400 并列出各物料的需求、已领、已到货、在途、还可采购量；填写后审计 `purchase.create`/`purchase.edit` 保存 `over_bom` 与原因。不在本项目 BOM 内的物料不拦截，仅在审批复核中提示。`from_demand` 与关联 `bom_line` 的行仍按原缺口、行用量校验。采购导入模板末列为“超 BOM 采购原因”（`over_bom_reason`，整单一个原因：同一分组号任一行填写即可，留空行不算单据信息不一致，各行不同原因去重后以“；”合并，合计最多500字符），按同一校验传给 `purchases/`：组内明细超出缺口且未填写时预览/确认逐行报错并定位到该列；不含此列的上一版模板仍可导入。
 - `purchases/{id}/submit/`、`approve/`：空对象。采购员提交，经理批准，批准生成唯一应付。申请人集合为创建人、最近一次提交人及草稿阶段改过供应商、数量或单价的人；申请人不能批准本单，管理员须填写例外原因。本单首次提交后调整过本项目预算、且按调整前预算本单会超预算的人，不能普通批准本单（管理员例外须填原因）；超预算批准流程不变。`approve/` 的 `reason` 选填（缺省“批准采购”）。
-- 采购明细 `cost_reason`（空=未归类、normal、design、customer）是材料成本拆分的唯一依据；`cost-analysis/` 的 `materials_split` 为投影，三部分相加恒等于材料一行，不影响预算校验。`projects/{id}/cost-reasons/` GET 返回待确认建议或指定 `purchase` 的明细（不含单价），POST `lines[id,before,cost_reason]` 改归类，限采购岗位及可访问项目的项目经理，审计 `purchase.cost_reason`；不改变数量、金额、收货、应付。
+- 采购明细 `cost_reason`（空=未归类、normal 采购物料、design 设计更改、customer 客户更改、loss 生产丢失/损坏）是材料成本拆分的唯一依据；`cost-analysis/` 的 `materials_split` 为投影，各部分相加恒等于材料一行，不影响预算校验。`projects/{id}/cost-reasons/` GET 返回待确认建议或指定 `purchase` 的明细（不含单价），POST `lines[id,before,cost_reason]` 改归类，限采购岗位及可访问项目的项目经理，审计 `purchase.cost_reason`；不改变数量、金额、收货、应付。
 - `purchases/{id}/budget-check/` GET：经理、管理员、财务读取待批准采购的批准后预算对比与 snapshot。`approve/` 在项目锁内重新核算；任一类别、总计实际＋在途超过预算，或累计采购净额超过材料预算，返回 409，不产生应付或防重复凭据。响应另附只读 BOM 复核（不进入 snapshot，不改变预算拦截口径）：`bom_warnings`（本单未关联 BOM 行的明细超出本项目 BOM 缺口或不在本项目 BOM 内的逐条提示）、`bom_lines`（明细 id 到提示的映射）、`over_bom_reason`（创建/修改时填写的超 BOM 采购原因，取自审计）；批准审计同时保存 `bom_check`。收货不释放累计采购额度，取消余量、供应商退货按应付冲减释放额度。
 - 待审批采购提供 `request-change/` POST `{reason}`，沿用采购维护岗位与项目范围。申请只记录修改原因，不改变数量、单价、库存或应付；同一单只允许一条待处理申请。`review-change/` POST `{request_id,decision:approve|reject,reason}` 由有范围的采购审批人处理：同意退回草稿，修改后重新提交审批；驳回保留待审批和原内容。审批分离覆盖原创建人、最近提交人、数量/单价修改人及当前修改申请人，兼任角色不能自批；管理员例外须说明原因并留审计。旧 `reject/` 退回也执行人员分离，有待处理申请时必须先处理申请，不能通过旧接口绕过。
 - `change_request` 只读返回当前待处理申请的编号、申请人、时间和原因；`can_review_change` 表示是否允许当前人员处理。待处理期间普通批准、超预算批准、直接退回均拒绝；待处理期间待审批单直接作废也拒绝；无待处理申请时采购维护人员可填写原因整单作废。待审批单删除（含管理员批量删除）仍拒绝。已批准、部分/全部收货的单据不支持此申请，继续用原取消余量、更正流程。原单退回草稿后可更换为在用供应商，保留原单号和账期，可同时调整单价和账期。处理记录保留更换前后的供应商。已有应付记录的单据保留原供应商归属。物料选错可作废后重建。
@@ -358,7 +358,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - 月结＝每批实际合格收货日期的当月月底＋天数，不按下单日期、不按整单最后收货日，也不自动顺延工作日。cash＝合格收货日；隔离品合格入库才起算。receive/quality-accept 接受 received_date（缺省今天，不得晚于今天），存入不可变 StockMove；历史缺省日期仅在投影中回退为流水本地创建日。
 - 继续一单一应付，不新增可编辑应付分账。payment_schedule 从原收货金额、原批次退货 supplier_credit 和净 Payment 计算，退货冲原批次，净付款按先到期顺序抵扣。未收货部分没有自动到期日；指定日期（manual）账期同样只对已合格收货净额在原期限到期；API due_date 为最近未结到期日，due_amount 为今天及之前到期金额，报表逾期只计今天之前的未结分批金额。数据库原 Entry.due_date 仅作为旧手工期限事实保留。
 - manual 沿用独立 payment_due_date（留空兼容原交期）；自动账期不能同时填写指定付款日期。应付 API 的 agreed_payment_date 单独展示手工账期的约定日期，未合格收货时 due_date 为空、due_amount 为零，约定日期不产生付款额度。采购账期和 bank/cash/other 支付方式独立；到期投影不跳过对账或预付款核准，也不把未来到期付款一律禁止。
-- 采购模板16列（末两列下单日期、备注，均可空；下单日期缺省导入当天，备注按物料行独立保存至 `PurchaseLine.remark`）：分组号、项目编号、供应商编码、采购账期、自定义月结天数、交期、付款到期日、说明、物料编码、数量、含税单价、明细交期、采购单号、超 BOM 采购原因、下单日期、备注（兼容8/9/10/12/13/14/15列旧模板）；往来单位模板9列：往来单位、类型、联系人、电话、采购账期、自定义月结天数、地址、往来单位编码、邮箱（兼容5/7/8列旧模板）。同一采购分组的原号和供应商必须一致，各项目分单内条款必须一致，明细备注同组各行可独立填写。列表展示整单说明，明细、导出及导入模板支持明细备注，采购导入明细错误按实际文件行号与字段返回并标注错误表。列表、导出及对账快照保留条款，到期明细可在收付款页面查看。
+- 采购模板17列（末三列下单日期、备注、变更原因，均可空；变更原因下拉选采购物料、设计更改、客户更改、生产丢失/损坏，留空按备注识别；下单日期缺省导入当天，备注按物料行独立保存至 `PurchaseLine.remark`）：分组号、项目编号、供应商编码、采购账期、自定义月结天数、交期、付款到期日、说明、物料编码、数量、含税单价、明细交期、采购单号、超 BOM 采购原因、下单日期、备注、变更原因（兼容8/9/10/12/13/14/15/16列旧模板）；往来单位模板9列：往来单位、类型、联系人、电话、采购账期、自定义月结天数、地址、往来单位编码、邮箱（兼容5/7/8列旧模板）。同一采购分组的原号和供应商必须一致，各项目分单内条款必须一致，明细备注同组各行可独立填写。列表展示整单说明，明细、导出及导入模板支持明细备注，采购导入明细错误按实际文件行号与字段返回并标注错误表。列表、导出及对账快照保留条款，到期明细可在收付款页面查看。
 - 采购应付返回 `prepaid_excess`（已付超过合格收货净额时大于0）；页面追加“视为预付”提示，仅作提示，不改变额度与对账方向。
 
 ## 模块页面布局
@@ -504,6 +504,10 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, auto}`，不指定负责人（`people` 为同岗位的人，`owner_name` 为兜底的人，`gap` 为没人看得到的单据，均只读）；`POST …/agents/settings/` 传 `{}` 一键启用，返回 `enabled`、`skipped`；另看运行情况和采用数量，看不到建议内容 |
 | `GET /api/business/auto-rules/`，`POST …/auto-rules/{name}/` | 仅管理员；自动办理规则（`purchase`、`reply`、`mail_file`、`quote`、`claim`、`time`、`statement`、`invoice`、`plan`、`delay`、`stock`、`weekly`）：`{enabled, actor, options}`；`gaps` 列出还缺的配置和资料 |
 | `GET/POST /api/core/wecom/bot/` | 仅管理员；聊天助手 `{enabled, bot_id, secret, reports}`，`reports` 为自动发报表，默认关，密钥加密保存不回显，换机器人须重填；另返回连接状态和未绑定企业微信的人 |
+| `GET /api/business/assistant/`，`POST …/open\|say\|press/` | 网页上的助手对话，在职账号；只返回本人的对话和卡片，`say` 须带 `Idempotency-Key` |
+| `POST …/assistant/fill/` | 从一句话里摘出表单各栏的内容，只返回给本人，不保存；网页据此打开原有表单，由本人提交 |
+| `POST …/assistant/terms/`、`…/terms/<id>/delete/` | 记住公司叫法指哪个项目、物料或单位（在职账号，只能指向自己看得到的）；删除限管理员 |
+| `GET/POST /api/business/assistant/skills/`，`POST …/{id}/`，`POST …/{id}/delete/`，`POST …/draft/` | 技能人人可读（只列本岗位可用的）；增删改和 AI 整理草稿仅管理员，修改须带 `updated_at`；`unanswered` 只给管理员，不含提问人 |
 | `GET/POST /api/business/chat/bindings/` | 仅管理员；给机器人发过话还没绑定的本公司账号，`{account, user}` 绑定到还没有绑定的在职用户 |
 | `GET /api/business/auto-records/` | 最近 7 天自动办的和留给人的；本人看以自己名义办的和指明本人处理的，管理员看全部；`proposal` 为建议的改动 |
 | `POST /api/business/auto-records/{id}/apply/` | 照建议改期或采用补货参数，按点的人本人的权限逐项办理，有一项变过则整次不改（409） |
@@ -517,6 +521,8 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 自动办理规则（`services/autopilot`）以管理员指定的人的账号调用原业务服务，权限、预算、状态和锁账照常校验；申请人不得是批准人，管理员也没有例外。规则在后台巡查里于岗位助手之后运行，每件事独立事务，结果记入 `lean_auto_record`：`done=false` 为留给人的原因，条件变化后重新判断；读来信和报价单的每封每份只判断一次。只处理 `since`（启用或换人的时间）以后的内容。规则发邮件和企业微信先在 `lean_auto_record` 认领（`data.sending`）再发，结果不确定的不重发；邮件编号存 `data.message_id`，回信据此认出。付款、改收款账号、选供应商、签约、收发货和验收不得做成规则。报销单的 `ticket_total`、`ticket_clean` 来自识别时的服务端签名，不接受报销人填写。
 
 企业微信聊天助手（`apps/core/wecom_bot.py`、`services/chat`）由应用进程主动建立长连接，多进程用数据库锁保证只连一个，`BACKGROUND_TASKS=0` 关闭。消息按 `msgid` 只收一次，发信人须唯一对应在职账号；群聊和外部企业的人不处理。每张卡片是 `lean_chat_item` 的一行，点按钮以本人账号调用原业务服务，重新授权并校验状态，幂等键由卡片编号、轮次和按钮生成；审批类卡片记下单据的 `updated_at`，变过则拒绝。AI 只把话拆成原文片段，程序核对片段确实出自原话再换算日期和数量；没有本人点按钮不写业务数据。付款、改收款账号、工资、签约和验收不得做成卡片。发货卡片出卡前在回滚的事务里按 `execution.ship` 试办一遍，卡片记下已发批次数，变过则拒绝；BOM 卡片保存预览凭据，一天内有效，导入时整批重新校验；盘点表须每行填实盘数，漏填不当作与账面一致，过账卡片只发给提交人以外的总经理和仓管；报价金额只取本人原话。定标卡片只发给建询价单的采购，记下报价指纹，变过则拒绝，选非最低价须回复原因，定标成功后在另一事务提交审批，提交不了留草稿；交期卡片记下每行原交期，变过则拒绝；关闭整改前先锁项目再确认仍未关闭；退料按本项目领料流水退回原库位；改收货信息只认写明了名称的内容，认不出整句退回。
+
+网页助手（`services/chat/web.py`）与企业微信共用同一套理解、卡片和办理。使用手册随后端打包在 `apps/business/help`，由 `scripts/ci/help_pages.py` 从 `docs` 复制，改了文档要重新运行，checks 阶段会核对。内置技能写在 `services/chat/catalog.py`，只写用途、说法和引用的手册章节，步骤不另写；只被别的岗位的技能引用的章节不给查，也不发给 AI；公司技能存 `lean_assistant_skill`，只作回答依据，不带动作、不给权限，清空业务数据时保留。
 
 单据类目录（`contract`、`quote`、`statement`、`delivery`、`ticket`）只读取并返回 `link`，不写业务记录；`process` 带 `post` 表示标为已处理。报销票据只对放文件的本人和管理员可见，合同只对本人、总经理和管理员可见。服务器文件夹由 `INBOX_DROP_ROOT` 指定，以目录的 `drop_user` 名义走同一个 `upload`，不处理链接和正在写入的文件。来信只保存回复本系统的和发件人是往来单位的，只读打开邮箱，本身不触发业务动作；登记交期和放附件由自动办理规则办，默认停用。
 

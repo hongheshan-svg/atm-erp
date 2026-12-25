@@ -900,7 +900,8 @@ class TransferTests(BusinessFixtures, TestCase):
         }
         self.assertEqual(transfers.PREVIOUS_OVER_BOM_COLUMNS[-1], ('超 BOM 采购原因', 'over_bom_reason'))
         self.assertEqual(transfers.PREVIOUS_ORDER_DATE_COLUMNS[-1], ('下单日期', 'order_date'))
-        self.assertEqual(transfers.SCHEMAS['purchases'][1][-1], ('备注', 'remark'))
+        self.assertEqual(transfers.PREVIOUS_REMARK_COLUMNS[-1], ('备注', 'remark'))
+        self.assertEqual(transfers.SCHEMAS['purchases'][1][-1], ('变更原因', 'cost_reason'))
         # 不填原因：超出缺口的行被拒绝，错误落在原因列并写明超出数量。
         rejected = upload([row])
         self.assertEqual(rejected.status_code, 200, rejected.data)
@@ -956,6 +957,61 @@ class TransferTests(BusinessFixtures, TestCase):
         self.assertIn(
             '第3行分组号G4的单据信息不一致（说明与第2行不同（首行为「空」，本行为「另写说明」））', str(mismatch.data)
         )
+
+    def test_purchase_template_and_export_use_the_four_change_reasons(self):
+        labels = ['采购物料', '设计更改', '客户更改', '生产丢失/损坏']
+        client = self.clients['purchaser']
+        template = client.get('/api/business/purchases/import-template/', {'file_format': 'xlsx'})
+        sheet = load_workbook(io.BytesIO(template.content))['数据']
+        column = next(cell.column_letter for cell in sheet[1] if cell.value == '变更原因')
+        lists = [v.formula1 for v in sheet.data_validations.dataValidation if f'{column}2' in v.sqref]
+        self.assertEqual(lists, ['"' + ','.join(labels) + '"'])
+
+        project = self.active_project()
+        items = ['I1', *(Item.objects.create(code=f'R{n}', name=f'物料{n}').code for n in range(5))]
+
+        def upload(reasons, columns):
+            stream = io.StringIO()
+            writer = csv.writer(stream)
+            writer.writerow([label for label, _ in columns])
+            for code, (reason, remark) in zip(items, reasons, strict=False):
+                row = {
+                    'group': 'G1',
+                    'project': project.code,
+                    'supplier': 'S1',
+                    'due_date': TODAY,
+                    'item': code,
+                    'quantity': '1',
+                    'unit_price': '10',
+                    'over_bom_reason': '补买',
+                    'remark': remark,
+                    'cost_reason': reason,
+                }
+                writer.writerow([row.get(key, '') for _, key in columns])
+            return client.post(
+                '/api/business/purchases/import-file/',
+                {'file': SimpleUploadedFile('purchases.csv', stream.getvalue().encode())},
+                format='multipart',
+            )
+
+        current = transfers.SCHEMAS['purchases'][1]
+        wrong = upload([('随便填', '')], current)
+        self.assertFalse(wrong.data['can_import'])
+        self.assertEqual(wrong.data['errors'][0]['fields'], ['cost_reason'])
+        done = upload([*((label, '') for label in labels), ('设计变更', ''), ('', '装配时损坏')], current)
+        self.assertTrue(done.data['can_import'], done.data)
+        self.commit('purchases', done, role='purchaser')
+        purchase = PurchaseOrder.objects.get()
+        self.assertEqual(
+            list(purchase.lines.order_by('id').values_list('cost_reason', flat=True)),
+            ['normal', 'design', 'customer', 'loss', 'design', 'loss'],
+        )
+        exported = client.get('/api/business/purchases/export/').content.decode('utf-8-sig')
+        rows = list(csv.DictReader(io.StringIO(exported)))
+        self.assertCountEqual([row['变更原因'] for row in rows], [*labels, '设计更改', '生产丢失/损坏'])
+        # 上一版 16 列模板没有这一列，照常导入。
+        old = upload([('', '设计变更')], transfers.PREVIOUS_REMARK_COLUMNS)
+        self.assertTrue(old.data['can_import'], old.data)
 
     def test_purchase_import_line_remarks_and_accurate_line_errors(self):
         from apps.business.services.bom_import import message as format_message

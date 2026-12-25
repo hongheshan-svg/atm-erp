@@ -17,7 +17,7 @@ from .. import boss_approval, expenses, hr, supply, workbench
 from ..autopilot import runner
 from ..autopilot.base import reason_of
 from ..task_supervision import supervisor_id
-from . import awards, costs, nodes, payments, punches, reports, shipping, slips, stocktakes
+from . import awards, costs, nodes, payments, punches, reminders, reports, shipping, slips, stocktakes
 from .actions import my_tasks, name_of, stamp
 from .items import offer, tidy
 
@@ -26,10 +26,12 @@ FULL_DAY = 8
 
 
 def people():
-    """绑定了企业微信、并且和机器人说过话的人；没说过话的发不出去。"""
+    """绑定了企业微信、并且和机器人说过话的人；没说过话的发不出去。网页上的助手不靠这里，本人打开时再看。"""
     return (
         get_user_model()
-        .objects.filter(is_active=True, pk__in=ChatMessage.objects.values('user'))
+        .objects.filter(
+            is_active=True, pk__in=ChatMessage.objects.exclude(msgid__startswith=ChatMessage.WEB).values('user')
+        )
         .exclude(wecom_userid='')
         .order_by('pk')
     )
@@ -67,6 +69,7 @@ def run_for(person):
         costs.ready,
         payments.ready,
         reports.due,
+        reminders.ready,
     ):
         try:
             find(person, now)

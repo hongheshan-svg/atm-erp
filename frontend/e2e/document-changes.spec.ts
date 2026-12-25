@@ -21,7 +21,7 @@ test('已批准采购变更单价，合同变更记录按版本显示', async ({
   const dialog = page.getByRole('dialog', { name: '变更单价', exact: true })
   await expect(dialog).toContainText('当前应付 ¥400.00')
   await dialog.getByLabel('新含税单价（元）', { exact: true }).fill('70')
-  await dialog.getByLabel('变更原因', { exact: true }).fill('供应商降价')
+  await dialog.getByLabel('改价原因', { exact: true }).fill('供应商降价')
   await submitDialog(page, `business/purchases/${purchase.id}/amend/`, 200, dialog)
   expect((await api(page, `business/purchases/${purchase.id}/`)).lines[0].unit_price).toBe('70.00')
 

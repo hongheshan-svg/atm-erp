@@ -8,7 +8,9 @@ from apps.core.models import BaseModel
 
 
 class ChatMessage(BaseModel):
-    """收到的一条消息；msgid 防止企业微信重发时办两次。"""
+    """收到的一条消息；msgid 防止重发时办两次。网页上说的以 WEB 开头，不代表能在企业微信里找到本人。"""
+
+    WEB = 'web-'
 
     msgid = models.CharField(max_length=200, unique=True)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='+')
@@ -22,6 +24,52 @@ class ChatMessage(BaseModel):
     class Meta(BaseModel.Meta):
         db_table = 'lean_chat_message'
         indexes = [models.Index(fields=['user', 'created_at'], name='lean_chat_message_recent')]
+
+
+class AssistantSkill(BaseModel):
+    """公司自己加给助手的技能：什么时候用、怎么办。只用来回答问题，不带动作，不给任何权限。"""
+
+    title = models.CharField(max_length=60)
+    when = models.CharField(max_length=300, blank=True, default='')
+    body = models.TextField()
+    roles = models.JSONField(default=list, blank=True)  # 空的所有岗位可用
+    enabled = models.BooleanField(default=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_assistant_skill'
+        constraints = [
+            models.UniqueConstraint(fields=['title'], condition=Q(is_deleted=False), name='lean_assistant_skill_title')
+        ]
+
+
+class AssistantTerm(BaseModel):
+    """公司自己的叫法指哪个项目、物料或单位；由人选定后记住。"""
+
+    kind = models.CharField(max_length=10)
+    phrase = models.CharField(max_length=60)
+    target = models.PositiveBigIntegerField()
+    label = models.CharField(max_length=200)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_assistant_term'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['kind', 'phrase'], condition=Q(is_deleted=False), name='lean_assistant_term_phrase'
+            )
+        ]
+
+
+class ChatReminder(BaseModel):
+    """本人让助手到时候提醒的事。"""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='+')
+    text = models.CharField(max_length=200)
+    due_at = models.DateTimeField()
+    done = models.BooleanField(default=False)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_chat_reminder'
+        indexes = [models.Index(fields=['user', 'done', 'due_at'], name='lean_chat_reminder_due')]
 
 
 class ChatItem(BaseModel):

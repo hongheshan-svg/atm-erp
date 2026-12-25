@@ -23,7 +23,7 @@ REASON_WAIT = timedelta(minutes=30)
 KEEP = timedelta(days=7)
 SHORT = 200  # 卡片里放得下的字数；更长的另发一条正文
 OPEN = ChatItem.Status.OPEN
-INFO = ('news', 'report', 'slip')  # 只是告诉一声，不算等人办的事
+INFO = ('news', 'report', 'slip', 'reminder')  # 只是告诉一声，不算等人办的事
 
 
 @dataclass(frozen=True)
@@ -68,6 +68,16 @@ def offer(user, kind, key, title, detail='', *, buttons=CONFIRM, payload=None, l
 
 
 # ---- 展示 ----
+
+
+def linked(text):
+    """回话里的 [名称](/页面) 换成完整地址；没填系统地址的只留名称。网页上由前端直接跳转。"""
+
+    def full(found):
+        url = link_url(found[2])
+        return f'[{found[1]}]({url})' if url else found[1]
+
+    return re.sub(r'\[([^\]\n]+)\]\((/[^)\s]*)\)', full, text)
 
 
 def link_url(path):
@@ -158,9 +168,10 @@ def expecting(user):
     )
 
 
-def tidy():
-    """别处已经办过的、放了一周没人理的卡片收掉。"""
-    for item in ChatItem.objects.filter(status=OPEN).select_related('user'):
+def tidy(user=None):
+    """别处已经办过的、放了一周没人理的卡片收掉；给了 user 只看他的。"""
+    rows = ChatItem.objects.filter(status=OPEN).select_related('user')
+    for item in rows.filter(user=user) if user else rows:
         kind = KINDS.get(item.kind)
         try:
             alive = bool(kind) and item.user.is_active and (not kind.waiting or kind.waiting(item.user, item))

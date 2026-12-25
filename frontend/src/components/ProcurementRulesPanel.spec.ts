@@ -32,7 +32,15 @@ it('审付分离金额与代缴关键词随规则一起保存，关键词按顿�
     payment_separation_amount: '',
     remittance_keywords: { social_security: '社保、医保', housing_fund: '公积金', income_tax: '' },
   })
-  expect((wrapper.get('input[aria-label="审付分离金额"]').element as HTMLInputElement).value).toBe('')
+  // 不启用的只剩开关，打开才出现金额框，没改动就没有保存条。
+  expect(wrapper.find('input[aria-label="审付分离金额"]').exists()).toBe(false)
+  expect(wrapper.find('.settings-save').exists()).toBe(false)
+  await wrapper.get('input[aria-label="启用二级审批金额线"]').setValue(true)
+  await wrapper.get('input[aria-label="二级审批金额线"]').setValue('8000')
+  await wrapper.get('input[aria-label="启用长周期件预留天数"]').setValue(false)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls[1]![1]).toMatchObject({ second_approval_amount: '8000', reserve_lead_days: '0' })
   wrapper.unmount()
 })
 
@@ -42,7 +50,7 @@ it('勾选重要改动随规则保存；总经理和管理员以外只能看', a
   vi.mocked(write).mockResolvedValue({ ...stored, boss_people: true })
   const wrapper = mount(ProcurementRulesPanel, { global: { plugins: [ElementPlus] } })
   await flushPromises()
-  await wrapper.get('fieldset input[type="checkbox"]').setValue(true)
+  await wrapper.get('input[aria-label="调薪、年假额度和调休调账"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(vi.mocked(write).mock.calls[0]![1]).toMatchObject({ boss_people: true, boss_admin: false })

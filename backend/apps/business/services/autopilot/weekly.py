@@ -79,6 +79,7 @@ def run(setting):
 RULE = Rule(
     name='weekly',
     label='周报自动发送',
+    brief='每周五下午，用企业微信把周报发给该看的人',
     about='每周五 16:30 以后，用企业微信把经营周报发给能看经营报表的人，把项目周报发给各项目经理。每人只收到自己权限内的内容，卡片里是要点和金额，点开看全文。没绑定企业微信的收不到。数字由程序计算，不经过 AI。',
     actor_label='由谁负责',
     roles=frozenset(GENERAL_MANAGERS),

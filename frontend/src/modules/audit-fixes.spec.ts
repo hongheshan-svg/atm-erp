@@ -29,9 +29,9 @@ it('维护 BOM 只提交本次变更，不再把整张 BOM 灌进表单', async 
   expect(command.initial).toBeUndefined()
   expect(command.notice?.text).toContain('本项目现有 2 行')
   expect(command.fields[0]?.fields?.find(f => f.key === 'item')?.remotePath).toBe('/business/items/')
-  expect(command.prepare?.({ lines: [{ item: 3, quantity: '2', change_note: '新增' }] })).toEqual({
+  expect(command.prepare?.({ lines: [{ item: 3, quantity: '2', change_kind: '新增用料' }] })).toEqual({
     expected_revision: 'rev-1',
-    lines: [{ item: 3, quantity: '2', change_note: '新增', required_date: null, application_date: null, applicant: '' }],
+    lines: [{ item: 3, quantity: '2', change_note: '新增用料', required_date: null, application_date: null, applicant: '' }],
   })
 })
 

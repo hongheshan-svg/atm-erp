@@ -2,7 +2,7 @@
 
 from .agents import AgentRun, AgentSetting, AgentSuggestion
 from .autopilot import AutoRecord, AutoRule
-from .chat import ChatItem, ChatMessage
+from .chat import AssistantSkill, AssistantTerm, ChatItem, ChatMessage, ChatReminder
 from .engineering import BOMLine, RevisionChange, RevisionDisposition
 from .fields import PaymentTerm, comparison_expression, money, quantity
 from .finance import (
@@ -125,4 +125,7 @@ __all__ = [
     'AutoRule',
     'ChatItem',
     'ChatMessage',
+    'ChatReminder',
+    'AssistantSkill',
+    'AssistantTerm',
 ]

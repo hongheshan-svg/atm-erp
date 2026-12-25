@@ -5,41 +5,45 @@ import { read, write } from '../api'
 import { dateTimeText } from '../utils/datetime'
 import { message, requestKey } from '../utils/request'
 import type { Row } from '../types'
+import SettingRow from './SettingRow.vue'
 
-// 管理员启用岗位助手，负责人由系统按岗位定；这里看运行情况和采用数量；看不到建议内容，也不能替负责人确认。
+// 管理员开关岗位助手，负责人由系统按岗位定；这里看运行情况和采用数量；看不到建议内容，也不能替负责人确认。
 const agents = ref<Row[]>([])
-const forms = ref<Record<string, { enabled: boolean; auto: boolean }>>({})
 const error = ref('')
 const saving = ref('')
+const opened = ref('')
+const MAIL = '从下一个工作日 8:30 起自动查和办，会给客户、供应商发邮件，发出后收不回来。'
 
 async function load() {
   error.value = ''
+  try { agents.value = (await read('/business/agents/settings/')).agents } catch (e) { error.value = message(e) }
+}
+async function agreed(text: string, title: string, button: string) {
   try {
-    const result = await read('/business/agents/settings/')
-    agents.value = result.agents
-    forms.value = Object.fromEntries(result.agents.map((row: Row) => [row.name, { enabled: row.enabled, auto: row.auto ?? true }]))
-  } catch (e) { error.value = message(e) }
+    await ElMessageBox.confirm(text, title, { confirmButtonText: button, cancelButtonText: '取消', customStyle: { whiteSpace: 'pre-line' } })
+    return true
+  } catch { return false }
 }
 
-async function save(agent: Row) {
-  if (saving.value) return
-  const form = forms.value[agent.name]!
+// 开关即时生效；取消或失败时开关退回原来的位置。
+async function change(agent: Row, name: 'enabled' | 'auto', event: Event) {
+  const box = event.target as HTMLInputElement
+  const values = { enabled: agent.enabled, auto: agent.auto, [name]: box.checked }
+  const starts = values.enabled && values.auto && box.checked
+  if (saving.value || (starts && !(await agreed(`${agent.people.join('、')}\n\n${MAIL}`, `启用${agent.label}`, '启用')))) { box.checked = agent[name]; return }
   saving.value = agent.name
   error.value = ''
   try {
-    await write(`/business/agents/settings/${agent.name}/`, { enabled: form.enabled, auto: form.auto }, requestKey())
-    ElMessage.success(form.enabled ? `${agent.label}已启用。` : `${agent.label}已停用。`)
+    await write(`/business/agents/settings/${agent.name}/`, values, requestKey())
+    ElMessage.success(!values.enabled ? `${agent.label}已停用。` : name === 'enabled' ? `${agent.label}已启用。` : values.auto ? '改为自动办理。' : '改为只提醒。')
     await load()
-  } catch (e) { error.value = message(e) } finally { saving.value = '' }
+  } catch (e) { error.value = message(e); box.checked = agent[name] } finally { saving.value = '' }
 }
 
-const off = computed(() => agents.value.filter(row => !row.enabled))
-const ready = computed(() => off.value.filter(row => row.owner))
+const ready = computed(() => agents.value.filter(row => !row.enabled && row.owner))
 async function enableAll() {
   const lines = ready.value.map(row => `${row.label}：${row.people.join('、')}${row.auto ? '' : '（只提醒）'}`)
-  try {
-    await ElMessageBox.confirm(`将启用 ${lines.join('；')}。从下一个工作日 8:30 起自动查和办，会给客户、供应商发邮件，发出后收不回来。`, '一键启用', { confirmButtonText: '全部启用', cancelButtonText: '取消' })
-  } catch { return }
+  if (!(await agreed(`${lines.join('\n')}\n\n${MAIL}`, `启用 ${lines.length} 个助手`, '全部启用'))) return
   saving.value = 'all'
   error.value = ''
   try {
@@ -52,43 +56,44 @@ async function enableAll() {
 // 几个人怎么分：各管各的单据，剩下的归兜底的人或同岗位共用。
 function duty(agent: Row) {
   if (agent.split) return `各跟自己负责的单据；负责人不在岗的归${agent.owner_name}`
-  if (agent.people.length < 2) return '全部由他跟'
+  if (agent.people.length < 2) return '一个人跟全部'
   return `${agent.name === 'purchasing' ? '各跟自己下的采购单；没有归属的' : ''}同岗位共用，自动办时用${agent.owner_name}的账号`
 }
+const work = (agent: Row) => String(agent.about || '').split('留给人：').map(part => part.replace('直接办：', '').trim())
+function state(agent: Row) {
+  if (!agent.enabled) return work(agent)[0]
+  return `${agent.people.join('、')} · ${agent.auto ? `已自动办 ${agent.stats.auto} 件` : '只提醒'}${agent.stats.open ? ` · ${agent.stats.open} 件待处理` : ''}`
+}
+const trouble = (agent: Row) => agent.problem ? `${agent.enabled ? '已停止运行' : '还不能启用'}：${agent.problem}。请到“用户管理”设置岗位。` : agent.gap
 
 onMounted(load)
 </script>
 
 <template>
   <section class="panel agent-settings" aria-label="岗位助手">
-    <h2>岗位助手</h2>
-    <p class="muted">每个助手每天替负责人查一遍该办的事，和钱无关的直接办完，银行已经收付的登记入账，办了什么在负责人的工作台上能看到。工作日早上 8:30 以后自动查，负责人不用打开系统；新启用或改过设置的，从下一个工作日开始。不用选负责人：同岗位的每个人都有助手，谁的单据归谁跟；没有归属的，同岗位的人都能看到，谁先处理算谁的；离职或换岗后自动转给别人。默认停用。助手不会发起新的付款、催款、审批、改收款账号、发工资或签合同；办事时用负责人本人的账号和权限。限额内的小额采购和报销要自动批准，在下面的“自动办理规则”里另外开。</p>
+    <div class="settings-head"><h2>岗位助手</h2><el-button v-if="ready.length" type="primary" :loading="saving === 'all'" :disabled="Boolean(saving)" @click="enableAll">一键启用 {{ ready.length }} 个助手</el-button></div>
+    <p class="settings-lead">每个工作日早上 8:30 替同岗位的人查一遍该办的事，跟钱无关的直接办完。不会发起新的付款、催款、审批、改收款账号、发工资或签合同。</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
-    <p v-if="ready.length"><el-button type="primary" :loading="saving === 'all'" :disabled="Boolean(saving)" @click="enableAll">一键启用 {{ ready.length }} 个助手</el-button></p>
-    <article v-for="agent in agents" :key="agent.name">
-      <h3>{{ agent.label }}</h3>
-      <p v-if="agent.about" class="muted">{{ agent.about }}</p>
-      <el-alert v-if="agent.problem" :title="`${agent.enabled ? '已停止运行' : '还不能启用'}：${agent.problem}。请到“用户管理”设置岗位${agent.enabled ? '，设好后自动恢复' : ''}。`" type="warning" :closable="false" show-icon />
-      <form v-if="forms[agent.name]" @submit.prevent="save(agent)">
-        <label class="agent-switch"><input v-model="forms[agent.name]!.enabled" type="checkbox" :aria-label="`启用${agent.label}`" />启用</label>
-        <label class="agent-switch"><input v-model="forms[agent.name]!.auto" type="checkbox" :aria-label="`${agent.label}自动办理`" />自动办理（关掉就只提醒）</label>
-        <el-button native-type="submit" type="primary" :loading="saving === agent.name">保存</el-button>
-      </form>
-      <p v-if="agent.owner">{{ agent.people.join('、') }}<span class="muted">，{{ duty(agent) }}</span></p>
-      <el-alert v-if="agent.gap" :title="agent.gap" type="warning" :closable="false" show-icon />
-      <p class="muted agent-stats">
-        <template v-if="agent.last_run">上次运行 {{ dateTimeText(agent.last_run.finished_at) }}，{{ agent.last_run.error || `查到 ${agent.last_run.count} 条` }}。</template>
-        <template v-else>还没有运行过。</template>
-        自动办了 {{ agent.stats.auto }} · 已采用 {{ agent.stats.adopted }} · 改后采用 {{ agent.stats.edited }} · 不用处理 {{ agent.stats.dismissed }} · 待处理 {{ agent.stats.open }}
-      </p>
-    </article>
+    <SettingRow v-for="agent in agents" :key="agent.name" :title="agent.label" :note="state(agent)" :warn="trouble(agent)">
+      <el-button text size="small" :aria-expanded="opened === agent.name" @click="opened = opened === agent.name ? '' : agent.name">{{ opened === agent.name ? '收起' : '详情' }}</el-button>
+      <input class="switch" type="checkbox" role="switch" :checked="agent.enabled" :disabled="Boolean(saving) || (!agent.enabled && !agent.owner)" :aria-label="`启用${agent.label}`" @change="change(agent, 'enabled', $event)" />
+      <template v-if="opened === agent.name" #below>
+        <dl class="agent-detail">
+          <template v-if="agent.enabled"><dt>直接办</dt><dd>{{ work(agent)[0] }}</dd></template>
+          <template v-if="work(agent)[1]"><dt>留给人</dt><dd>{{ work(agent)[1] }}</dd></template>
+          <template v-if="agent.owner"><dt>谁来跟</dt><dd>{{ agent.people.join('、') }}，{{ duty(agent) }}</dd></template>
+          <dt>自动办理</dt><dd><label><input class="switch" type="checkbox" role="switch" :checked="agent.auto" :disabled="Boolean(saving)" :aria-label="`${agent.label}自动办理`" @change="change(agent, 'auto', $event)" />{{ agent.auto ? '直接办完' : '只提醒，由人办' }}</label></dd>
+          <dt>效果</dt><dd>自动办了 {{ agent.stats.auto }} · 已采用 {{ agent.stats.adopted }} · 改后采用 {{ agent.stats.edited }} · 不用处理 {{ agent.stats.dismissed }} · 待处理 {{ agent.stats.open }}</dd>
+          <dt>上次运行</dt><dd>{{ agent.last_run ? `${dateTimeText(agent.last_run.finished_at)}，${agent.last_run.error || `查到 ${agent.last_run.count} 条`}` : '还没有运行过' }}</dd>
+        </dl>
+      </template>
+    </SettingRow>
   </section>
 </template>
 
 <style scoped>
-.agent-settings article { border-top: 1px solid var(--surface-border); padding: 12px 0; }
-.agent-settings h3 { margin: 0 0 4px; font-size: 15px; }
-.agent-settings p { margin: 4px 0; font-size: 13px; }
-.agent-settings form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin: 8px 0; }
-.agent-settings label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.agent-detail { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px 12px; margin: 8px 0 0; padding: 12px 14px; border-radius: 8px; background: var(--brand-wash-2); font-size: 13px; line-height: 1.6; }
+.agent-detail dt { color: var(--ink-4); }
+.agent-detail dd { margin: 0; }
+.agent-detail label { display: inline-flex; align-items: center; gap: 10px; }
 </style>

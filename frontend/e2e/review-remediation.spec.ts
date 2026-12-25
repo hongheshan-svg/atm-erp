@@ -92,6 +92,7 @@ test('真实角色处理同料多单元、退回修改、隔离品、补充协�
   await cancelEditing(dialog(manager))
   // 改单条用量走列表行尾的「修改此行」，只提交这一行，仍可先预览变更影响。
   await action(manager, row(manager, '下料'), '修改此行')
+  await dialog(manager).getByLabel('变更原因', { exact: true }).selectOption('设计更改')
   await fill(manager, '变更说明', '预览不保存')
   await detailAction(manager, '预览变更影响')
   await expect(dialog(manager).getByRole('region', { name: '变更影响预览', exact: true })).toContainText('本次预览可通过')

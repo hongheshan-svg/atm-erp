@@ -154,11 +154,12 @@ class PurchaseLine(BaseModel):
 
     class CostReason(models.TextChoices):
         UNMARKED = '', '未归类'
-        NORMAL = 'normal', '正常采购'
-        DESIGN = 'design', '设计变更'
-        CUSTOMER = 'customer', '客户新增'
+        NORMAL = 'normal', '采购物料'
+        DESIGN = 'design', '设计更改'
+        CUSTOMER = 'customer', '客户更改'
+        LOSS = 'loss', '生产丢失/损坏'
 
-    # 为什么买：只用于把项目材料成本拆成采购、设计变更、客户新增三部分，不影响数量、金额和应付；未归类按正常采购计。
+    # 为什么买：只用于把项目材料成本按原因拆开，不影响数量、金额和应付；未归类按采购物料计。
     cost_reason = models.CharField(max_length=10, choices=CostReason.choices, blank=True, default='')
     # 已批准采购的旧版在途转为新版后，须采购向供应商确认（可调价）或取消余量，确认前不能收货。
     revision_pending = models.BooleanField(default=False)

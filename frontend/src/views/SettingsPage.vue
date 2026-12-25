@@ -13,6 +13,7 @@ import MailSettingsPanel from '../components/MailSettingsPanel.vue'
 import WeComSettingsPanel from '../components/WeComSettingsPanel.vue'
 import WeComBotPanel from '../components/WeComBotPanel.vue'
 import AgentSettings from '../components/AgentSettings.vue'
+import AssistantSkills from '../components/AssistantSkills.vue'
 import AutoRules from '../components/AutoRules.vue'
 import ProcurementRulesPanel from '../components/ProcurementRulesPanel.vue'
 import AISettingsPanel from '../components/AISettingsPanel.vue'
@@ -25,7 +26,7 @@ import { message } from '../utils/request'
 const tabs = computed(() => [
   ...(can(['admin']) ? [
     { key: 'users', label: '用户管理' }, { key: 'company', label: '公司资料' },
-    { key: 'ai', label: 'AI 识别' }, { key: 'agents', label: '岗位助手' }, { key: 'codes', label: '编号规则' }, { key: 'audit', label: '操作审计' },
+    { key: 'ai', label: 'AI 识别' }, { key: 'agents', label: '岗位助手' }, { key: 'skills', label: '助手技能' }, { key: 'codes', label: '编号规则' }, { key: 'audit', label: '操作审计' },
     { key: 'initialization', label: '管理员初始化' }, { key: 'data-checks', label: '历史数据核查' },
     { key: 'backup', label: '数据备份' },
   ] : []),
@@ -88,7 +89,8 @@ function password() {
     <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /><CompanyLogoPanel v-if="can(['admin'])" /><WeComSettingsPanel v-if="can(['admin'])" /><WeComBotPanel v-if="can(['admin'])" /><MailSettingsPanel v-if="can(['admin'])" /></template>
     <template #rules><ProcurementRulesPanel /></template>
     <template #ai><AISettingsPanel v-if="can(['admin'])" /></template>
-    <template #agents><AgentSettings v-if="can(['admin'])" /><AutoRules v-if="can(['admin'])" /></template>
+    <template #skills><AssistantSkills v-if="can(['admin'])" /></template>
+    <template #agents><div v-if="can(['admin'])" class="settings-page"><AgentSettings /><AutoRules /></div></template>
     <template #codes><CodingRules v-if="can(['admin'])" /><ResourcePanel v-if="can(['admin'])" resource="codes" title="编号规则" /></template>
     <template #audit>
       <div v-if="can(['admin'])" class="toolbar" style="margin-bottom: 10px">
