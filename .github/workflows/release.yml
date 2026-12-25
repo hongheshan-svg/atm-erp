@@ -31,6 +31,7 @@ jobs:
       commit: ${{ steps.check.outputs.commit }}
       validate: ${{ steps.check.outputs.validate }}
       base: ${{ steps.check.outputs.base }}
+      macos_wheels: ${{ steps.check.outputs.macos_wheels }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -126,8 +127,12 @@ jobs:
           retention-days: 3
   native-wheels:
     needs: preflight
-    runs-on: ${{ matrix.runner }}
+    # macOS 运行器经常排不上队：依赖清单与打包脚本自上一正式版以来没有变化时，沿用上一版已在 macOS 上验证过的
+    # wheel（核对来源与逐个校验值），不占用 macOS 运行器；有变化或上一版没有该安装包时照常构建并离线安装验证。
+    runs-on: ${{ matrix.platform == 'macos' && needs.preflight.outputs.macos_wheels != '' && 'ubuntu-latest' || matrix.runner }}
     timeout-minutes: 10
+    env:
+      REUSE: ${{ matrix.platform == 'macos' && needs.preflight.outputs.macos_wheels || '' }}
     strategy:
       matrix:
         include:
@@ -137,17 +142,24 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: {ref: '${{ needs.preflight.outputs.commit }}'}
-      - uses: actions/setup-python@v6
+      - if: env.REUSE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci.reuse_native_wheels --tag "$REUSE" --output wheels
+      - if: env.REUSE == ''
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: pip
           cache-dependency-path: |
             backend/requirements.txt
             backend/constraints.txt
-      - run: python scripts/ci/build_native_wheels.py --platform "$PLATFORM" --output wheels
+      - if: env.REUSE == ''
+        run: python scripts/ci/build_native_wheels.py --platform "$PLATFORM" --output wheels
         shell: bash
         env: {PLATFORM: '${{ matrix.platform }}'}
-      - run: python scripts/ci/verify_native_wheels.py --wheels "wheels/$PLATFORM"
+      - if: env.REUSE == ''
+        run: python scripts/ci/verify_native_wheels.py --wheels "wheels/$PLATFORM"
         shell: bash
         env: {PLATFORM: '${{ matrix.platform }}'}
       - uses: actions/upload-artifact@v6

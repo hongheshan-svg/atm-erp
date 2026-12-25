@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from scripts.ci.impact import plan, version_only_paths
+from scripts.ci.reuse_native_wheels import INPUTS, reusable_asset
 
 # 预检一次要并发查询约 200 次运行的任务列表，GitHub 偶发 502/503/504 或断连会让整次发版失败（v1.8.42、v1.8.45
 # 都因此重跑）。只重试服务端与网络错误，按 2、4、8 秒退避；404、权限等 4xx 及其他错误仍直接失败。
@@ -95,6 +96,13 @@ def release_scope(commit, tag):
     )
 
 
+def reusable_wheels(base, commit, releases):
+    """macOS 离线依赖可沿用的正式版 tag；清单或脚本有变化、上一版没有该安装包时返回空，由 macOS 运行器重新构建。"""
+    if git('diff', '--name-only', base, commit, '--', *INPUTS):
+        return ''
+    return base if reusable_asset(releases, base) else ''
+
+
 def preflight(tag, repository, force=False):
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
         raise ValueError('必须使用 v主版本.次版本.修订号 形式的正式 tag')
@@ -110,8 +118,8 @@ def preflight(tag, repository, force=False):
     if '{{TAG}}' in notes or '## 📥 Installation' not in notes or '## 📚 Documentation' not in notes:
         raise ValueError('发布说明必须包含实际的 Installation 与 Documentation 区块')
     # Published releases and their immutable assets are never overwritten by this workflow.
-    releases = api(f'repos/{repository}/releases?per_page=100')
-    if any(r['tag_name'] == tag and not r['draft'] for r in releases):
+    published = api(f'repos/{repository}/releases?per_page=100')
+    if any(r['tag_name'] == tag and not r['draft'] for r in published):
         raise ValueError('该版本已发布，请改用新的 tag')
     tree = git('rev-parse', f'{commit}^{{tree}}')
     base, scope = release_scope(commit, tag)
@@ -134,6 +142,7 @@ def preflight(tag, repository, force=False):
         'validate': str(run is None).lower(),
         'reused_run': str(run or ''),
         'base': base,
+        'macos_wheels': reusable_wheels(base, commit, published),
         'validation': 'release',
         'fingerprint': scope['fingerprint'],
         'changed_modules': ','.join(scope['modules']),

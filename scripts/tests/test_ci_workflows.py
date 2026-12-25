@@ -11,7 +11,8 @@ from unittest.mock import patch
 from scripts.ci.impact import BROWSERS, BUSINESS, FULL_ONLY_BROWSERS, ROOT, SHARED_UI_BROWSERS, plan, version_only_paths
 from scripts.ci.publish_release import is_highest_stable, verify
 from scripts.ci.publish_release import main as publish_main
-from scripts.ci.release_gate import api, preflight, release_scope, reusable_run
+from scripts.ci.release_gate import api, preflight, release_scope, reusable_run, reusable_wheels
+from scripts.ci.reuse_native_wheels import INPUTS, asset_name, extract, reusable_asset
 from scripts.ci.run_selected import command
 from scripts.ci.select_suites import BROWSER_MAX_SHARDS, BROWSER_SECONDS, SUITES, browser_matrix, browser_shards, select
 
@@ -735,6 +736,107 @@ class ReleaseEvidenceTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 api('repos/o/r/releases', pause=waits.append)
         self.assertEqual((run.call_count, waits), (4, [2, 4, 8]))
+
+
+class ReusedWheelTests(unittest.TestCase):
+    """macOS 依赖沿用上一版：只在内容必然相同时沿用，来源或校验值不一致时直接失败。"""
+
+    tag = 'v1.9.9'
+
+    def releases(self, **changes):
+        asset = {'name': asset_name(self.tag), 'state': 'uploaded', 'digest': 'sha256:' + 'a' * 64, **changes}
+        return [{'tag_name': self.tag, 'draft': False, 'assets': [asset]}]
+
+    def test_only_a_complete_public_package_is_reused(self):
+        self.assertIsNotNone(reusable_asset(self.releases(), self.tag))
+        self.assertIsNone(reusable_asset(self.releases(), 'v1.9.8'))
+        for changes in ({'name': 'other.zip'}, {'state': 'starter'}, {'digest': None}):
+            self.assertIsNone(reusable_asset(self.releases(**changes), self.tag), changes)
+        self.assertIsNone(reusable_asset([{**self.releases()[0], 'draft': True}], self.tag))
+
+    def test_changed_inputs_or_missing_package_build_on_macos_again(self):
+        for path in INPUTS:
+            self.assertTrue((ROOT / path).is_file(), path)
+        with patch('scripts.ci.release_gate.git', return_value='') as git:
+            self.assertEqual(reusable_wheels(self.tag, 'commit', self.releases()), self.tag)
+            self.assertEqual(git.call_args.args, ('diff', '--name-only', self.tag, 'commit', '--', *INPUTS))
+            self.assertEqual(reusable_wheels(self.tag, 'commit', []), '')
+        with patch('scripts.ci.release_gate.git', return_value='backend/constraints.txt'):
+            self.assertEqual(reusable_wheels(self.tag, 'commit', self.releases()), '')
+
+    def package(self, folder, arches=('arm64', 'x86_64'), extra=None, **manifest):
+        path = Path(folder) / asset_name(self.tag)
+        root = path.stem + '/'
+        record = {
+            'version': self.tag,
+            'source_commit': 'commit',
+            'platform': 'macos',
+            'mode': 'native',
+            'native_prebuilt': True,
+            **manifest,
+        }
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.writestr(root + 'INSTALL-MANIFEST.json', json.dumps(record))
+            archive.writestr(root + 'backend/manage.py', b'code')
+            for arch in arches:
+                files = {'a-1-py3-none-any.whl': arch.encode(), 'requirements.lock': b'a==1\n'}
+                hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+                for name, data in {**files, 'SHA256.json': json.dumps(hashes).encode()}.items():
+                    archive.writestr(f'{root}wheelhouse/{arch}/{name}', data)
+            for name, data in (extra or {}).items():
+                archive.writestr(f'{root}wheelhouse/{name}', data)
+        return path, 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_wheelhouse_is_extracted_unchanged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path, digest = self.package(folder)
+            output = Path(folder) / 'wheels'
+            self.assertEqual(extract(path, self.tag, 'commit', digest, output), {'arm64': 1, 'x86_64': 1})
+            self.assertEqual((output / 'macos/arm64/a-1-py3-none-any.whl').read_bytes(), b'arm64')
+            self.assertEqual(
+                {str(p.relative_to(output)) for p in output.rglob('*') if p.is_file()},
+                {
+                    f'macos/{arch}/{name}'
+                    for arch in ('arm64', 'x86_64')
+                    for name in ('a-1-py3-none-any.whl', 'requirements.lock', 'SHA256.json')
+                },
+            )
+
+    def test_mismatched_packages_stop_the_release(self):
+        cases = (
+            {'source_commit': 'other'},
+            {'version': 'v1.9.8'},
+            {'platform': 'linux'},
+            {'native_prebuilt': False},
+            {'arches': ('arm64',)},
+            {'extra': {'arm64/unlisted.whl': b'x'}},
+            {'extra': {'arm64/../escape.whl': b'x'}},
+            {'extra': {'other/a.whl': b'x'}},
+        )
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                path, digest = self.package(folder, **case)
+                with self.assertRaises(ValueError):
+                    extract(path, self.tag, 'commit', digest, Path(folder) / 'wheels')
+                self.assertFalse((Path(folder) / 'wheels').exists())
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = self.package(folder)
+            with self.assertRaises(ValueError):
+                extract(path, self.tag, 'commit', 'sha256:' + '0' * 64, Path(folder) / 'wheels')
+
+    def test_workflow_either_reuses_or_builds_and_verifies(self):
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        job = workflow.split('\n  native-wheels:\n', 1)[1].split('\n  package:\n', 1)[0]
+        steps = job.split('\n    steps:\n', 1)[1].split('\n      - ')
+        for text, condition in (
+            ('reuse_native_wheels', "if: env.REUSE != ''"),
+            ('actions/setup-python', "if: env.REUSE == ''"),
+            ('build_native_wheels.py', "if: env.REUSE == ''"),
+            ('verify_native_wheels.py', "if: env.REUSE == ''"),
+        ):
+            step = next(step for step in steps if text in step)
+            self.assertIn(condition, step, text)
+        self.assertIn('macos_wheels: ${{ steps.check.outputs.macos_wheels }}', workflow)
 
 
 if __name__ == '__main__':

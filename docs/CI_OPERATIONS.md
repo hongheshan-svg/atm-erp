@@ -64,7 +64,7 @@ Fast checks 和 Browser validation 作为可复用子流程，由统一入口传
 2. Release 检查 tag 在 main 历史、前后端版本一致、Installation/Documentation 区块、目标未公开发布，再计算前一正式 tag 到目标提交的完整变更范围。
 3. 优先复用本仓库成功 CI：同一 Git tree 且计划指纹一致的 Release validation，或同 tree 的 Full validation。Scoped validation、CI gate、单视口或局部诊断都不能作为发布凭据。CI 中找不到时，再查此前 Release 运行内经 workflow_call 执行的发版验证（任务名 `validate / Release validation (<tree> <指纹>)`）：镜像推送或上传失败会使整次 Release 失败，但该标记任务只在 CI gate 确认全部选中套件成功后运行，因此只认这个任务本身成功、tree 与指纹一致，不看整次运行结论。重新派发同一 tag（草稿重试、GHCR 失败后重发）因此不再重跑整套发版验证。
 4. 没有匹配记录时 Release 以 suite=release、双视口运行发版验证：全部后端阶段（平台、业务、并发）、全部前端单测与运维脚本测试全部运行；浏览器只跑前一正式 tag 以来改动的模块及关联页面用例（共享核心改动和未登记路径覆盖全部业务模块），不含完整业务链；OTA 在升级代码、数据库迁移、Docker/Compose 或运行时依赖变化时运行，安装器在安装与打包脚本、Docker/部署配置或运行时依赖变化时运行。纯业务或文档发布不启动 OTA 与安装器。force_validation 强制重跑。不修改已存在 tag 来绕过失败。完整业务链只在明确要求时手动运行 suite=full。
-5. wheelhouse 可与验证并行准备；全部选中检查通过后才进入镜像构建、最终打包和发布。三平台 native/docker 六包、双架构预构建镜像、离线 wheelhouse、来源及上传哈希检查保留。只有发布 job 具备 contents 写权限；公开版本拒绝覆盖，草稿可重试。
+5. wheelhouse 可与验证并行准备；macOS 运行器经常排不上队，因此 `reuse_native_wheels.py` 所列 `INPUTS`（依赖清单、下载与验证脚本、离线安装脚本）自前一正式 tag 以来没有变化、且该版已发布 macOS 原生安装包时，直接沿用其中已在 macOS 上验证过的 wheel，逐个核对来源提交与校验值，不占用 macOS 运行器；任何一项变化或缺少该安装包时照常在 macOS 上构建并离线安装验证。核对不一致会直接失败，不会带着可疑依赖打包；全部选中检查通过后才进入镜像构建、最终打包和发布。三平台 native/docker 六包、双架构预构建镜像、离线 wheelhouse、来源及上传哈希检查保留。只有发布 job 具备 contents 写权限；公开版本拒绝覆盖，草稿可重试。
 
 ```bash
 # 可选：发版 PR 合并后、打 tag 前对 main 跑发版验证（基线与 Release 相同：低于 version.py 版本的最高正式 tag），Release 会复用同 tree 同计划的结果
