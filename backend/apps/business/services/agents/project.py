@@ -317,18 +317,15 @@ def _punches(user, ids, today):
     return rows
 
 
+def scope(user=None):
+    rows = Project.objects.filter(status__in=['active', 'delivering', 'warranty'], is_stock_pool=False)
+    return rows if user is None else projects_for(user, rows, MANAGERS)
+
+
 def collect(user, today):
     if not has_role(user, MANAGERS):
         return []
-    projects = list(
-        projects_for(
-            user,
-            Project.objects.filter(status__in=['active', 'delivering', 'warranty'], is_stock_pool=False),
-            MANAGERS,
-        )
-        .select_related('sale', 'forecast_by')
-        .order_by('pk')
-    )
+    projects = list(scope(user).select_related('sale', 'forecast_by').order_by('pk'))
     if not projects:
         return []
     ids = [project.pk for project in projects]
@@ -354,7 +351,7 @@ AGENT = Agent(
     name='project',
     label='项目助手',
     about='直接办：在项目里提醒卡住里程碑、任务逾期、缺料和整改超期的同事，给客户发确认验收邮件。留给人：超预算和成本估算。',
-    roles=frozenset({'manager', 'general_manager'}),
+    roles=('manager', 'general_manager'),
     kinds={
         'milestone_risk': '里程碑延期',
         'overdue_tasks': '逾期任务',
@@ -365,6 +362,7 @@ AGENT = Agent(
         'punch_overdue': '整改超期',
     },
     collect=collect,
+    scope=scope,
     apply=dict.fromkeys(('milestone_risk', 'overdue_tasks', 'assembly_shortage', 'punch_overdue'), tell),
     send={'pending_acceptance': None},
 )

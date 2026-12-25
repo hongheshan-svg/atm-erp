@@ -443,7 +443,7 @@ AGENT = Agent(
     name='purchasing',
     label='采购助手',
     about='直接办：缺料和低库存生成采购草稿、没有价格依据的建询价单、给供应商发催货邮件；开了“小额采购自动批准”的，批准后把订单发给供应商。留给人：选供应商定价、提交和审批其余采购单。',
-    roles=frozenset({'purchaser', 'purchase_manager'}),
+    roles=('purchaser', 'purchase_manager'),
     kinds={
         'order_shortage': '缺料下单',
         'inquiry': '缺料询价',

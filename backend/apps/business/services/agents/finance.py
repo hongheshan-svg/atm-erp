@@ -377,7 +377,7 @@ AGENT = Agent(
     name='finance',
     label='财务助手',
     about='直接办：银行已经收付、只有一种对法的流水登记入账。留给人：新的付款和催款、对不准的流水、缺发票、对账差异。',
-    roles=frozenset({'finance'}),
+    roles=('finance',),
     kinds={
         'bank_history': '流水入账',
         'overdue_receivable': '逾期应收',

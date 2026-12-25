@@ -6,6 +6,7 @@ from decimal import Decimal
 from django.utils import timezone
 
 from apps.business.models import (
+    AgentSetting,
     AgentSuggestion,
     BOMLine,
     PriceAgreement,
@@ -21,12 +22,10 @@ class AgentFixtures(BusinessFixtures):
         return timezone.localdate() + timedelta(days=days)
 
     def enable(self, name='purchasing', role='purchaser', *, enabled=True, auto=False, status=200):
-        return self.post(
-            'admin',
-            f'agents/settings/{name}/',
-            {'enabled': enabled, 'owner': self.users[role].pk, 'auto': auto},
-            status=status,
-        )
+        result = self.post('admin', f'agents/settings/{name}/', {'enabled': enabled, 'auto': auto}, status=status)
+        # 用例要指定由谁负责；系统按岗位选人另有用例。
+        AgentSetting.objects.filter(name=name).update(owner=self.users[role])
+        return result
 
     def check(self, role='purchaser', *, status=200):
         return self.post(role, 'agents/check/', status=status)

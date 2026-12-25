@@ -325,7 +325,6 @@ class AutoTests(AgentFixtures, TestCase):
     def test_customer_is_asked_for_missing_requirements_and_listed_questions(self):
         self.sale()
         self.sale(requirements='节拍 12 秒\n\n【要问客户的问题】\n- 产能按几班计算？\n- 请问付款要求有什么要求？')
-        self.sale(manager='general_manager')
         letters = self.run_sales()
         self.assertEqual([letter.to for letter in letters], [['buyer@customer.example.com']] * 2)
         self.assertIn('技术要求', letters[0].body)

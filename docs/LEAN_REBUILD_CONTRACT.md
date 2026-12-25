@@ -501,7 +501,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET/POST /api/core/mail/settings/`，`POST …/test/` | 仅管理员；公司邮箱：发信只允许 SSL 或 STARTTLS，授权码加密且不回显，换服务器或邮箱须重填；测试邮件只发给自己；`receive`、`imap_host`、`imap_port` 为收信，只用 SSL |
 | `GET /api/business/mail/`，`POST …/fetch/`、`…/{id}/done\|file/`，`GET …/{id}/attachments/{n}/` | 来信（管理员、总经理、采购、销售经理）；`handled=1` 列已处理的；`file` 带 `{folder, attachment}` 把附件放进收件目录 |
 | `GET /api/core/ai/usage/` | 仅管理员；按月的 AI 用量和费用 |
-| `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, owner, auto}`，另看运行情况和采用数量，看不到建议内容 |
+| `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, auto}`，负责人由系统按岗位定（`owner`、`owner_name` 只读）；`POST …/agents/settings/` 传 `{}` 一键启用，返回 `enabled`、`skipped`；另看运行情况和采用数量，看不到建议内容 |
 | `GET /api/business/auto-rules/`，`POST …/auto-rules/{name}/` | 仅管理员；自动办理规则（`purchase`、`reply`、`mail_file`、`quote`、`claim`、`time`、`statement`、`invoice`、`plan`、`delay`、`stock`、`weekly`）：`{enabled, actor, options}`；`gaps` 列出还缺的配置和资料 |
 | `GET/POST /api/core/wecom/bot/` | 仅管理员；聊天助手 `{enabled, bot_id, secret, reports}`，`reports` 为自动发报表，默认关，密钥加密保存不回显，换机器人须重填；另返回连接状态和未绑定企业微信的人 |
 | `GET/POST /api/business/chat/bindings/` | 仅管理员；给机器人发过话还没绑定的本公司账号，`{account, user}` 绑定到还没有绑定的在职用户 |

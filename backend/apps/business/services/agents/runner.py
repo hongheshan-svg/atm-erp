@@ -40,20 +40,54 @@ HANDLED = '这条建议已经处理过了，请刷新。'
 
 
 def eligible(user, agent):
-    return user is not None and user.is_active and has_role(user, agent.roles)
+    return user is not None and user.is_active and has_role(user, set(agent.roles))
 
 
-def problem(setting, agent):
-    """已启用的助手为什么不能运行；能运行返回空串。"""
-    if not setting.enabled:
-        return ''
-    if setting.owner is None:
-        return '还没有指定负责人'
-    if not setting.owner.is_active:
-        return '负责人已停用或离职'
-    if not has_role(setting.owner, agent.roles):
-        return '负责人已换岗，不在可负责的岗位'
-    return ''
+def choose(agent, current=None, users=None):
+    """按岗位定负责人，没有合适的人返回 None。
+
+    先要看得全：销售经理、项目经理只看得到自己的单据，几个人各管一摊时由总经理负责，免得漏掉别人的。
+    同样看得全的不换人；没有定过的选直接经办的岗位，再选账号早的。
+    """
+    if users is None:
+        users = get_user_model().objects.filter(is_active=True).order_by('pk')
+    people = [user for user in users if eligible(user, agent)]
+    if not people:
+        return None
+    total = agent.scope().count() if agent.scope else 0
+
+    def rank(user):
+        seen = agent.scope(user).count() if agent.scope else 0
+        first = next(at for at, name in enumerate(agent.roles) if has_role(user, {name}))
+        stays = current is not None and user.pk == current.pk
+        return seen < total, not stays, -seen, first, user.pk
+
+    return min(people, key=rank)
+
+
+def _hand_over(agent, owner):
+    """换人时把还在跟踪的事一起转过去：刚催过的、发送结果不明的不会因为换了人再发一遍。"""
+    for row in AgentSuggestion.objects.select_for_update().filter(agent=agent.name, settled=False).exclude(owner=owner):
+        row.owner = owner
+        save(row, owner)
+
+
+def _assign(setting, agent):
+    """运行前核对负责人：离职、换岗，或有单据他看不到而别人看得到，就换人。返回能否运行。"""
+    owner = choose(agent, setting.owner)
+    if owner is None:
+        return False
+    if owner.pk != setting.owner_id:
+        before, setting.owner = setting.owner_id, owner
+        save(setting, owner)
+        _hand_over(agent, owner)
+        audit(owner, 'agent.owner', setting, agent=agent.name, before=before, after=owner.pk, automatic=True)
+    return True
+
+
+def vacancy(agent):
+    names = dict(get_user_model().Role.choices)
+    return f'没有在职的{"或".join(names[name] for name in agent.roles)}'
 
 
 def fingerprint(item):
@@ -77,9 +111,8 @@ def _close(row, actor, status=None):
     save(row, actor)
 
 
-def _expire_open(agent_name, actor, *, keep_owner=None):
-    rows = AgentSuggestion.objects.select_for_update().filter(agent=agent_name, settled=False)
-    for row in rows.exclude(owner=keep_owner) if keep_owner else rows:
+def _expire_open(agent_name, actor):
+    for row in AgentSuggestion.objects.select_for_update().filter(agent=agent_name, settled=False):
         _close(row, actor, 'expired' if row.status == 'open' else None)
 
 
@@ -216,7 +249,7 @@ def _ran_today(setting, today):
 
 
 def run(name, *, force=False, today=None, wait=True, retry_failed=False):
-    """查一个助手。返回本次运行记录；停用、负责人不合格、今天已查过或别人正在查时返回 None。"""
+    """查一个助手。返回本次运行记录；停用、没有合适的负责人、今天已查过或别人正在查时返回 None。"""
     agent = AGENTS[name]
     today = today or timezone.localdate()
     with transaction.atomic():
@@ -225,7 +258,7 @@ def run(name, *, force=False, today=None, wait=True, retry_failed=False):
         setting = AgentSetting.objects.select_for_update(skip_locked=not wait).filter(name=name, enabled=True).first()
         if setting is None:
             return None
-        if not eligible(setting.owner, agent):
+        if not _assign(setting, agent):
             _expire_open(name, None)
             return None
         ran = _ran_today(setting, today)
@@ -273,7 +306,7 @@ def run_all(*, force=False):
     for name, agent in AGENTS.items():
         record = run(name, force=force, retry_failed=True)
         if record is None:
-            outcome = '跳过（未启用、负责人不合格或今天已查过）'
+            outcome = '跳过（未启用、没有合适的负责人或今天已查过）'
         else:
             outcome = record.error or f'查到 {record.count} 条'
         results.append((agent.label, outcome))
@@ -334,9 +367,11 @@ def mine(user):
     alerts = []
     if has_role(user, ADMIN):
         for setting in AgentSetting.objects.filter(enabled=True).select_related('owner'):
-            reason = setting.name in AGENTS and problem(setting, AGENTS[setting.name])
-            if reason:
-                alerts.append(f'{AGENTS[setting.name].label}已停止运行：{reason}。请到“设置 → 岗位助手”重新指定。')
+            agent = AGENTS.get(setting.name)
+            if agent and choose(agent, setting.owner) is None:
+                alerts.append(
+                    f'{agent.label}已停止运行：{vacancy(agent)}。请到“设置 → 用户管理”设置岗位，设好后自动恢复。'
+                )
     return {
         'enabled': bool(settings),
         'due': due,
@@ -457,17 +492,17 @@ def dismiss(actor, key, pk, data):
 
 def _setting_row(agent, setting, users, stats, ambiguous):
     last = AgentRun.objects.filter(agent=agent.name).order_by('-id').first()
-    owner = setting.owner if setting else None
+    enabled = bool(setting and setting.enabled)
+    owner = choose(agent, setting.owner if setting else None, users)
     return {
         'name': agent.name,
         'label': agent.label,
         'about': agent.about,
-        'enabled': bool(setting and setting.enabled),
+        'enabled': enabled,
         'auto': setting.auto if setting else True,
         'owner': owner.pk if owner else None,
         'owner_name': person_name(owner, ambiguous) if owner else '',
-        'problem': problem(setting, agent) if setting else '',
-        'candidates': [{'id': u.pk, 'name': person_name(u, ambiguous)} for u in users if eligible(u, agent)],
+        'problem': '' if owner else vacancy(agent),
         'last_run': {'finished_at': last.finished_at.isoformat(), 'count': last.count, 'error': last.error}
         if last
         else None,
@@ -489,11 +524,29 @@ def settings_view(user):
     return {'agents': rows}
 
 
+def _configure(user, agent, enabled, auto):
+    """保存一个助手的设置，负责人按岗位自动定；要启用却没有合适的人时返回 None。"""
+    setting = AgentSetting.objects.select_for_update().filter(name=agent.name).first() or AgentSetting(name=agent.name)
+    owner = choose(agent, setting.owner)
+    if enabled and owner is None:
+        return None
+    before = (setting.enabled, setting.owner_id, setting.auto)
+    setting.enabled, setting.owner, setting.auto = enabled, owner, auto
+    if (setting.enabled, setting.owner_id, setting.auto) != before or setting.pk is None:
+        save(setting, user)
+        if enabled:
+            _hand_over(agent, owner)
+        else:
+            _expire_open(agent.name, user)
+        audit(user, 'agent.setting', setting, agent=agent.name, enabled=enabled, owner=setting.owner_id, auto=auto)
+    return setting
+
+
 def save_setting(actor, key, name, data):
     agent = AGENTS.get(name)
     if agent is None:
         raise Http404
-    fields(data, {'enabled', 'owner', 'auto'})
+    fields(data, {'enabled', 'auto'})
     enabled = data.get('enabled')
     if not isinstance(enabled, bool):
         raise ValidationError({'enabled': '必须为布尔值。'})
@@ -502,20 +555,9 @@ def save_setting(actor, key, name, data):
         raise ValidationError({'auto': '必须为布尔值。'})
 
     def execute(user):
-        owner = None
-        if data.get('owner') not in (None, ''):
-            owner = get_user_model().objects.filter(pk=identity(data['owner'], 'owner')).first()
-            if owner is None:
-                raise ValidationError({'owner': '没有这个账号。'})
-        if enabled and not eligible(owner, agent):
-            raise ValidationError({'owner': f'启用{agent.label}前，请指定在职且岗位符合的负责人。'})
-        setting = AgentSetting.objects.select_for_update().filter(name=name).first() or AgentSetting(name=name)
-        before = (setting.enabled, setting.owner_id, setting.auto)
-        setting.enabled, setting.owner, setting.auto = enabled, owner, auto
-        if (setting.enabled, setting.owner_id, setting.auto) != before or setting.pk is None:
-            save(setting, user)
-            _expire_open(name, user, keep_owner=owner if enabled else None)
-            audit(user, 'agent.setting', setting, agent=name, enabled=enabled, owner=setting.owner_id, auto=auto)
+        setting = _configure(user, agent, enabled, auto)
+        if setting is None:
+            raise ValidationError({'enabled': f'{vacancy(agent)}，不能启用{agent.label}。请先到“用户管理”设置岗位。'})
         return {'name': name, 'enabled': enabled, 'owner': setting.owner_id, 'auto': auto}
 
     return perform(
@@ -523,6 +565,33 @@ def save_setting(actor, key, name, data):
         key=key,
         operation='agent.setting',
         payload={'agent': name, **data},
+        authorize=lambda user: require_role(user, ADMIN),
+        execute=execute,
+    )
+
+
+def enable_all(actor, key, data):
+    """一键启用：没启用的都按岗位定好负责人后启用，各自的“自动办理”不变；没有合适的人的跳过并说明。"""
+    fields(data, set())
+
+    def execute(user):
+        enabled, skipped = [], []
+        for name, agent in AGENTS.items():
+            setting = AgentSetting.objects.filter(name=name).first()
+            if setting and setting.enabled:
+                continue
+            done = _configure(user, agent, True, setting.auto if setting else True)
+            if done:
+                enabled.append(agent.label)
+            else:
+                skipped.append(f'{agent.label}：{vacancy(agent)}')
+        return {'enabled': enabled, 'skipped': skipped}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='agent.enable_all',
+        payload=data,
         authorize=lambda user: require_role(user, ADMIN),
         execute=execute,
     )

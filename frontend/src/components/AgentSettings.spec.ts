@@ -1,28 +1,29 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import AgentSettings from './AgentSettings.vue'
 import { read, write } from '../api'
 
 vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn() }))
 
 const agent = {
-  name: 'purchasing', label: '采购助手', about: '查缺料', enabled: false, owner: null, problem: '',
-  candidates: [{ id: 5, name: '王采购' }], last_run: null, stats: { open: 0, auto: 4, adopted: 3, edited: 1, dismissed: 2, expired: 0 },
+  name: 'purchasing', label: '采购助手', about: '查缺料', enabled: false, auto: true, owner: 5, owner_name: '王采购', problem: '',
+  last_run: null, stats: { open: 0, auto: 4, adopted: 3, edited: 1, dismissed: 2, expired: 0 },
 }
 
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(read).mockResolvedValue({ agents: [agent] }); vi.mocked(write).mockResolvedValue({}) })
 
-it('写明不会做什么，显示采用数量，启用时提交负责人', async () => {
+it('写明不会做什么，显示采用数量，负责人自动显示不用选', async () => {
   const wrapper = mount(AgentSettings, { global: { plugins: [ElementPlus] } })
   await flushPromises()
   expect(wrapper.text()).toContain('助手不会发起新的付款、催款、审批、改收款账号、发工资或签合同')
   expect(wrapper.text()).toContain('自动办了 4 · 已采用 3 · 改后采用 1 · 不用处理 2')
   await wrapper.get('input[aria-label="启用采购助手"]').setValue(true)
-  await wrapper.get('select[aria-label="采购助手负责人"]').setValue(5)
+  expect(wrapper.text()).toContain('负责人：王采购')
+  expect(wrapper.find('select').exists()).toBe(false)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(write).toHaveBeenCalledWith('/business/agents/settings/purchasing/', { enabled: true, auto: true, owner: 5 }, expect.any(String))
+  expect(write).toHaveBeenCalledWith('/business/agents/settings/purchasing/', { enabled: true, auto: true }, expect.any(String))
 })
 
 it('保存被拒绝时显示原因', async () => {
@@ -32,4 +33,22 @@ it('保存被拒绝时显示原因', async () => {
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+})
+
+it('一键启用先列出各助手的负责人，确认后一次提交；没有合适岗位的不含在内', async () => {
+  const vacant = { ...agent, name: 'hr', label: '人事助手', owner: null, owner_name: '', problem: '没有在职的人事行政' }
+  vi.mocked(read).mockResolvedValue({ agents: [agent, vacant] })
+  vi.mocked(write).mockResolvedValue({ enabled: ['采购助手'], skipped: [] })
+  const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as never)
+  const wrapper = mount(AgentSettings, { global: { plugins: [ElementPlus] } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('还不能启用：没有在职的人事行政')
+  const button = wrapper.findAll('button').find(item => item.text() === '一键启用 1 个助手')!
+  await button.trigger('click')
+  await flushPromises()
+  expect(write).not.toHaveBeenCalled()
+  expect(confirm.mock.calls[0]![0]).toContain('采购助手：王采购')
+  await button.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/agents/settings/', {}, expect.any(String))
 })

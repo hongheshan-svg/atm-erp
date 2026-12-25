@@ -31,9 +31,11 @@ class Agent:
     name: str
     label: str
     about: str
-    roles: frozenset[str]  # 哪些岗位可以当负责人
+    roles: tuple[str, ...]  # 哪些岗位可以当负责人，直接经办的岗位在前
     kinds: Mapping[str, str]  # 事项类别 -> 中文名称
     collect: Callable  # (user, today) -> list[Suggestion]，只读，不调用 AI
+    # 助手要管的全部单据和其中某人看得到的：(user 或 None) -> QuerySet。没有的表示岗位内人人看得全。
+    scope: Callable | None = None
     apply: Mapping[str, Callable] = field(default_factory=dict)  # 类别 -> (actor, key, payload) -> dict；没有的只提醒
     # 要对外发的类别 -> 发出后的补记 (actor, key, payload, detail) 或 None。payload 写明 to、收件人和 subject。
     send: Mapping[str, Callable | None] = field(default_factory=dict)

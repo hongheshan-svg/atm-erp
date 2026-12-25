@@ -9,7 +9,7 @@ from apps.core.workflow import StatusFlow
 
 
 class AgentSetting(BaseModel):
-    """一个岗位助手一条；默认停用，管理员指定负责人后启用。"""
+    """一个岗位助手一条；默认停用，管理员启用；负责人按岗位自动定，见 agents/runner.py 的 choose。"""
 
     name = models.CharField(max_length=20)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
