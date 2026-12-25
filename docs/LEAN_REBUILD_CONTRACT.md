@@ -505,6 +505,8 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET /api/business/auto-rules/`，`POST …/auto-rules/{name}/` | 仅管理员；自动办理规则（`purchase`、`reply`、`mail_file`、`quote`、`claim`、`time`、`statement`、`invoice`、`plan`、`delay`、`stock`、`weekly`）：`{enabled, actor, options}`；`gaps` 列出还缺的配置和资料 |
 | `GET/POST /api/core/wecom/bot/` | 仅管理员；聊天助手 `{enabled, bot_id, secret, reports}`，`reports` 为自动发报表，默认关，密钥加密保存不回显，换机器人须重填；另返回连接状态和未绑定企业微信的人 |
 | `GET /api/business/assistant/`，`POST …/open\|say\|press/` | 网页上的助手对话，在职账号；只返回本人的对话和卡片，`say` 须带 `Idempotency-Key` |
+| `POST …/assistant/fill/` | 从一句话里摘出表单各栏的内容，只返回给本人，不保存；网页据此打开原有表单，由本人提交 |
+| `POST …/assistant/terms/`、`…/terms/<id>/delete/` | 记住公司叫法指哪个项目、物料或单位（在职账号，只能指向自己看得到的）；删除限管理员 |
 | `GET/POST /api/business/assistant/skills/`，`POST …/{id}/`，`POST …/{id}/delete/`，`POST …/draft/` | 技能人人可读（只列本岗位可用的）；增删改和 AI 整理草稿仅管理员，修改须带 `updated_at`；`unanswered` 只给管理员，不含提问人 |
 | `GET/POST /api/business/chat/bindings/` | 仅管理员；给机器人发过话还没绑定的本公司账号，`{account, user}` 绑定到还没有绑定的在职用户 |
 | `GET /api/business/auto-records/` | 最近 7 天自动办的和留给人的；本人看以自己名义办的和指明本人处理的，管理员看全部；`proposal` 为建议的改动 |
