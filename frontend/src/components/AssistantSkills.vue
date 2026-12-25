@@ -91,7 +91,7 @@ const audience = (roles: string[]) => roles.length ? roles.map(role => roleLabel
   <section class="panel assistant-skills" aria-label="助手技能">
     <header><h2>知识库和技能</h2><div><el-button @click="source = ''; paper = null; formError = ''">让 AI 学公司文件</el-button><el-button type="primary" @click="edit(blank())">新增技能</el-button></div></header>
     <p class="muted">小岗回答“怎么办”时先查这里。把公司自己的规定写成技能，例如“出差住宿标准”“急料找谁”，助手就按公司的说法回答。技能只用来回答，不会替人办理，也不会多给任何权限。</p>
-    <dl v-if="data" class="known" aria-label="小岗现在懂的"><div><dt>使用手册</dt><dd>{{ data.chapters }} 节</dd></div><div><dt>能打开填好的操作</dt><dd>{{ operations }} 种</dd></div><div><dt>内置技能</dt><dd>{{ data.built_in.length }} 条</dd></div><div><dt>公司技能</dt><dd>{{ data.company.length }} 条</dd></div><div><dt>公司叫法</dt><dd>{{ data.terms.length }} 个</dd></div></dl>
+    <dl v-if="data" class="known" aria-label="小岗现在懂的"><div><dt>使用手册</dt><dd>{{ data.chapters }} 节</dd></div><div><dt>能代填的操作</dt><dd>{{ operations }} 种</dd></div><div><dt>内置技能</dt><dd>{{ data.built_in.length }} 条</dd></div><div><dt>公司技能</dt><dd>{{ data.company.length }} 条</dd></div><div><dt>公司叫法</dt><dd>{{ data.terms.length }} 个</dd></div></dl>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
 
     <template v-if="drafts.length">

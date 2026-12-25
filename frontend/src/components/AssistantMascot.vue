@@ -74,6 +74,12 @@ async function toEnd() {
   await nextTick()
   if (body.value) body.value.scrollTop = body.value.scrollHeight
 }
+// 卡片排在对话下面，滚到底会把刚回的话顶出去：停在最后一句回话上。
+async function toReply() {
+  await nextTick()
+  const last = [...(body.value?.querySelectorAll<HTMLElement>('.bubble:not(.mine)') || [])].at(-1)
+  if (body.value && last) body.value.scrollTop = last.offsetTop - body.value.offsetTop - 8
+}
 // 答完停在刚说的那句话上，先看到回答；卡片在下面。
 async function toLatest() {
   await nextTick()
@@ -147,7 +153,7 @@ async function handle(next: () => Promise<Step>) {
   } finally {
     busy.value = false
   }
-  if (open.value) await toEnd()
+  if (open.value) await toReply()
 }
 function pickChoice(choice: Choice) {
   if (busy.value) return
@@ -163,7 +169,7 @@ async function formSaved(result: Row) {
   await show()
   lines.value = said
   add(false, `办好了：${done?.title || '已保存'}${result?.code ? ` · ${result.code}` : done?.subject ? ` · ${done.subject}` : ''}。`)
-  await toEnd()
+  await toReply()
 }
 // 一批文件逐份识别：能办的出卡片，认不出的来问，没成的留下来重发。同一份重发沿用同一个标识，不会办两次。
 const keys = new WeakMap<File, string>()
@@ -208,7 +214,7 @@ async function sendAll(files: File[], words: string) {
   picked.value = failed
   if (failed.length) draft.value = words
   add(false, `${files.length} 份都看过了${failed.length ? `，${failed.length} 份没有办成，已放回下面，按发送可以重试` : ''}。${waiting.value ? `有 ${waiting.value} 张卡片等你核对，点了才会存进系统。` : ''}`)
-  await toEnd()
+  await toReply()
 }
 function take(found: File[]) {
   const { files, skipped } = sort([...picked.value, ...found])
@@ -305,10 +311,10 @@ const parts = (text: string) => String(text || '').split(/(\*\*.+?\*\*|\[[^\]\n]
         <path d="M20 46q-9 1-10 10" class="joint" /><circle cx="10" cy="57" r="3.4" class="dark" />
         <g class="claw"><path d="M52 46q8-2 10-11" class="joint" /><circle cx="62" cy="34" r="2.8" class="dark" /><path d="M62 32q-6-3-4-10M62 32q6-3 4-10" class="grip" /></g>
         <rect x="26" y="62" width="7" height="7" rx="2" class="dark" /><rect x="39" y="62" width="7" height="7" rx="2" class="dark" />
-        <rect x="20" y="40" width="32" height="24" rx="8" class="shell" />
+        <rect x="20" y="40" width="32" height="24" rx="8" class="hull" />
         <g class="gear"><path v-for="turn in 4" :key="turn" d="M36 45.2v13.6" :transform="`rotate(${turn * 45} 36 52)`" /><circle cx="36" cy="52" r="4.8" /><circle cx="36" cy="52" r="1.9" class="hole" /></g>
         <rect x="13" y="18" width="5" height="11" rx="2.5" class="dark" /><rect x="54" y="18" width="5" height="11" rx="2.5" class="dark" />
-        <rect x="16" y="9" width="40" height="29" rx="11" class="shell" /><rect x="21" y="14.5" width="30" height="18" rx="8" class="screen" />
+        <rect x="16" y="9" width="40" height="29" rx="11" class="hull" /><rect x="21" y="14.5" width="30" height="18" rx="8" class="screen" />
         <g class="eyes"><rect x="27" y="19.5" width="5" height="7" rx="2.5" /><rect x="40" y="19.5" width="5" height="7" rx="2.5" /></g><path d="M33 28.6q3 2 6 0" class="smile" />
       </svg>
       <span v-if="waiting" class="mascot-badge" aria-hidden="true">{{ waiting > 99 ? '99+' : waiting }}</span>
@@ -358,10 +364,12 @@ const parts = (text: string) => String(text || '').split(/(\*\*.+?\*\*|\[[^\]\n]
 <style scoped>
 /* 低于弹窗和手机导航（2000 以上），不会盖住正在填的表单。 */
 .mascot-face { position: fixed; right: 18px; bottom: 18px; z-index: 1500; width: 66px; height: 66px; padding: 6px; border: 1px solid var(--brand-line); border-radius: 50%; background: var(--panel); box-shadow: 0 6px 20px #0f1f3629; cursor: pointer; transition: transform .16s ease; }
+/* 右侧详情面板的按钮就在这个角上：看单据、填表时先让开，关掉就回来。 */
+:global(body:has(.resource-workspace.with-detail) .mascot-face) { display: none; }
 .mascot-face:hover { transform: translateY(-3px); }
 .mascot-face:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
 .mascot-face svg { display: block; width: 100%; height: 100%; }
-.shell { fill: var(--brand-lift); } .dark, .lamp { fill: var(--brand-ink); } .screen, .hole { fill: #0f1f36; }
+.hull { fill: var(--brand-lift); } .dark, .lamp { fill: var(--brand-ink); } .screen, .hole { fill: #0f1f36; }
 .joint, .grip, .smile { fill: none; stroke-linecap: round; } .joint { stroke: var(--brand-ink); stroke-width: 3.4; } .grip { stroke: #f59e0b; stroke-width: 3; } .smile { stroke: #9be7ff; stroke-width: 1.8; }
 .lamp { fill: #f59e0b; } .eyes { fill: #9be7ff; transform-origin: 36px 23px; animation: blink 5s infinite; }
 .gear { fill: #fff; stroke: #fff; stroke-width: 3; transform-origin: 36px 52px; animation: turn 12s linear infinite; } .gear circle { stroke: none; } .gear .hole { fill: var(--brand-ink); }

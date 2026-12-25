@@ -110,6 +110,9 @@ test('每页数量跨页面保存，长表格内部滚动且桌面侧栏背景�
   await page.goto('/erp/reports')
   await expect(page.getByRole('region', { name: '项目经营明细', exact: true }).getByLabel('每页显示条目', { exact: true })).toHaveValue('10')
   if (info.project.name === 'desktop') {
+    // 现金流预测在明细之后才加载，等它出来页面高度才定。
+    await expect(page.getByText('累计净现金流最低点').first()).toBeVisible()
+    await page.waitForLoadState('networkidle')
     // 侧栏底色取自 --side，比对 token 本身，换配色时这里不该跟着改。
     const layout = await page.locator('.shell').evaluate(el => {
       const probe = document.createElement('div')

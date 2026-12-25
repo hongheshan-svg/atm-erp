@@ -44,5 +44,5 @@ test('询价比价定标、协议价与管控规则', async ({ page }) => {
   await page.goto('/erp/purchases?section=rules')
   const rules = page.getByRole('region', { name: '审批与管控规则' })
   await expect(page).toHaveURL(/\/settings\?section=rules/)
-  await expect(rules.getByLabel('长周期件预留天数')).toHaveValue('30')
+  await expect(rules.getByLabel('长周期件预留天数', { exact: true })).toHaveValue('30')
 })
