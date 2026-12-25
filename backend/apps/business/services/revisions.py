@@ -41,6 +41,7 @@ from ..models import (
     Stock,
     StockMove,
 )
+from . import buy_kinds
 from .approval import independent_approval
 from .bom import ARRIVAL_KINDS, BOM_STATES, incoming_by_item, issued_by_item, received_unissued_by_item
 from .common import (
@@ -196,7 +197,12 @@ def convert_purchases(user, change, lines):
         from apps.core import wecom
 
         wecom.notify_on_commit(
-            wecom.users_with_roles(PURCHASERS),
+            [
+                pk
+                for kind, ids in buy_kinds.audiences(wecom.users_with_roles(PURCHASERS)).items()
+                if kind in (None, buy_kinds.item_kind(change.new_item))
+                for pk in ids
+            ],
             f'BOM 换版改单待确认（{len(pending_codes)} 单）',
             f'项目：{change.project.name}\n旧料 {change.old_item.code} -> 新料 {change.new_item.code}\n涉及采购单：{"、".join(pending_codes[:5])}\n请尽快向供应商确认新图及价格。',
             '/purchases',

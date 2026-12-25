@@ -9,11 +9,14 @@ export const REMEMBER_LOGIN = 'remember_login'
 export const user = ref<Row | null>(null)
 export const roleLabels: Record<string, string> = {
   admin: '管理员', general_manager: '总经理', manager: '项目经理', sales_manager: '销售经理',
-  purchase_manager: '采购经理', purchaser: '采购员',
+  purchase_manager: '采购经理', standard_purchaser: '标准采购员', custom_purchaser: '非标采购员', purchaser: '采购员（未分类）',
   mechanical_engineer: '机械工程师', electrical_engineer: '电气工程师',
   production_manager: '生产经理',
   warehouse: '仓管', finance: '财务', hr_admin: '人事行政', member: '普通成员',
 }
+// 采购分工：标准件、非标件各由一种采购员办理。老的“采购员”两类都能看，只保留给已有账号，不能新选。
+export const BUYER_ROLES = ['purchaser', 'standard_purchaser', 'custom_purchaser']
+export const roleChoices = (current: string[] = []) => Object.fromEntries(Object.entries(roleLabels).filter(([role]) => role !== 'purchaser' || current.includes(role)))
 export const hasRoles = (profile: Row | null | undefined, roles: string[]) => roles.some(role => (profile?.roles ?? [profile?.role]).includes(role))
 export const can = (roles: string[]) => hasRoles(user.value, roles)
 export const manager = () => can(['admin', 'general_manager', 'manager'])
@@ -29,7 +32,12 @@ export const taskManager = (record: Row) => manager() ? record.can_manage !== fa
 export const timeAmender = (record: Row) => record.can_amend === true
 export const taskConfirmer = (record: Row) => record.can_confirm === true
 export const serviceRegistrar = (record: Row) => manager() ? (record.can_register_service ?? record.can_manage !== false) : production() && record.can_register_service === true
-export const purchasing = () => can(['admin', 'general_manager', 'manager', 'purchase_manager', 'purchaser'])
+export const purchasing = () => can(['admin', 'general_manager', 'manager', 'purchase_manager', ...BUYER_ROLES])
+/** 只能办一类采购的，返回 standard 或 custom；两类都能办的返回空。与后端 buy_kinds.limited 一致。 */
+export const buyKind = () => {
+  const kinds = (['standard', 'custom'] as const).filter(kind => can([`${kind}_purchaser`]))
+  return kinds.length === 1 && !can(['admin', 'general_manager', 'finance', 'purchase_manager', 'purchaser']) ? kinds[0]! : ''
+}
 export const purchaseReader = () => purchasing() || can(['warehouse', 'finance'])
 export const stockReader = () => purchaseReader() || engineer() || production()
 export const materialEditor = () => purchasing() || engineer()
@@ -111,4 +119,4 @@ export function logout() {
 }
 
 // 收件目录：各流程本来就有录入权限的岗位，与后端 services/inbox.py 的 ROLES 一致；报销票据人人能放。
-export const inboxUser = () => can(['admin', 'finance', 'general_manager', 'manager', 'sales_manager', 'purchase_manager', 'purchaser', 'production_manager', 'mechanical_engineer', 'electrical_engineer', 'hr_admin', 'warehouse', 'member'])
+export const inboxUser = () => can(['admin', 'finance', 'general_manager', 'manager', 'sales_manager', 'purchase_manager', ...BUYER_ROLES, 'production_manager', 'mechanical_engineer', 'electrical_engineer', 'hr_admin', 'warehouse', 'member'])

@@ -133,7 +133,7 @@ test('生产经理真实批量导入仅接受参与项目的装配调试，混�
   }
   const me = await page.request.get('/api/auth/me/', { headers: adminHeaders })
   const admin = await me.json()
-  const producer = await create('auth/users', { username, display_name: '导入验证生产经理', roles: ['production_manager', 'purchaser'], password })
+  const producer = await create('auth/users', { username, display_name: '导入验证生产经理', roles: ['production_manager', 'standard_purchaser'], password })
   const customer = await create('business/partners', { name: `生产导入客户${suffix}`, kind: 'customer' })
   const project = await create('business/projects', { name: `生产导入项目${suffix}`, customer: customer.id, manager: admin.id, members: [producer.id] })
   const detail = await page.request.get(`/api/business/projects/${project.id}/`, { headers: adminHeaders })
@@ -185,7 +185,7 @@ test('生产经理真实批量导入仅接受参与项目的装配调试，混�
         headers: { ...producerHeaders, 'Idempotency-Key': key }, data: { token },
       })
     }
-    await setRoles(['manager', 'purchaser'])
+    await setRoles(['manager', 'standard_purchaser'])
     const completed: { kind: string; token: string; key: string; result: unknown }[] = []
     for (const kind of ['设计', '装配']) {
       const preview = await page.request.post('/api/business/tasks/import-file/', {
@@ -201,7 +201,7 @@ test('生产经理真实批量导入仅接受参与项目的装配调试，混�
       expect(saved.status(), await saved.text()).toBe(200)
       completed.push({ kind, token: data.token, key, result: await saved.json() })
     }
-    await setRoles(['production_manager', 'purchaser'])
+    await setRoles(['production_manager', 'standard_purchaser'])
     for (const saved of completed) {
       for (const key of [saved.key, crypto.randomUUID()]) {
         const replay = await confirm(saved.token, key)

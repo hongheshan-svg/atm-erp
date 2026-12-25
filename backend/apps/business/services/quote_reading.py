@@ -17,6 +17,7 @@ from apps.core.permissions import PURCHASERS, require_project, require_role, sco
 
 from ..models import Inquiry, InquiryQuote, Partner
 from ..models.fields import UNIT_PRICE_PLACES
+from . import buy_kinds
 from . import supplier_documents as documents
 from .common import identity, lookup, price_text
 from .layouts import _date
@@ -251,7 +252,7 @@ def read_file(actor, upload):
 
 def open_inquiries(actor, read):
     """还在询价、和报价单对得上的询价单，对上行数多的在前：[(询价单, 对上几行, 共几行)]。"""
-    inquiries = Inquiry.objects.filter(status='open').order_by('-pk')
+    inquiries = buy_kinds.scope(actor, Inquiry.objects.filter(status='open')).order_by('-pk')
     allowed = scoped_project_ids(actor, PURCHASERS)
     if allowed is not None:
         inquiries = inquiries.filter(project__in=allowed)
@@ -268,6 +269,7 @@ def read_quote(actor, inquiry_id, data, upload):
     require_role(actor, PURCHASERS)
     inquiry = get_object_or_404(Inquiry.objects.select_related('project'), pk=inquiry_id)
     require_project(actor, inquiry.project, PURCHASERS)
+    buy_kinds.require_purchase(actor, inquiry)
     if inquiry.status != 'open':
         raise Conflict('这张询价单已定标或取消，不能再登记报价。')
     supplier = lookup(

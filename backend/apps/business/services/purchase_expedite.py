@@ -22,7 +22,7 @@ from apps.core.permissions import (
 
 from ..models import Partner, Project, PurchaseLine, PurchaseOrder
 from ..serializers import ambiguous_people, person_name
-from . import bom, supply
+from . import bom, buy_kinds, supply
 from .common import (
     ZERO,
     audit,
@@ -99,6 +99,7 @@ def expedite_board(user, params):
         .select_related('purchase__supplier', 'purchase__project', 'item', 'bom_line')
         .order_by('due_date', 'purchase__due_date', 'purchase__code', 'pk')
     )
+    qs = buy_kinds.scope(user, qs, 'purchase__')
     if raw_supplier and raw_supplier != 'all':
         qs = qs.filter(purchase__supplier_id=identity(raw_supplier, 'supplier'))
     if raw_project and raw_project != 'all':
@@ -296,12 +297,16 @@ def consolidated_demand(user, params):
     if raw_project and raw_project != 'all':
         proj_qs = proj_qs.filter(pk=identity(raw_project, 'project'))
 
-    eligible_projects = list(proj_qs)
+    eligible_projects, viewer = list(proj_qs), buy_kinds.Viewer(user)
     by_item = {}
     used_projects = {}
 
     for proj in eligible_projects:
-        for row in bom.demand(proj):
+        demand = bom.demand(proj)
+        own = viewer.own_items({row['item'] for row in demand})
+        for row in demand:
+            if row['item'] not in own:
+                continue
             short_qty = Decimal(row['shortage'])
             if short_qty <= ZERO or row.get('is_active') is False:
                 continue
@@ -479,6 +484,7 @@ def batch_create(actor, key, data):
         orders_out = []
         consolidated = {}
         grand_total = ZERO
+        created_orders = []
 
         for pid in sorted_project_ids:
             project = locked_projects[pid]
@@ -495,13 +501,17 @@ def batch_create(actor, key, data):
                 **({'payment_due_date': payment_due.isoformat()} if payment_due else {}),
             }
             created = supply.build_purchase(user, project, po_payload)
-            po = PurchaseOrder.objects.select_related('project').prefetch_related('lines__item').get(pk=created['id'])
+            ids = [row['id'] for row in created.get('split', [created])]
+            made = PurchaseOrder.objects.filter(pk__in=ids).select_related('project').prefetch_related('lines__item')
+            created_orders.extend(made.order_by('pk'))
+        for po in created_orders:
             po_total = supply.total(po)
             grand_total += po_total
             orders_out.append(
                 {
                     'id': po.pk,
                     'code': po.code,
+                    'kind_label': po.get_kind_display(),
                     'status': po.status,
                     'project': po.project_id,
                     'project_code': po.project.code,

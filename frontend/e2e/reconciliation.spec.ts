@@ -159,7 +159,7 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   const salesUser = `reconsales${stamp}`
   const buyerUser = `reconbuyer${stamp}`
   await post('/api/auth/users/', { username: salesUser, display_name: '客户对账销售', roles: ['sales_manager'], password: userPass })
-  await post('/api/auth/users/', { username: buyerUser, display_name: '月结采购员', roles: ['purchaser'], password: userPass })
+  await post('/api/auth/users/', { username: buyerUser, display_name: '月结采购员', roles: ['standard_purchaser'], password: userPass })
   const salesToken = (await (await page.request.post('/api/auth/login/', { data: { username: salesUser, password: userPass } })).json()).access as string
   const buyerToken = (await (await page.request.post('/api/auth/login/', { data: { username: buyerUser, password: userPass } })).json()).access as string
 

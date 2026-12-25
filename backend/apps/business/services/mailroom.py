@@ -24,7 +24,8 @@ from apps.core.permissions import ADMIN, PURCHASERS, SALES, has_role, require_ro
 from apps.core.permissions import sales_for as visible_sales
 from apps.core.wecom import notify_on_commit
 
-from ..models import AgentSuggestion, AutoRecord, InboxFolder, MailMessage, Partner, SalesOrder
+from ..models import AgentSuggestion, AutoRecord, InboxFolder, MailMessage, Partner, PurchaseOrder, SalesOrder
+from . import buy_kinds
 from .common import audit, identity, lookup, save
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,11 @@ def _letters(numbers):
 
 def _addressee(letter):
     return (letter.data if isinstance(letter, AutoRecord) else letter.payload).get('partner')
+
+
+def _buy_kind(letter):
+    """信说的是哪一类采购；看不出来为空。"""
+    return (letter.data.get('kind') if isinstance(letter, AutoRecord) else letter.buy_kind) or ''
 
 
 def _folder_for(address):
@@ -182,6 +188,7 @@ def _keep(message, size):
         body=body,
         partner=partner,
         about=letters[0].title if letters else '',
+        buy_kind=_buy_kind(letters[0]) if letters else '',
         link=letters[0].link if letters else '',
         owner=letters[0].owner if letters else None,
         automatic=auto or bounce,
@@ -324,7 +331,14 @@ def visible(user):
         return rows
     scope = Q(owner=user)
     if has_role(user, PURCHASERS):
-        scope |= Q(partner__kind__in=['supplier', 'both'])
+        letters = Q(partner__kind__in=['supplier', 'both'])
+        if kind := buy_kinds.limited(user):
+            # 另一类的信、只供另一类的供应商来信不给看；两类都供又看不出说的哪一类的，两边都能看。
+            orders = PurchaseOrder.objects.all()
+            other = orders.exclude(kind=kind).values('supplier')
+            letters &= Q(buy_kind__in=['', kind])
+            letters &= ~Q(partner__in=other) | Q(partner__in=orders.filter(kind=kind).values('supplier'))
+        scope |= letters
     if has_role(user, SALES):
         scope |= Q(partner__in=visible_sales(user, SalesOrder.objects.all()).values('customer'))
     return rows.filter(scope)

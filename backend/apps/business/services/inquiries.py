@@ -28,6 +28,7 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, Inquiry, InquiryLine, InquiryQuote, Item, Partner, PriceAgreement, Project
+from . import buy_kinds
 from .common import (
     ZERO,
     audit,
@@ -65,6 +66,7 @@ def visible_projects(user):
 def listing(user, params):
     require_role(user, PURCHASE_MONEY_READERS)
     query = Inquiry.objects.select_related('project', 'supplier', 'purchase').order_by('-pk')
+    query = buy_kinds.scope(user, query)
     projects = visible_projects(user)
     if projects is not None:
         query = query.filter(project__in=projects)
@@ -88,6 +90,8 @@ def listing(user, params):
             'title': row.title,
             'project': row.project_id,
             'project_label': f'{row.project.code} · {row.project.name}',
+            'kind': row.kind,
+            'kind_label': buy_kinds.LABELS[row.kind],
             'status': row.status,
             'status_label': STATUS[row.status],
             'due_date': row.due_date.isoformat() if row.due_date else None,
@@ -130,19 +134,28 @@ def create(actor, key, data):
         fields(data, {'project', 'title', 'due_date', 'note', 'lines'})
         state(project, {'active', 'delivering', 'warranty'})
         lines = parse_lines(project, data)
-        inquiry = save(
-            Inquiry(
-                project=project,
-                title=text(data, 'title', maximum=150),
-                due_date=day(data, 'due_date') if data.get('due_date') else None,
-                note=text(data, 'note', default='', maximum=500),
-            ),
-            user,
-        )
-        for item, bom, qty in lines:
-            save(InquiryLine(inquiry=inquiry, item=item, bom_line=bom, quantity=qty), user)
-        audit(user, 'inquiry.create', inquiry, lines=len(lines))
-        return {'id': inquiry.pk, 'code': code(inquiry)}
+        title = text(data, 'title', maximum=150)
+        groups = buy_kinds.split(user, data['lines'])
+        created = []
+        # 标准件、非标件由不同的采购员询价，两类都选了的拆成两张。
+        for kind, rows in groups.items():
+            inquiry = save(
+                Inquiry(
+                    project=project,
+                    kind=kind,
+                    title=title,
+                    due_date=day(data, 'due_date') if data.get('due_date') else None,
+                    note=text(data, 'note', default='', maximum=500),
+                ),
+                user,
+            )
+            for index, _ in rows:
+                item, bom, qty = lines[index]
+                save(InquiryLine(inquiry=inquiry, item=item, bom_line=bom, quantity=qty), user)
+            audit(user, 'inquiry.create', inquiry, lines=len(rows))
+            created.append({'id': inquiry.pk, 'code': code(inquiry), 'kind_label': buy_kinds.LABELS[kind]})
+        first = {key: created[0][key] for key in ('id', 'code')}
+        return first if len(created) == 1 else {**first, 'split': created}
 
     return project_action(actor, key, 'inquiry.create', project_id, data, PURCHASERS, execute)
 
@@ -152,6 +165,7 @@ def inquiry_action(actor, key, operation, inquiry_id, data, roles, execute):
 
     def run(user, project):
         current = get_object_or_404(Inquiry.objects.select_for_update(), pk=inquiry.pk, project=project)
+        buy_kinds.require_purchase(user, current)
         return execute(user, current)
 
     return project_action(actor, key, operation, inquiry.project_id, {'inquiry': inquiry.pk, 'data': data}, roles, run)
@@ -230,7 +244,7 @@ def comparison(inquiry):
         )
         current['prices'][row.line_id] = row.unit_price
     agreements = active_agreements({line.item_id for line in lines})
-    grades = supplier_grades(suppliers) if suppliers else {}
+    grades = supplier_grades(suppliers, inquiry.kind) if suppliers else {}
     quantities = {line.pk: line.quantity for line in lines}
     result_suppliers = []
     for supplier_id, row in suppliers.items():
@@ -277,10 +291,13 @@ def detail(user, inquiry_id):
     require_role(user, PURCHASE_MONEY_READERS)
     inquiry = get_object_or_404(Inquiry.objects.select_related('project', 'supplier', 'purchase'), pk=inquiry_id)
     require_project(user, inquiry.project, PURCHASE_MONEY_READERS)
+    buy_kinds.require_purchase(user, inquiry)
     return {
         'id': inquiry.pk,
         'code': code(inquiry),
         'title': inquiry.title,
+        'kind': inquiry.kind,
+        'kind_label': buy_kinds.LABELS[inquiry.kind],
         'project': inquiry.project_id,
         'project_label': f'{inquiry.project.code} · {inquiry.project.name}',
         'status': inquiry.status,
@@ -350,7 +367,12 @@ def award(actor, key, inquiry_id, data):
                 for row in table['suppliers']
             ],
         )
-        return {'id': inquiry.pk, 'purchase': created['id']}
+        # 分类以前建的询价单可能两类都有，定标时拆成两张采购单。
+        return {
+            'id': inquiry.pk,
+            'purchase': created['id'],
+            **({'split': created['split']} if 'split' in created else {}),
+        }
 
     return inquiry_action(actor, key, 'inquiry.award', inquiry_id, data, PURCHASERS, execute)
 
@@ -405,6 +427,8 @@ def agreements(user, params):
         query = query.filter(
             Q(item__code__icontains=term) | Q(item__name__icontains=term) | Q(supplier__name__icontains=term)
         )
+    if kind := buy_kinds.limited(user):
+        query = query.annotate(buy_kind=buy_kinds.item_kind_expression('item__')).filter(buy_kind=kind)
     return [agreement_row(row, today) for row in query[:500]]
 
 

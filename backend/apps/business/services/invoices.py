@@ -33,7 +33,7 @@ from ..models import (
     Reconciliation,
     SalesOrder,
 )
-from . import tabular, tax_invoices
+from . import buy_kinds, tabular, tax_invoices
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, text
 from .invoice_matching import Matcher
 
@@ -58,6 +58,26 @@ def _compute_tax(amount, tax_rate):
     return (amount - net).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
+def _own_kind(user):
+    """标准采购员、非标采购员只看自己那一类的进项发票；还没关联采购单的，看得出是自己这类才显示。"""
+    kind = buy_kinds.limited(user)
+    if not kind:
+        return Q()
+    others = PurchaseOrder.objects.exclude(kind=kind)
+    linked = Q(purchase__isnull=False) | Q(entry__isnull=False) | Q(allocations__isnull=False)
+    clear = Q(created_by=user) | (
+        Q(partner__in=PurchaseOrder.objects.filter(kind=kind).values('supplier'))
+        & ~Q(partner__in=others.values('supplier'))
+    )
+    foreign = InvoiceAllocation.objects.filter(entry__purchase__in=others).values('invoice_id')
+    return (
+        (linked | clear)
+        & (Q(purchase__isnull=True) | Q(purchase__kind=kind))
+        & (Q(entry__purchase__isnull=True) | Q(entry__purchase__kind=kind))
+        & ~Q(pk__in=foreign)
+    )
+
+
 def visible_invoices(user, queryset=None):
     require_role(user, INVOICE_READERS)
     qs = Invoice.objects.all() if queryset is None else queryset
@@ -65,7 +85,7 @@ def visible_invoices(user, queryset=None):
         return qs
     cond = Q(pk__in=[])
     if has_role(user, GLOBAL_PROJECT_ROLES & PURCHASERS):
-        cond |= Q(direction=Invoice.Direction.INPUT)
+        cond |= Q(direction=Invoice.Direction.INPUT) & _own_kind(user)
     if has_role(user, MONEY_READERS):
         allowed_projects = projects_for(user, Project.objects.all(), MONEY_READERS)
         # 整张票包含所有分摊项目及金额。只参与部分项目时，按项目从四流和关联单据查看本份。
@@ -666,6 +686,11 @@ def attach_document(actor, key, invoice_id, data):
     )
 
 
+def _kind(inv):
+    """标准采购员、非标采购员登记的票只能是他那一类的。"""
+    return buy_kinds.limited(inv.created_by) if inv.created_by_id else None
+
+
 def match_suggestions(user):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
@@ -683,7 +708,7 @@ def match_suggestions(user):
             'partner_name': inv.partner.name,
             'amount': f'{inv.amount:.2f}',
         }
-        found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id)
+        found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
         if found:
             results.append({**row, **found})
         else:
@@ -771,7 +796,7 @@ def _unlinked_input():
 
 def _auto_link(user, inv, matcher):
     """对得上就关联采购单，返回依据；对不上或不合规则的留给人，不影响登记和对账本身。"""
-    found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id)
+    found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
     if not found:
         return ''
     parts = found.get('allocations')

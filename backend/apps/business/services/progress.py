@@ -24,7 +24,7 @@ from apps.core.permissions import (
 from ..models import Delivery, Entry, PurchaseOrder, Reconciliation, Task
 from ..serializers import ambiguous_people, person_name
 from ..task_milestones import AUTOMATIC, DEFINITIONS, stage_label
-from . import finance, payment_terms
+from . import buy_kinds, finance, payment_terms
 from . import reconciliation as statements
 from .common import ZERO
 from .deletions import visible_rows
@@ -343,9 +343,10 @@ def summary(user, project, params):
     # Sales-only observers follow customer progress; supplier payment status stays with operational participants.
     if not project_allowed(user, project):
         entries = entries.filter(kind='receivable')
+    entries = entries.exclude(pk__in=buy_kinds.hidden_entries(user, project))
     queries = {
         'tasks': Task.objects.filter(project=project),
-        'purchases': PurchaseOrder.objects.filter(project=project),
+        'purchases': buy_kinds.scope(user, PurchaseOrder.objects.filter(project=project)),
         'deliveries': Delivery.objects.filter(project=project),
         'entries': entries,
     }

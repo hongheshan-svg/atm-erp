@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { can } from '../session'
+import { BUYER_ROLES, can } from '../session'
 import { read } from '../api'
 import { message } from '../utils/request'
 import type { Command, Row } from '../types'
@@ -48,10 +48,10 @@ async function reviewHistory() {
 const tabs = computed(() => [
   { key: 'orders', label: '采购订单', resources: ['purchases'] },
   { key: 'expedite', label: '供应商催货看板' },
-  ...(can(['admin', 'purchaser', 'purchase_manager']) ? [{ key: 'consolidate', label: '跨项目合单采购' }] : []),
-  ...(can(['admin', 'finance', 'general_manager', 'manager', 'purchaser', 'purchase_manager']) ? [{ key: 'monthly', label: '供应商月度对账' }] : []),
+  ...(can(['admin', ...BUYER_ROLES, 'purchase_manager']) ? [{ key: 'consolidate', label: '跨项目合单采购' }] : []),
+  ...(can(['admin', 'finance', 'general_manager', 'manager', ...BUYER_ROLES, 'purchase_manager']) ? [{ key: 'monthly', label: '供应商月度对账' }] : []),
   // 询价、评价、协议价与后端 PURCHASE_MONEY_READERS 一致：涉及价格，仓管等不可见。
-  ...(can(['admin', 'finance', 'general_manager', 'manager', 'purchaser', 'purchase_manager']) ? [
+  ...(can(['admin', 'finance', 'general_manager', 'manager', ...BUYER_ROLES, 'purchase_manager']) ? [
     { key: 'inquiries', label: '询价比价' },
     { key: 'scorecard', label: '供应商评价' },
     { key: 'agreements', label: '协议价' },
@@ -65,7 +65,7 @@ const tabs = computed(() => [
       <template #orders>
         <ResourcePanel resource="purchases" title="采购订单" :params="{ project: projectId }" :project-id="projectId" :revision="revision" @changed="refresh">
           <template #listTools>
-            <div v-if="can(['admin', 'purchaser', 'purchase_manager'])" class="toolbar">
+            <div v-if="can(['admin', ...BUYER_ROLES, 'purchase_manager'])" class="toolbar">
               <span class="muted">跨项目分批导入时，采购单号每次填写同一原 PO，无需加后缀。</span>
               <el-button link type="primary" :loading="loading" @click="reviewHistory">核对历史后缀单</el-button>
               <span v-if="feedback" role="status">{{ feedback }}</span>

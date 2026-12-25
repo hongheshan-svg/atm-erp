@@ -129,6 +129,7 @@ class SupplierMonthlyView(PermissionMixin, APIView):
 
         supplier = request.query_params.get('supplier')
         month = request.query_params.get('month')
+        kind = request.query_params.get('kind') or ''
         file_format = request.query_params.get('file_format')
         detail = str(request.query_params.get('detail') or '').lower() in {'true', '1', 'yes'}
         if not supplier:
@@ -137,16 +138,12 @@ class SupplierMonthlyView(PermissionMixin, APIView):
                 return monthly.export_overview(request.user, month, file_format)
             return Response(monthly.overview(request.user, month))
         if file_format:
-            return monthly.export(request.user, supplier, month, file_format, detail=detail)
+            return monthly.export(request.user, supplier, month, file_format, detail=detail, kind=kind)
         if detail:
-            return Response(
-                {
-                    **monthly.summary(request.user, supplier, month),
-                    'details': monthly.detail_rows(request.user, supplier, month),
-                }
-            )
-        report = monthly.summary(request.user, supplier, month)
-        return Response({**report, 'statement': monthly.statement_of(report['supplier'], month)})
+            report = monthly.summary(request.user, supplier, month, kind)
+            return Response({**report, 'details': monthly.detail_rows(request.user, supplier, month, report['kind'])})
+        report = monthly.summary(request.user, supplier, month, kind)
+        return Response({**report, 'statement': monthly.statement_of(report['supplier'], month, report['kind'])})
 
     def post(self, request):
         from ..services import monthly
@@ -183,7 +180,11 @@ class SupplierMonthlyPaymentView(PermissionMixin, APIView):
 
     def get(self, request):
         params = request.query_params
-        return Response(monthly_payment.options(request.user, params.get('supplier'), params.get('month') or ''))
+        return Response(
+            monthly_payment.options(
+                request.user, params.get('supplier'), params.get('month') or '', params.get('kind') or ''
+            )
+        )
 
     def post(self, request):
         return Response(monthly_payment.pay(request.user, key(request), request.data))

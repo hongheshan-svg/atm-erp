@@ -58,6 +58,13 @@ class PurchaseWarranty(StatusFlow, BaseModel):
         db_table = 'lean_purchase_warranty'
 
 
+class BuyKind(models.TextChoices):
+    """采购类别：一张采购单、询价单只属于一类，由对应的采购员办理。分类规则见 services/buy_kinds.py。"""
+
+    STANDARD = 'standard', '标准件'
+    CUSTOM = 'custom', '非标件'
+
+
 class PurchaseOrder(StatusFlow, BaseModel):
     STATUS_FLOW_LABEL = '采购单'
     STATUS_FLOW = {
@@ -87,6 +94,7 @@ class PurchaseOrder(StatusFlow, BaseModel):
 
     project = models.ForeignKey('Project', models.PROTECT, related_name='purchases')
     supplier = models.ForeignKey('Partner', models.PROTECT)
+    kind = models.CharField(max_length=10, choices=BuyKind.choices, default=BuyKind.STANDARD)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
     # 实际下单日期：缺省为建单当天；补录以前签的采购时填原日期，历史采购价、协议价和补录收货判断都按它计算。
     order_date = models.DateField(default=today)
@@ -109,7 +117,7 @@ class PurchaseOrder(StatusFlow, BaseModel):
         db_table = 'lean_purchase'
         constraints = [
             models.UniqueConstraint(
-                fields=['source_po', 'project'], condition=~Q(source_po=''), name='lean_original_po_project'
+                fields=['source_po', 'project', 'kind'], condition=~Q(source_po=''), name='lean_original_po_project'
             ),
             models.CheckConstraint(
                 condition=Q(warranty_months__gte=1, warranty_months__lte=120), name='lean_purchase_warranty_months'
@@ -215,6 +223,7 @@ class Inquiry(StatusFlow, BaseModel):
         CANCELLED = 'cancelled', '已取消'
 
     project = models.ForeignKey('Project', models.PROTECT, related_name='inquiries')
+    kind = models.CharField(max_length=10, choices=BuyKind.choices, default=BuyKind.STANDARD)
     title = models.CharField(max_length=150)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.OPEN)
     due_date = models.DateField(null=True, blank=True)

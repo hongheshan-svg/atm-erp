@@ -27,6 +27,7 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, Entry, Partner, Project, PurchaseLine, PurchaseOrder, StockMove
+from . import buy_kinds
 from .approval import independent_approval
 from .bom import ItemSupply, allocation, check_line_limit, demand, issued, shortage
 from .boss_approval import BOSS, exceeded, purchase_line, purchase_reason, stand_in
@@ -371,24 +372,28 @@ def _mark_original(user, order, code, reason):
     audit(user, 'purchase.link_po', order, original_po=code, internal_code=order.code, reason=reason)
 
 
-def _purchase_codes(user, project, supplier, code, imported):
-    if imported and code:
+def _purchase_codes(user, project, supplier, code, imported, kind, split=False):
+    if code and (imported or split):
         # 批量导入已在物料锁之前按主键顺序锁定原单，直接新建仍由编号规则排重。
         root = PurchaseOrder.objects.select_for_update().filter(code=code).first()
         if root:
-            require_role(user, SUPPLIER_CHECKERS)
+            if not split:
+                require_role(user, SUPPLIER_CHECKERS)
             if root.original_po != code or root.status == 'cancelled' or root.supplier_id != supplier.pk:
                 raise ValidationError({'code': '该编号是分单、已取消或供应商不一致，请核对原 PO。'})
-            if (
-                root.project_id == project.pk
-                or PurchaseOrder.all_objects.filter(source_po=code, project=project).exists()
-            ):
+            if (root.project_id == project.pk and root.kind == kind) or PurchaseOrder.all_objects.filter(
+                source_po=code, project=project, kind=kind
+            ).exists():
                 raise ValidationError({'code': '该项目已使用此采购单号，请核对原单，不能重复导入。'})
             if PurchaseOrder.objects.filter(
-                project=project, supplier=supplier, code__regex=rf'^{re.escape(code)}-[1-9][0-9]*$', source_po=''
+                project=project,
+                supplier=supplier,
+                kind=kind,
+                code__regex=rf'^{re.escape(code)}-[1-9][0-9]*$',
+                source_po='',
             ).exists():
                 raise ValidationError({'code': '本项目存在同号后缀单，请先核对历史采购单，避免重复入库。'})
-            _mark_original(user, root, code, '跨项目补录')
+            _mark_original(user, root, code, '标准件、非标件分单' if split else '跨项目补录')
             return CodeRule.generate_code('purchase'), code
     return CodeRule.generate_code('purchase', custom=code), ''
 
@@ -458,7 +463,9 @@ def link_po(actor, key, data):
                 or root.supplier_id != identity(row.get('supplier'), 'supplier')
                 or not re.fullmatch(rf'{re.escape(root.code)}-[1-9][0-9]*', part.code)
                 or part.project_id == root.project_id
-                or PurchaseOrder.all_objects.filter(source_po=root.code, project_id=part.project_id).exists()
+                or PurchaseOrder.all_objects.filter(
+                    source_po=root.code, project_id=part.project_id, kind=part.kind
+                ).exists()
             ):
                 raise Conflict('原 PO、供应商或项目不匹配，或已归并过该项目。请刷新候选清单。')
             _mark_original(user, root, root.code, reason)
@@ -476,7 +483,30 @@ def link_po(actor, key, data):
 
 
 def build_purchase(user, project, data, *, replenish=False, imported=False):
-    """新建采购单的校验与落库（已在项目锁和动作回执的事务里）：直接新建与询价定标共用。"""
+    """新建采购单（已在项目锁和动作回执的事务里）：直接新建、合单与询价定标共用。
+
+    一张单只能是标准件或非标件。同时选了两类的自动拆成两张，返回第一张，另附 split 列出全部。
+    """
+    groups = buy_kinds.split(user, rows(data))
+    if len(groups) == 1:
+        ((kind, lines),) = groups.items()
+        return _build_one(user, project, data, lines, kind, replenish=replenish, imported=imported)
+    created = [
+        _build_one(user, project, data, lines, kind, replenish=replenish, imported=imported, split=index)
+        for index, (kind, lines) in enumerate(groups.items(), 1)
+    ]
+    orders = {row.pk: row for row in PurchaseOrder.objects.filter(pk__in=[row['id'] for row in created])}
+    return {
+        **created[0],
+        'split': [
+            {'id': row['id'], 'code': orders[row['id']].code, 'kind_label': orders[row['id']].get_kind_display()}
+            for row in created
+        ],
+    }
+
+
+def _build_one(user, project, data, lines, kind, *, replenish, imported, split=0):
+    """lines 是 [(原来第几行, 明细)]，报错仍指向提交时的那一行。"""
     fields(
         data,
         {
@@ -510,7 +540,8 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
     if replenish and from_demand:
         raise ValidationError({'from_demand': '安全库存补货采购不关联项目 BOM 缺口。'})
     prepared = {}
-    for index, row in enumerate(rows(data)):
+    positions = {}
+    for index, row in lines:
         fields(row, {'item', 'bom_line', 'quantity', 'unit_price', 'due_date', 'remark', 'cost_reason'})
         item_id = identity(row.get('item'), 'item')
         bom_id = identity(row['bom_line'], 'bom_line') if row.get('bom_line') is not None else None
@@ -520,16 +551,20 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
                 {'lines': {index: {'item': '同一采购单不能重复添加同一 BOM 行或未关联 BOM 的物料。'}}}
             )
         prepared[row_key] = row
+        positions[row_key] = index
     items = lock_items({item_id for item_id, _ in prepared})
     gaps = {row['bom_line']: Decimal(row['shortage']) for row in demand(project)} if from_demand else {}
     overruns = []
-    code, source_po = _purchase_codes(user, project, supplier, text(data, 'code', default='', maximum=30), imported)
+    code, source_po = _purchase_codes(
+        user, project, supplier, text(data, 'code', default='', maximum=30), imported, kind, split=split > 1
+    )
     purchase = save(
         PurchaseOrder(
             code=code,
             source_po=source_po,
             project=project,
             supplier=supplier,
+            kind=kind,
             order_date=event_date(data, 'order_date') if data.get('order_date') else timezone.localdate(),
             due_date=day(data, 'due_date'),
             payment_due_date=day(data, 'payment_due_date') if data.get('payment_due_date') else None,
@@ -541,7 +576,8 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
     )
     # BOM 行、已领与在途按物料一次读取；本单前面已保存的明细在内存里计入在途，与逐行查库结果相同。
     supply, written = ItemSupply(project, items), []
-    for index, ((item_id, bom_id), row) in enumerate(prepared.items()):
+    for (item_id, bom_id), row in prepared.items():
+        index = positions[item_id, bom_id]
         if not items[item_id].is_active:
             raise ValidationError({'lines': {index: {'item': f'已停用物料 {items[item_id].code} 不能新建采购。'}}})
         try:
@@ -588,7 +624,11 @@ def build_purchase(user, project, data, *, replenish=False, imported=False):
                 # 多行的留空（按正常采购计），由成本页列为建议逐行确认。
                 cost_reason=line_reason
                 or recognise(line_remark)
-                or (recognise(over_bom_reason if overrun else '', purchase.note) if len(prepared) == 1 else ''),
+                or (
+                    recognise(over_bom_reason if overrun else '', purchase.note)
+                    if len(prepared) == 1 and not split
+                    else ''
+                ),
             ),
             user,
         )
@@ -636,6 +676,7 @@ def purchase_action(actor, key, operation, purchase_id, data, roles, execute, *,
 
     def perform(user, project):
         current = get_object_or_404(PurchaseOrder.objects.select_for_update(), pk=purchase.pk, project=project)
+        buy_kinds.require_purchase(user, current)
         return execute(user, current)
 
     return project_action(
@@ -1352,6 +1393,16 @@ def edit(actor, key, purchase_id, data):
         added_ids = []
         for index, item_id, bom_id, row in added_rows:
             item_obj = new_items[item_id]
+            if buy_kinds.item_kind(item_obj) != purchase.kind:
+                raise ValidationError(
+                    {
+                        'lines': {
+                            index: {
+                                'item': f'这张是{purchase.get_kind_display()}采购单，{item_obj.code} 不是，请另建采购单。'
+                            }
+                        }
+                    }
+                )
             if not item_obj.is_active:
                 raise ValidationError('已停用物料不能新增采购明细。')
             try:

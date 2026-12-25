@@ -26,7 +26,7 @@ class SetupTests(TestCase):
                 {
                     'username': 'buyer',
                     'display_name': '采购仓管',
-                    'roles': ['purchaser', 'warehouse'],
+                    'roles': ['standard_purchaser', 'warehouse'],
                     'password': 'Team-Ready-Password-2026',
                 }
             ],

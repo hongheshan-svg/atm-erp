@@ -18,7 +18,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.permissions import MONEY_READERS, PURCHASE_READERS, PURCHASERS, projects_for, scoped_project_ids
 
 from ..models import BOMLine, Item, Project, PurchaseLine, PurchaseOrder, StockMove
-from . import tabular
+from . import buy_kinds, tabular
 from .bom import UNAPPROVED, allocations, shortage
 from .common import ZERO, identity, live_receipts, price_text, rounded
 
@@ -188,7 +188,7 @@ def tracked(user, params):
             row = rows.get((line.project_id, line.item_id))
             if row is not None and row['lines']:
                 row['shortage_value'] += shortage(line, plan[line.pk])
-    ambiguous = ambiguous_people()
+    ambiguous, viewer = ambiguous_people(), buy_kinds.Viewer(user)
     for purchase_line in (
         PurchaseLine.objects.filter(
             purchase__project_id__in=project_ids, item_id__in=item_ids, purchase__is_deleted=False
@@ -213,12 +213,14 @@ def tracked(user, params):
             )
         row['received_value'] += purchase_line.received_quantity - purchase_line.returned_quantity
         row['pending_value'] += purchase_line.pending_quantity or ZERO
-        row['amount_value'] += rounded(net * purchase_line.unit_price)
-        row['purchases'][purchase.code] = (purchase.pk, PURCHASE_STATUS.get(purchase.status, purchase.status))
-        row['supplier_ids'].add(purchase.supplier_id)
-        row['suppliers'].append(purchase.supplier.name)
-        row['buyers'].append(person_name(purchase.created_by, ambiguous) if purchase.created_by_id else '')
-        row['prices'].append(price_text(purchase_line.unit_price))
+        # 另一类采购的单子只计数量，不列单号、供应商和价格。
+        if viewer.sees(purchase.kind, purchase.project_id):
+            row['amount_value'] += rounded(net * purchase_line.unit_price)
+            row['purchases'][purchase.code] = (purchase.pk, PURCHASE_STATUS.get(purchase.status, purchase.status))
+            row['supplier_ids'].add(purchase.supplier_id)
+            row['suppliers'].append(purchase.supplier.name)
+            row['buyers'].append(person_name(purchase.created_by, ambiguous) if purchase.created_by_id else '')
+            row['prices'].append(price_text(purchase_line.unit_price))
         effective_due = purchase_line.due_date or purchase.due_date
         row['due_dates'].append(effective_due.isoformat())
         open_qty = (
@@ -229,14 +231,16 @@ def tracked(user, params):
         )
         if open_qty > ZERO:
             row['open_due_dates'].append(effective_due)
-    for project_id, item_id, received_date, created_at, reason in live_receipts(
+    for project_id, item_id, received_date, created_at, reason, kind in live_receipts(
         StockMove.objects.filter(project_id__in=project_ids, stock__item_id__in=item_ids)
-    ).values_list('project_id', 'stock__item_id', 'received_date', 'created_at', 'reason'):
+    ).values_list(
+        'project_id', 'stock__item_id', 'received_date', 'created_at', 'reason', 'purchase_line__purchase__kind'
+    ):
         row = rows.get((project_id, item_id))
         if row is None:
             continue
         row['receipt_dates'].append(received_date or timezone.localdate(created_at))
-        if reason not in DEFAULT_RECEIPT_REASONS:
+        if reason not in DEFAULT_RECEIPT_REASONS and viewer.sees(kind, project_id):
             row['delivery_notes'].append(reason)
     for project_id, item_id, kind, quantity, issued_on, created_at, slip_id, slip_code, recipient, slip_reason in (
         StockMove.objects.filter(project_id__in=project_ids, stock__item_id__in=item_ids, kind__in=['issue', 'return'])

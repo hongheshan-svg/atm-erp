@@ -17,6 +17,7 @@ from apps.core.permissions import (
 )
 
 from ..models import Item, Project, PurchaseOrder, Stock, StockMove
+from . import buy_kinds
 from .common import ZERO, average_price, price_text, rounded
 
 SCAN_READERS = PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS
@@ -183,7 +184,10 @@ def resolve_scan(user, raw_code):
             if len(matches) == 1:
                 item = matches[0]
         if item is not None:
-            return {'query': str(raw_code).strip(), **_item_payload(item, loc_hint, show_value=show_value)}
+            return {
+                'query': str(raw_code).strip(),
+                **_item_payload(item, loc_hint, show_value=show_value and buy_kinds.sees_item(user, item)),
+            }
         if hint == 'item':
             return {
                 'kind': 'unknown',
@@ -194,7 +198,7 @@ def resolve_scan(user, raw_code):
     if hint in {'auto', 'purchase'} and has_role(user, PURCHASE_READERS):
         allowed_projects = projects_for(user, Project.objects.all(), PURCHASE_READERS)
         po = (
-            PurchaseOrder.objects.select_related('project', 'supplier')
+            buy_kinds.scope(user, PurchaseOrder.objects.select_related('project', 'supplier'))
             .filter(code__iexact=code, project__in=allowed_projects)
             .first()
         )

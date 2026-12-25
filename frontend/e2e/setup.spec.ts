@@ -30,7 +30,7 @@ test('全新安装通过五步向导配置公司人员编号并启用', async ({
   await page.getByRole('button', { name: '隐藏密码', exact: true }).click()
   await page.getByLabel('登录密码').fill('1')
   await page.getByLabel('普通成员', { exact: true }).uncheck()
-  await page.getByLabel('采购员', { exact: true }).check()
+  await page.getByLabel('标准采购员', { exact: true }).check()
   await page.getByLabel('仓管', { exact: true }).check()
   await page.screenshot({ path: testInfo.outputPath('setup-team.png'), fullPage: true })
   await page.getByRole('button', { name: '下一步' }).click()

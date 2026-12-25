@@ -8,7 +8,7 @@ from dataclasses import dataclass
 SALES = ('sales_manager', 'general_manager', 'admin')
 PROJECT = ('manager', 'general_manager', 'admin')
 ENGINEER = ('mechanical_engineer', 'electrical_engineer', 'manager', 'general_manager', 'admin')
-BUY = ('purchaser', 'purchase_manager', 'manager', 'general_manager', 'admin')
+BUY = ('purchaser', 'standard_purchaser', 'custom_purchaser', 'purchase_manager', 'manager', 'general_manager', 'admin')
 STORE = ('warehouse', 'admin')
 MONEY = ('finance', 'admin')
 BOSS = ('general_manager', 'admin')

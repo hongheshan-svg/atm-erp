@@ -214,15 +214,15 @@ class PlatformTests(TestCase):
 
         for selected in [[], ['unknown'], ['admin', 'admin']]:
             self.assertEqual(patch({'roles': selected}).status_code, 400)
-        result = patch({'roles': ['purchaser', 'admin']})
+        result = patch({'roles': ['standard_purchaser', 'admin']})
         self.assertEqual(result.status_code, 200, result.data)
         self.actor.refresh_from_db()
-        self.assertEqual(roles(self.actor), {'purchaser', 'admin'})
-        self.assertEqual(set(client.get('/api/auth/me/').data['roles']), {'purchaser', 'admin'})
-        self.assertEqual(patch({'roles': ['purchaser']}).status_code, 400)
+        self.assertEqual(roles(self.actor), {'standard_purchaser', 'admin'})
+        self.assertEqual(set(client.get('/api/auth/me/').data['roles']), {'standard_purchaser', 'admin'})
+        self.assertEqual(patch({'roles': ['standard_purchaser']}).status_code, 400)
         self.assertEqual(patch({'is_active': False}).status_code, 400)
         log = AuditLog.objects.filter(operation='user.update').last()
-        self.assertEqual(log.detail['roles']['after'], ['admin', 'purchaser'])
+        self.assertEqual(log.detail['roles']['after'], ['admin', 'standard_purchaser'])
         self.assertEqual(client.get('/api/auth/users/').status_code, 200)
 
     def test_multiple_roles_reports_and_legacy_replacement(self):

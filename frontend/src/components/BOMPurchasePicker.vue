@@ -12,7 +12,8 @@ import { formatPurchaseAmount, purchaseLineCents, quantityValue } from '../bom-p
 import { quantityText as qty } from '../utils/quantity'
 import { message, recoveryActions, requestKey } from '../utils/request'
 import { pageSize } from '../pagination'
-import { partTypeLabel, productCategories } from '../product-categories'
+import { itemKind, partTypeLabel, productCategories } from '../product-categories'
+import { buyKind } from '../session'
 import { fromScaled, QUANTITY_SCALE, UNIT_PRICE_SCALE } from '../utils/decimal'
 import type { Row } from '../types'
 import { cancelledText, confirmReorder } from '../cancelled-order'
@@ -65,7 +66,9 @@ function fitDraft() {
   draftHeight.value = `${Math.max(440, needed, window.innerHeight - Math.max(18, pane.getBoundingClientRect().top) - 20)}px`
 }
 const disabled = computed(() => loading.value || saving.value)
-const eligible = (row: Row) => Number(row.shortage) > 0 && row.is_active !== false
+// 只办一类采购的只列自己那一类的物料。
+const mine = (row: Row) => !buyKind() || itemKind(row) === buyKind()
+const eligible = (row: Row) => Number(row.shortage) > 0 && row.is_active !== false && mine(row)
 const options = (key: string) => [...new Set(lines.value.map(row => String(row[key] || '')))].sort()
 const filtered = computed(() => lines.value.filter(row =>
   (!brands.value.length || brands.value.includes(row.brand || '')) &&
@@ -202,7 +205,7 @@ async function load() {
   try {
     const [demand, detail] = await Promise.all([read(`/business/projects/${id}/demand/`), read(`/business/projects/${id}/`)])
     if (current !== generation) return
-    lines.value = demand.lines; projectInfo.value = detail; page.value = 1
+    lines.value = demand.lines.filter(mine); projectInfo.value = detail; page.value = 1
     await nextTick(); fitDraft()
   } catch (e) { if (current === generation) error.value = message(e) }
   finally { if (current === generation) loading.value = false }
@@ -268,15 +271,17 @@ async function save(submit = false) {
     signature = next
     saving.value = true
     const result = await write('/business/purchases/', body, key)
-    const code = result?.code ? ` ${result.code}` : ''
-    if (submit && result?.id) {
+    // 标准件、非标件一起选的，后端拆成两张单，逐张提交。
+    const orders: Row[] = result?.split || (result?.id ? [result] : [])
+    const code = `${result?.split ? `按标准件、非标件拆成两张：${orders.map(row => `${row.code}（${row.kind_label}）`).join('、')}，` : result?.code ? ` ${result.code} ` : ' '}`
+    if (submit && orders.length) {
       try {
-        await write(`/business/purchases/${result.id}/submit/`, {}, requestKey())
-        ElMessage({ type: 'success', duration: 8000, showClose: true, message: `采购单${code} 已保存并提交审批。` })
+        for (const order of orders) await write(`/business/purchases/${order.id}/submit/`, {}, requestKey())
+        ElMessage({ type: 'success', duration: 8000, showClose: true, message: `采购单${code}已保存并提交审批。` })
       } catch (e) {
-        ElMessage({ type: 'warning', duration: 0, showClose: true, message: `采购草稿${code} 已保存，但提交审批未成功：${message(e)} 请到采购订单中处理后提交。` })
+        ElMessage({ type: 'warning', duration: 0, showClose: true, message: `采购草稿${code}已保存，但提交审批未成功：${message(e)} 请到采购订单中处理后提交。` })
       }
-    } else ElMessage({ type: 'success', duration: 8000, showClose: true, message: `采购草稿${code} 已保存，可在采购订单中提交审批。` })
+    } else ElMessage({ type: 'success', duration: 8000, showClose: true, message: `采购草稿${code}已保存，可在采购订单中提交审批。` })
     emit('saved', result)
   } catch (e) {
     error.value = message(e); recovery.value = recoveryActions(e)

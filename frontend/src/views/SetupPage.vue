@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { read, write } from '../api'
-import { user, logout, roleLabels } from '../session'
+import { user, logout, roleChoices } from '../session'
 import { codeDateFormats, codeResetCycles, codeRuleNames as codeNames } from '../modules/settings'
 import { message, requestKey } from '../utils/request'
 import { today } from '../forms'
@@ -32,7 +32,7 @@ const form = reactive({ display_name: user.value?.display_name || '', old_passwo
 const team = ref<Row[]>([])
 const rules = ref<Row[]>([])
 let originalRules: Row[] = []
-const roleNames = roleLabels
+const roleNames = roleChoices()
 const changedRules = computed(() => rules.value.filter((r, i) => ['prefix', 'date_format', 'padding', 'reset_cycle'].some(k => r[k] !== originalRules[i]?.[k])))
 async function load() {
   error.value = ''

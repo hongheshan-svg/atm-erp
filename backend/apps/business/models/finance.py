@@ -11,6 +11,7 @@ from apps.core.models import BaseModel, ImmutableLedger, LedgerModel
 from apps.core.workflow import StatusFlow
 
 from .fields import money
+from .procurement import BuyKind
 
 
 class Entry(LedgerModel):
@@ -127,6 +128,8 @@ class SupplierStatement(LedgerModel):
     """
 
     supplier = models.ForeignKey('Partner', models.PROTECT, related_name='monthly_statements')
+    # 标准件、非标件由各自的采购员分别对账；为空是分类以前两类合在一起对的账。
+    kind = models.CharField(max_length=10, choices=BuyKind.choices, blank=True, default='')
     month = models.CharField(max_length=7)
     opening = money()
     received = money()
@@ -145,7 +148,7 @@ class SupplierStatement(LedgerModel):
         verbose_name = '供应商月度对账'
         constraints = [
             models.UniqueConstraint(
-                fields=['supplier', 'month'], condition=Q(void_reason=''), name='lean_supplier_statement_unique'
+                fields=['supplier', 'month', 'kind'], condition=Q(void_reason=''), name='lean_supplier_statement_unique'
             )
         ]
 

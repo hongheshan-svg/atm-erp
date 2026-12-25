@@ -8,7 +8,7 @@ from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
 from ...models import PurchaseLine, PurchaseOrder, Stock, StockMove
-from .. import paper_reading, supply
+from .. import buy_kinds, paper_reading, supply
 from ..common import DEFAULT_LOCATION, location_value
 from ..paper_reading import _key, _remaining
 from .items import offer, register
@@ -221,7 +221,7 @@ def _tell_buyer(user, item):
     facts += [f'• 采购单里没有对上，没有入库：{label}' for label in state['unmatched']]
     purchase = PurchaseOrder.objects.select_related('supplier').get(pk=state['purchase'])
     buyer = get_user_model().objects.filter(pk=purchase.created_by_id, is_active=True).first()
-    if not facts or buyer is None or buyer.pk == user.pk:
+    if not facts or buyer is None or buyer.pk == user.pk or not buy_kinds.sees(buyer, purchase):
         return ''
     offer(
         buyer,

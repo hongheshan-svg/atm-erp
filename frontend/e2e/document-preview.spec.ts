@@ -117,7 +117,7 @@ async function deniedPreview(page: Page, outsider: ApiClient, id: number, binary
 for (const owner of ['purchase', 'sale'] as const) {
   const label = owner === 'purchase' ? '采购' : '销售'
   test(`${label}员工从附件弹窗预览真实XLSX，切表分页保留前导零与原文`, async ({ page }, info) => {
-    const f = await actors(page, info, owner === 'purchase' ? 'purchaser' : 'sales_manager')
+    const f = await actors(page, info, owner === 'purchase' ? 'standard_purchaser' : 'sales_manager')
     let record: { id: number; code: string }
     if (owner === 'purchase') {
       const me = await f.admin.get('/api/auth/me/')

@@ -11,7 +11,7 @@ import { newerText } from '../catalog'
 import { warehouse } from '../modules/shared'
 import { registerStockCommand, stockRegistrar } from '../modules/inventory'
 import { decimalDifference, today } from '../forms'
-import { bomEditor, engineer, purchaseReader, stockReader } from '../session'
+import { bomEditor, buyKind, engineer, purchaseReader, stockReader } from '../session'
 import type { Row, Command } from '../types'
 import { ElMessage } from 'element-plus'
 import { dateTimeText } from '../utils/datetime'
@@ -25,7 +25,7 @@ import StaleStockPanel from './StaleStockPanel.vue'
 import UnitTemplateDialog from './UnitTemplateDialog.vue'
 import BOMBorrowingDialog from './BOMBorrowingDialog.vue'
 import { pageSize } from '../pagination'
-import { partTypes, partTypeLabel, productCategories } from '../product-categories'
+import { itemKind, partTypes, partTypeLabel, productCategories } from '../product-categories'
 import ImportColumns from './ImportColumns.vue'
 import SimilarHints from './SimilarHints.vue'
 import ImportFeedback from './ImportFeedback.vue'
@@ -265,8 +265,10 @@ const inactiveCount = computed(() => demand.value.lines.filter(inactive).length)
 watch(inactiveCount, count => { if (!count) inactiveOnly.value = false })
 // 采购视图里「其他项目待领」整页都为 0 时不占列宽。
 const showOtherDemand = computed(() => filtered.value.some((line: Row) => Number(line.other_demand) > 0))
-const purchaseBlocked = (line: Row) => inactive(line) ? '物料已停用，不能采购；请联系工程师在 BOM 里用「替换物料」换成在用物料' : !eligible(line) ? '这一行没有缺料，不需要采购' : undefined
-const eligible = (line: Row) => Number(line.shortage) > 0 && line.is_active !== false
+const purchaseBlocked = (line: Row) => inactive(line) ? '物料已停用，不能采购；请联系工程师在 BOM 里用「替换物料」换成在用物料' : othersKind(line) ? `这是${partTypes[itemKind(line)]}，由${partTypes[itemKind(line)]!.slice(0, -1)}采购员下单` : !eligible(line) ? '这一行没有缺料，不需要采购' : undefined
+// 标准件、非标件各归一种采购员下单；另一类只能看数量。
+const othersKind = (line: Row) => !!buyKind() && itemKind(line) !== buyKind()
+const eligible = (line: Row) => Number(line.shortage) > 0 && line.is_active !== false && !othersKind(line)
 const exporting = ref(false)
 const exportSelection = computed<number[]>(() => view.value === 'purchase' && !batchVisible.value ? selected.value : deletionSelection.value.map(row => row.bom_line))
 const hiddenSelectionCount = computed(() => {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { can, operations, user } from '../session'
+import { BUYER_ROLES, can, operations, user } from '../session'
 import { localStore } from '../utils/storage'
 
 const route = useRoute()
@@ -18,7 +18,7 @@ const steps = computed(() => [
   ...(can(['admin', 'general_manager', 'manager']) ? [{ key: 'projects', title: '安排项目执行', note: '选择负责的项目，维护成员、计划并分配任务。', to: '/projects?section=projects', action: '选择项目' }] : []),
   ...(can(['mechanical_engineer', 'electrical_engineer']) ? [{ key: 'engineering', title: '维护项目用料', note: '选择参与的项目，在 BOM 维护或导入物料清单；图纸与程序放在项目附件。', to: '/bom', action: '维护 BOM' }] : []),
   ...(can(['production_manager']) ? [{ key: 'production', title: '安排生产与售后', note: '选择参与的项目，安排装配、调试、安装及售后任务。', to: '/projects?section=projects', action: '选择生产项目' }] : []),
-  ...(can(['admin', 'purchase_manager', 'purchaser']) ? [{ key: 'purchasing', title: '从缺料开始采购', note: '进入采购，使用“从 BOM 多选下单”选择项目和缺料，生成采购草稿。', to: '/purchases?project=all', action: '按 BOM 下单' }] : []),
+  ...(can(['admin', 'purchase_manager', ...BUYER_ROLES]) ? [{ key: 'purchasing', title: '从缺料开始采购', note: '进入采购，使用“从 BOM 多选下单”选择项目和缺料，生成采购草稿。', to: '/purchases?project=all', action: '按 BOM 下单' }] : []),
   ...(can(['admin', 'warehouse']) ? [{ key: 'warehouse', title: '收货、领料与退料', note: '收货选择待收采购；领料选择现有库存；退料选择原领料流水。', to: '/inventory?section=receipts&project=all', action: '进入日常库存操作' }] : []),
   ...(can(['admin', 'finance']) ? [{ key: 'finance', title: '核对后登记收付款', note: '先核对业务单据和对账额度，再从款项登记实际收付款。', to: '/finance?section=reconciliations&project=all', action: '核对业务对账' }] : []),
   ...(can(['admin', 'sales_manager']) ? [{ key: 'sales', title: '建立销售单并报价', note: '进入销售，新建销售单，确认客户和需求后登记报价。', to: '/sales?search=', action: '进入销售' }] : []),

@@ -24,6 +24,7 @@ class Suggestion:
     urgent: bool = False
     # 合并成一条的各笔单据；处理过以后又多出新的一笔，会重新提醒。
     members: tuple[str, ...] = ()
+    buy: str = ''  # 采购事项是标准件还是非标件；只管一类的采购员看不到另一类
     holder: int | None = None  # 归谁跟（账号编号）；空的同岗位共用。按单据分好再查的助手不用填
 
 
@@ -38,5 +39,6 @@ class Agent:
     # 各管各的单据（有 manager 字段）：(user 或 None) -> 他看得到的或全部。没有的表示岗位内人人看得全，见 desk.py。
     scope: Callable | None = None
     apply: Mapping[str, Callable] = field(default_factory=dict)  # 类别 -> (actor, key, payload) -> dict；没有的只提醒
+    by_purchase: bool = False  # 事情按标准件、非标件分给对应的采购员
     # 要对外发的类别 -> 发出后的补记 (actor, key, payload, detail) 或 None。payload 写明 to、收件人和 subject。
     send: Mapping[str, Callable | None] = field(default_factory=dict)

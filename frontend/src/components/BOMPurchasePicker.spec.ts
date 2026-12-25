@@ -387,6 +387,23 @@ describe('BOM 并排选料与采购草稿', () => {
     expect(rows.findIndex(text => text.includes('夹紧单元'))).toBeLessThan(rows.findIndex(text => text.includes('输送单元')))
   })
 
+  it('非标采购员只列非标件；两类一起选的拆成两张后逐张提交', async () => {
+    demand[2] = { ...demand[2]!, part_type: 'custom' }
+    user.value = { id: 8, roles: ['custom_purchaser'] }
+    const own = await picker()
+    expect(own.text()).toContain('2199000002')
+    expect(own.text()).not.toContain('2199000001')
+    user.value = { id: 7, roles: ['purchase_manager'] }
+    vi.mocked(write).mockResolvedValue({ id: 80, split: [{ id: 80, code: 'PO1', kind_label: '标准件' }, { id: 81, code: 'PO2', kind_label: '非标件' }] })
+    const wrapper = await picker()
+    await selectMotor(wrapper)
+    await supplier(wrapper)
+    await submitWith(wrapper)
+    await flushPromises()
+    expect(vi.mocked(write).mock.calls.map(call => call[0]).slice(1)).toEqual(['/business/purchases/80/submit/', '/business/purchases/81/submit/'])
+    expect(document.body.textContent).toContain('拆成两张：PO1（标准件）、PO2（非标件）')
+  })
+
   it('保存并提交审批一步完成，只保存草稿不提交，提交失败时保留草稿并提示', async () => {
     vi.mocked(write).mockImplementation(async path => (path === '/business/purchases/' ? { id: 80, code: 'PO000080', status: 'draft' } : { id: 80 }))
     const wrapper = await picker()

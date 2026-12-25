@@ -22,9 +22,10 @@ from apps.core.permissions import ADMIN, has_role, require_role
 
 from ...models import AgentRun, AgentSetting, AgentSuggestion
 from ...serializers import ambiguous_people, person_name
+from .. import buy_kinds
 from ..common import audit, fields, identity, save, text
 from . import outbox
-from .desk import choose, desk_for, eligible, lead, share_out, staff, team_of, unseen
+from .desk import choose, desk_for, eligible, lead, share_out, staff, team_of, uncovered, unseen
 from .registry import AGENTS
 
 logger = logging.getLogger(__name__)
@@ -44,9 +45,15 @@ def _nobody(count):
     return f'{count} 张单据的负责人已离职或换岗，没有别人看得到。请改派，或给一位同事设总经理岗位。'
 
 
+def _uncovered(kinds):
+    names = '、'.join(f'{buy_kinds.LABELS[kind][:-1]}采购员' for kind in kinds)
+    return f'没有在职的{names}，这一类的缺料和催货没有人跟。请到“设置 → 用户管理”设置岗位。'
+
+
 def vacancy(agent):
+    # 老的“采购员”不能再选，不提示。
     names = dict(get_user_model().Role.choices)
-    return f'没有在职的{"或".join(names[name] for name in agent.roles)}'
+    return f'没有在职的{"或".join(names[name] for name in agent.roles if name != "purchaser")}'
 
 
 def fingerprint(item):
@@ -60,6 +67,7 @@ def _fill(row, item):
     row.facts = [[str(name), str(value)] for name, value in item.facts]
     row.link, row.message, row.payload, row.urgent = item.link[:300], item.message, item.payload, item.urgent
     row.members = list(item.members)
+    row.buy_kind = item.buy
     row.digest = fingerprint(item)
 
 
@@ -296,6 +304,8 @@ def _visible(user, users=None):
             direct.add(setting.name)
             seen |= Q(shared=True, agent=setting.name)
     rows = AgentSuggestion.objects.filter(seen)
+    if kind := buy_kinds.limited(user):
+        rows = rows.exclude(~Q(buy_kind=kind), agent__in=[name for name, agent in AGENTS.items() if agent.by_purchase])
     # 总经理、采购经理平时不用看到助手，名下有事时才出现。
     busy = (
         set(rows.filter(settled=False).values_list('agent', flat=True)) - direct
@@ -359,6 +369,8 @@ def mine(user):
                 )
             elif agent and (count := unseen(agent, default, team_of(agent, users))):
                 alerts.append(f'{agent.label}：{_nobody(count)}')
+            elif agent and (idle := uncovered(agent, default, team_of(agent, users))):
+                alerts.append(f'{agent.label}：{_uncovered(idle)}')
     return {
         'enabled': bool(settings),
         'due': due,
@@ -489,6 +501,7 @@ def _setting_row(agent, setting, users, stats, ambiguous):
     owner = choose(agent, setting.owner if setting else None, users)
     team = team_of(agent, users)
     lost = unseen(agent, owner, team) if owner else 0
+    idle = uncovered(agent, owner, team) if owner else []
     return {
         'name': agent.name,
         'label': agent.label,
@@ -500,7 +513,7 @@ def _setting_row(agent, setting, users, stats, ambiguous):
         'people': [person_name(user, ambiguous) for user in lead(agent, users)],
         'split': agent.scope is not None,
         'problem': '' if owner else vacancy(agent),
-        'gap': _nobody(lost) if lost else '',
+        'gap': _nobody(lost) if lost else _uncovered(idle) if idle else '',
         'last_run': {'finished_at': last.finished_at.isoformat(), 'count': last.count, 'error': last.error}
         if last
         else None,

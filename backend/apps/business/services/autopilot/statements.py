@@ -16,25 +16,37 @@ from .post import letter, working_hours
 LISTED = 20
 
 
-def _check(setting, file, supplier, month):
+def _open_kinds(setting, file, supplier, month):
+    """这份对账单还有哪几类没对：没写明类别的，按本月实际有往来的类别算。"""
+    kind = file.summary.get('kind')
+    kinds = [kind] if kind else monthly.kinds_present(setting.actor, supplier.pk, month) or ['standard']
+    done = set(monthly.live_statements(month).filter(supplier_id=supplier.pk).values_list('kind', flat=True))
+    return [] if '' in done else [value for value in kinds if value not in done]
+
+
+def _check(setting, file, supplier, month, kinds):
     """返回没有登记的原因；登记好返回空串。"""
     if month >= f'{timezone.localdate():%Y-%m}':
         return '这个月还没结束，月底后再登记'
-    if monthly.receipts_hash(setting.actor, supplier.pk, month) != file.summary.get('receipts'):
+    if monthly.receipts_hash(setting.actor, supplier.pk, month, file.summary.get('kind') or '') != file.summary.get(
+        'receipts'
+    ):
         return '比对以后收退货有变动，请到收件目录重新处理这份对账单'
-    totals = monthly.supplier_totals(monthly.purchase_facts(month, supplier.pk).values()).get(supplier.pk)
-    if totals is None:
-        return '本月没有可核对的往来'
-    monthly.check(
-        setting.actor,
-        child_key('statement', file.pk),
-        {
-            'supplier': supplier.pk,
-            'month': month,
-            'expected_snapshot': monthly.check_hash(totals),
-            'reason': f'自动对账：对账单与系统逐笔一致（{file.original_name[:100]}）',
-        },
-    )
+    for kind in kinds:
+        totals = monthly.supplier_totals(monthly.purchase_facts(month, supplier.pk, kind).values()).get(supplier.pk)
+        if totals is None:
+            return '本月没有可核对的往来'
+        monthly.check(
+            setting.actor,
+            child_key('statement', file.pk, kind),
+            {
+                'supplier': supplier.pk,
+                'month': month,
+                'kind': kind,
+                'expected_snapshot': monthly.check_hash(totals),
+                'reason': f'自动对账：对账单与系统逐笔一致（{file.original_name[:100]}）',
+            },
+        )
     return ''
 
 
@@ -67,25 +79,29 @@ def run(setting):
         created_at__gte=setting.since,
         summary__has_key='supplier',
     ).order_by('id')
-    states, keys = {}, []
+    keys = []
     for file in files:
         supplier = Partner.objects.filter(pk=file.summary['supplier']).first()
         month = file.summary['month']
         if supplier is None or not month:
             continue
+        kind = file.summary.get('kind') or ''
         link = f'/purchases?section=monthly&supplier={supplier.pk}&month={month}'
         key = f'statement:{supplier.pk}:{month}'
-        if month not in states:
-            states[month] = set(monthly.live_statements(month).values_list('supplier_id', flat=True))
+        if kind:
+            link += f'&kind={kind}'
+        if kind == 'custom':
+            key += ':custom'
+        kinds = _open_kinds(setting, file, supplier, month)
         # 人已经对过账，或自动登记后又被撤销的，不再自动办。
         done = recorded(setting.name, key)
-        if supplier.pk in states[month] or (done and done.done):
+        if not kinds or (done and done.done):
             continue
         if file.summary.get('matched'):
             title = f'{supplier.name} {month} 对账'
             try:
                 with transaction.atomic():
-                    why = _check(setting, file, supplier, month)
+                    why = _check(setting, file, supplier, month, kinds)
             except Exception as exc:
                 why = reason_of(exc)
             keys.append(key)
@@ -97,8 +113,6 @@ def run(setting):
                 done=not why,
                 link=link,
             )
-            if not why:
-                states[month].add(supplier.pk)
         elif file.summary.get('differences'):
             keys.append(f'diff:{file.pk}')
             if working_hours():

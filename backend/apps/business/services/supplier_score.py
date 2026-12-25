@@ -18,6 +18,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.permissions import PURCHASE_MONEY_READERS, require_role
 
 from ..models import Partner, PurchaseLine, PurchaseWarranty, StockMove
+from . import buy_kinds
 from .common import ZERO
 
 MIN_BATCHES = 3
@@ -44,8 +45,11 @@ def pct(value):
     return None if value is None else str(Decimal(value).quantize(Decimal('0.1')))
 
 
-def scores(supplier_ids=None, *, since):
+def scores(supplier_ids=None, *, since, kind=None):
+    """kind 有值时只算这一类采购。"""
     receipts = StockMove.objects.filter(kind='receipt', received_date__gte=since, purchase_line__isnull=False)
+    if kind:
+        receipts = receipts.filter(purchase_line__purchase__kind=kind)
     if supplier_ids is not None:
         receipts = receipts.filter(purchase_line__purchase__supplier_id__in=supplier_ids)
     receipts = receipts.annotate(
@@ -67,6 +71,8 @@ def scores(supplier_ids=None, *, since):
     returns = StockMove.objects.annotate(day=Coalesce('received_date', TruncDate('created_at'))).filter(
         kind='purchase_return', day__gte=since, source__purchase_line__isnull=False
     )
+    if kind:
+        returns = returns.filter(source__purchase_line__purchase__kind=kind)
     if supplier_ids is not None:
         returns = returns.filter(source__purchase_line__purchase__supplier_id__in=supplier_ids)
     for row in returns.values(supplier=F('source__purchase_line__purchase__supplier_id')).annotate(
@@ -75,12 +81,14 @@ def scores(supplier_ids=None, *, since):
         if row['supplier'] in stats:
             stats[row['supplier']]['returned'] += -row['total']
     warranties = PurchaseWarranty.objects.filter(date__gte=since, receipt__purchase_line__isnull=False)
+    if kind:
+        warranties = warranties.filter(receipt__purchase_line__purchase__kind=kind)
     if supplier_ids is not None:
         warranties = warranties.filter(receipt__purchase_line__purchase__supplier_id__in=supplier_ids)
     for row in warranties.values(supplier=F('receipt__purchase_line__purchase__supplier_id')):
         if row['supplier'] in stats:
             stats[row['supplier']]['warranty'] += 1
-    prices = price_index(supplier_ids, since=since)
+    prices = price_index(supplier_ids, since=since, kind=kind)
     result = {}
     for supplier, row in stats.items():
         on_time = Decimal(row['on_time']) / row['batches'] * 100
@@ -106,12 +114,12 @@ def scores(supplier_ids=None, *, since):
     return result
 
 
-def price_index(supplier_ids, *, since):
+def price_index(supplier_ids, *, since, kind=None):
     """{供应商: 价格指数}：按数量加权，同物料至少两家供应商有成交时才可比。"""
     lines = list(
-        PurchaseLine.objects.filter(purchase__status__in=ACTIVE, purchase__order_date__gte=since).values(
-            'item_id', 'unit_price', 'quantity', supplier=F('purchase__supplier_id')
-        )
+        PurchaseLine.objects.filter(
+            purchase__status__in=ACTIVE, purchase__order_date__gte=since, **({'purchase__kind': kind} if kind else {})
+        ).values('item_id', 'unit_price', 'quantity', supplier=F('purchase__supplier_id'))
     )
     by_item = {}
     for line in lines:
@@ -133,7 +141,7 @@ def price_index(supplier_ids, *, since):
 def scorecard(user, params):
     require_role(user, PURCHASE_MONEY_READERS)
     months, since = window(params)
-    rows = scores(since=since)
+    rows = scores(since=since, kind=buy_kinds.limited(user))
     suppliers = {
         row['pk']: row for row in Partner.objects.filter(pk__in=rows).values('pk', 'code', 'name').order_by('code')
     }
@@ -144,7 +152,7 @@ def scorecard(user, params):
     return {'months': months, 'since': since.isoformat(), 'min_batches': MIN_BATCHES, 'results': result}
 
 
-def supplier_grades(supplier_ids):
+def supplier_grades(supplier_ids, kind=None):
     """给询价比价等界面用的简要评级：{供应商: {'grade', 'score', 'on_time_rate'}}，按近 12 个月计。"""
-    rows = scores(set(supplier_ids), since=timezone.localdate() - timedelta(days=372))
+    rows = scores(set(supplier_ids), since=timezone.localdate() - timedelta(days=372), kind=kind)
     return {key: {k: row[k] for k in ('grade', 'score', 'on_time_rate', 'batches')} for key, row in rows.items()}

@@ -46,10 +46,11 @@ def by_method(payments):
     ]
 
 
-def _statements(supplier, month):
-    return Reconciliation.objects.filter(
+def _statements(supplier, month, kind=''):
+    rows = Reconciliation.objects.filter(
         entry__purchase__supplier_id=supplier, settlement_month=month, kind='settlement', status='confirmed'
     )
+    return rows.filter(entry__purchase__kind=kind) if kind else rows
 
 
 def _due(entry, available):
@@ -65,14 +66,14 @@ def _due(entry, available):
     return result
 
 
-def options(user, supplier, month):
-    """登记付款要用的资料：可付的对账单、还没核销的银行支出和付票、已付各方式合计。"""
+def options(user, supplier, month, kind=''):
+    """kind 为空是标准件、非标件一起付。登记付款要用的资料：可付的对账单、还没核销的银行支出和付票、已付各方式合计。"""
     require_role(user, FINANCE)
     supplier = identity(supplier, 'supplier')
     bounds(month)
     partner = lookup(Partner, supplier, 'supplier')
     statements = list(
-        reconciliation.with_snapshot_sources(_statements(supplier, month))
+        reconciliation.with_snapshot_sources(_statements(supplier, month, kind))
         .select_related('entry__purchase', 'entry__project')
         .order_by('pk')
     )

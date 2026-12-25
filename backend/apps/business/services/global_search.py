@@ -17,6 +17,7 @@ from apps.core.permissions import (
 )
 
 from ..models import Item, Partner, Project, PurchaseOrder, SalesOrder
+from . import buy_kinds
 from .deletions import visible_rows
 
 
@@ -83,7 +84,10 @@ def search(user, raw_query, *, limit=6):
 
     if has_role(user, PURCHASE_READERS):
         purchases = (
-            PurchaseOrder.objects.filter(project__in=projects_for(user, Project.objects.all(), PURCHASE_READERS))
+            buy_kinds.scope(
+                user,
+                PurchaseOrder.objects.filter(project__in=projects_for(user, Project.objects.all(), PURCHASE_READERS)),
+            )
             .select_related('supplier', 'project')
             .filter(Q(code__icontains=q) | Q(supplier__name__icontains=q) | Q(project__code__icontains=q))
             .order_by('-id')[:limit]

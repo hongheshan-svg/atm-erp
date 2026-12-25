@@ -12,7 +12,7 @@ import DeliveryNoteReader from '../components/DeliveryNoteReader.vue'
 import WarehouseScanPanel from '../components/WarehouseScanPanel.vue'
 import { useRoute, useRouter } from 'vue-router'
 import DeliveryNotesPanel from '../components/DeliveryNotesPanel.vue'
-import { can, deliveryNoteUser, purchaseReader } from '../session'
+import { BUYER_ROLES, can, deliveryNoteUser, purchaseReader } from '../session'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { batchReturnCommand, bomIssueCommand, slipRoute } from '../modules/inventory'
 import { message } from '../utils/request'
@@ -30,7 +30,7 @@ const tabs = computed(() => [
   ...(can(['admin', 'warehouse']) ? [{ key: 'receipts', label: '采购收货' }] : []),
   ...(deliveryNoteUser() ? [{ key: 'delivery-notes', label: '客户送货单' }] : []),
   // 收发存汇总与后端同口径：仓管、采购、财务和经理可看，金额按库存成本权限显示。
-  ...(can(['admin', 'warehouse', 'finance', 'purchaser', 'purchase_manager', 'general_manager', 'manager']) ? [{ key: 'summary', label: '收发存汇总' }] : []),
+  ...(can(['admin', 'warehouse', 'finance', ...BUYER_ROLES, 'purchase_manager', 'general_manager', 'manager']) ? [{ key: 'summary', label: '收发存汇总' }] : []),
 ])
 const batchReturnCmd = ref<Command | null>(null)
 async function openBatchReturn(projectId?: number) {

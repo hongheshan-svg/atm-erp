@@ -127,6 +127,7 @@ watch(() => route?.query.inquiry, id => { if (Number(id)) void open(Number(id)) 
       <el-table-column label="询价单" width="110"><template #default="{ row }"><el-button text type="primary" @click="open(row.id)">{{ row.code }}</el-button></template></el-table-column>
       <el-table-column prop="title" label="标题" min-width="160" show-overflow-tooltip />
       <el-table-column prop="project_label" label="项目" min-width="160" show-overflow-tooltip />
+      <el-table-column prop="kind_label" label="类别" width="80" />
       <el-table-column prop="status_label" label="状态" width="80" />
       <el-table-column prop="quotes" label="报价家数" width="86" align="right" />
       <el-table-column label="定标" min-width="150"><template #default="{ row }">{{ row.supplier_name ? `${row.supplier_name} · ${row.purchase_code}` : '—' }}</template></el-table-column>
@@ -134,7 +135,7 @@ watch(() => route?.query.inquiry, id => { if (Number(id)) void open(Number(id)) 
     <p v-if="!loading && !list.length" class="muted">没有询价单。</p>
     <el-dialog :model-value="Boolean(detail)" :title="detail ? `${detail.code} · ${detail.title}` : ''" width="min(1000px, 96vw)" @close="detail = null">
       <template v-if="detail">
-        <p class="muted">{{ detail.project_label }} · {{ detail.status_label }}{{ detail.due_date ? ` · 要求交期 ${detail.due_date}` : '' }}{{ detail.purchase_code ? ` · 已定标 ${detail.supplier_name}，采购单 ${detail.purchase_code}（${detail.award_reason}）` : '' }}</p>
+        <p class="muted">{{ detail.project_label }} · {{ detail.kind_label }} · {{ detail.status_label }}{{ detail.due_date ? ` · 要求交期 ${detail.due_date}` : '' }}{{ detail.purchase_code ? ` · 已定标 ${detail.supplier_name}，采购单 ${detail.purchase_code}（${detail.award_reason}）` : '' }}</p>
         <QuoteReader v-if="detail.can_edit" ref="reader" :key="detail.id" :inquiry-id="detail.id" @fill="quote" />
         <div class="compare-wrap">
           <table class="compare" aria-label="比价表">

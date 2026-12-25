@@ -11,7 +11,10 @@ class User(AbstractUser):
         PRODUCTION_MANAGER = 'production_manager', '生产经理'
         SALES_MANAGER = 'sales_manager', '销售经理'
         PURCHASE_MANAGER = 'purchase_manager', '采购经理'
-        PURCHASER = 'purchaser', '采购员'
+        STANDARD_PURCHASER = 'standard_purchaser', '标准采购员'
+        CUSTOM_PURCHASER = 'custom_purchaser', '非标采购员'
+        # 分成标准、非标以前的老账号；保留到管理员改成新岗位为止，新账号不能再选。
+        PURCHASER = 'purchaser', '采购员（未分类）'
         WAREHOUSE = 'warehouse', '仓管'
         FINANCE = 'finance', '财务'
         HR_ADMIN = 'hr_admin', '人事行政'
@@ -62,6 +65,8 @@ class User(AbstractUser):
                         'production_manager',
                         'sales_manager',
                         'purchase_manager',
+                        'standard_purchaser',
+                        'custom_purchaser',
                         'purchaser',
                         'warehouse',
                         'finance',

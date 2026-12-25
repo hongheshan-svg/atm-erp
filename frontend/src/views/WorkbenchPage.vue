@@ -8,7 +8,7 @@ import { ElMessage, ElSkeleton } from 'element-plus'
 import { read, write } from '../api'
 import { today } from '../forms'
 import { dateTimeText } from '../utils/datetime'
-import { can, operations, productionTaskKinds, user } from '../session'
+import { BUYER_ROLES, can, operations, productionTaskKinds, user } from '../session'
 import AgentSuggestions from '../components/AgentSuggestions.vue'
 import AutoRecords from '../components/AutoRecords.vue'
 import MailInbox from '../components/MailInbox.vue'
@@ -346,7 +346,7 @@ onBeforeUnmount(() => {
         :title="`待反审 ${work.approvals.reversal_count} 单 · 请到「采购 → 待反审」查看`" />
       <AgentSuggestions />
       <AutoRecords />
-      <MailInbox v-if="can(['admin', 'general_manager', 'sales_manager', 'purchase_manager', 'purchaser'])" />
+      <MailInbox v-if="can(['admin', 'general_manager', 'sales_manager', 'purchase_manager', ...BUYER_ROLES])" />
       <ExceptionRadarPanel :data="exceptions" :wecom-enabled="wecomEnabled" />
       <div class="work-main" :class="{ 'no-priority': !priority.length }">
       <section class="panel work-priority" aria-labelledby="priority-heading">

@@ -1,4 +1,4 @@
-import { can, hasRoles, operations, purchaseReader, purchasing, roleLabels } from '../session'
+import { BUYER_ROLES, can, hasRoles, operations, purchaseReader, purchasing, roleLabels } from '../session'
 import { today } from '../forms'
 import type { Field } from '../types'
 import type { Column } from '../types'
@@ -73,7 +73,7 @@ const EXECUTION_ROLES = [
   'admin',
   'manager',
   'purchase_manager',
-  'purchaser',
+  ...BUYER_ROLES,
   'warehouse',
   'finance',
   'member',
@@ -81,7 +81,7 @@ const EXECUTION_ROLES = [
   'mechanical_engineer',
   'electrical_engineer',
 ]
-const GLOBAL_PROJECT_ROLES = ['admin', 'purchaser', 'purchase_manager', 'warehouse', 'finance']
+const GLOBAL_PROJECT_ROLES = ['admin', ...BUYER_ROLES, 'purchase_manager', 'warehouse', 'finance']
 export function participants(users: Row[], scope?: Row | null): Row[] {
   if (!scope) return users
   const inside = new Set([scope.manager, ...(scope.members ?? [])])

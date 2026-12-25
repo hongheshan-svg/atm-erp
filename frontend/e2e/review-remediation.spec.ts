@@ -32,7 +32,7 @@ test('真实角色处理同料多单元、退回修改、隔离品、补充协�
     await page.getByRole('button', { name: '新增用户', exact: true }).click()
     await fill(page, '用户名', `${role}review${suffix}`)
     await fill(page, '姓名', `${role}review${suffix}`)
-    await selectRoles(dialog(page), [role])
+    await selectRoles(dialog(page), [role === 'purchaser' ? 'standard_purchaser' : role])
     await fill(page, '密码', password)
     await submitDialog(page)
     const context = await browser.newContext({ baseURL: info.project.use.baseURL, viewport: info.project.use.viewport, isMobile: info.project.use.isMobile, hasTouch: info.project.use.hasTouch, timezoneId })

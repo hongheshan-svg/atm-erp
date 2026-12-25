@@ -301,13 +301,27 @@ def month_of(read):
     return months.pop() if len(months) == 1 else ''
 
 
+def compare_any(actor, supplier, month, upload, read):
+    """没人指定类别时：供应商可能两类开一份对账单，也可能分开开，取对得最好的那种。返回 (类别, 比对结果)，类别为空是两类合开。"""
+    present = monthly.kinds_present(actor, supplier, month)
+    if len(present) < 2:
+        kind = present[0] if present else ''
+        return kind, compare(actor, {'supplier': supplier, 'month': month, 'kind': kind}, upload, read)
+    tried = [
+        (kind, compare(actor, {'supplier': supplier, 'month': month, 'kind': kind}, upload, read))
+        for kind in ('', *present)
+    ]
+    return min(tried, key=lambda row: len(row[1]['differences']))
+
+
 def compare(actor, data, upload, read=None):
     require_role(actor, PURCHASE_MONEY_READERS)
     supplier = identity(data.get('supplier'), 'supplier')
     month = str(data.get('month') or '')
     start, end = monthly.bounds(month)
     partner = get_object_or_404(Partner.all_objects, pk=supplier)
-    ours = _ours(monthly.detail_rows(actor, supplier, month))
+    kind = str(data.get('kind') or '')
+    ours = _ours(monthly.detail_rows(actor, supplier, month, kind))
     read = read or read_file(actor, upload)
     head, notices, skipped = read.head, [], list(read.skipped)
     theirs = []

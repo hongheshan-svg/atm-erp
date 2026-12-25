@@ -34,7 +34,8 @@ class AuditBusinessFixtures(BusinessFixtures):
         self.project = self.active_project()
 
     def multi_purchase(self, *, approve=True):
-        other = Item.objects.create(code='AUDIT-2', name='气缸')
+        # 和主料同一类：标准件、非标件不能在一张采购单里。
+        other = Item.objects.create(code='AUDIT-2', name='气缸', part_type=self.item.part_type)
         order = self.post(
             'purchaser',
             'purchases/',

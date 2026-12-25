@@ -59,6 +59,7 @@ TARGETS = {
         'apps.business.tests.test_operational_review',
         'apps.business.tests.test_reconciliation',
         'apps.business.tests.test_supplier_monthly',
+        'apps.business.tests.test_purchase_kinds',
         'apps.business.tests.test_monthly_payment',
         'apps.business.tests.test_payment_reading',
         'apps.business.tests.test_bank_import',

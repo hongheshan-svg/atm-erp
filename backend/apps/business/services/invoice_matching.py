@@ -110,6 +110,7 @@ class Matcher:
                 'id': order.pk,
                 'code': order.code,
                 'project': order.project_id,
+                'kind': order.kind,
                 'name': order.project.name,
                 'contract': order.code,
                 'source_po': order.source_po,
@@ -157,13 +158,16 @@ class Matcher:
         """该单位还没开完（收完）票的单据数；为 0 说明这张发票本来就没有单据可关联。"""
         return sum(_open(order) > 0 for order in self._candidates(direction, partner))
 
-    def suggest(self, direction, partner, note, amount, project=None):
-        """这张发票该挂哪里；分到几张采购单时带 allocations。project: 登记时已选的项目，只在这个项目里找。"""
+    def suggest(self, direction, partner, note, amount, project=None, kind=None):
+        """这张发票该挂哪里；分到几张采购单时带 allocations。project: 登记时已选的项目，只在这个项目里找。
+
+        kind: 标准采购员、非标采购员登记的，只在他那一类里找。
+        """
         note = note or ''
-        whole = self._from_confirmed(partner, note, amount, project, whole=True) if direction == 'input' else None
+        whole = self._from_confirmed(partner, note, amount, project, kind, whole=True) if direction == 'input' else None
         if whole:
             return whole
-        found = self.find(direction, partner, note, amount)
+        found = self.find(direction, partner, note, amount, kind)
         if found and (not project or found['project'] == project):
             return {
                 'target': found['id'],
@@ -178,10 +182,10 @@ class Matcher:
         parts = None if project else self.find_many(direction, partner, note, amount)
         if parts:
             return _shared(parts, '备注写了这几张采购单号，未收票余额合计等于票面')
-        return self._from_confirmed(partner, note, amount, project, whole=False)
+        return self._from_confirmed(partner, note, amount, project, kind, whole=False)
 
-    def _from_confirmed(self, partner, note, amount, project, *, whole):
-        """按已对账未开票的金额分到采购单。
+    def _from_confirmed(self, partner, note, amount, project, kind, *, whole):
+        """按已对账未开票的金额分到采购单；标准件、非标件各对各的账，一张票只分给其中一类。
 
         whole: 只认正好等于某个月（或全部月份合计）的；否则票面不超过已对账未开票合计的，从最早的月份开始分。
         """
@@ -191,6 +195,27 @@ class Matcher:
             for pk, order in orders.items()
             if any(name and len(name) >= 4 and mentions(note, name) for name in (order['code'], order['source_po']))
         }
+        found = [
+            result
+            for current in ([kind] if kind else ['standard', 'custom'])
+            if (result := self._fit(partner, note, amount, project, current, orders, named, whole=whole))
+        ]
+        if len(found) != 1:
+            return None
+        if not whole and not kind and not named and len({o['kind'] for o in orders.values() if _open(o) > 0}) > 1:
+            # 两类都还有没收的票，光凭“金额不超过”分不清是哪一类的。
+            return None
+        first, parts, basis = found[0]
+        self._take(partner, parts, first)
+        return _shared(
+            [
+                {'id': pk, 'code': orders[pk]['code'], 'name': orders[pk]['name'], 'amount': part}
+                for pk, part in parts.items()
+            ],
+            basis,
+        )
+
+    def _fit(self, partner, note, amount, project, kind, orders, named, *, whole):
         months = []
         for month, shares in self._confirmed(partner):
             shares = {
@@ -198,6 +223,7 @@ class Matcher:
                 for pk, left in sorted(shares.items())
                 if left > 0
                 and pk in orders
+                and orders[pk]['kind'] == kind
                 and (not named or pk in named)
                 and (not project or orders[pk]['project'] == project)
             }
@@ -215,18 +241,11 @@ class Matcher:
             else:
                 return None
         else:
-            if total < amount or (REFERENCE.search(note) and not named):
+            if not months or total < amount or (REFERENCE.search(note) and not named):
                 # 超过对账确认的金额，或备注写了别的单号，都要人看。
                 return None
             parts, basis = _merge(months, amount), '在已对账未开票金额以内，从最早的对账月份开始分'
-        self._take(partner, parts, first)
-        return _shared(
-            [
-                {'id': pk, 'code': orders[pk]['code'], 'name': orders[pk]['name'], 'amount': part}
-                for pk, part in parts.items()
-            ],
-            basis,
-        )
+        return first, parts, basis
 
     def why_not(self, partner, amount):
         """进项发票没有自动关联的原因；该供应商没有待收票的采购单时返回空串。"""
@@ -238,9 +257,11 @@ class Matcher:
             return f'票面 {amount:.2f} 元大于已对账未开票金额 {confirmed:.2f} 元，请和供应商核对'
         if not confirmed and any(order['monthly'] for order in waiting):
             return '采购还没有和这家供应商对账，完成月度对账后自动关联'
+        if len({order['kind'] for order in waiting}) > 1:
+            return '标准件、非标件都有没收的票，分不清是哪一类，请点“关联单据”选择'
         return '对不准是哪张采购单，请点“关联单据”选择'
 
-    def find(self, direction, partner, note, amount):
+    def find(self, direction, partner, note, amount, kind=None):
         """返回 {'id', 'code', 'name', 'entry', 'entry_title', 'basis'}，不能唯一确定时返回 None。"""
         candidates = self._candidates(direction, partner)
         if direction == 'input' and any(
@@ -248,6 +269,8 @@ class Matcher:
         ):
             # 备注写的是整张外部 PO，不能把票面金额都记在第一个项目上。
             return None
+        if kind:
+            candidates = [c for c in candidates if c.get('kind') == kind]
         order, basis = self._choose(direction, candidates, note or '', amount)
         if order is None:
             return None

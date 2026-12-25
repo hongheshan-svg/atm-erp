@@ -56,6 +56,7 @@ from . import (
     bank_import,
     bank_suggest,
     banking,
+    buy_kinds,
     change_approval,
     finance,
     inbox_papers,
@@ -379,7 +380,14 @@ def _visible(user):
     """能看到的文件：PRIVATE 里的限本人，其他按目录的岗位。"""
     files = InboxFile.objects.filter(folder__in=folders_for(user))
     hidden = [flow for flow, roles in PRIVATE.items() if not has_role(user, roles)]
-    return files.exclude(~Q(created_by=user), folder__flow__in=hidden) if hidden else files
+    if hidden:
+        files = files.exclude(~Q(created_by=user), folder__flow__in=hidden)
+    if kind := buy_kinds.limited(user):
+        # 对上另一类采购单、询价单或对账的文件不给看；还没对上的按目录岗位，两边都能看到。
+        other = [name for name in buy_kinds.KINDS if name != kind]
+        others = InboxFile.objects.filter(summary__buy_kind__in=other).exclude(created_by=user)
+        files = files.exclude(pk__in=others.values('pk'))
+    return files
 
 
 def _file(user, file_id):
@@ -1135,6 +1143,8 @@ def _notify(actor, file, unattended):
     people = [] if file.folder.flow in PRIVATE else users_with_roles(roles, exclude_ids=[actor.pk])
     if unattended:
         people.append(actor.pk)
+    if kind := file.summary.get('buy_kind'):
+        people = [pk for seen, ids in buy_kinds.audiences(people).items() if seen in (None, kind) for pk in ids]
     notify_on_commit(
         people,
         f'收件目录「{file.folder.name}」有文件要处理',

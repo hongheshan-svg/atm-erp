@@ -17,12 +17,12 @@ describe('模块边界', () => {
     user.value = { id: 7, roles: ['sales_manager', 'finance'] }
     expect(actionNames('sales', { status: 'quoted', manager: 8 })).not.toContain('签约')
     expect(actionNames('sales', { status: 'quoted', manager: 7 })).toContain('签约')
-    expect(userFields.find(f => f.key === 'roles')?.type).toBe('checks')
+    expect(userFields().find(f => f.key === 'roles')?.type).toBe('checks')
   })
   it('销售经理的签约交接与菜单不继承项目管理权限', async () => {
     user.value = { id: 7, role: 'sales_manager' }
     expect(navigation().map(n => n.key)).toEqual(['workbench', 'sales', 'inbox', 'hr', 'masterdata', 'settings'])
-    expect(userFields.find(f => f.key === 'roles')?.options).toContainEqual({ value: 'sales_manager', label: '销售经理' })
+    expect(userFields().find(f => f.key === 'roles')?.options).toContainEqual({ value: 'sales_manager', label: '销售经理' })
     vi.mocked(all).mockResolvedValue([{ id: 7, role: 'sales_manager' }, { id: 8, role: 'manager' }, { id: 9, role: 'finance' }])
     const create = await createCommand('sales')
     expect(create.fields.find(f => f.key === 'manager')?.options?.map(o => o.value)).toEqual([7])

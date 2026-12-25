@@ -4,10 +4,11 @@ from datetime import timedelta
 
 from django.db.models import F
 
-from apps.core.permissions import FINANCE, has_role, roles
+from apps.core.permissions import FINANCE, PURCHASER_ROLES, has_role, roles
 
 from ...models import ChatItem, Delivery, Entry, Project, PurchaseOrder, Task
 from ...task_milestones import AUTOMATIC, PHASES
+from .. import buy_kinds
 from ..common import ZERO
 from ..finance import split_balance
 from ..payment_terms import with_balances
@@ -67,8 +68,8 @@ def _arrivals(user, today):
     rows = PurchaseOrder.objects.filter(status__in=['approved', 'partial'], project__is_stock_pool=False)
     rows = rows.select_related('supplier', 'project').order_by('due_date', 'pk')
     lines = []
-    if roles(user) & {'purchaser', 'purchase_manager'}:
-        for row in rows.filter(created_by=user, due_date__lte=today + timedelta(days=AHEAD)):
+    if roles(user) & (PURCHASER_ROLES | {'purchase_manager'}):
+        for row in buy_kinds.scope(user, rows).filter(created_by=user, due_date__lte=today + timedelta(days=AHEAD)):
             late = (today - row.due_date).days
             when = f'已晚 {late} 天' if late > 0 else '今天到' if not late else f'{row.due_date:%m-%d} 到'
             lines.append(f'{when}：{row.original_po} {row.supplier.name}（{row.project.name}）')

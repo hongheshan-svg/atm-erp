@@ -22,6 +22,7 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, Entry, IssueSlip, Item, Project, PurchaseLine, PurchaseOrder, Stock, StockMove, Task
+from . import buy_kinds
 from .bom import (
     BOM_STATES,
     claimed_by_others,
@@ -900,7 +901,7 @@ def stale_stocks(user, params):
         if item_ids
         else {}
     )
-    show_value = can_read_stock_value(user)
+    show_value, viewer = can_read_stock_value(user), buy_kinds.Viewer(user)
     rows_out = []
     total_qty = ZERO
     total_value = ZERO
@@ -910,8 +911,9 @@ def stale_stocks(user, params):
             continue
         idle_days = max(0, (now - last_at).days)
         total_qty += stock.quantity
-        total_value += stock.value
         item = stock.item
+        priced = show_value and viewer.sees_item(item)
+        total_value += stock.value if priced else ZERO
         entry = {
             'id': stock.pk,
             'item': item.pk,
@@ -929,7 +931,7 @@ def stale_stocks(user, params):
             'last_move_date': timezone.localdate(last_at).isoformat(),
             'active_bom_projects': active_projects,
         }
-        if show_value:
+        if priced:
             unit_cost = average_price(stock.value / stock.quantity) if stock.quantity > ZERO else Decimal('0.00')
             entry['value'] = f'{stock.value:.2f}'
             entry['unit_cost'] = price_text(unit_cost)
@@ -955,7 +957,7 @@ def stale_stocks(user, params):
     return payload
 
 
-def low_stocks(user, params=None):
+def low_stocks(user, params=None, *, kind=None):
     """安全库存低库存预警池：筛选已设安全库存下限且（全仓在库 + 公共备库在途）低于安全库存的在用物料。"""
     from django.db.models import F
 
@@ -974,7 +976,9 @@ def low_stocks(user, params=None):
             | Q(specification__icontains=search)
             | Q(brand__icontains=search)
         )
-    items = list(qs)
+    # 只管一类的采购员只看自己要补的。
+    kind = kind or buy_kinds.limited(user)
+    items = [item for item in qs if not kind or buy_kinds.item_kind(item) == kind]
     item_ids = [item.pk for item in items]
     on_hand_map = (
         dict(
@@ -1043,6 +1047,7 @@ def return_purchase(actor, key, source_id, data):
         state(project, {'active', 'delivering', 'warranty'})
         original = get_object_or_404(StockMove.objects, pk=source.pk, project=project, kind='receipt')
         purchase = PurchaseOrder.objects.select_for_update().get(pk=original.purchase_line.purchase_id, project=project)
+        buy_kinds.require_purchase(user, purchase)
         if original.returns.filter(kind='receipt_reversal').exists():
             raise Conflict('这次收货已在采购反审时冲回，不能再退货；请按采购单重新收货后的批次办理。')
         line = PurchaseLine.objects.select_for_update().get(pk=original.purchase_line_id, purchase=purchase)

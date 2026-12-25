@@ -17,6 +17,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import PURCHASE_APPROVERS, PURCHASERS, has_role, require_project, require_role
 
 from ..models import Entry, PurchaseOrder
+from . import buy_kinds
 from .approval import independent_approval
 from .common import (
     ZERO,
@@ -68,6 +69,7 @@ def form(actor, purchase_id):
     purchase = lookup(PurchaseOrder, purchase_id)
     require_role(actor, ROLES)
     require_project(actor, purchase.project, ROLES)
+    buy_kinds.require_purchase(actor, purchase)
     if purchase.status not in STATES:
         raise Conflict('只有待收货或部分收货的采购单可以变更单价。')
     entry = Entry.objects.filter(purchase=purchase).first()

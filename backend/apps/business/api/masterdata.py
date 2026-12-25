@@ -1,4 +1,5 @@
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -23,7 +24,7 @@ from ..serializers import (
     ItemSerializer,
     PartnerSerializer,
 )
-from ..services import masterdata, material_match, partner_bank_changes, title_block
+from ..services import buy_kinds, masterdata, material_match, partner_bank_changes, title_block
 from .common import ImportableMixin, ImportThrottle, ReadView, key
 
 
@@ -86,6 +87,8 @@ class ItemView(MasterView):
 
         require_role(request.user, PURCHASE_MONEY_READERS)
         item = self.get_object()
+        if not buy_kinds.sees_item(request.user, item):
+            raise PermissionDenied('这是另一类采购的物料，不能查看价格。')
         stale_stock = stale_stock_by_item([item.pk]).get(item.pk)
         raw_limit = request.query_params.get('limit', '5')
         try:
