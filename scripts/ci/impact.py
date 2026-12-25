@@ -138,6 +138,8 @@ MODULE_FILES = {
         'InquiryPanel',
         'SupplierScorePanel',
         'PriceAgreementPanel',
+        'auxiliary',
+        'AuxiliaryPanel',
         'ProcurementRulesPanel',
         'UnitBudgetPanel',
         'progress',

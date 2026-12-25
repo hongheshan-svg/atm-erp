@@ -74,6 +74,11 @@ def purchase_totals(project_ids):
     return result
 
 
+def material_actual(actuals):
+    """材料一栏：领料净额、退货价差和分摊到的生产辅料。"""
+    return actuals['materials'] + actuals['purchase_return_variance'] + actuals['auxiliary']
+
+
 def quote_estimate(project, actuals):
     """签约销售单上的报价测算与实际成本对照：用来回看报价算得准不准，不参与预算占用和超预算判断。"""
     from .sales import ESTIMATES, estimate_total, estimated_margin
@@ -88,9 +93,7 @@ def quote_estimate(project, actuals):
                 'key': key,
                 'label': label,
                 'estimate': str(getattr(sale, f'estimate_{key}')),
-                'actual': str(
-                    rounded(actuals[key] + (actuals['purchase_return_variance'] if key == 'materials' else ZERO))
-                ),
+                'actual': str(rounded(material_actual(actuals) if key == 'materials' else actuals[key])),
             }
             for key, label in ESTIMATES.items()
         ],
@@ -109,7 +112,7 @@ def analysis(project, additional=ZERO, *, actuals=None, committed=None, purchase
     configured = project.budget_materials is not None
     result = []
     for key, label in CATEGORIES.items():
-        actual = actuals[key] + (actuals['purchase_return_variance'] if key == 'materials' else ZERO)
+        actual = material_actual(actuals) if key == 'materials' else actuals[key]
         pending = committed if key == 'materials' else ZERO
         budget = getattr(project, f'budget_{key}')
         occupied = actual + pending
@@ -141,6 +144,7 @@ def analysis(project, additional=ZERO, *, actuals=None, committed=None, purchase
         'rows': result,
         'budget_total': str(budget_total) if configured else None,
         'actual_total': str(actuals['total']),
+        'auxiliary_total': str(rounded(actuals['auxiliary'])),
         'service_total': str(actuals.get('service_total', ZERO)),
         'delivery_total': str(actuals.get('delivery_total', actuals['total'])),
         'service_materials': str(actuals.get('service_materials', ZERO)),

@@ -110,7 +110,7 @@ DUPLICATE_MESSAGE = '相同业务归属和内容已成功导入。请先核对�
 
 
 # 涉及金额的导入逐笔查重：整批摘要只认出完全相同的一批，部分重叠的文件会把旧行重复登记。
-ROW_DEDUP = {'payments', 'entries', 'reconciliations', 'invoices'}
+ROW_DEDUP = {'payments', 'entries', 'reconciliations', 'invoices', 'auxiliary-purchases'}
 SKIPPED = '已登记（跳过）'
 SUSPECT = '疑似重复（默认跳过，勾选后仍导入）'
 
@@ -246,7 +246,35 @@ def _invoice(data):
     return None, ''
 
 
-CHECKS = {'payments': _payment, 'entries': _entry, 'reconciliations': _reconciliation, 'invoices': _invoice}
+def _auxiliary(data):
+    from ..models import AuxiliaryPurchase
+
+    amount = _decimal(data.get('amount'))
+    if amount is None or not data.get('date'):
+        return None, ''
+    found = (
+        AuxiliaryPurchase.objects.filter(
+            cancelled=False,
+            date=data['date'],
+            name=str(data.get('name') or '').strip(),
+            specification=str(data.get('specification') or '').strip(),
+            vendor=str(data.get('vendor') or '').strip(),
+            amount=amount,
+        )
+        .values_list('pk', flat=True)
+        .first()
+    )
+    # 同一天同样的东西买两次也可能，只标疑似、由用户决定。
+    return ('suspect', f'与已登记辅料 ID {found} 同日期、同名称规格、同供应商、同金额') if found else (None, '')
+
+
+CHECKS = {
+    'payments': _payment,
+    'entries': _entry,
+    'reconciliations': _reconciliation,
+    'invoices': _invoice,
+    'auxiliary-purchases': _auxiliary,
+}
 
 
 def row_duplicates(resource, records):

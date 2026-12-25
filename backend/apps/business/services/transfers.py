@@ -53,6 +53,7 @@ from ..models import (
     Task,
 )
 from . import (
+    auxiliary,
     cost_reasons,
     execution,
     finance,
@@ -209,6 +210,19 @@ LEGACY_SCHEMAS['invoices'] = (
         ('收付款节点ID', 'entry'),
         ('往来单位编码', 'partner'),
         ('项目编号', 'project'),
+        ('备注', 'note'),
+    ],
+)
+LEGACY_SCHEMAS['auxiliary-purchases'] = (
+    PURCHASERS,
+    [
+        ('购买日期', 'date'),
+        ('辅料名称', 'name'),
+        ('规格', 'specification'),
+        ('数量', 'quantity'),
+        ('单位', 'unit'),
+        ('含税金额', 'amount'),
+        ('供应商', 'vendor'),
         ('备注', 'note'),
     ],
 )
@@ -824,6 +838,7 @@ def execute_row(actor, resource, raw, key, people=None, *, line_rows=None, expli
         'tasks': execution.create_task,
         'stocks': inventory.opening,
         'entries': finance.expense,
+        'auxiliary-purchases': auxiliary.create,
         'reconciliations': reconciliation.create,
         'moves': inventory.issue,
     }

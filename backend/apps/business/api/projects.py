@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db.models import Case, Count, F, Q, When
 from django.utils import timezone
 from rest_framework.decorators import action
@@ -338,8 +340,13 @@ class ProjectView(ImportableMixin, ReadView):
 
             def describe(row):
                 return row.title
+        elif category == 'auxiliary':
+            from ..services import auxiliary
+
+            page = self.paginate_queryset(auxiliary.project_months(project))
+            return self.get_paginated_response(page)
         else:
-            raise ValidationError('请选择材料、人工、费用或退货价差。')
+            raise ValidationError('请选择材料、辅料分摊、人工、费用或退货价差。')
         page = self.paginate_queryset(records.order_by('-contribution', '-pk'))
         return self.get_paginated_response(
             [
@@ -383,7 +390,7 @@ class ProjectView(ImportableMixin, ReadView):
         from ..services import cost_reasons
         from ..services.performance import performance
 
-        report['materials_split'] = cost_reasons.split(project, report['rows'][0])
+        report['materials_split'] = cost_reasons.split(project, report['rows'][0], Decimal(report['auxiliary_total']))
         if cost_reasons.can_mark(request.user, project):
             report['materials_split']['suggested'] = cost_reasons.form(request.user, project, {})['count']
         report['performance'] = performance(project, report)

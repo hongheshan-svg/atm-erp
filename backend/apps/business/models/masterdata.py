@@ -12,7 +12,7 @@ from django.db.models.functions import Lower
 from apps.core.models import BaseModel
 from apps.core.workflow import StatusFlow
 
-from .fields import PaymentTerm, comparison_expression, purchase_price, quantity
+from .fields import PaymentTerm, comparison_expression, money, purchase_price, quantity
 
 
 class Item(BaseModel):
@@ -154,6 +154,26 @@ class PriceAgreement(BaseModel):
             ),
             models.CheckConstraint(condition=Q(unit_price__gte=0), name='lean_price_agreement_price'),
         ]
+
+
+class AuxiliaryPurchase(BaseModel):
+    """采购自行购买的生产辅料。只作为项目成本按月分摊，不产生应付和库存；分摊规则见 services/auxiliary.py。"""
+
+    date = models.DateField()
+    name = models.CharField(max_length=150)
+    specification = models.CharField(max_length=200, blank=True, default='')
+    quantity = models.DecimalField(max_digits=18, decimal_places=3, null=True, blank=True)
+    unit = models.CharField(max_length=20, blank=True, default='')
+    amount = money()
+    vendor = models.CharField(max_length=150, blank=True, default='')
+    note = models.CharField(max_length=500, blank=True, default='')
+    cancelled = models.BooleanField(default=False)
+    cancel_reason = models.CharField(max_length=500, blank=True, default='')
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_auxiliary_purchase'
+        indexes = [models.Index(fields=['date', 'cancelled'], name='lean_auxiliary_date')]
+        constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name='lean_auxiliary_positive')]
 
 
 class UnitTemplate(BaseModel):

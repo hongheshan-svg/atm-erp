@@ -55,7 +55,7 @@ export const masterdataReader = () => operations() || partnerEditor()
 export function canImportResource(resource: string) {
   if (resource === 'items') return materialEditor()
   if (resource === 'partners') return partnerEditor()
-  if (resource === 'purchases') return purchasing()
+  if (['purchases', 'auxiliary-purchases'].includes(resource)) return purchasing()
   if (resource === 'time') return operations()
   const roles: Record<string, string[]> = {
     'bank-records': ['admin', 'finance'], 'acceptance-bills': ['admin', 'finance'], sales: ['admin', 'general_manager', 'sales_manager'],
