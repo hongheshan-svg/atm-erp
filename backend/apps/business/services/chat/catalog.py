@@ -69,6 +69,7 @@ SKILLS = (
     Skill('查疑似重复物料', '重复物料、相同型号、一物多码', ('查疑似重复物料',), ENGINEER + BUY, link='/masterdata?section=items'),
     # 采购
     Skill('按缺料下采购单', '缺料、下单、从 BOM 多选下单、采购草稿、提交采购', ('日常操作', '编号、列表与批量操作', '采购周期与最晚下单日'), BUY, link='/purchases?project=all'),
+    Skill('标准件和非标件谁来买', '采购分工、标准采购员、非标采购员、这个料归谁买、看不到采购单、拆成两张采购单', ('采购分工：标准采购员和非标采购员',), BUY + STORE + ('finance',), link='/purchases?project=all'),
     Skill('同一个 PO 买多个项目的料', '跨项目采购、一张 PO 多个项目、合单', ('同一个 PO 分批导入多个项目',), BUY, link='/purchases?project=all'),
     Skill('更正采购单', '采购单填错、反审、改单价、补充说明、作废采购', ('采购单批准后发现填错（反审）', '采购单批准后改单价、补充说明（不用反审）'), BUY + STORE, link='/purchases?project=all'),
     Skill('修改采购合同', '采购合同、合同号、下单日期、联系人、合同打印', ('修改采购合同信息（合同号、下单日期、项目号、双方联系方式）',), BUY, link='/purchases?project=all'),
