@@ -413,6 +413,8 @@
   "first_approved_at",
   "first_approved_by_name",
   "id",
+  "kind",
+  "kind_label",
   "lines",
   "next_delivery_date",
   "note",
