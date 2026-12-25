@@ -9,7 +9,15 @@ from .api.agents import (
     AgentSuggestionView,
 )
 from .api.ask_data import AskDataView
-from .api.assistant import AssistantOpenView, AssistantPressView, AssistantSayView, AssistantView
+from .api.assistant import (
+    AssistantOpenView,
+    AssistantPressView,
+    AssistantSayView,
+    AssistantSkillDeleteView,
+    AssistantSkillDraftView,
+    AssistantSkillView,
+    AssistantView,
+)
 from .api.autopilot import AutoRecordView, AutoRuleView
 from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
@@ -215,6 +223,10 @@ urlpatterns = [
     path('assistant/open/', AssistantOpenView.as_view()),
     path('assistant/say/', AssistantSayView.as_view()),
     path('assistant/press/', AssistantPressView.as_view()),
+    path('assistant/skills/', AssistantSkillView.as_view()),
+    path('assistant/skills/draft/', AssistantSkillDraftView.as_view()),
+    path('assistant/skills/<int:pk>/', AssistantSkillView.as_view()),
+    path('assistant/skills/<int:pk>/delete/', AssistantSkillDeleteView.as_view()),
     path('auto-rules/<str:name>/', AutoRuleView.as_view()),
     path('agents/suggestions/', AgentSuggestionView.as_view()),
     path('agents/suggestions/<int:pk>/<str:name>/', AgentSuggestionActionView.as_view()),

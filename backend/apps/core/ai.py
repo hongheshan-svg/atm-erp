@@ -359,6 +359,7 @@ PURPOSES = {
     'chat': '听懂助手里说的话',
     'chat-photo': '分辨发给助手的照片',
     'guide': '按使用手册回答操作问题',
+    'skills': '把公司制度整理成技能',
     'test': '连接测试',
 }
 MILLION = Decimal(1_000_000)

@@ -5,17 +5,21 @@ import uuid
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase
 
-from apps.business.models import BOMLine, ChatItem, ChatMessage, Stock, StockMove, Task, TimeDraft
-from apps.business.services.chat import actions, guide, outgoing, watch
+from apps.business.models import AssistantSkill, BOMLine, ChatItem, ChatMessage, Stock, StockMove, Task, TimeDraft
+from apps.business.services.chat import actions, guide, outgoing, skills, talk, watch
+from apps.business.services.chat.catalog import SKILLS
 from apps.business.services.chat.items import offer
 from apps.core import ai
 from apps.core.models import Company
+from apps.core.permissions import ALL_ROLES
 
 from .test_chat import PNG, ChatFixtures, noted
 from .test_chat import said as row
+from .test_layouts import configure
 
 
 def said(kind, **values):
@@ -36,7 +40,8 @@ class GuideTests(SimpleTestCase):
         self.assertEqual(guide.find('zzz qqq'), [])
 
     def test_excerpt_reads_like_text_and_names_its_source(self):
-        text = guide.excerpt('发货日期填错了怎么改')
+        with patch.object(skills, '_own', return_value=[]):
+            text = guide.excerpt(get_user_model()(role='manager'), '发货日期填错了怎么改')
         self.assertIn('更正发货日期', text)
         self.assertIn('来自使用手册：「发货日期填错」', text)
         table = guide.plain('| 甲 | 乙 |\n| --- | --- |\n| [一](x.md) | `二` |')
@@ -185,3 +190,93 @@ class WebTests(ChatFixtures, TestCase):
         self.assertEqual(APIClient().get('/api/business/assistant/').status_code, 401)
         self.post('member', 'assistant/press/', {'item': 'x', 'round': 1, 'button': 'ok'}, status=400)
         self.assertFalse(Task.objects.filter(title='x').exists() or ChatItem.objects.exists())
+
+
+class SkillTests(ChatFixtures, TestCase):
+    talk = WebTests.talk
+
+    def store(self, pk=None, role='admin', status=None, **values):
+        data = {
+            'title': '出差住宿标准',
+            'when': '住宿能报多少、酒店标准',
+            'body': '一线城市每晚 450 元，其他 300 元。',
+            **values,
+        }
+        path = f'assistant/skills/{pk}/' if pk else 'assistant/skills/'
+        return self.post(role, path, data, status=status or (200 if pk else 201))
+
+    def test_every_built_in_skill_points_to_real_chapters_and_actions(self):
+        titles = {section.title for section in guide.sections()}
+        self.assertEqual([(s.title, name) for s in SKILLS for name in s.manual if name not in titles], [])
+        self.assertEqual(set(talk.KINDS) - {skill.does for skill in SKILLS}, {'howto', 'other'})
+        self.assertEqual({skill.does for skill in SKILLS} - {''} - set(talk.KINDS), set())
+        self.assertEqual(len({skill.title for skill in SKILLS}), len(SKILLS))
+        self.assertEqual({role for skill in SKILLS for role in skill.roles} - ALL_ROLES, set())
+
+    def test_asking_for_a_skill_opens_its_own_chapter(self):
+        # 助手面板里点一条技能就是问“怎么……”，没启用 AI 也要翻到对的章节。
+        for skill in SKILLS:
+            question = f'怎么{skill.title}'
+            _, found = skills.match(self.users['admin'], question)
+            self.assertEqual(found[0].title, skill.title)
+            self.assertIn(guide.find(question, 1, found)[0].title, skill.manual, skill.title)
+        self.assertIn('退', guide.excerpt(self.users['member'], '怎么退料回仓库'))
+        self.assertLess(len(guide.excerpt(self.users['admin'], '怎么盘点仓库')), 1200)
+
+    def test_company_rule_is_answered_first_and_only_to_its_roles(self):
+        Company.objects.update(ai_settings={})
+        row = self.store(roles=['sales_manager'])
+        self.assertIn('每晚 450 元', self.talk('sales_manager', '出差住宿标准是什么？')['reply'])
+        self.assertNotIn('450', self.talk('member', '出差住宿标准是什么？')['reply'])
+        self.assertEqual(self.get('member', 'assistant/skills/')['company'], [])
+        self.assertNotIn('unanswered', self.get('member', 'assistant/skills/'))
+        changed = self.store(row['id'], body='统一每晚 400 元。', roles=[], updated_at=row['updated_at'])
+        self.assertIn('400', self.talk('member', '出差住宿标准是什么？')['reply'])
+        # 别人改过的不覆盖；停用和删除后不再回答。
+        self.store(row['id'], body='旧的', updated_at=row['updated_at'], status=409)
+        self.store(row['id'], enabled=False, updated_at=changed['updated_at'])
+        self.assertNotIn('450', self.talk('member', '出差住宿标准是什么？')['reply'])
+        self.post('admin', f'assistant/skills/{row["id"]}/delete/')
+        self.assertEqual(self.get('admin', 'assistant/skills/')['company'], [])
+        self.store()
+
+    def test_only_admin_maintains_and_bad_values_are_refused(self):
+        self.store(role='general_manager', status=403)
+        self.post('manager', 'assistant/skills/draft/', {'text': '制度'}, status=403)
+        self.store(title='', status=400)
+        self.store(roles=['nobody'], status=400)
+        self.store()
+        self.store(status=409)
+
+    def test_spoken_question_lets_ai_choose_a_skill(self):
+        question = '老板多少钱以上要批'
+        self.assertEqual(skills.match(self.users['purchaser'], question), ([], []))
+        usable = [skill.title for skill in SKILLS if skills._usable(self.users['purchaser'], skill.roles)]
+        number = usable.index('总经理审批和金额') + 1
+        state = self.talk(
+            'purchaser',
+            question,
+            said('howto', excerpt=question),
+            {'numbers': [number, 999]},
+            {'found': True, 'sections': [1], 'answer': '超过设置的金额要总经理批。'},
+        )
+        self.assertIn('来自使用手册：「总经理审批」', state['reply'])
+        self.assertNotIn('启用岗位助手和自动办理', self.sent())
+
+    def test_unanswered_questions_are_listed_and_drafts_are_not_saved(self):
+        Company.objects.update(ai_settings={})
+        with patch.object(guide, 'excerpt', return_value=guide.NOT_FOUND):
+            self.talk('member', '食堂几点开饭？')
+        self.assertEqual(self.get('admin', 'assistant/skills/')['unanswered'], [{'text': '食堂几点开饭？', 'count': 1}])
+        configure(self.ai.url)
+        self.script(
+            {
+                'skills': [
+                    {'title': '午餐时间', 'when': '食堂', 'body': '12:00 开饭。'},
+                    {'title': '空的', 'when': '', 'body': ' '},
+                ]
+            }
+        )
+        drafts = self.post('admin', 'assistant/skills/draft/', {'text': '食堂 12:00 开饭。'})['skills']
+        self.assertEqual([(row['title'], row['exists']) for row in drafts], [('午餐时间', False)])
+        self.assertFalse(AssistantSkill.objects.exists())

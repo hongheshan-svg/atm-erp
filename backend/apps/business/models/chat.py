@@ -26,6 +26,22 @@ class ChatMessage(BaseModel):
         indexes = [models.Index(fields=['user', 'created_at'], name='lean_chat_message_recent')]
 
 
+class AssistantSkill(BaseModel):
+    """公司自己加给助手的技能：什么时候用、怎么办。只用来回答问题，不带动作，不给任何权限。"""
+
+    title = models.CharField(max_length=60)
+    when = models.CharField(max_length=300, blank=True, default='')
+    body = models.TextField()
+    roles = models.JSONField(default=list, blank=True)  # 空的所有岗位可用
+    enabled = models.BooleanField(default=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_assistant_skill'
+        constraints = [
+            models.UniqueConstraint(fields=['title'], condition=Q(is_deleted=False), name='lean_assistant_skill_title')
+        ]
+
+
 class ChatItem(BaseModel):
     """一张卡片：等本人点按钮的一件事。点了以后用本人的权限办，办理规则与页面相同。"""
 

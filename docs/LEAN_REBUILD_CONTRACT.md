@@ -504,6 +504,8 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, auto}`，不指定负责人（`people` 为同岗位的人，`owner_name` 为兜底的人，`gap` 为没人看得到的单据，均只读）；`POST …/agents/settings/` 传 `{}` 一键启用，返回 `enabled`、`skipped`；另看运行情况和采用数量，看不到建议内容 |
 | `GET /api/business/auto-rules/`，`POST …/auto-rules/{name}/` | 仅管理员；自动办理规则（`purchase`、`reply`、`mail_file`、`quote`、`claim`、`time`、`statement`、`invoice`、`plan`、`delay`、`stock`、`weekly`）：`{enabled, actor, options}`；`gaps` 列出还缺的配置和资料 |
 | `GET/POST /api/core/wecom/bot/` | 仅管理员；聊天助手 `{enabled, bot_id, secret, reports}`，`reports` 为自动发报表，默认关，密钥加密保存不回显，换机器人须重填；另返回连接状态和未绑定企业微信的人 |
+| `GET /api/business/assistant/`，`POST …/open\|say\|press/` | 网页上的助手对话，在职账号；只返回本人的对话和卡片，`say` 须带 `Idempotency-Key` |
+| `GET/POST /api/business/assistant/skills/`，`POST …/{id}/`，`POST …/{id}/delete/`，`POST …/draft/` | 技能人人可读（只列本岗位可用的）；增删改和 AI 整理草稿仅管理员，修改须带 `updated_at`；`unanswered` 只给管理员，不含提问人 |
 | `GET/POST /api/business/chat/bindings/` | 仅管理员；给机器人发过话还没绑定的本公司账号，`{account, user}` 绑定到还没有绑定的在职用户 |
 | `GET /api/business/auto-records/` | 最近 7 天自动办的和留给人的；本人看以自己名义办的和指明本人处理的，管理员看全部；`proposal` 为建议的改动 |
 | `POST /api/business/auto-records/{id}/apply/` | 照建议改期或采用补货参数，按点的人本人的权限逐项办理，有一项变过则整次不改（409） |
@@ -517,6 +519,8 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 自动办理规则（`services/autopilot`）以管理员指定的人的账号调用原业务服务，权限、预算、状态和锁账照常校验；申请人不得是批准人，管理员也没有例外。规则在后台巡查里于岗位助手之后运行，每件事独立事务，结果记入 `lean_auto_record`：`done=false` 为留给人的原因，条件变化后重新判断；读来信和报价单的每封每份只判断一次。只处理 `since`（启用或换人的时间）以后的内容。规则发邮件和企业微信先在 `lean_auto_record` 认领（`data.sending`）再发，结果不确定的不重发；邮件编号存 `data.message_id`，回信据此认出。付款、改收款账号、选供应商、签约、收发货和验收不得做成规则。报销单的 `ticket_total`、`ticket_clean` 来自识别时的服务端签名，不接受报销人填写。
 
 企业微信聊天助手（`apps/core/wecom_bot.py`、`services/chat`）由应用进程主动建立长连接，多进程用数据库锁保证只连一个，`BACKGROUND_TASKS=0` 关闭。消息按 `msgid` 只收一次，发信人须唯一对应在职账号；群聊和外部企业的人不处理。每张卡片是 `lean_chat_item` 的一行，点按钮以本人账号调用原业务服务，重新授权并校验状态，幂等键由卡片编号、轮次和按钮生成；审批类卡片记下单据的 `updated_at`，变过则拒绝。AI 只把话拆成原文片段，程序核对片段确实出自原话再换算日期和数量；没有本人点按钮不写业务数据。付款、改收款账号、工资、签约和验收不得做成卡片。发货卡片出卡前在回滚的事务里按 `execution.ship` 试办一遍，卡片记下已发批次数，变过则拒绝；BOM 卡片保存预览凭据，一天内有效，导入时整批重新校验；盘点表须每行填实盘数，漏填不当作与账面一致，过账卡片只发给提交人以外的总经理和仓管；报价金额只取本人原话。定标卡片只发给建询价单的采购，记下报价指纹，变过则拒绝，选非最低价须回复原因，定标成功后在另一事务提交审批，提交不了留草稿；交期卡片记下每行原交期，变过则拒绝；关闭整改前先锁项目再确认仍未关闭；退料按本项目领料流水退回原库位；改收货信息只认写明了名称的内容，认不出整句退回。
+
+网页助手（`services/chat/web.py`）与企业微信共用同一套理解、卡片和办理。使用手册随后端打包在 `apps/business/help`，由 `scripts/ci/help_pages.py` 从 `docs` 复制，改了文档要重新运行，checks 阶段会核对。内置技能写在 `services/chat/catalog.py`，只写用途、说法和引用的手册章节，步骤不另写；公司技能存 `lean_assistant_skill`，只作回答依据，不带动作、不给权限，清空业务数据时保留。
 
 单据类目录（`contract`、`quote`、`statement`、`delivery`、`ticket`）只读取并返回 `link`，不写业务记录；`process` 带 `post` 表示标为已处理。报销票据只对放文件的本人和管理员可见，合同只对本人、总经理和管理员可见。服务器文件夹由 `INBOX_DROP_ROOT` 指定，以目录的 `drop_user` 名义走同一个 `upload`，不处理链接和正在写入的文件。来信只保存回复本系统的和发件人是往来单位的，只读打开邮箱，本身不触发业务动作；登记交期和放附件由自动办理规则办，默认停用。
 

@@ -2,9 +2,9 @@ from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.core.permissions import ALL_ROLES, PermissionMixin
+from apps.core.permissions import ADMIN, ALL_ROLES, PermissionMixin
 
-from ..services.chat import web
+from ..services.chat import skills, web
 from .common import ImportThrottle, key
 
 
@@ -41,3 +41,32 @@ class AssistantPressView(AssistantView):
 
     def post(self, request):
         return Response(web.press(request.user, request.data))
+
+
+class AssistantSkillView(AssistantView):
+    """技能人人能看（只列本岗位能用的），由管理员维护。"""
+
+    write_roles = ADMIN
+
+    def get(self, request):
+        return Response(skills.listing(request.user))
+
+    def post(self, request, pk=None):
+        return Response(skills.store(request.user, key(request), pk, request.data), status=200 if pk else 201)
+
+
+class AssistantSkillDeleteView(AssistantView):
+    read_roles = write_roles = ADMIN
+    http_method_names = ['post', 'options']
+
+    def post(self, request, pk):
+        return Response(skills.remove(request.user, key(request), pk))
+
+
+class AssistantSkillDraftView(AssistantSayView):
+    """粘贴公司制度，AI 拆成几条技能草稿；不保存，由管理员核对后逐条存。"""
+
+    read_roles = write_roles = ADMIN
+
+    def post(self, request):
+        return Response(skills.draft(request.user, request.data))

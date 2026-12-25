@@ -107,7 +107,7 @@ def listen(user, words):
     if new:
         return customers.propose(user, new[1])
     if not ai.status()['ready']:
-        found = guide.excerpt(words) if guide.ASKING.search(words) else ''
+        found = guide.excerpt(user, words) if guide.ASKING.search(words) else ''
         if found:
             return found
         raise ValidationError(

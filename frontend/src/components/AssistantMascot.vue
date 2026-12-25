@@ -15,6 +15,8 @@ const cards = ref<Row[]>([])
 const lines = ref<Line[]>([])
 const draft = ref('')
 const picked = ref<File | null>(null)
+const skills = ref<Row | null>(null)
+const listed = ref(false)
 const busy = ref(false)
 const pressing = ref('')
 const loading = ref(false)
@@ -83,6 +85,20 @@ async function show() {
   await toEnd()
   input.value?.focus()
 }
+async function toggleSkills() {
+  listed.value = !listed.value
+  if (!listed.value || skills.value) return
+  try {
+    const found = await read('/business/assistant/skills/')
+    if (alive) skills.value = found
+  } catch (e) {
+    if (alive) { listed.value = false; error.value = message(e) }
+  }
+}
+function askSkill(title: string) {
+  listed.value = false
+  void say(`怎么${title}`)
+}
 function close() {
   open.value = false
   void nextTick(() => face.value?.focus())
@@ -102,6 +118,7 @@ async function say(text = draft.value) {
   if ((!words && !file) || busy.value) return
   if (!attempt || attempt.text !== words || attempt.file !== file) attempt = { key: requestKey(), text: words, file }
   busy.value = true
+  listed.value = false
   error.value = ''
   add(true, words, { file: file?.name })
   draft.value = ''
@@ -168,18 +185,31 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
 <template>
   <div class="mascot-root" @keydown.esc.stop="open && close()">
     <button v-if="!open" ref="face" type="button" class="mascot-face" :aria-label="label" title="小岗：说一句话就能办事，也可以问怎么操作" @click="show">
-      <svg viewBox="0 0 64 64" aria-hidden="true">
-        <line x1="32" y1="6" x2="32" y2="14" class="wire" /><circle cx="32" cy="5" r="3.5" class="lamp" />
-        <rect x="4" y="27" width="7" height="14" rx="3.5" class="ear" /><rect x="53" y="27" width="7" height="14" rx="3.5" class="ear" />
-        <rect x="9" y="13" width="46" height="40" rx="16" class="head" /><rect x="15" y="21" width="34" height="22" rx="11" class="screen" />
-        <g class="eyes"><circle cx="25" cy="31" r="3" /><circle cx="39" cy="31" r="3" /></g><path d="M27 37.5q5 3.6 10 0" class="smile" />
-        <path d="M22 55q10 6 20 0" class="neck" />
+      <!-- 自动化小机器人：胸口齿轮、左手握拳、右手机械夹爪。 -->
+      <svg viewBox="0 0 72 72" aria-hidden="true">
+        <path d="M36 9V4" class="joint" /><circle cx="36" cy="4" r="2.6" class="lamp" />
+        <path d="M20 46q-9 1-10 10" class="joint" /><circle cx="10" cy="57" r="3.4" class="dark" />
+        <g class="claw"><path d="M52 46q8-2 10-11" class="joint" /><circle cx="62" cy="34" r="2.8" class="dark" /><path d="M62 32q-6-3-4-10M62 32q6-3 4-10" class="grip" /></g>
+        <rect x="26" y="62" width="7" height="7" rx="2" class="dark" /><rect x="39" y="62" width="7" height="7" rx="2" class="dark" />
+        <rect x="20" y="40" width="32" height="24" rx="8" class="shell" />
+        <g class="gear"><path v-for="turn in 4" :key="turn" d="M36 45.2v13.6" :transform="`rotate(${turn * 45} 36 52)`" /><circle cx="36" cy="52" r="4.8" /><circle cx="36" cy="52" r="1.9" class="hole" /></g>
+        <rect x="13" y="18" width="5" height="11" rx="2.5" class="dark" /><rect x="54" y="18" width="5" height="11" rx="2.5" class="dark" />
+        <rect x="16" y="9" width="40" height="29" rx="11" class="shell" /><rect x="21" y="14.5" width="30" height="18" rx="8" class="screen" />
+        <g class="eyes"><rect x="27" y="19.5" width="5" height="7" rx="2.5" /><rect x="40" y="19.5" width="5" height="7" rx="2.5" /></g><path d="M33 28.6q3 2 6 0" class="smile" />
       </svg>
       <span v-if="waiting" class="mascot-badge" aria-hidden="true">{{ waiting > 99 ? '99+' : waiting }}</span>
     </button>
     <section v-else class="mascot-panel" role="dialog" aria-label="小岗 · 岗位助手">
-      <header><div><strong>小岗</strong><small>岗位助手 · 办事、查数据、问操作</small></div><button type="button" class="mascot-close" aria-label="收起小岗" @click="close">×</button></header>
-      <div ref="body" class="mascot-body" aria-live="polite">
+      <header><div><strong>小岗</strong><small>岗位助手 · 办事、查数据、问操作</small></div><el-button size="small" text :aria-expanded="listed" @click="toggleSkills">{{ listed ? '回到对话' : '技能' }}</el-button><button type="button" class="mascot-close" aria-label="收起小岗" @click="close">×</button></header>
+      <div v-if="listed" class="mascot-body mascot-skills" aria-label="助手的技能">
+        <p v-if="!skills" class="muted">正在读取…</p>
+        <template v-else>
+          <p class="muted">点一条，小岗告诉你怎么办；带引号的话可以直接对小岗说。</p>
+          <button v-for="skill in (skills.company as Row[]).filter(row => row.enabled)" :key="`c${skill.id}`" type="button" :disabled="busy" @click="askSkill(skill.title)"><strong>{{ skill.title }}</strong><em>本公司</em><small v-if="skill.when">{{ skill.when }}</small></button>
+          <button v-for="skill in skills.built_in" :key="skill.title" type="button" :disabled="busy" @click="askSkill(skill.title)"><strong>{{ skill.title }}</strong><small>{{ skill.say ? `“${skill.say}”` : skill.when }}</small></button>
+        </template>
+      </div>
+      <div v-show="!listed" ref="body" class="mascot-body" aria-live="polite">
         <p v-if="loading && !intro" class="muted">正在看看有没有等你办的事…</p>
         <div v-if="intro" class="bubble"><template v-for="(part, index) in parts(intro)" :key="index"><b v-if="part.bold">{{ part.value }}</b><template v-else>{{ part.value }}</template></template></div>
         <div v-for="line in lines" :key="line.id" class="bubble" :class="{ mine: line.mine }"><span v-if="line.file" class="bubble-file">附件：{{ line.file }}</span><template v-for="(part, index) in parts(line.text)" :key="index"><b v-if="part.bold">{{ part.value }}</b><template v-else>{{ part.value }}</template></template></div>
@@ -193,7 +223,7 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
         </article>
         <p v-if="busy && !pressing" class="muted">正在处理…</p>
       </div>
-      <div v-if="ideas.length" class="mascot-ideas"><button v-for="text in ideas" :key="text" type="button" :disabled="busy" @click="say(text)">{{ text }}</button></div>
+      <div v-if="ideas.length && !listed" class="mascot-ideas"><button v-for="text in ideas" :key="text" type="button" :disabled="busy" @click="say(text)">{{ text }}</button></div>
       <p v-if="error" class="mascot-error" role="alert">{{ error }}</p>
       <form @submit.prevent="say()">
         <span v-if="picked" class="mascot-picked">{{ picked.name }}<button type="button" aria-label="去掉文件" @click="picked = null">×</button></span>
@@ -211,17 +241,23 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
 
 <style scoped>
 /* 低于弹窗和手机导航（2000 以上），不会盖住正在填的表单。 */
-.mascot-face { position: fixed; right: 18px; bottom: 18px; z-index: 1500; width: 60px; height: 60px; padding: 6px; border: 1px solid var(--brand-line); border-radius: 50%; background: var(--panel); box-shadow: 0 6px 20px #0f1f3629; cursor: pointer; transition: transform .16s ease; }
+.mascot-face { position: fixed; right: 18px; bottom: 18px; z-index: 1500; width: 66px; height: 66px; padding: 6px; border: 1px solid var(--brand-line); border-radius: 50%; background: var(--panel); box-shadow: 0 6px 20px #0f1f3629; cursor: pointer; transition: transform .16s ease; }
 .mascot-face:hover { transform: translateY(-3px); }
 .mascot-face:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
 .mascot-face svg { display: block; width: 100%; height: 100%; }
-.head { fill: var(--brand-lift); } .ear, .lamp { fill: var(--brand); } .screen { fill: #0f1f36; } .eyes { fill: #9be7ff; transform-origin: 32px 31px; animation: blink 5s infinite; }
-.smile, .wire, .neck { fill: none; stroke-width: 2.4; stroke-linecap: round; } .smile { stroke: #9be7ff; } .wire, .neck { stroke: var(--brand); }
+.shell { fill: var(--brand-lift); } .dark, .lamp { fill: var(--brand-ink); } .screen, .hole { fill: #0f1f36; }
+.joint, .grip, .smile { fill: none; stroke-linecap: round; } .joint { stroke: var(--brand-ink); stroke-width: 3.4; } .grip { stroke: #f59e0b; stroke-width: 3; } .smile { stroke: #9be7ff; stroke-width: 1.8; }
+.lamp { fill: #f59e0b; } .eyes { fill: #9be7ff; transform-origin: 36px 23px; animation: blink 5s infinite; }
+.gear { fill: #fff; stroke: #fff; stroke-width: 3; transform-origin: 36px 52px; animation: turn 12s linear infinite; } .gear circle { stroke: none; } .gear .hole { fill: var(--brand-ink); }
+.claw { transform-origin: 52px 46px; } .mascot-face:hover .claw { animation: wave .7s ease-in-out 2; }
 @keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.1); } }
+@keyframes turn { to { transform: rotate(360deg); } }
+@keyframes wave { 50% { transform: rotate(14deg); } }
 .mascot-badge { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: #dc2626; color: #fff; font-size: 12px; line-height: 20px; }
 .mascot-panel { position: fixed; right: 18px; bottom: 18px; z-index: 1500; display: flex; flex-direction: column; width: min(400px, calc(100vw - 24px)); height: min(640px, calc(100dvh - 90px)); border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 16px 48px #0f1f3638; overflow: hidden; }
 .mascot-panel header { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line-2); }
 .mascot-panel header small { margin-left: 8px; color: var(--ink-4); font-size: 12px; }
+.mascot-panel header .el-button { margin-left: auto; }
 .mascot-close { width: 32px; height: 32px; border: 0; background: none; color: var(--ink-4); font-size: 22px; line-height: 1; cursor: pointer; }
 .mascot-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
 .mascot-body > * { flex: none; margin: 0; }
@@ -232,6 +268,10 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
 .mascot-card.info { border-color: var(--line); }
 .mascot-card h4 { margin: 0 0 4px; font-size: 14px; }
 .mascot-card p { margin: 0 0 9px; color: var(--ink-3); font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mascot-skills button { padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: none; color: var(--ink); text-align: left; font: inherit; font-size: 14px; cursor: pointer; }
+.mascot-skills button:hover { border-color: var(--brand); }
+.mascot-skills em { margin-left: 8px; color: var(--brand-ink); font-size: 12px; font-style: normal; }
+.mascot-skills small { display: block; margin-top: 2px; color: var(--ink-4); font-size: 12.5px; line-height: 1.5; }
 .mascot-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
 .mascot-actions .el-button { margin: 0; }
 .mascot-ideas { display: flex; gap: 6px; padding: 8px 14px 0; overflow-x: auto; scrollbar-width: thin; }
@@ -245,10 +285,10 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
 .mascot-input textarea { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 14px; resize: none; }
 .mascot-foot { margin: 6px 14px 10px; color: var(--ink-5); font-size: 12px; }
 @media (max-width: 600px) {
-  .mascot-face { right: 12px; bottom: 12px; width: 52px; height: 52px; }
+  .mascot-face { right: 12px; bottom: 12px; width: 58px; height: 58px; }
   .mascot-panel { right: 0; bottom: 0; width: 100vw; height: min(86dvh, 720px); border-radius: 14px 14px 0 0; }
   .mascot-input textarea { font-size: 16px; }
 }
-@media (prefers-reduced-motion: reduce) { .eyes { animation: none; } .mascot-face { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .eyes, .gear, .mascot-face:hover .claw { animation: none; } .mascot-face { transition: none; } }
 @media print { .mascot-root { display: none; } }
 </style>

@@ -38,11 +38,12 @@ PRESERVED = (
     '系统升级任务与操作审计日志',
     '岗位助手的开关与负责人',
     '自动办理规则的开关、限额和指定的人',
+    '公司自己加的助手技能',
 )
 # 岗位助手的建议和运行记录是从业务数据抄出来的派生内容：清空任何模块都一并清掉，下次运行按现状重新查。
 # 聊天助手的卡片和对话也指着业务数据，一并清掉；员工之后要重新给机器人发一句话。
 DERIVED_MODELS = (models.AgentSuggestion, models.AgentRun, models.AutoRecord, models.ChatItem, models.ChatMessage)
-PRESERVED_MODELS = (models.AgentSetting, models.AutoRule)
+PRESERVED_MODELS = (models.AgentSetting, models.AutoRule, models.AssistantSkill)
 
 # 9 个核心业务模块：覆盖 business 应用全部业务模型，互不重叠。
 # cascades 列出受强外键约束、必须随当前模块一并清空的直接下游模块。
