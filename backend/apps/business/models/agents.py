@@ -9,7 +9,7 @@ from apps.core.workflow import StatusFlow
 
 
 class AgentSetting(BaseModel):
-    """一个岗位助手一条；默认停用，管理员启用；负责人按岗位自动定，见 agents/runner.py 的 choose。"""
+    """一个岗位助手一条；默认停用，管理员启用；owner 是按岗位自动定的兜底的人，每件事归谁见 agents/desk.py。"""
 
     name = models.CharField(max_length=20)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
@@ -45,6 +45,8 @@ class AgentSuggestion(StatusFlow, BaseModel):
 
     agent = models.CharField(max_length=20)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='+')
+    # 没有归属的事：同岗位的人都能看到，谁先处理算谁的；owner 是助手自动办时用的账号。
+    shared = models.BooleanField(default=False)
     kind = models.CharField(max_length=40)
     key = models.CharField(max_length=100)
     title = models.CharField(max_length=300)

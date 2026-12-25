@@ -22,6 +22,7 @@ from ..purchase_expedite import MAX_BATCH_LINES, batch_create, expedite_board, r
 from ..supply import create_purchase, draft_owner_allowed, purchase_trail
 from ..workbench import shortage_projects
 from .base import Agent, Suggestion
+from .desk import Desk
 
 FOLLOWED_DAYS = 3  # 这几天内跟进过的订单不再催
 STALE_DRAFT_DAYS = 3
@@ -77,7 +78,26 @@ def _price_basis(item_ids):
     return result
 
 
-def _shortages(user, today):
+def _buyers(desk, projects, item_ids):
+    """缺料归谁：先看谁最近给这个项目下过单，再看谁最近买过这些物料。"""
+    team = [person.pk for person in desk.team]
+    placed = PurchaseOrder.objects.filter(created_by__in=team).exclude(status='cancelled')
+    by_project = dict(
+        placed.filter(project__in=projects)
+        .order_by('project_id', '-order_date', '-pk')
+        .distinct('project_id')
+        .values_list('project_id', 'created_by_id')
+    )
+    by_item = dict(
+        PurchaseLine.objects.filter(item_id__in=item_ids, purchase__in=placed)
+        .order_by('item_id', '-purchase__order_date', '-purchase_id', '-pk')
+        .distinct('item_id')
+        .values_list('item_id', 'purchase__created_by_id')
+    )
+    return lambda project, items: by_project.get(project) or next((by_item[i] for i in items if i in by_item), None)
+
+
+def _shortages(user, today, desk):
     due = []
     for entry in shortage_projects(user):
         project = Project.objects.get(pk=entry['id'])
@@ -92,6 +112,7 @@ def _shortages(user, today):
             inquiry__status='open', inquiry__is_deleted=False, item_id__in=[row['item'] for _, row in due]
         ).select_related('inquiry')
     }
+    buyer = _buyers(desk, {project.pk for project, _ in due}, set(basis))
     orders, manual, unpriced = {}, {}, {}
     for project, row in due:
         found = basis[row['item']]
@@ -146,6 +167,7 @@ def _shortages(user, today):
                 ],
             },
             urgent=late(rows),
+            holder=buyer(project.pk, [row['item'] for row in rows]),
         )
     for project, rows in unpriced.items():
         rows = sorted(rows, key=lambda row: (row['required_date'], row['bom_line']))[:200]
@@ -164,6 +186,7 @@ def _shortages(user, today):
                 ],
             },
             urgent=late(rows),
+            holder=buyer(project.pk, [row['item'] for row in rows]),
         )
     for project, lines in manual.items():
         rows = [row for row, _ in lines]
@@ -175,6 +198,7 @@ def _shortages(user, today):
             facts=tuple((label(row), f'{need(row)}；{why}') for row, why in lines),
             link=f'/bom?project={project.pk}&view=purchase',
             urgent=late(rows),
+            holder=buyer(project.pk, [row['item'] for row in rows]),
         )
 
 
@@ -195,10 +219,13 @@ def _chase_message(supplier, lines):
     return '\n'.join([greeting, *rows, '请回复预计发出日期或快递单号，谢谢！'])
 
 
-def _chase(user, today):
+def _chase(user, today, desk):
     # 按采购单一条：跟进记录是记在单上的，别的订单逾期不会被这张单的“不用处理”盖住。
     recent = (today - timedelta(days=FOLLOWED_DAYS)).isoformat()
-    for supplier in expedite_board(user, {'scope': '3d'})['suppliers']:
+    suppliers = expedite_board(user, {'scope': '3d'})['suppliers']
+    codes = {line['purchase'] for supplier in suppliers for line in supplier['lines']}
+    placed_by = dict(PurchaseOrder.objects.filter(pk__in=codes).values_list('pk', 'created_by_id'))
+    for supplier in suppliers:
         orders = {}
         for line in supplier['lines']:
             note = line['latest_note']
@@ -228,6 +255,7 @@ def _chase(user, today):
                     'merge': True,
                 },
                 urgent=late > 0,
+                holder=desk.holder(placed_by[purchase]),
             )
 
 
@@ -289,7 +317,7 @@ def _low_stock(user):
         )
 
 
-def _drafts(user, today):
+def _drafts(user, today, desk):
     purchases = list(
         PurchaseOrder.objects.filter(
             status='draft',
@@ -303,7 +331,11 @@ def _drafts(user, today):
     trail = purchase_trail(purchases)
     stale_before = today - timedelta(days=STALE_DRAFT_DAYS)
     for purchase in purchases:
-        if not draft_owner_allowed(user, purchase):
+        # 别人的草稿只有采购经理能改；没有能改的人就不提醒。
+        holder = desk.holder(purchase.created_by_id) or next(
+            (person.pk for person in desk.team if draft_owner_allowed(person, purchase)), None
+        )
+        if holder is None:
             continue
         returned = trail[purchase.pk]['returned']
         changed = timezone.localdate(purchase.updated_at)
@@ -326,10 +358,11 @@ def _drafts(user, today):
             facts=facts,
             link=f'/projects/{purchase.project_id}?tab=purchases&resource=purchases&focus={purchase.pk}',
             urgent=bool(returned),
+            holder=holder,
         )
 
 
-def _letters(user):
+def _letters(user, desk):
     """自动批准的采购单把订单发给供应商；人批准的仍由人发。"""
     orders = (
         PurchaseOrder.objects.filter(
@@ -371,16 +404,18 @@ def _letters(user):
                 'notice': True,
                 'times': 1,
             },
+            holder=desk.holder(order.created_by_id),
         )
 
 
-def collect(user, today):
+def collect(user, today, desk=None):
+    desk = desk or Desk((user,))
     return [
-        *_shortages(user, today),
-        *_chase(user, today),
+        *_shortages(user, today, desk),
+        *_chase(user, today, desk),
         *_low_stock(user),
-        *_drafts(user, today),
-        *_letters(user),
+        *_drafts(user, today, desk),
+        *_letters(user, desk),
     ]
 
 

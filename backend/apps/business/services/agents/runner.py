@@ -1,4 +1,4 @@
-"""岗位助手的运行与处理：查一遍、留下建议，负责人确认后交给原业务服务。"""
+"""岗位助手的运行与处理：查一遍、留下建议，跟这件事的人确认后交给原业务服务。"""
 
 import hashlib
 import json
@@ -24,6 +24,7 @@ from ...models import AgentRun, AgentSetting, AgentSuggestion
 from ...serializers import ambiguous_people, person_name
 from ..common import audit, fields, identity, save, text
 from . import outbox
+from .desk import choose, desk_for, eligible, lead, share_out, staff, team_of, unseen
 from .registry import AGENTS
 
 logger = logging.getLogger(__name__)
@@ -39,50 +40,8 @@ RECENT_DAYS = 7  # 工作台显示最近几天自动办的事
 HANDLED = '这条建议已经处理过了，请刷新。'
 
 
-def eligible(user, agent):
-    return user is not None and user.is_active and has_role(user, set(agent.roles))
-
-
-def choose(agent, current=None, users=None):
-    """按岗位定负责人，没有合适的人返回 None。
-
-    先要看得全：销售经理、项目经理只看得到自己的单据，几个人各管一摊时由总经理负责，免得漏掉别人的。
-    同样看得全的不换人；没有定过的选直接经办的岗位，再选账号早的。
-    """
-    if users is None:
-        users = get_user_model().objects.filter(is_active=True).order_by('pk')
-    people = [user for user in users if eligible(user, agent)]
-    if not people:
-        return None
-    total = agent.scope().count() if agent.scope else 0
-
-    def rank(user):
-        seen = agent.scope(user).count() if agent.scope else 0
-        first = next(at for at, name in enumerate(agent.roles) if has_role(user, {name}))
-        stays = current is not None and user.pk == current.pk
-        return seen < total, not stays, -seen, first, user.pk
-
-    return min(people, key=rank)
-
-
-def _hand_over(agent, owner):
-    """换人时把还在跟踪的事一起转过去：刚催过的、发送结果不明的不会因为换了人再发一遍。"""
-    for row in AgentSuggestion.objects.select_for_update().filter(agent=agent.name, settled=False).exclude(owner=owner):
-        row.owner = owner
-        save(row, owner)
-
-
-def _assign(setting, agent):
-    """运行前核对负责人：离职、换岗，或有单据他看不到而别人看得到，就换人。返回能否运行。"""
-    owner = choose(agent, setting.owner)
-    if owner is None:
-        return False
-    if owner.pk != setting.owner_id:
-        before, setting.owner = setting.owner_id, owner
-        save(setting, owner)
-        _hand_over(agent, owner)
-        audit(owner, 'agent.owner', setting, agent=agent.name, before=before, after=owner.pk, automatic=True)
-    return True
+def _nobody(count):
+    return f'{count} 张单据的负责人已离职或换岗，没有别人看得到。请改派，或给一位同事设总经理岗位。'
 
 
 def vacancy(agent):
@@ -126,32 +85,31 @@ def _stays_handled(row, item, today):
     return row.status == 'dismissed' or waited < REMIND_AGAIN_DAYS
 
 
-def _sync(agent, owner, today):
-    # 先锁住还在跟踪的记录再查：查的过程中负责人点了处理，不会被旧结果盖掉。
-    # 同一件事按 (类别, key) 认：同一家供应商、同一个项目在不同类别下各是各的事。
+def _sync(agent, default, team, today):
+    # 先锁住还在跟踪的记录再查：查的过程中有人点了处理，不会被旧结果盖掉。
+    # 同一件事按 (类别, key) 认，不管现在归谁：换了人跟，刚催过的也不会再催一遍。
     live = {
         (row.kind, row.key): row
-        for row in AgentSuggestion.objects.select_for_update()
-        .filter(agent=agent.name, owner=owner, settled=False)
-        .order_by('id')
+        for row in AgentSuggestion.objects.select_for_update().filter(agent=agent.name, settled=False).order_by('id')
     }
-    found = {(item.kind, item.key): item for item in agent.collect(owner, today)}
-    for key, item in found.items():
+    found = share_out(agent, default, team, today)
+    for key, (item, owner, shared) in found.items():
         row = live.get(key)
         if row is not None and row.status != 'open':
             # 事情消失后再发生会是新记录。
             if _stays_handled(row, item, today):
                 continue
-            _close(row, owner)
+            _close(row, default)
             row = None
-        row = row or AgentSuggestion(agent=agent.name, owner=owner)
+        row = row or AgentSuggestion(agent=agent.name)
+        row.owner, row.shared = owner, shared
         _fill(row, item)
         save(row, owner)
     for key, row in live.items():
         if key not in found:
             if row.status != 'open':
                 row.result = {**row.result, 'solved': True}
-            _close(row, owner, 'expired' if row.status == 'open' else None)
+            _close(row, default, 'expired' if row.status == 'open' else None)
     return len(found)
 
 
@@ -179,10 +137,14 @@ def tried(agent, kind, key, payload):
     return done.count()
 
 
-def _plan(agent, owner):
-    """挑出助手能办的事，办不了的写明原因留给负责人。返回提交后 (要办的, 要发出的) 建议。"""
-    ready, outgoing = [], []
-    rows = AgentSuggestion.objects.select_for_update().filter(agent=agent.name, owner=owner, status='open')
+def _plan(agent):
+    """挑出助手能办的事，办不了的写明原因留给负责人。返回提交后要办的建议，和每人名下要发出的建议。"""
+    ready, outgoing, sending = [], {}, 0
+    rows = (
+        AgentSuggestion.objects.select_for_update(of=('self',))
+        .filter(agent=agent.name, status='open')
+        .select_related('owner')
+    )
     for row in rows.order_by('-urgent', 'id'):
         action = agent.apply.get(row.kind)
         sends = row.kind in agent.send
@@ -191,7 +153,7 @@ def _plan(agent, owner):
         if 'sending' in row.result:
             if outbox.interrupted(row):
                 row.result = {**row.result, 'blocked': outbox.UNSURE}
-                save(row, owner)
+                save(row, row.owner)
             continue
         times = tried(agent, row.kind, row.key, row.payload)
         problem = ''
@@ -199,22 +161,23 @@ def _plan(agent, owner):
             problem = f'已经自动办过 {times} 次还没解决，请你跟进。'
         elif sends:
             problem = outbox.blocked(row.payload)
-            if not problem and len(outgoing) >= SEND_LIMIT:
+            if not problem and sending >= SEND_LIMIT:
                 continue
             if not problem:
                 row.result = {'sending': timezone.now().isoformat()}
-                save(row, owner)
-                outgoing.append(row.pk)
+                save(row, row.owner)
+                outgoing.setdefault(row.owner, []).append(row.pk)
+                sending += 1
                 continue
         else:
             ready.append(row.pk)
             continue
         row.result = {'blocked': problem}
-        save(row, owner)
+        save(row, row.owner)
     return ready, outgoing
 
 
-def _act(agent, owner, ids):
+def _act(agent, ids):
     """逐件办理，每件一个事务：款项、账户、流水有固定的加锁顺序，几件合在一起会打乱它，还会长时间占着锁。"""
     deadline = time.monotonic() + BUDGET
     for pk in ids:
@@ -225,9 +188,10 @@ def _act(agent, owner, ids):
             with transaction.atomic():
                 mutation_lock()
                 row = AgentSuggestion.objects.select_for_update().get(pk=pk)
-                # 查完到现在，负责人可能已经自己处理了。
+                # 查完到现在，可能已经有人处理了。
                 if row.status != 'open':
                     continue
+                owner = row.owner
                 result = agent.apply[row.kind](owner, _child_key(row), row.payload)
                 row.status, row.handled_at, row.result = 'auto', timezone.now(), result
                 save(row, owner)
@@ -243,9 +207,7 @@ def _act(agent, owner, ids):
 
 def _ran_today(setting, today):
     # 改过负责人或启用状态后要重新查，所以只认设置修改之后的记录。
-    return AgentRun.objects.filter(
-        agent=setting.name, owner=setting.owner_id, day=today, created_at__gt=setting.updated_at
-    )
+    return AgentRun.objects.filter(agent=setting.name, day=today, created_at__gt=setting.updated_at)
 
 
 def run(name, *, force=False, today=None, wait=True, retry_failed=False):
@@ -258,9 +220,15 @@ def run(name, *, force=False, today=None, wait=True, retry_failed=False):
         setting = AgentSetting.objects.select_for_update(skip_locked=not wait).filter(name=name, enabled=True).first()
         if setting is None:
             return None
-        if not _assign(setting, agent):
+        users = staff()
+        default = choose(agent, setting.owner, users)
+        if default is None:
             _expire_open(name, None)
             return None
+        if default.pk != setting.owner_id:
+            before, setting.owner = setting.owner_id, default
+            save(setting, default)
+            audit(default, 'agent.owner', setting, agent=name, before=before, after=default.pk, automatic=True)
         ran = _ran_today(setting, today)
         if not force and (ran.filter(error='') if retry_failed else ran).exists():
             return None
@@ -268,25 +236,25 @@ def run(name, *, force=False, today=None, wait=True, retry_failed=False):
         try:
             # 一个助手出错只撤销它自己的写入，不影响其他助手。
             with transaction.atomic():
-                count = _sync(agent, setting.owner, today)
-                ready, outgoing = _plan(agent, setting.owner) if setting.auto else ([], [])
+                count = _sync(agent, default, team_of(agent, users), today)
+                ready, outgoing = _plan(agent) if setting.auto else ([], {})
                 if ready:
-                    transaction.on_commit(partial(_act, agent, setting.owner, ready))
-                if outgoing:
-                    transaction.on_commit(partial(outbox.deliver, setting.owner, outgoing))
+                    transaction.on_commit(partial(_act, agent, ready))
+                for owner, ids in outgoing.items():
+                    transaction.on_commit(partial(outbox.deliver, owner, ids))
         except Exception:
             logger.exception('岗位助手 %s 运行失败', name)
             error = FAILED
         record = AgentRun(
             agent=name,
-            owner=setting.owner,
+            owner=default,
             day=today,
             started_at=started,
             finished_at=timezone.now(),
             count=count,
             error=error,
         )
-        save(record, setting.owner)
+        save(record, default)
         return record
 
 
@@ -313,10 +281,28 @@ def run_all(*, force=False):
     return results
 
 
-def _mine(user):
-    """user 负责且现在能运行的助手。"""
-    settings = AgentSetting.objects.filter(enabled=True, owner=user).select_related('owner')
-    return [s for s in settings if s.name in AGENTS and eligible(s.owner, AGENTS[s.name])]
+def _visible(user, users=None):
+    """user 能跟的助手，和其中他看得到的建议：归他的，加上同岗位共用的。"""
+    users = staff() if users is None else users
+    settings = [
+        s
+        for s in AgentSetting.objects.filter(enabled=True).select_related('owner')
+        if s.name in AGENTS and eligible(user, AGENTS[s.name])
+    ]
+    seen = Q(owner=user, agent__in=[s.name for s in settings])
+    direct = set()
+    for setting in settings:
+        if user.pk == setting.owner_id or user in lead(AGENTS[setting.name], users):
+            direct.add(setting.name)
+            seen |= Q(shared=True, agent=setting.name)
+    rows = AgentSuggestion.objects.filter(seen)
+    # 总经理、采购经理平时不用看到助手，名下有事时才出现。
+    busy = (
+        set(rows.filter(settled=False).values_list('agent', flat=True)) - direct
+        if len(direct) < len(settings)
+        else set()
+    )
+    return [s for s in settings if s.name in direct or s.name in busy], rows
 
 
 def _row(row):
@@ -333,6 +319,7 @@ def _row(row):
         'link': row.link,
         'message': row.message,
         'urgent': row.urgent,
+        'shared': row.shared,
         'digest': row.digest,
         'blocked': row.result.get('blocked', ''),
         'actionable': bool(row.payload) and row.kind in agent.apply,
@@ -340,12 +327,14 @@ def _row(row):
 
 
 def mine(user):
-    """工作台区块：只给本人负责的建议；管理员另外看到哪个助手停摆了。"""
+    """工作台区块：本人跟的和同岗位共用的建议；管理员另外看到哪个助手停摆了。"""
     today = timezone.localdate()
-    settings = _mine(user)
+    users = staff()
+    settings, visible = _visible(user, users)
+    names = [setting.name for setting in settings]
     assistants, due = [], False
     for setting in settings:
-        last = AgentRun.objects.filter(agent=setting.name, owner=user).order_by('-id').first()
+        last = AgentRun.objects.filter(agent=setting.name).order_by('-id').first()
         due = due or not _ran_today(setting, today).exists()
         assistants.append(
             {
@@ -355,23 +344,21 @@ def mine(user):
                 'error': last.error if last else '',
             }
         )
-    rows = AgentSuggestion.objects.filter(owner=user, status='open', agent__in=[s.name for s in settings]).order_by(
-        '-urgent', 'agent', 'id'
-    )
-    recent = AgentSuggestion.objects.filter(
-        owner=user,
-        status='auto',
-        agent__in=[s.name for s in settings],
-        handled_at__gte=timezone.now() - timedelta(days=RECENT_DAYS),
+    rows = visible.filter(status='open', agent__in=names).order_by('-urgent', 'agent', 'id')
+    recent = visible.filter(
+        status='auto', agent__in=names, handled_at__gte=timezone.now() - timedelta(days=RECENT_DAYS)
     ).order_by('-handled_at')[:30]
     alerts = []
     if has_role(user, ADMIN):
         for setting in AgentSetting.objects.filter(enabled=True).select_related('owner'):
             agent = AGENTS.get(setting.name)
-            if agent and choose(agent, setting.owner) is None:
+            default = agent and choose(agent, setting.owner, users)
+            if agent and default is None:
                 alerts.append(
                     f'{agent.label}已停止运行：{vacancy(agent)}。请到“设置 → 用户管理”设置岗位，设好后自动恢复。'
                 )
+            elif agent and (count := unseen(agent, default, team_of(agent, users))):
+                alerts.append(f'{agent.label}：{_nobody(count)}')
     return {
         'enabled': bool(settings),
         'due': due,
@@ -392,18 +379,18 @@ def mine(user):
 
 
 def check(actor, key, data):
-    """负责人查自己的助手：auto 为打开工作台时的当日首查，不等别人；否则是“现在查一遍”。"""
+    """同岗位的人查自己的助手：auto 为打开工作台时的当日首查，不等别人；否则是“现在查一遍”。"""
     fields(data, {'auto'})
     auto = data.get('auto', False)
     if not isinstance(auto, bool):
         raise ValidationError({'auto': '必须为布尔值。'})
 
     def authorize(user):
-        if not _mine(user):
+        if not _visible(user)[0]:
             raise PermissionDenied('你没有负责中的岗位助手。')
 
     def execute(user):
-        records = [run(s.name, force=not auto, wait=not auto) for s in _mine(user)]
+        records = [run(s.name, force=not auto, wait=not auto) for s in _visible(user)[0]]
         return {'checked': sum(record is not None for record in records)}
 
     return perform(actor=actor, key=key, operation='agent.check', payload=data, authorize=authorize, execute=execute)
@@ -413,16 +400,19 @@ def _handle(actor, key, operation, pk, data, execute):
     pk = identity(pk, 'suggestion')
 
     def authorize(user):
-        row = AgentSuggestion.objects.filter(pk=pk, owner=user).first()
-        if row is None:
+        row = AgentSuggestion.objects.filter(pk=pk).first()
+        settings, visible = _visible(user)
+        if row and row.owner_id == user.pk and row.agent not in {setting.name for setting in settings}:
+            raise PermissionDenied('你已不在这个岗位，或助手已停用。')
+        if row is None or not visible.filter(pk=pk).exists():
             raise Http404
-        if row.agent not in {setting.name for setting in _mine(user)}:
-            raise PermissionDenied('你已不是这个助手的负责人。')
 
     def run_locked(user):
         row = AgentSuggestion.objects.select_for_update().get(pk=pk)
         if row.status != 'open':
             raise Conflict(HANDLED)
+        # 共用的事谁先处理算谁的。
+        row.owner = user
         return execute(user, row)
 
     return perform(
@@ -445,9 +435,12 @@ def confirm(actor, key, pk, data):
             raise ValidationError('这条建议只作提醒，请到原页面处理。')
         if data.get('digest') != row.digest:
             raise Conflict('建议内容已经更新，请刷新后重新核对。')
+        team = team_of(agent, staff())
+        desk = desk_for(agent, user, AgentSetting.objects.get(name=row.agent).owner, team)
         # 确认前按现在的数据再查一次：业务已经变了就不照旧参数执行。
         current = next(
-            (s for s in agent.collect(user, timezone.localdate()) if (s.kind, s.key) == (row.kind, row.key)), None
+            (s for s in agent.collect(user, timezone.localdate(), desk) if (s.kind, s.key) == (row.kind, row.key)),
+            None,
         )
         if current is None:
             _close(row, user, 'expired')
@@ -494,6 +487,8 @@ def _setting_row(agent, setting, users, stats, ambiguous):
     last = AgentRun.objects.filter(agent=agent.name).order_by('-id').first()
     enabled = bool(setting and setting.enabled)
     owner = choose(agent, setting.owner if setting else None, users)
+    team = team_of(agent, users)
+    lost = unseen(agent, owner, team) if owner else 0
     return {
         'name': agent.name,
         'label': agent.label,
@@ -502,7 +497,10 @@ def _setting_row(agent, setting, users, stats, ambiguous):
         'auto': setting.auto if setting else True,
         'owner': owner.pk if owner else None,
         'owner_name': person_name(owner, ambiguous) if owner else '',
+        'people': [person_name(user, ambiguous) for user in lead(agent, users)],
+        'split': agent.scope is not None,
         'problem': '' if owner else vacancy(agent),
+        'gap': _nobody(lost) if lost else '',
         'last_run': {'finished_at': last.finished_at.isoformat(), 'count': last.count, 'error': last.error}
         if last
         else None,
@@ -514,7 +512,7 @@ def settings_view(user):
     """管理员看运行情况和采用数量，不看建议内容，也不能替负责人处理。"""
     require_role(user, ADMIN)
     settings = {s.name: s for s in AgentSetting.objects.select_related('owner')}
-    users = list(get_user_model().objects.filter(is_active=True).order_by('pk'))
+    users = staff()
     stats = {
         (row['agent'], row['status']): row['total']
         for row in AgentSuggestion.objects.values('agent', 'status').annotate(total=Count('pk')).order_by()
@@ -525,18 +523,16 @@ def settings_view(user):
 
 
 def _configure(user, agent, enabled, auto):
-    """保存一个助手的设置，负责人按岗位自动定；要启用却没有合适的人时返回 None。"""
+    """保存一个助手的设置，兜底的人按岗位自动定；要启用却没有合适的人时返回 None。"""
     setting = AgentSetting.objects.select_for_update().filter(name=agent.name).first() or AgentSetting(name=agent.name)
-    owner = choose(agent, setting.owner)
+    owner = choose(agent, setting.owner, staff())
     if enabled and owner is None:
         return None
     before = (setting.enabled, setting.owner_id, setting.auto)
     setting.enabled, setting.owner, setting.auto = enabled, owner, auto
     if (setting.enabled, setting.owner_id, setting.auto) != before or setting.pk is None:
         save(setting, user)
-        if enabled:
-            _hand_over(agent, owner)
-        else:
+        if not enabled:
             _expire_open(agent.name, user)
         audit(user, 'agent.setting', setting, agent=agent.name, enabled=enabled, owner=setting.owner_id, auto=auto)
     return setting

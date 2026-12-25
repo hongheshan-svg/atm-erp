@@ -109,6 +109,7 @@ onBeforeUnmount(() => { generation++ })
           <span v-if="item.urgent" class="agent-urgent">紧急</span>
           <span class="agent-kind">{{ item.kind_label || item.agent_label }}</span>
           <strong>{{ item.title }}</strong>
+          <span v-if="item.shared" class="agent-kind">同岗位共用，谁先处理算谁的</span>
         </div>
         <p>{{ item.reason }}</p>
         <p v-if="item.blocked" class="agent-blocked">{{ item.blocked }}</p>

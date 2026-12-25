@@ -358,7 +358,7 @@ def _differences(user, today, projects):
     return rows[:LIMIT]
 
 
-def collect(user, today):
+def collect(user, today, desk=None):
     if not has_role(user, FINANCE):
         return []
     projects = projects_for(user, Project.objects.all(), FINANCE)

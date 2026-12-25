@@ -103,11 +103,12 @@ class PurchasingAgentTests(AgentFixtures, TestCase):
         self.assertEqual(self.kinds(), ['returned_purchase', 'stale_draft'])
         self.assertIn('数量不对', str(self.suggestion('returned_purchase').facts))
 
-    def test_another_purchasers_draft_is_not_listed(self):
+    def test_another_persons_draft_goes_to_that_person(self):
         project = self.active_project()
         draft = self.order(project, status='draft')
         PurchaseOrder.objects.filter(pk=draft.pk).update(
             created_by=self.users['purchase_manager'], updated_at=self.today(-5).isoformat() + 'T08:00:00+08:00'
         )
         self.check()
-        self.assertEqual(self.kinds(), [])
+        self.assertEqual(self.mine()['items'], [])
+        self.assertEqual([row['kind'] for row in self.mine('purchase_manager')['items']], ['stale_draft'])

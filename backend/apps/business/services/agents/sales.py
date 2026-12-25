@@ -1,7 +1,7 @@
 """销售助手：向客户问清需求、跟进报价、通知发货和质保到期。
 
 这些信直接发给客户，不写金额；问题里涉及付款和价格的不代问。报价定价、签约、取消只提醒负责人。
-销售经理负责时只看本人的销售单，总经理负责时看全部。
+每个销售经理跟自己的销售单，负责人不在岗的归兜底的人。
 """
 
 import hashlib
@@ -207,11 +207,12 @@ def scope(user=None):
     return rows if user is None else sales_for(user, rows)
 
 
-def collect(user, today):
+def collect(user, today, desk=None):
     if not has_role(user, SALES):
         return []
     groups = {'draft': [], 'quoted': [], 'signed': []}
-    for sale in scope(user).select_related('customer', 'manager').order_by('pk'):
+    rows = scope(user) if desk is None else desk.rows
+    for sale in rows.select_related('customer', 'manager').order_by('pk'):
         groups[sale.status].append(sale)
     rows = [
         *_drafts(groups['draft'], today),

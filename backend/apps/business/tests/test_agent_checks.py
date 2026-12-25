@@ -275,7 +275,7 @@ class ProjectAgentTests(AgentFixtures, TestCase):
         self.assertIn('目前卡在设计阶段，该阶段还有 3 项未完成，其中逾期 3 项', milestone.reason)
         self.assertTrue(milestone.urgent)
         [overdue] = self.kinds(found, 'overdue_tasks')
-        self.assertEqual(overdue.key, f'user:{self.users["member"].pk}')
+        self.assertEqual(overdue.key, f'user:{self.users["member"].pk}:{self.users["manager"].pk}')
         self.assertIn('画夹具图', overdue.message)
         self.assertIn('整理清单', overdue.message)
         self.assertNotIn('我自己的事', overdue.message)

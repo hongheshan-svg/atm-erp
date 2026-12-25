@@ -179,7 +179,7 @@ def _leave(user, today):
     return found[:LIMIT]
 
 
-def collect(user, today):
+def collect(user, today, desk=None):
     if not has_role(user, HR_ADMINS):
         return []
     return [*_lifecycle(today), *_attendance(today), *_payroll(today), *_leave(user, today)]
