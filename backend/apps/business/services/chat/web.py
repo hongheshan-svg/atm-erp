@@ -113,7 +113,7 @@ def _answer(user, message):
     short = message.text.strip('。.!！~？? ')
     if not items.expecting(user):
         if short in WHO:
-            return f'{_intro(user)}\n\n{talk.HELP}'
+            return f'{_intro(user)}\n\n{talk.help_for(user)}'
         if short in inbound.TODO:
             items.tidy(user)
             watch.run_for(user)

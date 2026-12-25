@@ -180,7 +180,7 @@ def respond(user, message):
         more = _after(user, item, button)
         return _join([text, more]) if more else text
     if short.lower() in HELPS:
-        return talk.HELP
+        return talk.help_for(user)
     if short in TODO:
         watch.run_for(user)
         count = outgoing.resend(user)
@@ -242,7 +242,7 @@ def _event(bot, number, user, body, event):
     kind = event.get('eventtype')
     if kind == 'enter_chat':
         try:
-            bot.welcome(number, talk.HELP.replace('**', '') if user else binding.ASK)
+            bot.welcome(number, talk.help_for(user).replace('**', '') if user else binding.ASK)
         except (NotSent, Uncertain):
             pass
         if user:

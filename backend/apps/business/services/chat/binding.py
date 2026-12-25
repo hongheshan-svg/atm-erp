@@ -68,9 +68,9 @@ def bind(actor, key, data):
         ChatMessage.objects.get_or_create(
             msgid=f'bind:{account}:{person.pk}', defaults={'user': person, 'created_by': user, 'updated_by': user}
         )
-        from .talk import HELP
+        from .talk import help_for
 
-        offer(person, 'news', 'bound', '账号绑定好了', HELP, buttons=[['ok', '知道了', 1]], again=True)
+        offer(person, 'news', 'bound', '账号绑定好了', help_for(person), buttons=[['ok', '知道了', 1]], again=True)
         waiting.pop(account)
         cache.set(WAITING, waiting, KEEP)
         return {'user': person.pk}

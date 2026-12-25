@@ -223,6 +223,39 @@ class SkillTests(ChatFixtures, TestCase):
         self.assertIn('退', guide.excerpt(self.users['member'], '怎么退料回仓库'))
         self.assertLess(len(guide.excerpt(self.users['admin'], '怎么盘点仓库')), 1200)
 
+    def test_assistant_stays_within_the_role(self):
+        Company.objects.update(ai_settings={})
+        # 别的岗位的事：说明该找谁，不把那一章念给他。
+        reply = self.talk('member', '考勤和工资怎么算？')['reply']
+        self.assertIn('由人事行政、财务办理', reply)
+        self.assertIn('来自使用手册', self.talk('finance', '考勤和工资怎么算？')['reply'])
+        shut = skills.closed(self.users['member'])
+        self.assertIn('供应商改了收款账号', shut)
+        self.assertNotIn('审批进度', shut)
+        self.assertEqual(skills.closed(self.users['admin']), set())
+        # AI 也只拿得到本岗位的章节。
+        configure(self.ai.url)
+        self.talk(
+            'member',
+            '审批进度',
+            said('howto', excerpt='供应商收款账号和审批进度在哪看'),
+            {'found': False, 'sections': [], 'answer': ''},
+        )
+        self.assertNotIn('】供应商改了收款账号', self.sent())
+        titles = [row['title'] for row in self.get('member', 'assistant/skills/')['built_in']]
+        self.assertIn('报销费用', titles)
+        self.assertNotIn('导入和核对银行流水', titles)
+        self.assertNotIn('报价', talk.help_for(self.users['member']))
+        self.assertIn('报价', talk.help_for(self.users['sales_manager']))
+        # 直接说也一样，按本人岗位拦下，不出卡片。
+        for request in (
+            said('stocktake', place='A-01'),
+            said('quote', project='X', count='58万'),
+            said('ship', project='A'),
+        ):
+            self.talk('member', '帮我办', request)
+        self.assertFalse(ChatItem.objects.filter(user=self.users['member']).exists())
+
     def test_company_rule_is_answered_first_and_only_to_its_roles(self):
         Company.objects.update(ai_settings={})
         row = self.store(roles=['sales_manager'])

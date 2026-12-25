@@ -106,8 +106,9 @@ def rate(wanted, grams, heading):
     return score, sum(weight[word] for word in hits) / (sum(weight.values()) or 1)
 
 
-def find(question, limit=SENT, used=()):
-    """最相关的几段；used 是对得上的技能，它们引用的章节连同技能名称一起找，排在前面。"""
+def find(question, limit=SENT, used=(), closed=()):
+    """最相关的几段；used 是对得上的技能，它们引用的章节连同技能名称一起找，排在前面。
+    closed 是别的岗位的章节，不查。"""
     wanted, scored = words_of(question), []
     named = {
         name: (len(used) - place, words_of(f'{question} {skill.title}'))
@@ -115,6 +116,8 @@ def find(question, limit=SENT, used=()):
         for name in skill.manual
     }
     for section in sections():
+        if section.title in closed:
+            continue
         first = 0
         score, matched = rate(wanted, section.grams, section.heading)
         if section.title in named:
@@ -175,10 +178,14 @@ def excerpt(user, question):
     own, built_in = skills.match(user, question)
     if own:
         return f'**{own[0].title}**\n{own[0].body}\n\n来自公司技能：「{own[0].title}」'
-    found = find(question, 3, built_in)
+    if not built_in and (elsewhere := skills.others(user, question)):
+        return elsewhere
+    found = find(question, 3, built_in, skills.closed(user))
     if not found:
         return ''
-    body = _near(plain(found[0].body), words_of(' '.join([question, *(f'{skill.title} {skill.say}' for skill in built_in[:1])])))
+    body = _near(
+        plain(found[0].body), words_of(' '.join([question, *(f'{skill.title} {skill.say}' for skill in built_in[:1])]))
+    )
     others = [section.title for section in found[1:] if section.title != found[0].title]
     more = f'\n还可以问：{"、".join(dict.fromkeys(others))}' if others else ''
     return f'**{found[0].title}**\n{body}\n\n{_source([found[0].title])}{_hint(built_in)}{more}'
@@ -186,9 +193,11 @@ def excerpt(user, question):
 
 def answer(user, question):
     own, built_in = skills.match(user, question)
+    if not own and not built_in and (elsewhere := skills.others(user, question)):
+        return elsewhere
     if not own and not built_in and ai.status()['ready']:
         own, built_in = skills.pick(user, question)
-    found = find(question, SENT, built_in)
+    found = find(question, SENT, built_in, skills.closed(user))
     if not own and not found:
         return NOT_FOUND
     if not ai.status()['ready']:

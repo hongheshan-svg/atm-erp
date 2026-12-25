@@ -111,6 +111,8 @@ MODULE_FILES = {
         'run_agents',
         'AgentSuggestions',
         'AgentSettings',
+        'AssistantMascot',
+        'AssistantSkills',
         'autopilot',
         'autopilot_more',
         'AutoRecords',

@@ -5,6 +5,7 @@
 
 from datetime import timedelta
 
+from django.contrib.auth import get_user_model
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -65,6 +66,32 @@ def match(user, question):
 
     built_in = [skill for skill in SKILLS if _usable(user, skill.roles)]
     return best(_own(user), 0.5, lambda row: row.body), best(built_in, 0.4, lambda row: '')
+
+
+def closed(user):
+    """只属于别的岗位的手册章节；没有技能引用的章节人人可查。"""
+    mine = {name for skill in SKILLS if _usable(user, skill.roles) for name in skill.manual}
+    return {name for skill in SKILLS for name in skill.manual} - mine
+
+
+def others(user, question):
+    """问的是别的岗位的事：说明该找谁。公司技能不在这里提，免得透露有哪些规定。"""
+    from . import guide
+
+    wanted = guide.words_of(question)
+    scored = [
+        (score, skill)
+        for skill in SKILLS
+        if not _usable(user, skill.roles)
+        for score, matched in [guide.rate(wanted, guide._grams(skill.when), guide._grams(skill.title))]
+        if matched >= 0.5
+    ]
+    if not scored:
+        return ''
+    skill = max(scored, key=lambda row: row[0])[1]
+    labels = dict(get_user_model().Role.choices)
+    who = '、'.join(labels[role] for role in dict.fromkeys(skill.roles) if role != 'admin') or labels['admin']
+    return f'“{skill.title}”由{who}办理，不在你的岗位范围内，请找他们处理。'
 
 
 def pick(user, question):

@@ -433,6 +433,8 @@ NARROW_ROLE_ROUTES = {
         'api/business/documents/export/',
         'api/business/expense-claims/',
         'api/business/agents/suggestions/',
+        'api/business/assistant/',  # 只返回本人的对话和卡片
+        'api/business/assistant/skills/',  # 只列本岗位可用的
         'api/business/auto-records/',  # 只返回以本人名义自动办的
         'api/business/ask/',
         'api/business/inbox/entries/',
@@ -464,6 +466,8 @@ NARROW_ROLE_ROUTES = {
         'api/auth/preferences/',
         'api/auth/wecom/config/',
         'api/business/agents/suggestions/',
+        'api/business/assistant/',  # 只返回本人的对话和卡片
+        'api/business/assistant/skills/',  # 只列本岗位可用的
         'api/business/auto-records/',  # 只返回以本人名义自动办的
         'api/business/ask/',
         'api/business/inbox/entries/',

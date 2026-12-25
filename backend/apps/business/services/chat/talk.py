@@ -11,13 +11,26 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core import ai
-from apps.core.permissions import OPERATION_ROLES, has_role
+from apps.core.permissions import (
+    ALL_ROLES,
+    BOM_WRITERS,
+    CUSTOMER_WRITERS,
+    FINANCE,
+    MANAGERS,
+    OPERATION_ROLES,
+    PRODUCTION_MANAGERS,
+    PURCHASERS,
+    SALES,
+    WAREHOUSE,
+    has_role,
+)
 
 from ...models import HRRequest, Task
 from ...task_milestones import AUTOMATIC
 from .. import ask_data, field_notes, hr
 from ..ai_documents import _plain
 from ..autopilot.base import child_key
+from ..delivery_notes import NOTE_ROLES
 from ..paper_reading import _key, _object
 from ..task_supervision import supervised_tasks
 from . import guide
@@ -63,28 +76,38 @@ SCHEMA = _object(
     },
 )
 HELP = (
-    '我能帮你办这些事，直接说或发过来就行：\n'
-    '• **记工时**：今天 A 项目接线 5 小时\n'
-    '• **报完工**：A 项目的机械装配做完了，护罩松动改好了\n'
-    '• **派任务、记整改**：让小王明天去 A 项目换传感器\n'
-    '• **领料**：给 A 项目领 3 个气缸，仓库点一下就出库\n'
-    '• **要报表**：说“日报”“周报”“月报”或“上个月月报”，可以要 Excel\n'
-    '• **请假、出差、加班**：明天下午请半天事假，家里有事\n'
-    '• **报销**：把发票或车票照片发给我\n'
-    '• **退料**：A 项目退 2 个气缸，仓库点一下就入库\n'
-    '• **收货**：仓库把送货单拍给我\n'
-    '• **改供应商交期**：PO123 改到 1 月 5 日到\n'
-    '• **交文件**：对账单、报价单、发票、合同、银行流水直接转发给我\n'
-    '• **登记发货**：A 项目今天发货 1 台，顺丰 SF123\n'
-    '• **送货单**：A 项目的送货单，收货信息可以直接改\n'
-    '• **盘点**：说“盘点 A-01”，填好我发来的表再发回给我\n'
-    '• **导入 BOM**：把 BOM 表发给我，文件名写上项目\n'
-    '• **报价**：把客户的技术要求发给我，或说“拧紧工作站报价 58 万”\n'
-    '• **登记新客户**：登记新客户某某精机，联系人王工 13800000000\n'
-    '• **查数据**：A 项目还缺哪些料\n'
-    '• **问操作**：发货日期填错了怎么改，我按使用手册告诉你\n'
-    '回复“待办”，我把等你处理的事重新发一遍。\n付款和改收款账号请到系统里办。'
+    (ALL_ROLES, '**记工时**：今天 A 项目接线 5 小时'),
+    (ALL_ROLES, '**报完工**：A 项目的机械装配做完了，护罩松动改好了'),
+    (PRODUCTION_MANAGERS, '**派任务、记整改**：让小王明天去 A 项目换传感器'),
+    (OPERATION_ROLES, '**领料**：给 A 项目领 3 个气缸，仓库点一下就出库'),
+    (OPERATION_ROLES, '**退料**：A 项目退 2 个气缸，仓库点一下就入库'),
+    (MANAGERS | FINANCE, '**要报表**：说“日报”“周报”“月报”或“上个月月报”，可以要 Excel'),
+    (ALL_ROLES, '**请假、出差、加班**：明天下午请半天事假，家里有事'),
+    (ALL_ROLES, '**报销**：把发票或车票照片发给我'),
+    (WAREHOUSE, '**收货**：把送货单拍给我'),
+    (WAREHOUSE, '**盘点**：说“盘点 A-01”，填好我发来的表再发回给我'),
+    (PURCHASERS, '**改供应商交期**：PO123 改到 1 月 5 日到'),
+    (ALL_ROLES, '**交文件**：你能放的收件目录里的单据，直接转发给我'),
+    (MANAGERS, '**登记发货**：A 项目今天发货 1 台，顺丰 SF123'),
+    (NOTE_ROLES, '**送货单**：A 项目的送货单，收货信息可以直接改'),
+    (BOM_WRITERS, '**导入 BOM**：把 BOM 表发给我，文件名写上项目'),
+    (SALES, '**报价**：把客户的技术要求发给我，或说“拧紧工作站报价 58 万”'),
+    (CUSTOMER_WRITERS, '**登记新客户**：登记新客户某某精机，联系人王工 13800000000'),
+    (ALL_ROLES, '**查数据**：A 项目还缺哪些料'),
+    (ALL_ROLES, '**问操作**：审批到哪一步了，我按使用手册和公司技能告诉你'),
 )
+
+
+def help_for(user):
+    """只列本岗位办得了的事。"""
+    lines = [f'• {text}' for allowed, text in HELP if has_role(user, allowed)]
+    return '\n'.join(
+        [
+            '我能帮你办这些事，直接说或发过来就行：',
+            *lines,
+            '回复“待办”，我把等你处理的事重新发一遍。\n付款和改收款账号请到系统里办。',
+        ]
+    )
 
 
 class Reply(str):
@@ -174,7 +197,7 @@ def listen(user, words):
 
         replies.append(returns.request(user, back))
     if not replies:
-        return HELP
+        return help_for(user)
     if len(replies) == 1:
         return replies[0]
     missing = any(getattr(reply, 'incomplete', False) for reply in replies)
