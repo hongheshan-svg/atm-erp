@@ -32,6 +32,7 @@ from ..services import (
     execution,
     finance,
     gantt,
+    procurement_rules,
     progress,
     projects,
     revisions,
@@ -234,7 +235,13 @@ class ProjectView(ImportableMixin, ReadView):
         """换版后的旧版待处理与换版记录：工程师、项目经理、仓管和采购按项目范围读取，不含金额。"""
         project = self.get_object()
         require_project(request.user, project, revisions.PARTS_READERS)
-        return Response({'parts': revisions.parts(project), 'changes': revisions.history(project)})
+        return Response(
+            {
+                'parts': revisions.parts(project),
+                'changes': revisions.history(project),
+                'manager_scrap': procurement_rules.stock_reviewing(),
+            }
+        )
 
     @action(detail=True, methods=['get'], url_path='bom-impact')
     def bom_impact(self, request, pk=None):

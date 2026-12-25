@@ -425,6 +425,8 @@ NARROW_ROLE_ROUTES = {
         'api/business/partners/import-template/',
         'api/auth/directory/',
         'api/auth/me/',
+        # 只返回本人提交或批过的单据。
+        'api/business/approval-progress/',
         'api/auth/preferences/',
         'api/auth/wecom/config/',
         'api/business/documents/',
@@ -457,6 +459,8 @@ NARROW_ROLE_ROUTES = {
     'sales_manager': {
         'api/auth/directory/',
         'api/auth/me/',
+        # 只返回本人提交或批过的单据。
+        'api/business/approval-progress/',
         'api/auth/preferences/',
         'api/auth/wecom/config/',
         'api/business/agents/suggestions/',

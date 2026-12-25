@@ -16,6 +16,8 @@ const props = withDefaults(defineProps<{ projectId: number; refresh?: number; ca
 const emit = defineEmits<{ command: [Command] }>()
 const parts = ref<Row[]>([])
 const changes = ref<Row[]>([])
+// 启用库存差异审核后，金额较大的报废由经理办理。
+const managerScrap = ref(false)
 const error = ref('')
 const historyOpen = ref(false)
 const warehouseRole = () => can(['admin', 'warehouse'])
@@ -41,6 +43,7 @@ async function load() {
     if (current !== generation) return
     parts.value = result?.parts || []
     changes.value = result?.changes || []
+    managerScrap.value = Boolean(result?.manager_scrap)
   } catch (e) {
     if (current === generation) error.value = message(e)
   }
@@ -64,7 +67,7 @@ function handled(row: Row): string {
 function actions(row: Row): string[] {
   if (!writable.value) return []
   const result: string[] = []
-  if (Number(row.pending_stock) > 0 && warehouseRole()) result.push('在库报废', '留作备件')
+  if (Number(row.pending_stock) > 0 && (warehouseRole() || (managerScrap.value && can(['general_manager', 'manager'])))) result.push('在库报废', '留作备件')
   if (Number(row.pending_issued) > 0 && (warehouseRole() || editor.value)) result.push('已装机报废')
   if ((Number(row.pending_stock) > 0 || Number(row.pending_issued) > 0) && canRework.value && row.new_line) result.push('开返修单')
   return result

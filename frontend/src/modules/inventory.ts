@@ -295,6 +295,8 @@ export function actionNames(resource: string, r: Row): string[] {
   const a: string[] = []
   // 库存为 0 时不给「领料」：勾选框本来就不可选，按钮也不能让人填完整张领料单再被拒绝。
   if (resource === 'stocks' && warehouse()) a.push(...(issueSelectable(r) ? ['领料'] : []), '盘点')
+  // 金额较大的库存调整由经理办理（管控规则里设置），所以经理也能盘点。
+  else if (resource === 'stocks' && r.manager_count && can(['general_manager', 'manager'])) a.push('盘点')
   // 长周期件预留：采购经理或经理批准某项目挪用的额度，仓管凭额度领用（管理员两者都能做）。
   if (resource === 'stocks' && can(['admin', 'general_manager', 'manager', 'purchase_manager'])) a.push('批准挪用')
   if (resource === 'issue-slips') {

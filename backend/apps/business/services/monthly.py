@@ -783,6 +783,16 @@ def confirm(actor, key, data):
                 checked=True,
             )
             created.append(result['id'])
+        from .boss_approval import statements_confirmed
+
+        confirmed = reconciliation.Reconciliation.objects.filter(pk__in=created).select_related(
+            'entry__purchase__supplier'
+        )
+        approval = statements_confirmed(
+            user,
+            confirmed.prefetch_related('payments').order_by('pk'),
+            f'{Partner.all_objects.get(pk=supplier).name} {report["month"]} 月结',
+        )
         AuditLog.objects.create(
             actor=user,
             operation='supplier.monthly_confirm',
@@ -795,7 +805,12 @@ def confirm(actor, key, data):
                 'reason': reason,
             },
         )
-        return {'reconciliations': created, 'requires_advance_review': has_advances, 'advance_count': advance_count}
+        return {
+            'reconciliations': created,
+            'requires_advance_review': has_advances,
+            'advance_count': advance_count,
+            'boss_approval': bool(approval and approval.status == 'pending'),
+        }
 
     return perform(
         actor=actor,

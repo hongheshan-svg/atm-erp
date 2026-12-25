@@ -29,6 +29,7 @@ from apps.core.permissions import (
 
 from ..models import BOMLine, Entry, Project, PurchaseLine, PurchaseOrder, Task
 from ..serializers import EntrySerializer, PurchaseSerializer, TaskSerializer
+from . import boss_approval
 from .bom import allocations, line_supply, shortage
 from .common import ZERO
 from .execution import with_task_flags
@@ -36,6 +37,7 @@ from .payment_terms import AWAITING_TRIGGER, due_entries, with_sources
 from .purchase_reversals import pending_by_order, pending_orders
 from .revisions import PARTS_READERS, open_parts, pending_reviews
 from .supply import applicants_by_purchase
+from .supply import total as purchase_total
 from .task_supervision import supervised_tasks
 
 
@@ -252,6 +254,7 @@ def summary(request):
         'acceptance_bills',
         'inbox_files',
         'partner_bank_changes',
+        'boss_approvals',
         'quoted_sales',
         'sale_receivables',
         'handover_projects',
@@ -495,6 +498,14 @@ def summary(request):
             )
         else:
             approvals = approvals.exclude(final)
+        if not has_role(user, boss_approval.DECIDERS):
+            # 超过总经理审批金额的，一级批过以后只留给总经理。
+            for_boss = [
+                row.pk
+                for row in approvals.filter(final)
+                if boss_approval.purchase_line(row, purchase_total(row)) is not None
+            ]
+            approvals = approvals.exclude(pk__in=for_boss)
         if not has_role(user, ADMIN):
             approvals = approvals.exclude(final & Q(first_approved_by=user))
         # 后端禁止申请人（创建、最近提交或改过数量/单价的人）审批自己的采购；管理员可按例外批准，保留并标注。
@@ -596,6 +607,10 @@ def summary(request):
         )
         entries = due_entries(entries, timezone.localdate())
         result['settlements'] = bucket(entries, EntrySerializer, 'settlements')
+    if wanted('boss_approvals') and has_role(user, boss_approval.DECIDERS):
+        to_decide = boss_approval.waiting(user)
+        if to_decide:
+            result['boss_approvals'] = bucket(to_decide, Plain, 'boss_approvals')
     if has_role(user, FINANCE | MANAGERS):
         from ..api.reconciliation import BankSerializer, ReconciliationSerializer, bank_list
         from ..models import BankRecord, Reconciliation

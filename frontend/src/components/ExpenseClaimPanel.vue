@@ -398,6 +398,7 @@ void load()
       <el-table-column label="状态" width="110">
         <template #default="{ row }">
           <span class="claim-badge" :class="statusTone(row.status)">{{ row.status_label }}</span>
+          <small v-if="row.boss_approval" class="record-secondary">{{ row.boss_approval }}</small>
           <small v-if="row.pay_date" class="record-secondary">{{ row.pay_date }}</small>
         </template>
       </el-table-column>
@@ -421,6 +422,7 @@ void load()
           <strong>[{{ row.category_label }}] {{ row.title }}</strong>
           <span class="claim-badge" :class="statusTone(row.status)">{{ row.status_label }}</span>
         </div>
+        <p v-if="row.boss_approval" class="record-secondary">{{ row.boss_approval }}</p>
         <p class="record-secondary">{{ row.code }} · {{ row.applicant_name }} · {{ row.expense_date }} · <strong>¥ {{ money(row.amount) }}</strong></p>
         <p class="record-secondary">{{ row.project_code ? `${row.project_code} ${row.project_name}` : '公司日常费用' }}<template v-if="row.task_title"> · {{ row.task_title }}</template> · {{ projectSource(row) }}</p>
         <div class="claim-actions">

@@ -352,7 +352,11 @@ class PurchaseView(ImportableMixin, ReadView):
         require_project(request.user, purchase.project, MONEY_READERS | PURCHASE_APPROVERS)
         report = budgets.purchase_visibility(request.user, budgets.purchase_check(purchase), purchase.project)
         # BOM 复核与预算快照分开返回：不进入 snapshot，超 BOM 只提示审批人，不改变预算拦截口径。
+        from ..services.boss_approval import is_boss, purchase_line, purchase_reason
         from ..services.procurement_rules import agreement_overruns, rules
+
+        amount = supply.total(purchase)
+        boss_line = purchase_line(purchase, amount)
 
         # 二级审批金额线与协议价超出明细一并返回，审批对话框只读这一个接口。
         return Response(
@@ -360,6 +364,10 @@ class PurchaseView(ImportableMixin, ReadView):
                 **report,
                 **supply.bom_review(purchase),
                 'second_approval_amount': rules()['second_approval_amount'],
+                # 还要总经理批时的金额线；当前用户就是总经理时，批准即生效。
+                'boss_line': None if boss_line is None else str(boss_line),
+                'boss_reason': '' if boss_line is None else purchase_reason(purchase, amount, boss_line),
+                'is_boss': is_boss(request.user),
                 'agreement_overruns': agreement_overruns(purchase),
             }
         )

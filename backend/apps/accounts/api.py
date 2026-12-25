@@ -3,6 +3,7 @@ from ipaddress import ip_address
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import AuthenticationFailed, ValidationError
@@ -386,6 +387,83 @@ class UserSerializer(serializers.ModelSerializer):
         return instance
 
 
+def write_account(actor, key, operation, payload, execute):
+    """用户新增和修改沿用业务写入的幂等链路：同一操作标识的重试回放首次结果（含 201），不再报重名。"""
+
+    def authorize(user):
+        # 与管理员删除用户共用公司行锁：等并发的角色变更提交后再按最新角色授权，保留最后管理员保护。
+        Company.objects.select_for_update().get(pk=1)
+        user.refresh_from_db()
+        require_role(user, ADMIN)
+
+    return perform(actor=actor, key=key, operation=operation, payload=payload, authorize=authorize, execute=execute)
+
+
+def update_account(actor, key, pk, data_in):
+    """修改账号：页面直接保存和总经理批准后办理共用。"""
+    from apps.business.services.deletions import visible_rows
+
+    target = get_object_or_404(visible_rows(User.objects.all()), pk=pk)
+
+    def execute(actor):
+        user = User.objects.select_for_update().get(pk=target.pk)
+        serializer = UserSerializer(user, data=data_in, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        target_roles = {data.get('role', role(user)), *data.get('additional_roles', user.additional_roles)}
+        removing_admin = (not data.get('is_active', user.is_active)) or 'admin' not in target_roles
+        if user.is_active and has_role(user, ADMIN) and removing_admin:
+            other_admin = (
+                User.objects.filter(is_active=True)
+                .filter(Q(role='admin') | Q(additional_roles__contains=['admin']) | Q(is_superuser=True))
+                .exclude(pk=user.pk)
+                .exists()
+            )
+            if not other_admin:
+                raise ValidationError('至少保留一位启用的管理员。')
+        if (
+            has_role(user, OPERATION_ROLES)
+            and data.get('is_active', user.is_active)
+            and not (target_roles & OPERATION_ROLES)
+        ):
+            from apps.business.models import Project
+
+            supervising = [
+                project.code
+                for project in Project.objects.filter(status__in=['active', 'delivering', 'warranty'])
+                .exclude(task_supervisors={})
+                .only('code', 'task_supervisors')
+                .order_by('code')
+                if user.pk in project.task_supervisors.values()
+            ]
+            if supervising:
+                codes = '、'.join(supervising[:5]) + (' 等' if len(supervising) > 5 else '')
+                raise Conflict(f'该人员仍是项目 {codes} 的专业主管，请先在项目中调整专业主管设置，再移除其业务岗位。')
+        previous_reports = user.management_reports
+        previous_roles = sorted(roles(user))
+        previous = (user.is_active, user.wecom_userid)
+        serializer.save()
+        AuditLog.objects.create(
+            actor=actor,
+            operation='user.update',
+            resource=f'user:{user.pk}',
+            detail={
+                'fields': sorted(k for k in data if k != 'password'),
+                'management_reports': {'before': previous_reports, 'after': user.management_reports},
+                'roles': {'before': previous_roles, 'after': sorted(roles(user))},
+                'login_reset': 'password' in data,
+                'disabled': previous[0] and not user.is_active,
+                'wecom_changed': previous[1] != user.wecom_userid,
+            },
+        )
+        if 'password' in data:
+            # 重设密码同时解除连续失败造成的登录暂停（提交后由 User.save 清除），回执里就按已解除返回。
+            return {**serializer.data, 'login_locked_until': None}
+        return serializer.data
+
+    return write_account(actor, key, 'user.update', {'user': pk, 'data': receipt_data(data_in)}, execute)
+
+
 class UserView(
     PermissionMixin,
     mixins.ListModelMixin,
@@ -418,21 +496,12 @@ class UserView(
         return queryset
 
     def _write(self, request, operation, payload, execute):
-        """用户新增和修改沿用业务写入的幂等链路：同一操作标识的重试回放首次结果（含 201），不再报重名。"""
-
-        def authorize(actor):
-            # 与管理员删除用户共用公司行锁：等并发的角色变更提交后再按最新角色授权，保留最后管理员保护。
-            Company.objects.select_for_update().get(pk=1)
-            actor.refresh_from_db()
-            require_role(actor, ADMIN)
-
-        return perform(
-            actor=request.user,
-            key=request.headers.get('Idempotency-Key'),
-            operation=operation,
-            payload={**payload, 'data': receipt_data(request.data)},
-            authorize=authorize,
-            execute=execute,
+        return write_account(
+            request.user,
+            request.headers.get('Idempotency-Key'),
+            operation,
+            {**payload, 'data': receipt_data(request.data)},
+            execute,
         )
 
     def create(self, request, *args, **kwargs):
@@ -451,61 +520,8 @@ class UserView(
         return Response(self._write(request, 'user.create', {}, execute), status=201)
 
     def update(self, request, *args, **kwargs):
-        def execute(actor):
-            user = User.objects.select_for_update().get(pk=self.get_object().pk)
-            serializer = self.get_serializer(user, data=request.data, partial=True)
-            serializer.is_valid(raise_exception=True)
-            data = serializer.validated_data
-            target_roles = {data.get('role', role(user)), *data.get('additional_roles', user.additional_roles)}
-            removing_admin = (not data.get('is_active', user.is_active)) or 'admin' not in target_roles
-            if user.is_active and has_role(user, ADMIN) and removing_admin:
-                other_admin = (
-                    User.objects.filter(is_active=True)
-                    .filter(Q(role='admin') | Q(additional_roles__contains=['admin']) | Q(is_superuser=True))
-                    .exclude(pk=user.pk)
-                    .exists()
-                )
-                if not other_admin:
-                    raise ValidationError('至少保留一位启用的管理员。')
-            if (
-                has_role(user, OPERATION_ROLES)
-                and data.get('is_active', user.is_active)
-                and not (target_roles & OPERATION_ROLES)
-            ):
-                from apps.business.models import Project
-
-                supervising = [
-                    project.code
-                    for project in Project.objects.filter(status__in=['active', 'delivering', 'warranty'])
-                    .exclude(task_supervisors={})
-                    .only('code', 'task_supervisors')
-                    .order_by('code')
-                    if user.pk in project.task_supervisors.values()
-                ]
-                if supervising:
-                    codes = '、'.join(supervising[:5]) + (' 等' if len(supervising) > 5 else '')
-                    raise Conflict(
-                        f'该人员仍是项目 {codes} 的专业主管，请先在项目中调整专业主管设置，再移除其业务岗位。'
-                    )
-            previous_reports = user.management_reports
-            previous_roles = sorted(roles(user))
-            serializer.save()
-            AuditLog.objects.create(
-                actor=actor,
-                operation='user.update',
-                resource=f'user:{user.pk}',
-                detail={
-                    'fields': sorted(k for k in data if k != 'password'),
-                    'management_reports': {'before': previous_reports, 'after': user.management_reports},
-                    'roles': {'before': previous_roles, 'after': sorted(roles(user))},
-                },
-            )
-            if 'password' in data:
-                # 重设密码同时解除连续失败造成的登录暂停（提交后由 User.save 清除），回执里就按已解除返回。
-                return {**serializer.data, 'login_locked_until': None}
-            return serializer.data
-
-        return Response(self._write(request, 'user.update', {'user': self.kwargs.get('pk')}, execute))
+        key = request.headers.get('Idempotency-Key')
+        return Response(update_account(request.user, key, self.kwargs.get('pk'), request.data))
 
     @action(detail=True, methods=['post'], url_path='unlock-login')
     def unlock_login(self, request, pk=None):

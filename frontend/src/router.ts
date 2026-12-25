@@ -20,7 +20,11 @@ export const router = createRouter({
     { path: '/projects', component: () => import('./views/ProjectsPage.vue') },
     { path: '/bom', component: () => import('./views/BOMPage.vue') },
     { path: '/tracking', component: () => import('./views/MaterialTrackingPage.vue') },
-    { path: '/purchases', component: () => import('./views/PurchasesPage.vue') },
+    {
+      // 管控规则已移到设置，旧链接和收藏继续能用。
+      path: '/purchases', component: () => import('./views/PurchasesPage.vue'),
+      beforeEnter: (to) => to.query.section === 'rules' ? { path: '/settings', query: { section: 'rules' } } : true,
+    },
     { path: '/purchases/:id(\\d+)', component: () => import('./views/RecordPage.vue') },
     { path: '/purchases/statement-print', component: () => import('./views/StatementPrintPage.vue') },
     // 能看采购单不等于能预览合同（仓管）：路由与「预览采购合同」入口用同一判定，不让人进页面再被服务端拒绝。

@@ -601,7 +601,7 @@ class AuthenticationTests(TestCase):
         self.assertFalse(AuditLog.objects.filter(operation='user.unlock_login').exists())
 
     @override_settings(APP_ENVIRONMENT='production')
-    def test_password_reset_lifts_the_login_lock(self):
+    def test_login_reset_lifts_the_login_lock(self):
         """锁定提示让用户找管理员重设密码：网页重设、本人修改、服务器 changepassword 都经 User.save，提交后同时解除。"""
         self.lock('member')
         self.login('admin', remote_addr='192.0.2.30')

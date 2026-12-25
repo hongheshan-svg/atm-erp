@@ -38,6 +38,7 @@ from .services import payment_terms
 from .services.common import ZERO, live_receipts, move_day, price_text, rounded
 from .services.execution import stage_cancel_block
 from .services.finance import balance, paid
+from .services.procurement_rules import stock_reviewing
 from .services.task_supervision import can_confirm_task, supervisor_id
 from .task_milestones import AUTOMATIC, PRE_SHIPMENT, node_label, stage_label
 
@@ -544,6 +545,10 @@ class PurchaseSerializer(serializers.ModelSerializer):
         user = self.context['request'].user
         if obj.first_approved_by_id:
             # 已过一级审批、待终审：只有经理或管理员，且一级审批人本人只有管理员可例外终审。
+            from .services import boss_approval, supply
+
+            if not has_role(user, boss_approval.DECIDERS) and boss_approval.purchase_line(obj, supply.total(obj)):
+                return False
             return project_allowed(user, obj.project, MANAGERS, stock_pool=True) and (
                 user.pk != obj.first_approved_by_id or has_role(user, {'admin'})
             )
@@ -652,6 +657,13 @@ class StockSerializer(MoneyFilter, serializers.ModelSerializer):
     product_category = serializers.CharField(source='item.product_category', read_only=True)
     # 库存列表按库位行附带最近一次采购合格入库日期（列表查询注解，不另存字段）。
     last_received_date = serializers.DateField(read_only=True, default=None)
+    # 启用库存差异审核后经理也能盘点；列表各行相同，只读一次设置。
+    manager_count = serializers.SerializerMethodField()
+
+    def get_manager_count(self, stock) -> bool:
+        if not hasattr(self, '_manager_count'):
+            self._manager_count = stock_reviewing()
+        return self._manager_count
 
     class Meta:
         model = Stock
@@ -671,6 +683,7 @@ class StockSerializer(MoneyFilter, serializers.ModelSerializer):
             'quantity',
             'value',
             'last_received_date',
+            'manager_count',
             'updated_at',
         ]
 

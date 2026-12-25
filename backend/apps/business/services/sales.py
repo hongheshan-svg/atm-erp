@@ -11,6 +11,7 @@ from apps.core.permissions import SALES, SALES_ADMINS, has_role, require_project
 
 from ..models import Entry, Invoice, Partner, Project, SalesOrder
 from . import finance, projects
+from .boss_approval import require_sale_approval, sale_quoted, target_closed
 from .common import ZERO, audit, day, event_date, fields, identity, integer, lookup, number, rows, save, state, text
 
 DETAIL_FIELDS = {'name', 'customer', 'manager', 'requirements', 'due_date', 'equipment_quantity', 'warranty_months'}
@@ -77,6 +78,7 @@ def create(actor, key, data):
             sale.estimated_by = user
         sale.status = 'quoted'
         save(sale, user)
+        sale_quoted(user, sale)
         return audit(
             user,
             'sale.quote',
@@ -191,6 +193,7 @@ def quote(actor, key, sale_id, data):
             sale.estimated_by = user
         sale.status = 'quoted'
         save(sale, user)
+        sale_quoted(user, sale)
         return audit(
             user,
             'sale.quote',
@@ -236,6 +239,7 @@ def edit(actor, key, sale_id, data):
         sale.status = 'draft'
         sale.quote_amount = ZERO
         save(sale, user)
+        target_closed(user, sale, '销售单已修改，请重新报价')
         return audit(user, 'sale.edit', sale, before=before, after=after, previous_quote=previous_quote, reason=reason)
 
     return action(actor, key, 'sale.edit', sale_id, data, execute)
@@ -299,6 +303,7 @@ def sign(actor, key, sale_id, data):
             },
         )
         state(sale, {'quoted'})
+        require_sale_approval(user, sale)
         # Serialize contract identifiers with the existing sales numbering lock.
         CodeRule.objects.select_for_update().get(key='sale')
         sale.contract_number = text(data, 'contract_number', default='', maximum=80) or None
@@ -700,6 +705,7 @@ def cancel(actor, key, sale_id, data):
             raise Conflict('请先在售前项目解除关联，再取消销售单。')
         sale.status = 'cancelled'
         save(sale, user)
+        target_closed(user, sale, f'销售单已取消：{reason}')
         return audit(user, 'sale.cancel', sale, reason=reason)
 
     return action(actor, key, 'sale.cancel', sale_id, data, execute)

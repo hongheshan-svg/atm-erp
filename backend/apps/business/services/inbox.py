@@ -51,7 +51,18 @@ from apps.core.permissions import ADMIN, GENERAL_MANAGERS, has_role, require_rol
 from apps.core.wecom import notify_on_commit, users_with_roles
 
 from ..models import BankMatch, BankRecord, Entry, InboxEntry, InboxFile, InboxFolder, Invoice, Project
-from . import bank_balance, bank_import, bank_suggest, banking, finance, inbox_papers, invoices, sheets, transfers
+from . import (
+    bank_balance,
+    bank_import,
+    bank_suggest,
+    banking,
+    change_approval,
+    finance,
+    inbox_papers,
+    invoices,
+    sheets,
+    transfers,
+)
 from .common import audit, fields, identity, lookup, save, text
 from .invoice_matching import Matcher
 
@@ -1031,6 +1042,15 @@ def revert(actor, file_id, data):
             raise Conflict('表格导入的是普通单据，不能整份撤销，请在对应模块里逐条作废或删除。')
         if file.status != Status.DONE:
             raise Conflict('这份文件没有已入账的内容可以撤销。')
+        change_approval.review(
+            actor,
+            'inbox.revert',
+            {'file': file.pk, 'reason': reason, 'void_records': void_records},
+            'boss_reversal',
+            f'整份撤销：{file.original_name}',
+            f'冲回这份文件入账的收付款和发票{"，连同银行流水一起作废" if void_records else ""}。原因：{reason}',
+            again='since' in data,
+        )
         since, more = _since(data) or timezone.now(), False
         booked = Q(state__in=[State.POSTED, State.LINK])
         rows = file.entries.filter(updated_at__lt=since).filter(
@@ -1042,7 +1062,7 @@ def revert(actor, file_id, data):
                 more = True
                 break
             try:
-                with transaction.atomic():
+                with transaction.atomic(), change_approval.running():
                     _undo(actor, entry, reason, void_records)
             except APIException as exc:
                 _record(actor, entry, note=f'撤销没成功：{_reason(exc)}')

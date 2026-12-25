@@ -59,6 +59,7 @@ from .common import (
     state,
     text,
 )
+from .procurement_rules import require_stock_review, stock_roles
 
 REWORK_ROLES = {'rework_stock': 'stock', 'rework_issued': 'issued'}
 SOURCE_LABELS = dict(RevisionDisposition.Source.choices)
@@ -752,8 +753,8 @@ def dispose(actor, key, change_id, data):
             raise ValidationError({'source': '请选择在库或已领用的旧版。'})
         if kind not in KIND_LABELS or (source == 'issued' and kind != 'scrap'):
             raise ValidationError({'kind': '在库旧版可报废或留作备件；已领用（已装机）的旧版只能登记报废。'})
-        if source == 'stock' and not has_role(user, WAREHOUSE):
-            raise PermissionDenied('在库旧版的报废和留作备件由仓管登记。')
+        if source == 'stock' and not has_role(user, stock_roles(WAREHOUSE)):
+            raise PermissionDenied('在库旧版的报废和留作备件由仓管登记，金额较大的由经理登记。')
         qty = number(data.get('quantity'), 'quantity', 3, positive=True)
         reason = text(data, 'reason')
         lock_items({change.old_item_id})
@@ -762,6 +763,7 @@ def dispose(actor, key, change_id, data):
             raise Conflict(f'{SOURCE_LABELS[source]}旧版待处理只有 {pending}，请刷新后重试。')
         if source == 'stock' and kind == 'scrap':
             moves = take_stock(user, project, change.old_item, qty, kind='scrap', reason=f'旧版报废：{reason}')
+            require_stock_review(user, sum((move.value for move in moves), ZERO), '本次报废')
             records = [
                 save(
                     RevisionDisposition(
@@ -877,12 +879,14 @@ def receive_rework(user, project, line, qty, purchase):
 def review(actor, key, purchase_id, data):
     """采购处理换版改单：按新图确认（调高单价须采购审批权限、独立审批与预算复核）或取消余量。"""
     from . import budgets
+    from .boss_approval import require_for_increase
     from .supply import (
         cancel_lines,
         over_budget_adjusters,
         purchase_action,
         purchase_applicants,
         review_budget_adjusters,
+        total,
     )
 
     def execute(user, purchase):
@@ -965,7 +969,10 @@ def review(actor, key, purchase_id, data):
                             '请交由其他有权限的人员审批，管理员例外须填写原因。',
                             reason_required='管理员调整预算后确认本次调价，必须填写例外审批原因并保留审计。',
                         )
+                raised = total(purchase) + delta
                 audit_extra.update(
+                    boss_approved=require_for_increase(user, purchase, raised, reason),
+                    amount=str(raised),
                     self_approval=self_approval,
                     over_budget=over_budget,
                     budget_adjuster_approval=budget_adjuster_approval,

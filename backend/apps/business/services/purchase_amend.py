@@ -99,8 +99,9 @@ def form(actor, purchase_id):
 
 
 def amend(actor, key, purchase_id, data):
+    from .boss_approval import require_for_increase
     from .budgets import analysis
-    from .supply import purchase_action, purchase_applicants
+    from .supply import purchase_action, purchase_applicants, total
 
     def execute(user, purchase):
         fields(data, {'expected_updated_at', 'reason', 'lines'})
@@ -175,7 +176,9 @@ def amend(actor, key, purchase_id, data):
             entry.amount += delta
             save(entry, user)
         budget = None
+        agreed = None
         if increase:
+            agreed = require_for_increase(user, purchase, total(purchase), reason)
             report = analysis(purchase.project)
             if report['over_budget']:
                 raise Conflict(
@@ -194,6 +197,7 @@ def amend(actor, key, purchase_id, data):
             after_payable=str(entry.amount) if entry else None,
             increase=increase,
             self_approval=self_approval,
+            boss_approved=agreed,
             budget_check=budget,
         )
 

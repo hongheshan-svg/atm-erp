@@ -1977,6 +1977,20 @@ class ReceivableTriggerTests(ExecutionFixtures, TestCase):
         self.assertEqual(result['entries'], [])
         self.assertEqual(self.entry('发货款').due_date, agreed)
 
+    def test_ship_date_correction_that_delays_payment_waits_for_the_general_manager(self):
+        _, first = self.shipped_with_terms()
+        today = date.fromisoformat(TODAY)
+        self.post('admin', 'procurement-rules/', {'boss_due_date': True})
+        self.correct(first, today - timedelta(days=5), adjust_due_dates=True)
+        self.correct(first, today - timedelta(days=2), adjust_due_dates=True, status=409)
+        first.refresh_from_db()
+        self.assertEqual(first.shipped_date, today - timedelta(days=5))
+        approval = self.get('general_manager', 'boss-approvals/')['results'][0]['id']
+        self.post('general_manager', f'boss-approvals/{approval}/approve/', {})
+        first.refresh_from_db()
+        self.assertEqual(first.shipped_date, today - timedelta(days=2))
+        self.assertEqual(self.entry('发货款').due_date, today + timedelta(days=28))
+
     def test_missed_due_date_recalculation_can_be_done_later(self):
         _, first = self.shipped_with_terms()
         today = date.fromisoformat(TODAY)

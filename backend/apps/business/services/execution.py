@@ -483,6 +483,10 @@ def readiness(user, project):
         result['ship'] = ship_checks(project)
         if project_allowed(user, project, MONEY_READERS):
             result['ship'].append(receivable_check(project))
+        from .boss_approval import is_boss, shipment_state
+
+        # 有逾期款要总经理放行：needed 时页面给出申请入口；总经理本人登记不用申请。
+        result['release'] = '' if is_boss(user) else shipment_state(project)
     if project.status == 'delivering':
         result['accept'] = acceptance_checks(project)
     if project.status == ('warranty' if project.requires_delivery else 'active'):
@@ -1092,8 +1096,10 @@ def ship(actor, key, project_id, data):
             else assignee(project, project.manager_id, key, missing=f'项目负责人已停用，请指定{label}。')
             for key, label in [('installer', '安装人'), ('acceptor', '验收负责人')]
         )
+        from .boss_approval import require_release
         from .delivery_ledger import serial_text
 
+        require_release(user, project)
         delivery = save(
             Delivery(
                 code=CodeRule.generate_code('delivery', custom=text(data, 'code', default='', maximum=30)),

@@ -52,7 +52,7 @@ from .common import (
     state,
     text,
 )
-from .procurement_rules import reserved_release, rules
+from .procurement_rules import require_stock_review, reserved_release, rules, stock_roles
 
 
 def take_value(stock, qty):
@@ -112,6 +112,7 @@ def register(actor, key, data):
         qty = number(data.get('quantity'), 'quantity', 3, positive=True)
         value = number(rounded(qty * purchase_price(data.get('unit_cost'), 'unit_cost')), 'value')
         reason = text(data, 'reason')
+        require_stock_review(user, value, '登记实物')
         location = location_value(data)
         stock = lock_stocks([line.item_id], location, user)[line.item_id]
         kind = 'count' if stock.moves.exists() else 'opening'
@@ -138,7 +139,7 @@ def register(actor, key, data):
         return {**result, 'shortage': str(line_shortage(line)), 'other_projects': others}
 
     return project_action(
-        actor, key, 'stock.register', bom_line.project_id, data, WAREHOUSE | {'purchase_manager'}, execute
+        actor, key, 'stock.register', bom_line.project_id, data, stock_roles(WAREHOUSE | {'purchase_manager'}), execute
     )
 
 
@@ -167,6 +168,7 @@ def count(actor, key, stock_id, data):
                 raise ValidationError({'unit_cost': '只有零库存盘盈可由管理员指定成本。'})
             value = rounded(stock.value * qty / stock.quantity) if stock.quantity else ZERO
         delta_qty, delta_value = qty - stock.quantity, value - stock.value
+        require_stock_review(user, delta_value, '本次盘点')
         if delta_qty:
             stock.quantity, stock.value = qty, value
             save(stock, user)
@@ -178,7 +180,7 @@ def count(actor, key, stock_id, data):
         key=key,
         operation='stock.count',
         payload={'stock': stock_id, 'data': data},
-        authorize=lambda user: require_role(user, WAREHOUSE),
+        authorize=lambda user: require_role(user, stock_roles(WAREHOUSE)),
         execute=execute,
     )
 

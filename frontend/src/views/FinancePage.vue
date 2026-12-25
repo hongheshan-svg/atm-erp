@@ -13,6 +13,7 @@ import ExpenseClaimPanel from '../components/ExpenseClaimPanel.vue'
 import CompanyExpensePanel from '../components/CompanyExpensePanel.vue'
 import BankBatchReviewBar from '../components/BankBatchReviewBar.vue'
 import AcceptanceBillSummary from '../components/AcceptanceBillSummary.vue'
+import BossApprovals from '../components/BossApprovals.vue'
 import VoucherPanel from '../components/VoucherPanel.vue'
 
 const route = useRoute()
@@ -35,6 +36,7 @@ const tabs = computed(() => [
   { key: 'four-flow', label: '四流合一进度' },
   ...(can(['admin', 'finance']) || reports() ? [{ key: 'cashflow', label: '现金流预测' }] : []),
   { key: 'reconciliations', label: '付款与退款对账', resources: ['reconciliations'] },
+  ...(can(['admin', 'general_manager', 'finance']) ? [{ key: 'approvals', label: '总经理审批' }] : []),
   { key: 'payments', label: '收付款流水', resources: ['payments'] },
   { key: 'invoices', label: '发票台账' },
   { key: 'expenses', label: '报销与公司费用' },
@@ -84,6 +86,9 @@ const tabs = computed(() => [
           :revision="revision"
           @changed="refresh"
         />
+      </template>
+      <template #approvals>
+        <BossApprovals :revision="revision" @changed="refresh" />
       </template>
       <template #payments>
         <ResourcePanel

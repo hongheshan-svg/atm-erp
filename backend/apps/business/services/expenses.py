@@ -24,6 +24,7 @@ from apps.core.permissions import (
 
 from ..models import CompanyExpense, Entry, ExpenseClaim, HRRequest, Payment, Project, Task, TimeEntry
 from . import paper_reading, tabular
+from .boss_approval import approval_label, expense_created, target_closed
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, state, text
 
 CLAIM_CATEGORY_LABELS = dict(ExpenseClaim.Category.choices)
@@ -50,6 +51,7 @@ def serialize_company_expense(exp):
         'note': exp.note,
         'cancelled': exp.cancelled,
         'cancel_reason': exp.cancel_reason,
+        'boss_approval': approval_label(exp),
         'bank_matched': f'{rounded(matched):.2f}',
         'bank_unmatched': f'{rounded(max(ZERO, exp.amount - matched)):.2f}',
         'created_by_name': (exp.created_by.display_name or exp.created_by.username) if exp.created_by_id else '',
@@ -137,6 +139,7 @@ def create_company_expense(actor, key, data):
         audit(
             user, 'companyexpense.create', exp, category=category, title=title, amount=str(amount), date=str(exp_date)
         )
+        expense_created(user, exp)
         return serialize_company_expense(exp)
 
     return perform(
@@ -163,6 +166,7 @@ def cancel_company_expense(actor, key, expense_id, data):
         exp.cancelled = True
         exp.cancel_reason = reason
         save(exp, user)
+        target_closed(user, exp, f'费用已取消：{reason}')
         audit(user, 'companyexpense.cancel', exp, reason=reason)
         return serialize_company_expense(exp)
 
@@ -230,6 +234,7 @@ def serialize_claim(claim, user=None):
         'detail': claim.detail,
         'status': claim.status,
         'status_label': CLAIM_STATUS_LABELS.get(claim.status, claim.status),
+        'boss_approval': approval_label(claim) if claim.status == ExpenseClaim.Status.APPROVED else '',
         'approver_name': (claim.approver.display_name or claim.approver.username) if claim.approver_id else '',
         'approved_at': claim.approved_at.isoformat() if claim.approved_at else None,
         'approval_note': claim.approval_note,
@@ -594,6 +599,12 @@ def approve_claim(actor, key, claim_id, data):
         audit(user, 'expenseclaim.approve', claim, code=claim.code, self_approved=self_approve, reason=note)
         from apps.core import wecom
 
+        from .boss_approval import claim_approved
+
+        if claim_approved(user, claim):
+            # 超过总经理审批金额：先由总经理批，批准后再通知财务核付。
+            return serialize_claim(claim, user)
+
         wecom.notify_on_commit(
             wecom.users_with_roles(FINANCE, exclude_ids={user.pk}),
             f'报销已审核待核付：{claim.code}',
@@ -631,6 +642,7 @@ def reject_claim(actor, key, claim_id, data):
         claim.status = ExpenseClaim.Status.REJECTED
         claim.approval_note = reason
         save(claim, user)
+        target_closed(user, claim, f'报销已退回：{reason}')
         audit(user, 'expenseclaim.reject', claim, code=claim.code, reason=reason)
         return serialize_claim(claim, user)
 
@@ -697,6 +709,9 @@ def pay_claim(actor, key, claim_id, data):
         from .procurement_rules import require_separate_payer
 
         require_separate_payer(user, claim.amount, {claim.approver_id}, '本报销单')
+        from .boss_approval import require_claim
+
+        require_claim(user, claim)
         applicant_name = claim.applicant.display_name or claim.applicant.username
         cat_label = CLAIM_CATEGORY_LABELS.get(claim.category, claim.category)
         if project is not None:

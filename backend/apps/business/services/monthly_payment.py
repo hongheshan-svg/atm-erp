@@ -17,7 +17,7 @@ from apps.core.permissions import FINANCE, require_role
 
 from ..bank_codes import masked
 from ..models import AcceptanceBill, BankAccount, BankRecord, Entry, Partner, Payment, Reconciliation
-from . import bank_identity, banking, bill_identity, bills, finance, payment_terms, reconciliation
+from . import bank_identity, banking, bill_identity, bills, boss_approval, finance, payment_terms, reconciliation
 from .common import ZERO, event_date, fields, identity, lookup, number, text
 from .monthly import bounds, lock_projects
 
@@ -131,9 +131,18 @@ def options(user, supplier, month):
     ]
     paid = Payment.objects.filter(entry__purchase__supplier_id=supplier)
     on_statements = paid.filter(reconciliation__in=statements) | paid.filter(reversal_of__reconciliation__in=statements)
+    # 超过总经理审批金额、还没批的，登记前就说明；已经付出去的流水和票据仍可核销。
+    planned = [
+        (statement.entry, boss_approval.spent(statement.entry) + Decimal(row['available']))
+        for row in orders
+        for statement in statements
+        if statement.pk == row['reconciliation']
+    ]
+    missing = [] if boss_approval.is_boss(user) else boss_approval.missing(planned)
     return {
         'supplier': supplier,
         'month': month,
+        'approval_notice': boss_approval.why_not(missing) if missing else '',
         'approved': f'{sum((s.approved_amount for s in statements), ZERO):.2f}',
         'available': f'{sum((Decimal(row["available"]) for row in orders), ZERO):.2f}',
         'paid': by_method(on_statements),
@@ -278,6 +287,15 @@ def pay(actor, key, data):
             raise Conflict(f'各种方式合计 {total:.2f} 元，分到采购单合计 {planned:.2f} 元，两边要相等。')
         _load(lines)
         _split(lines, orders)
+        # 银行流水和票据是已经付出去的钱，不拦；手工登记的几张单合起来判断，不能拆小了绕过审批。
+        manual = {}
+        for line in lines:
+            for statement, part in line['parts'] if 'source' not in line else ():
+                paid = manual.get(statement.entry_id, (statement.entry, ZERO))[1]
+                manual[statement.entry_id] = (statement.entry, paid + part)
+        boss_approval.require_payment(
+            user, [(entry, boss_approval.spent(entry) + part) for entry, part in manual.values()]
+        )
         for index, line in enumerate(lines):
 
             def inner(name, index=index):
