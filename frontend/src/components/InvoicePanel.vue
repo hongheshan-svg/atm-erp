@@ -146,7 +146,7 @@ function openCreate(dir: 'output' | 'input') {
       { key: 'tax_amount', label: '税额（元，选填留空自动算）', optional: true },
       isOut
         ? remote('sale', '关联销售单（选填，选后自动带出客户与项目）', '/business/sales/', { optional: true })
-        : remote('purchase', '关联采购单（选填，选后自动带出供应商与项目）', '/business/purchases/', { optional: true }),
+        : remote('purchase', '采购单（选填，留空按已对账金额自动关联）', '/business/purchases/', { optional: true }),
       ...(isOut
         ? [remote('entry', '关联收款节点（选填，按预付款、验收款等节点开票）', '/business/entries/', {
             optional: true,
@@ -169,7 +169,7 @@ function openCreate(dir: 'output' | 'input') {
       type: 'info',
       text: isOut
         ? '登记后自动计入「客户对账 → 合同已开票 / 未开票」及销项税额汇总。'
-        : '登记后自动计入「供应商月度对账 → 累计已收票 / 未收票」；只有专票税额计入进项抵扣估算，普票请改选发票类型。',
+        : '只填供应商和金额就可以：登记后按已对账未开票的金额自动分到采购单，并计入「供应商月度对账」的已收票；还没对账的，采购完成对账后自动关联。只有专票税额计入进项抵扣估算，普票请改选发票类型。',
     },
   }
 }
@@ -216,9 +216,10 @@ function onImported() {
   void load()
 }
 
-function onSaved() {
+function onSaved(result?: Row) {
   choosing.value = null
-  ElMessage.success('发票台账已更新。')
+  if (result?.link_hint) ElMessage.warning({ message: `发票已登记，没有自动关联：${result.link_hint}。`, duration: 8000 })
+  else ElMessage.success(result?.auto_linked ? `发票已登记，自动关联 ${result.auto_linked}。` : '发票台账已更新。')
   emit('changed')
   void load()
 }

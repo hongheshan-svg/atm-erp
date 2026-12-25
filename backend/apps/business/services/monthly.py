@@ -89,6 +89,7 @@ def entry_totals(entry, month, *, excluded_statement=None):
 
 FACTS = ('opening', 'received', 'returned', 'paid')
 INVOICING = ('invoiced', 'uninvoiced')
+STATEMENT_MONTHS = 24
 STATEMENT_LABELS = {'pending': '未对账', 'confirmed': '已对账', 'changed': '对账后有变动'}
 
 
@@ -202,6 +203,35 @@ def purchase_facts(month, supplier=None):
     return result
 
 
+def confirmed_uninvoiced(supplier):
+    """[(月份, {采购单: 金额})]，从早到晚：采购已对账、供应商还没开票的金额，供应商据此开票，发票据此关联采购单。
+
+    对账后收退货有变动的月份不算；之后又退了货的，以现在还没收票的净收货为限。
+    """
+    statements = list(
+        SupplierStatement.objects.filter(supplier_id=supplier, void_reason='')
+        .select_related('created_by')
+        .order_by('-month')[:STATEMENT_MONTHS]
+    )
+    if not statements:
+        return []
+    today = purchase_facts(f'{timezone.localdate():%Y-%m}', supplier)
+    result, taken = [], {}
+    for statement in reversed(statements):
+        facts = purchase_facts(statement.month, supplier)
+        if statement_state(statement, supplier_totals(facts.values()).get(supplier))['status'] != 'confirmed':
+            continue
+        shares = {}
+        for pk, row in facts.items():
+            left = min(row['uninvoiced'], today[pk]['uninvoiced'] if pk in today else ZERO) - taken.get(pk, ZERO)
+            if left > 0:
+                shares[pk] = left
+                taken[pk] = taken.get(pk, ZERO) + left
+        if shares:
+            result.append((statement.month, shares))
+    return result
+
+
 def supplier_totals(purchases):
     """按供应商合计；一张采购单各项全为零时不计入，与 summary 的明细行一致。"""
     result = {}
@@ -221,10 +251,8 @@ def supplier_totals(purchases):
 
 
 def check_hash(totals):
-    """登记对账时核对页面上看到的金额是否仍是最新；不含每天变化的截至日期。"""
-    return fingerprint(
-        {key: format(totals[key] if totals else ZERO, '.2f') for key in (*FACTS, *INVOICING, 'paid_outside')}
-    )
+    """登记对账时核对页面上看到的金额是否仍是最新；不含每天变化的截至日期，也不含发票：先对账，后开票。"""
+    return fingerprint({key: format(totals[key] if totals else ZERO, '.2f') for key in (*FACTS, 'paid_outside')})
 
 
 def statement_state(statement, totals):
@@ -243,9 +271,7 @@ def statement_state(statement, totals):
         getattr(statement, key) == (totals[key] if totals else ZERO)
         for key in ('opening', 'received', 'returned', 'paid_outside')
     )
-    # 对账后补收发票是正常进展；未收票反而变多说明发票被作废，须重新核对。旧版本的登记没有记录收票情况，不比较。
-    if statement.uninvoiced is not None and totals and totals['uninvoiced'] > statement.uninvoiced:
-        unchanged = False
+    # 发票在对账之后才开，登记、作废或重开都不改变已确认的金额。
     status = 'confirmed' if unchanged else 'changed'
     actor = statement.created_by
     return {
@@ -273,9 +299,9 @@ def require_checked(supplier, month):
     """月结付款依据以采购完成对账为前提；调用前须已锁定相关项目。"""
     status = statement_of(supplier, month)['status']
     if status == 'pending':
-        raise Conflict(f'采购尚未完成该供应商 {month} 的对账，请采购核对收货和发票并点「对账」后再确认。')
+        raise Conflict(f'采购尚未完成该供应商 {month} 的对账，请采购核对收货、退货并点「对账」后再确认。')
     if status == 'changed':
-        raise Conflict(f'该供应商 {month} 对账后收退货、付款或发票有变动，请采购重新对账后再确认。')
+        raise Conflict(f'该供应商 {month} 对账后收退货或付款有变动，请采购重新对账后再确认。')
 
 
 def overview(user, month):
@@ -286,13 +312,17 @@ def overview(user, month):
     everything = supplier_totals(purchases)
     allowed = scoped_project_ids(user, PURCHASE_MONEY_READERS)
     visible = everything if allowed is None else supplier_totals(row for row in purchases if row['project'] in allowed)
-    partners = {row['id']: row for row in Partner.all_objects.filter(pk__in=visible).values('id', 'name', 'code')}
+    partners = {
+        row['id']: row
+        for row in Partner.all_objects.filter(pk__in=visible).values('id', 'name', 'code', 'invoice_type')
+    }
     statements = {row.supplier_id: row for row in live_statements(month)}
     rows = [
         {
             'supplier': pk,
             'supplier_name': partners[pk]['name'],
             'supplier_code': partners[pk]['code'],
+            'no_invoice': partners[pk]['invoice_type'] == 'none',
             'orders': total['orders'],
             'active': total['activity'] > 0,
             **{key: format(total[key], '.2f') for key in (*FACTS, 'closing', *INVOICING)},
@@ -646,7 +676,10 @@ def mark(user, supplier, month, totals, reason):
 
 
 def check(actor, key, data):
-    """采购核对收货和发票、与供应商账单一致后完成对账；本身不产生付款依据，财务据此确认并付款。"""
+    """采购核对收货、退货与供应商账单一致后完成对账，确认的金额就是供应商开票的依据。
+
+    先对账后开票，所以不看发票收没收齐。已经先到的发票在这里自动关联采购单；本身不产生付款依据。
+    """
 
     def execute(user):
         fields(data, {'supplier', 'month', 'expected_snapshot', 'reason'})
@@ -658,16 +691,14 @@ def check(actor, key, data):
         if totals is None:
             raise Conflict('该供应商本月没有收退货、付款或期初余额可核对。')
         if data.get('expected_snapshot') != check_hash(totals):
-            raise Conflict('收退货、付款或发票已变化，请刷新后重新核对。')
-        if totals['uninvoiced'] > 0 and not reason:
-            raise ValidationError(
-                {
-                    'reason': f'还有 {totals["uninvoiced"]:.2f} 元已收货未收票，请先登记发票；确实无票或暂不开票的，请写明原因。'
-                }
-            )
-        reason = reason or '收货、发票与供应商账单核对无误'
+            raise Conflict('收退货或付款已变化，请刷新后重新核对。')
+        from .invoices import link_waiting
+
+        reason = reason or '收货、退货与供应商账单核对无误'
         statement = mark(user, supplier, month, totals, reason)
-        return audit(
+        linked = link_waiting(user, supplier)
+        left = supplier_totals(purchase_facts(month, supplier).values())[supplier]['uninvoiced'] if linked else None
+        done = audit(
             user,
             'supplier.monthly_check',
             statement,
@@ -675,8 +706,10 @@ def check(actor, key, data):
             month=month,
             closing=str(totals['closing']),
             uninvoiced=str(totals['uninvoiced']),
+            linked_invoices=linked,
             reason=reason,
         )
+        return {**done, 'linked': linked, 'to_invoice': f'{totals["uninvoiced"] if left is None else left:.2f}'}
 
     return perform(
         actor=actor,
@@ -741,7 +774,7 @@ def confirm(actor, key, data):
             report['totals']['closing']
         ):
             raise Conflict('月度期末余额与供应商不一致，请核对原收退货或资金记录后重试。')
-        created = []
+        created, no_invoice = [], False
         if not report['rows']:
             raise Conflict('该供应商本月没有收退货、付款或期初余额可核对。')
         require_checked(supplier, report['month'])
@@ -759,6 +792,8 @@ def confirm(actor, key, data):
             snap = reconciliation.snapshot(provisional)
             eligible = Decimal(snap['eligible'])
             if eligible <= 0:
+                limit = snap['invoice_match']['limit']
+                no_invoice = no_invoice or (limit is not None and Decimal(limit) <= 0)
                 continue
             result = reconciliation.create(
                 user,
@@ -783,6 +818,8 @@ def confirm(actor, key, data):
                 checked=True,
             )
             created.append(result['id'])
+        if no_invoice and not created:
+            raise Conflict('对账金额已确认，供应商的发票还没到。公司规则要求见票付款，请登记发票后再确认。')
         from .boss_approval import statements_confirmed
 
         confirmed = reconciliation.Reconciliation.objects.filter(pk__in=created).select_related(

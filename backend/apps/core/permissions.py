@@ -41,7 +41,7 @@ GLOBAL_PROJECT_ROLES = {'admin', 'general_manager', 'purchaser', 'purchase_manag
 # 外加总经理和获报表授权的项目经理（见 can_read_stock_value）；普通项目经理只看负责或参与项目的金额，仓管不可见成本。
 STOCK_VALUE_READERS = {'admin', 'general_manager', 'finance', 'purchaser', 'purchase_manager'}
 PURCHASE_ROLES = {'purchaser', 'purchase_manager'}
-# 供应商月底对账由采购核对收货和发票后完成，财务据此确认并付款；项目经理只看得到部分项目，不能代表整家供应商对账。
+# 供应商月底对账由采购核对收货、退货后完成，供应商按确认的金额开票，财务据此确认并付款；项目经理只看得到部分项目，不能代表整家供应商对账。
 SUPPLIER_CHECKERS = ADMIN | PURCHASE_ROLES
 # 采购业务的岗位范围：所需角色含采购岗位、且只在采购、仓库、财务、工程岗位内取值的动作（采购单、补库、采购合同、
 # 图纸包等）才算采购业务；含普通成员、生产主管的通用项目范围，以及只含经理、财务的项目金额与维护动作都不算。

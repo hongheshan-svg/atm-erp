@@ -45,7 +45,7 @@ it('不选供应商列出当月全部供应商，采购核对后完成对账', a
   await button(wrapper, '对账')[0]!.trigger('click')
   const dialog = wrapper.getComponent(ActionDialog), command = dialog.props('command') as Command
   expect(command.path).toBe(`${PATH}check/`)
-  expect(command.notice?.text).toContain('由财务确认并付款')
+  expect(command.notice?.text).toContain('请与供应商对账单核对')
   expect(command.fields[0]).toMatchObject({ key: 'reason', optional: true })
   expect(command.prepare!({ reason: '' })).toMatchObject({ supplier: 1, expected_snapshot: 'h1' })
   dialog.vm.$emit('saved', { id: 9 })
@@ -56,17 +56,22 @@ it('不选供应商列出当月全部供应商，采购核对后完成对账', a
   wrapper.unmount()
 })
 
-it('发票未收齐时，对账必须写明原因', async () => {
+it('先对账后开票：没收到发票也能对账，完成后提示应开票金额', async () => {
   user.value = { id: 2, roles: ['purchase_manager'] }
-  vi.mocked(read).mockResolvedValue({ ...overview, rows: [row(1, '甲供应商', 'pending', '未对账', { invoiced: '300.00', uninvoiced: '200.00' })] })
+  const open = { invoiced: '300.00', uninvoiced: '200.00' }
+  vi.mocked(read).mockResolvedValue({ ...overview, rows: [row(1, '甲供应商', 'pending', '未对账', open), row(2, '乙供应商', 'confirmed', '已对账', open), row(3, '丙供应商', 'confirmed', '已对账'), row(4, '丁供应商', 'confirmed', '已对账', { ...open, no_invoice: true })] })
   const wrapper = mountPanel()
   await flushPromises()
+  expect(wrapper.text().match(/待供应商开票 200.00/g)).toHaveLength(1)
+  expect(wrapper.text().match(/发票已齐/g)).toHaveLength(1)
   await button(wrapper, '对账')[0]!.trigger('click')
-  const command = wrapper.getComponent(ActionDialog).props('command') as Command
-  expect(command.notice).toMatchObject({ type: 'warning' })
-  expect(command.notice?.text).toContain('200.00 元已收货未收票')
-  expect(command.fields[0]).toMatchObject({ key: 'reason', label: '发票未齐的原因' })
-  expect(command.fields[0]!.optional).toBeFalsy()
+  const dialog = wrapper.getComponent(ActionDialog), command = dialog.props('command') as Command
+  expect(command.notice?.type).toBe('info')
+  expect(command.notice?.text).toContain('按 200.00 元开票')
+  expect(command.fields[0]).toMatchObject({ key: 'reason', optional: true })
+  dialog.vm.$emit('saved', { id: 9, linked: 1, to_invoice: '200.00' })
+  await flushPromises()
+  expect(wrapper.text()).toContain('已把先到的 1 张发票关联到采购单。请供应商按 200.00 元开票')
   wrapper.unmount()
 })
 
@@ -107,10 +112,10 @@ it('财务不能代替采购对账，采购完成对账后才能确认付款', a
   for (const [status, count] of [['changed', 0], ['confirmed', 1]] as const) {
     await button(wrapper, '← 返回当月全部供应商')[0]!.trigger('click')
     await flushPromises()
-    current = detail(status, status === 'confirmed' ? { check_reason: '余款次月开票', checked_uninvoiced: '80.00' } : {})
+    current = detail(status, status === 'confirmed' ? { check_reason: '对账单 12 号' } : {})
     await open()
     expect(button(wrapper, '确认月度对账')).toHaveLength(count)
   }
-  expect(wrapper.text()).toContain('对账时未收票 80.00 元，采购说明：余款次月开票')
+  expect(wrapper.text()).toContain('对账金额已确认，发票已齐。采购备注：对账单 12 号')
   wrapper.unmount()
 })

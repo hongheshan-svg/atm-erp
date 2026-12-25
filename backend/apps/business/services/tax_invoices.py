@@ -471,8 +471,9 @@ def convert(upload, keys, tables=None):
         # 已登记的发票稍后会跳过，不能占用节点和余额。
         order = None
         if partner and not _registered(direction, number):
-            order = orders.find(direction, partner, note, total)
-        code = order['code'] if order else ''
+            order = orders.suggest(direction, partner, note, total)
+        # 分到几张采购单的不填单号，登记时按同样的规则自动分配。
+        code = order['target_code'] if order and order['target'] else ''
         data = {
             'direction': {'output': '销项开票', 'input': '进项收票'}.get(direction, ''),
             'invoice_type': _invoice_type(_text(row.get('发票票种'))),
@@ -495,7 +496,11 @@ def convert(upload, keys, tables=None):
                 'reason': reason,
                 'matches': {
                     'partner': name if partner else '',
-                    ('sale' if own_is_seller else 'purchase'): f'{order["name"]}（{order["basis"]}）' if order else '',
+                    (
+                        'sale' if own_is_seller else 'purchase'
+                    ): f'{order["target_name"] if order["target"] else order["target_code"]}（{order["basis"]}）'
+                    if order
+                    else '',
                     'entry': order['entry_title'] if order else '',
                 },
             }

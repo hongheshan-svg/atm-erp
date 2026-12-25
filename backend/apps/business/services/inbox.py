@@ -814,6 +814,8 @@ def _registered(invoice, matcher):
         return {**values, 'state': State.POSTED, 'note': f'已登记；「{partner.name}」没有待开票的单据，不用关联'}
     kind = '合同没开完票' if invoice['direction'] == Invoice.Direction.OUTPUT else '采购单没收完票'
     note = f'已登记；「{partner.name}」还有 {count} 张{kind}，请确认这张发票属于哪一张'
+    if invoice.get('link_hint'):
+        note = f'已登记；{invoice["link_hint"]}'
     return {**values, 'state': State.LINK, 'note': note}
 
 

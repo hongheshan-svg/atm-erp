@@ -1,4 +1,4 @@
-"""供应商月度对账：收件目录里和系统逐笔一致的对账单，票也齐了就登记“已对账”；不一致的发信请对方核对。
+"""供应商月度对账：收件目录里和系统逐笔一致的对账单，登记“已对账”，供应商再按确认的金额开票；不一致的发信请对方核对。
 
 比对只在读文件时做一次，这里登记前再确认收退货没有变过。财务确认和付款仍由人办。
 """
@@ -25,8 +25,6 @@ def _check(setting, file, supplier, month):
     totals = monthly.supplier_totals(monthly.purchase_facts(month, supplier.pk).values()).get(supplier.pk)
     if totals is None:
         return '本月没有可核对的往来'
-    if totals['uninvoiced'] > 0 and supplier.invoice_type != 'none':
-        return f'逐笔一致，但还有 {totals["uninvoiced"]:.2f} 元没收到发票，票到后自动登记'
     monthly.check(
         setting.actor,
         child_key('statement', file.pk),
@@ -34,8 +32,7 @@ def _check(setting, file, supplier, month):
             'supplier': supplier.pk,
             'month': month,
             'expected_snapshot': monthly.check_hash(totals),
-            'reason': f'自动对账：对账单与系统逐笔一致（{file.original_name[:100]}）'
-            + ('；该供应商无需开票' if totals['uninvoiced'] > 0 else ''),
+            'reason': f'自动对账：对账单与系统逐笔一致（{file.original_name[:100]}）',
         },
     )
     return ''
@@ -96,7 +93,7 @@ def run(setting):
                 setting,
                 key,
                 title,
-                f'没有自动登记：{why}。' if why else '对账单与系统逐笔一致，已登记“已对账”，待财务确认。',
+                f'没有自动登记：{why}。' if why else '对账单与系统逐笔一致，已登记“已对账”，供应商可以按这个金额开票。',
                 done=not why,
                 link=link,
             )
@@ -112,8 +109,8 @@ def run(setting):
 RULE = Rule(
     name='statement',
     label='供应商对账自动登记',
-    brief='对账单和收退货、发票逐笔一致的，自动登记“已对账”',
-    about='放进“供应商对账单”目录的文件，和系统的收退货逐笔一致、发票也收齐的，月份结束后自动登记“已对账”。不一致的发邮件请供应商核对。照片、扫描件和没写含税的留给人。只核对当月收退货，不核对对方写的期末欠款；财务确认和付款仍由人办。',
+    brief='对账单和收退货逐笔一致的，自动登记“已对账”',
+    about='放进“供应商对账单”目录的文件，和系统的收退货逐笔一致的，月份结束后自动登记“已对账”，不用等发票；供应商再按确认的金额开票。不一致的发邮件请供应商核对。照片、扫描件和没写含税的留给人。只核对当月收退货，不核对对方写的期末欠款；财务确认和付款仍由人办。',
     actor_label='以谁的名义对账',
     roles=frozenset(SUPPLIER_CHECKERS),
     run=run,

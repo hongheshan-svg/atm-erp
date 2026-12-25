@@ -155,7 +155,7 @@ class SupplierMonthlyView(PermissionMixin, APIView):
 
 
 class SupplierMonthlyCheckView(PermissionMixin, APIView):
-    """采购核对收货和发票后完成当月对账：财务确认月结的前提，本身不生成付款授权。"""
+    """采购核对收货、退货后完成当月对账，供应商按确认的金额开票：财务确认月结的前提，本身不生成付款授权。"""
 
     read_roles = write_roles = SUPPLIER_CHECKERS
 

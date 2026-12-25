@@ -254,6 +254,14 @@ def _missing_invoices(today, projects):
         order.pk: order
         for order in PurchaseOrder.objects.filter(pk__in=open_orders, project__in=projects).select_related('supplier')
     }
+    # 月结的先对账再开票：还没对账的不向供应商要票。
+    checked = {
+        supplier: {pk for _, shares in monthly.confirmed_uninvoiced(supplier) for pk in shares}
+        for supplier in {order.supplier_id for order in orders.values() if order.monthly_settled}
+    }
+    orders = {
+        pk: order for pk, order in orders.items() if not order.monthly_settled or pk in checked[order.supplier_id]
+    }
     receipts, credits = defaultdict(list), defaultdict(lambda: ZERO)
     for pk, source, move, kind, day, value, credit in (
         StockMove.objects.filter(

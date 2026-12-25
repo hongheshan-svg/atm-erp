@@ -62,7 +62,7 @@ async function submit() {
 
 <template>
   <el-dialog v-model="opened" title="自动匹配关联单据" width="min(1000px, 94vw)" :close-on-click-modal="false">
-    <p>检查所有未关联单据的有效发票，按备注单号、金额、该单位仅剩的未开完票单据依次匹配。请核对匹配依据，取消勾选不正确的行，再确认关联。</p>
+    <p>检查所有未关联单据的有效发票，供应商发票按已对账未开票的金额和备注单号匹配，客户发票按备注单号、金额、仅剩的未开完票合同匹配。请核对匹配依据，取消勾选不正确的行，再确认关联。</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <p v-if="busy && !rows.length" role="status">正在匹配…</p>
     <p v-else-if="!rows.length && !error" role="status">没有可以自动匹配的发票。</p>
@@ -85,7 +85,7 @@ async function submit() {
     </template>
     <details v-if="unmatched.length" class="match-rest">
       <summary>另有 {{ unmatched.length }} 张无法唯一确定，请在发票台账逐张点「关联单据」</summary>
-      <p v-for="row in unmatched" :key="row.invoice">{{ row.invoice_number }} · {{ row.partner_name }} · ¥ {{ money(row.amount) }}</p>
+      <p v-for="row in unmatched" :key="row.invoice">{{ row.invoice_number }} · {{ row.partner_name }} · ¥ {{ money(row.amount) }}<template v-if="row.reason">：{{ row.reason }}</template></p>
     </details>
     <template #footer>
       <el-button :disabled="busy" @click="opened = false">关闭</el-button>
