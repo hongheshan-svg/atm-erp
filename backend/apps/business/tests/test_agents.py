@@ -7,9 +7,10 @@ from unittest.mock import patch
 from django.core.management import call_command
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from apps.accounts.models import User
-from apps.business.models import AgentRun, AgentSetting, AgentSuggestion, PurchaseOrder
+from apps.business.models import AgentRun, AgentSetting, AgentSuggestion, Item, Project, PurchaseOrder, Task
 from apps.business.services.agents import registry, runner
 from apps.business.services.agents.base import Suggestion
 from apps.core.models import AuditLog
@@ -25,7 +26,7 @@ def reminder(**values):
 def collecting(name, *items, error=None):
     """把某个助手的取数换成固定结果。"""
 
-    def collect(user, today):
+    def collect(user, today, desk=None):
         if error:
             raise error
         return list(items)
@@ -37,18 +38,16 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
     def setUp(self):
         self.setup_business()
 
-    def test_disabled_by_default_and_owner_must_hold_the_role(self):
+    def test_disabled_by_default_and_only_admin_can_enable(self):
         self.assertFalse(self.mine()['enabled'])
         self.check(status=403)
         rows = {row['name']: row for row in self.get('admin', 'agents/settings/')['agents']}
         self.assertFalse(rows['purchasing']['enabled'])
-        self.assertIn(self.users['purchaser'].pk, [c['id'] for c in rows['purchasing']['candidates']])
-        self.assertNotIn(self.users['warehouse'].pk, [c['id'] for c in rows['purchasing']['candidates']])
-        self.enable(role='warehouse', status=400)
-        self.enable(role='admin', status=400)
-        self.post('admin', 'agents/settings/nothing/', {'enabled': False, 'owner': None}, status=404)
+        self.assertEqual(rows['purchasing']['owner'], self.users['purchaser'].pk)
+        self.post('admin', 'agents/settings/nothing/', {'enabled': False}, status=404)
         for role in ('purchaser', 'manager', 'general_manager'):
             self.get(role, 'agents/settings/', status=403)
+            self.post(role, 'agents/settings/', {}, status=403)
             self.post(role, 'agents/settings/purchasing/', {'enabled': True}, status=403)
 
     def test_only_the_owner_sees_and_handles_suggestions(self):
@@ -159,32 +158,147 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
                 self.check()
                 self.assertEqual(len(self.mine()['items']), shown)
 
-    def test_leaving_or_moving_owner_stops_the_agent_and_warns_admin(self):
+    def owner(self, name):
+        return AgentSetting.objects.get(name=name).owner
+
+    def test_enable_all_picks_owners_by_role_and_skips_vacant_ones(self):
+        User.objects.filter(role='hr_admin').update(is_active=False)
+        AgentSetting.objects.create(name='finance', auto=False)
+        result = self.post('admin', 'agents/settings/', {})
+        self.assertEqual(result['enabled'], ['销售助手', '采购助手', '财务助手', '项目助手'])
+        self.assertEqual(len(result['skipped']), 1)
+        self.assertIn('没有在职的人事行政', result['skipped'][0])
+        owners = {row.name: row.owner.role for row in AgentSetting.objects.filter(enabled=True)}
+        self.assertEqual(
+            owners, {'sales': 'sales_manager', 'purchasing': 'purchaser', 'finance': 'finance', 'project': 'manager'}
+        )
+        # 原来只提醒的不会被改成自动办理。
+        self.assertFalse(AgentSetting.objects.get(name='finance').auto)
+        self.assertEqual(self.post('admin', 'agents/settings/', {})['enabled'], [])
+        self.assertIn(
+            '没有在职的人事行政', str(self.post('admin', 'agents/settings/hr/', {'enabled': True}, status=400))
+        )
+
+    def colleague(self, role, name):
+        """同岗位的第二个人，可以像 self.users 里的人一样用。"""
+        person = User.objects.create_user(username=name, role=role)
+        self.users = {**self.users, name: person}
+        self.clients = {**self.clients, name: APIClient()}
+        self.clients[name].force_authenticate(person)
+        return person
+
+    def titles(self, role):
+        return sorted(row['title'] for row in self.mine(role)['items'])
+
+    def test_each_purchaser_follows_own_orders_and_shares_the_rest(self):
+        second = self.colleague('purchaser', 'buyer-2')
+        project = self.active_project()
+        self.order(project, code='PO-A', due=-1)
+        theirs = self.order(project, code='PO-B', due=-1)
+        PurchaseOrder.objects.filter(pk=theirs.pk).update(created_by=second)
+        Item.objects.create(code='I-LOW', name='接头', safety_stock=5)
+        self.enable()
+        self.check()
+        mine, other = self.titles('purchaser'), self.titles('buyer-2')
+        self.assertTrue(any('PO-A' in title for title in mine) and not any('PO-B' in title for title in mine))
+        self.assertTrue(any('PO-B' in title for title in other) and not any('PO-A' in title for title in other))
+        # 没有归属的两个人都看得到；一个人处理了，另一个人就不用再管。
+        [low] = [row for row in self.mine('buyer-2')['items'] if row['kind'] == 'low_stock']
+        self.assertTrue(low['shared'])
+        self.assertIn('补货：I-LOW 接头', mine)
+        row = AgentSuggestion.objects.get(pk=low['id'])
+        self.act(row, 'done', 'buyer-2')
+        row.refresh_from_db()
+        self.assertEqual(row.owner, second)
+        self.assertNotIn('补货：I-LOW 接头', self.titles('purchaser'))
+        self.act(row, 'done', 'purchaser', status=409)
+        # 别人名下的不能处理；采购经理平时看不到。
+        self.act(self.suggestion('chase', key=f'chase:{theirs.pk}'), 'done', 'purchaser', status=404)
+        self.assertFalse(self.mine('purchase_manager')['enabled'])
+        # 离职后他的单子转为共用。
+        User.objects.filter(pk=second.pk).update(is_active=False)
+        self.check()
+        self.assertTrue(any('PO-B' in title for title in self.titles('purchaser')))
+
+    def test_new_shortage_goes_to_whoever_buys_for_the_project(self):
+        second = self.colleague('purchaser', 'buyer-2')
+        project, _ = self.shortage(item=Item.objects.create(code='I-NEW', name='新件'))
+        self.enable()
+        self.check()
+        self.assertTrue(self.suggestion('inquiry').shared)
+        order = self.order(project, code='PO-B', due=30)
+        PurchaseOrder.objects.filter(pk=order.pk).update(created_by=second)
+        self.check()
+        row = self.suggestion('inquiry')
+        self.assertEqual((row.owner, row.shared), (second, False))
+
+    def test_each_manager_follows_own_projects(self):
+        self.active_project()
+        second = self.colleague('manager', 'manager-2')
+        for code, manager in (('P-2', second), ('P-3', self.users['member'])):
+            other = Project.objects.create(
+                code=code, name=code, customer=self.customer, manager=manager, status='active'
+            )
+            Task.objects.create(
+                project=other, title='接线', kind='assembly', assignee=self.users['member'], due_date=self.today(-3)
+            )
+        self.enable('project', 'manager')
+        self.check('manager-2')
+        rows = AgentSuggestion.objects.filter(agent='project', kind='overdue_tasks')
+        # 同一个人在两个项目里逾期，各由各的经理提醒；负责人不是项目经理的归总经理。
+        self.assertEqual({row.owner for row in rows}, {second, self.users['general_manager']})
+        self.assertIn('P-2', rows.get(owner=second).message)
+        self.assertNotIn('P-3', rows.get(owner=second).message)
+        self.assertFalse(rows.filter(shared=True).exists())
+        # 没有总经理时那张单没人看得到，要告诉管理员。
+        User.objects.filter(role='general_manager').update(is_active=False)
+        self.assertIn('1 张单据', self.mine('admin')['alerts'][0])
+        row = next(row for row in self.get('admin', 'agents/settings/')['agents'] if row['name'] == 'project')
+        self.assertIn('1 张单据', row['gap'])
+        self.assertEqual(len(row['people']), 2)
+
+    def test_leaving_or_moving_owner_is_replaced_automatically(self):
         self.enable()
         with collecting('purchasing', reminder()):
             self.check()
         row = self.suggestion('chase')
         User.objects.filter(pk=self.users['purchaser'].pk).update(role='warehouse')
+        self.clients['purchaser'].force_authenticate(User.objects.get(pk=self.users['purchaser'].pk))
         self.act(row, 'done', status=403)
         self.assertEqual(self.mine()['items'], [])
-        self.assertIn('已换岗', self.mine('admin')['alerts'][0])
-        AgentRun.objects.all().update(day=self.today(-1))
+        self.assertEqual(self.mine('admin')['alerts'], [])
         with collecting('purchasing', reminder()):
             call_command('run_agents', verbosity=0)
         row.refresh_from_db()
-        self.assertEqual((row.status, AgentRun.objects.count()), ('expired', 1))
-        User.objects.filter(pk=self.users['purchaser'].pk).update(is_active=False)
-        self.assertIn('停用', self.mine('admin')['alerts'][0])
+        self.assertEqual((row.status, row.owner), ('open', self.users['purchase_manager']))
+        self.assertEqual(self.owner('purchasing'), self.users['purchase_manager'])
+        self.assertEqual(len(self.mine('purchase_manager')['items']), 1)
+        # 一个合适的人都没有才停，并提醒管理员。
+        User.objects.filter(role='purchase_manager').update(is_active=False)
+        self.assertIn('没有在职的采购员或采购经理', self.mine('admin')['alerts'][0])
+        runs = AgentRun.objects.count()
+        call_command('run_agents', verbosity=0)
+        self.assertEqual(AgentRun.objects.count(), runs)
+        self.assertFalse(AgentSuggestion.objects.filter(status='open').exists())
 
-    def test_changing_owner_or_disabling_expires_open_suggestions(self):
+    def test_new_owner_does_not_repeat_what_was_just_done(self):
         self.enable()
         with collecting('purchasing', reminder()):
             self.check()
-        self.enable(role='purchase_manager')
+            self.act(self.suggestion('chase'), 'done')
+            User.objects.filter(role='purchaser').update(is_active=False)
+            runner.run('purchasing', force=True)
+        self.assertEqual(self.owner('purchasing'), self.users['purchase_manager'])
+        self.assertEqual(AgentSuggestion.objects.count(), 1)
+        self.assertEqual(self.mine('purchase_manager')['items'], [])
+
+    def test_disabling_expires_open_suggestions(self):
+        self.enable()
+        with collecting('purchasing', reminder()):
+            self.check()
+        self.enable(enabled=False)
         self.assertEqual(AgentSuggestion.objects.get().status, 'expired')
-        self.assertTrue(self.mine('purchase_manager')['due'])
-        self.enable(role='purchase_manager', enabled=False)
-        self.assertFalse(self.mine('purchase_manager')['enabled'])
+        self.assertFalse(self.mine()['enabled'])
 
     def test_one_failing_agent_does_not_stop_the_others(self):
         self.enable()

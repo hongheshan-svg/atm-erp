@@ -179,7 +179,7 @@ def _leave(user, today):
     return found[:LIMIT]
 
 
-def collect(user, today):
+def collect(user, today, desk=None):
     if not has_role(user, HR_ADMINS):
         return []
     return [*_lifecycle(today), *_attendance(today), *_payroll(today), *_leave(user, today)]
@@ -189,7 +189,7 @@ AGENT = Agent(
     name='hr',
     label='人事助手',
     about='直接办：合同、试用期快到期时用企业微信通知本人。留给人：续签和转正、考勤、假期余额、工资表。',
-    roles=frozenset({'hr_admin'}),
+    roles=('hr_admin',),
     kinds={
         'contract': '合同到期',
         'probation': '试用期到期',

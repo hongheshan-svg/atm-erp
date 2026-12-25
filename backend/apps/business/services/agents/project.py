@@ -2,7 +2,7 @@
 
 催进度、催料、催整改直接在项目评论里提醒对应的同事，催验收直接给客户发邮件；预算和成本只提醒负责人。
 
-只看负责人按项目经理岗位可见的项目（项目经理限本人负责或参与，总经理全部），金额沿用同一范围。
+每个项目经理跟自己负责的项目，项目负责人不在岗的归兜底的人；金额沿用本人的可见范围。
 """
 
 from collections import defaultdict
@@ -131,7 +131,8 @@ def _overdue_tasks(user, projects, tasks, today):
         rows.append(
             Suggestion(
                 kind='overdue_tasks',
-                key=f'user:{person.pk}',
+                # 同一个人在不同经理的项目里都有逾期时，各提醒各的。
+                key=f'user:{person.pk}:{user.pk}',
                 title=f'{_name(person)} 有 {len(items)} 项任务逾期',
                 reason=f'最早的一项已逾期 {oldest} 天。请更新进度或计划日期。',
                 facts=tuple(
@@ -317,18 +318,16 @@ def _punches(user, ids, today):
     return rows
 
 
-def collect(user, today):
+def scope(user=None):
+    rows = Project.objects.filter(status__in=['active', 'delivering', 'warranty'], is_stock_pool=False)
+    return rows if user is None else projects_for(user, rows, MANAGERS)
+
+
+def collect(user, today, desk=None):
     if not has_role(user, MANAGERS):
         return []
-    projects = list(
-        projects_for(
-            user,
-            Project.objects.filter(status__in=['active', 'delivering', 'warranty'], is_stock_pool=False),
-            MANAGERS,
-        )
-        .select_related('sale', 'forecast_by')
-        .order_by('pk')
-    )
+    rows = scope(user) if desk is None else desk.rows
+    projects = list(rows.select_related('sale', 'forecast_by').order_by('pk'))
     if not projects:
         return []
     ids = [project.pk for project in projects]
@@ -354,7 +353,7 @@ AGENT = Agent(
     name='project',
     label='项目助手',
     about='直接办：在项目里提醒卡住里程碑、任务逾期、缺料和整改超期的同事，给客户发确认验收邮件。留给人：超预算和成本估算。',
-    roles=frozenset({'manager', 'general_manager'}),
+    roles=('manager', 'general_manager'),
     kinds={
         'milestone_risk': '里程碑延期',
         'overdue_tasks': '逾期任务',
@@ -365,6 +364,7 @@ AGENT = Agent(
         'punch_overdue': '整改超期',
     },
     collect=collect,
+    scope=scope,
     apply=dict.fromkeys(('milestone_risk', 'overdue_tasks', 'assembly_shortage', 'punch_overdue'), tell),
     send={'pending_acceptance': None},
 )

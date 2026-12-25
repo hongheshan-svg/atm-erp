@@ -1,6 +1,6 @@
 """岗位助手的共用约定。
 
-助手没有自己的权限：以负责人的数据范围查，建议只给这位负责人看；办事时用负责人本人的账号重新授权、
+助手没有自己的权限：以跟这件事的人的数据范围查，建议只给他看（没有归属的同岗位都能看）；办事时用负责人本人的账号重新授权、
 重新校验并执行。不涉及钱的事直接办（apply、send）；钱已经实际收付的，
 只把银行流水登记入账。新的付款、催款、发票、预算、工资、审批、改收款账号、选供应商定价和签合同
 不得放进 apply 或 send，只能提醒；采购只到草稿。限额内的自动提交、批准另由管理员在自动办理规则
@@ -24,6 +24,7 @@ class Suggestion:
     urgent: bool = False
     # 合并成一条的各笔单据；处理过以后又多出新的一笔，会重新提醒。
     members: tuple[str, ...] = ()
+    holder: int | None = None  # 归谁跟（账号编号）；空的同岗位共用。按单据分好再查的助手不用填
 
 
 @dataclass(frozen=True)
@@ -31,9 +32,11 @@ class Agent:
     name: str
     label: str
     about: str
-    roles: frozenset[str]  # 哪些岗位可以当负责人
+    roles: tuple[str, ...]  # 哪些岗位可以当负责人，直接经办的岗位在前
     kinds: Mapping[str, str]  # 事项类别 -> 中文名称
-    collect: Callable  # (user, today) -> list[Suggestion]，只读，不调用 AI
+    collect: Callable  # (user, today, desk) -> list[Suggestion]，只读，不调用 AI
+    # 各管各的单据（有 manager 字段）：(user 或 None) -> 他看得到的或全部。没有的表示岗位内人人看得全，见 desk.py。
+    scope: Callable | None = None
     apply: Mapping[str, Callable] = field(default_factory=dict)  # 类别 -> (actor, key, payload) -> dict；没有的只提醒
     # 要对外发的类别 -> 发出后的补记 (actor, key, payload, detail) 或 None。payload 写明 to、收件人和 subject。
     send: Mapping[str, Callable | None] = field(default_factory=dict)

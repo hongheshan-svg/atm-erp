@@ -497,11 +497,11 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET/POST /api/business/field-notes/` | 现场速记拆成预填卡片；保存走任务、整改项、工时草稿原接口 |
 | `GET/POST /api/business/sales/{id}/read-requirements/`，`GET …/similar-projects/` | 整理客户技术要求；按关键词找本人可见的类似项目，看不到的金额不返回 |
 | `GET/POST /api/business/reports/weekly/` | `scope=business\|project`；`GET` 为程序稿，`POST` 请 AI 润色（须 `report_polish` 已打开） |
-| `GET /api/business/agents/suggestions/`，`POST …/{id}/confirm\|done\|dismiss/`，`POST …/agents/check/` | 岗位助手建议，仅负责人本人；`items` 是要人处理的（`blocked` 为没办成的原因），`recent` 是最近 7 天自动办的；`confirm` 带 `digest`，按现状重查后走原业务服务 |
+| `GET /api/business/agents/suggestions/`，`POST …/{id}/confirm\|done\|dismiss/`，`POST …/agents/check/` | 岗位助手建议，本人名下的和同岗位共用的（`shared`）；`items` 是要人处理的（`blocked` 为没办成的原因），`recent` 是最近 7 天自动办的；`confirm` 带 `digest`，按现状重查后走原业务服务 |
 | `GET/POST /api/core/mail/settings/`，`POST …/test/` | 仅管理员；公司邮箱：发信只允许 SSL 或 STARTTLS，授权码加密且不回显，换服务器或邮箱须重填；测试邮件只发给自己；`receive`、`imap_host`、`imap_port` 为收信，只用 SSL |
 | `GET /api/business/mail/`，`POST …/fetch/`、`…/{id}/done\|file/`，`GET …/{id}/attachments/{n}/` | 来信（管理员、总经理、采购、销售经理）；`handled=1` 列已处理的；`file` 带 `{folder, attachment}` 把附件放进收件目录 |
 | `GET /api/core/ai/usage/` | 仅管理员；按月的 AI 用量和费用 |
-| `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, owner, auto}`，另看运行情况和采用数量，看不到建议内容 |
+| `GET /api/business/agents/settings/`，`POST …/settings/{name}/` | 仅管理员；`{enabled, auto}`，不指定负责人（`people` 为同岗位的人，`owner_name` 为兜底的人，`gap` 为没人看得到的单据，均只读）；`POST …/agents/settings/` 传 `{}` 一键启用，返回 `enabled`、`skipped`；另看运行情况和采用数量，看不到建议内容 |
 | `GET /api/business/auto-rules/`，`POST …/auto-rules/{name}/` | 仅管理员；自动办理规则（`purchase`、`reply`、`mail_file`、`quote`、`claim`、`time`、`statement`、`invoice`、`plan`、`delay`、`stock`、`weekly`）：`{enabled, actor, options}`；`gaps` 列出还缺的配置和资料 |
 | `GET/POST /api/core/wecom/bot/` | 仅管理员；聊天助手 `{enabled, bot_id, secret, reports}`，`reports` 为自动发报表，默认关，密钥加密保存不回显，换机器人须重填；另返回连接状态和未绑定企业微信的人 |
 | `GET/POST /api/business/chat/bindings/` | 仅管理员；给机器人发过话还没绑定的本公司账号，`{account, user}` 绑定到还没有绑定的在职用户 |
@@ -512,7 +512,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 
 各导入预览接口（含承兑汇票、考勤、个税）可带 `mapping`（JSON：`sheet`、`header_row`、`columns`、`defaults`），响应的 `recognized` 说明列对应关系及由谁认出。确认过的对应关系存于 `lean_import_layout`，只含表头，不含业务数据，清空业务模块时保留。
 
-岗位助手没有自己的权限：以负责人的数据范围查询，办理时以负责人本人账号重新授权并走原业务服务，每件事独立成败。对外消息在事务提交后发送，先认领再发，结果不确定的不重发。只有已发生的银行收付可以自动入账，条件与收件目录的确定匹配相同。应用进程内的后台巡查每 5 分钟一轮：收服务器文件夹、收信，并在工作日 8:30 后运行当天还没运行的助手；`BACKGROUND_TASKS=0` 关闭。也可按日幂等地运行 `python manage.py run_agents`。
+岗位助手没有自己的权限：每件事归单据的主人，没有归属的同岗位共用；以他的数据范围查询，办理时以他本人的账号重新授权并走原业务服务，每件事独立成败。对外消息在事务提交后发送，先认领再发，结果不确定的不重发。只有已发生的银行收付可以自动入账，条件与收件目录的确定匹配相同。应用进程内的后台巡查每 5 分钟一轮：收服务器文件夹、收信，并在工作日 8:30 后运行当天还没运行的助手；`BACKGROUND_TASKS=0` 关闭。也可按日幂等地运行 `python manage.py run_agents`。
 
 自动办理规则（`services/autopilot`）以管理员指定的人的账号调用原业务服务，权限、预算、状态和锁账照常校验；申请人不得是批准人，管理员也没有例外。规则在后台巡查里于岗位助手之后运行，每件事独立事务，结果记入 `lean_auto_record`：`done=false` 为留给人的原因，条件变化后重新判断；读来信和报价单的每封每份只判断一次。只处理 `since`（启用或换人的时间）以后的内容。规则发邮件和企业微信先在 `lean_auto_record` 认领（`data.sending`）再发，结果不确定的不重发；邮件编号存 `data.message_id`，回信据此认出。付款、改收款账号、选供应商、签约、收发货和验收不得做成规则。报销单的 `ticket_total`、`ticket_clean` 来自识别时的服务端签名，不接受报销人填写。
 

@@ -40,6 +40,9 @@ class AgentSettingsView(AgentView):
     def get(self, request):
         return Response(runner.settings_view(request.user))
 
+    def post(self, request):
+        return Response(runner.enable_all(request.user, key(request), request.data))
+
 
 class AgentSettingView(AgentView):
     read_roles = write_roles = ADMIN

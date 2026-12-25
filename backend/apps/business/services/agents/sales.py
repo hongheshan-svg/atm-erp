@@ -1,7 +1,7 @@
 """销售助手：向客户问清需求、跟进报价、通知发货和质保到期。
 
 这些信直接发给客户，不写金额；问题里涉及付款和价格的不代问。报价定价、签约、取消只提醒负责人。
-销售经理负责时只看本人的销售单，总经理负责时看全部。
+每个销售经理跟自己的销售单，负责人不在岗的归兜底的人。
 """
 
 import hashlib
@@ -202,12 +202,17 @@ def _deliveries(sales, today):
         )
 
 
-def collect(user, today):
+def scope(user=None):
+    rows = SalesOrder.objects.exclude(status='cancelled').exclude(project__status__in=['closed', 'cancelled'])
+    return rows if user is None else sales_for(user, rows)
+
+
+def collect(user, today, desk=None):
     if not has_role(user, SALES):
         return []
-    sales = sales_for(user, SalesOrder.objects.exclude(status='cancelled')).select_related('customer', 'manager')
     groups = {'draft': [], 'quoted': [], 'signed': []}
-    for sale in sales.exclude(project__status__in=['closed', 'cancelled']).order_by('pk'):
+    rows = scope(user) if desk is None else desk.rows
+    for sale in rows.select_related('customer', 'manager').order_by('pk'):
         groups[sale.status].append(sale)
     rows = [
         *_drafts(groups['draft'], today),
@@ -226,7 +231,7 @@ AGENT = Agent(
     name='sales',
     label='销售助手',
     about='直接办：给客户发邮件，问清技术要求、跟进报价、通知发货和质保到期。留给人：报价定价、签约、取消，60 天以上没动的旧单。',
-    roles=frozenset({'sales_manager', 'general_manager'}),
+    roles=('sales_manager', 'general_manager'),
     kinds={
         'ask_customer': '问清需求',
         'pending_quote': '待报价',
@@ -236,5 +241,6 @@ AGENT = Agent(
         'warranty_notice': '质保到期',
     },
     collect=collect,
+    scope=scope,
     send=dict.fromkeys(('ask_customer', 'quote_followup', 'shipped_notice', 'warranty_notice')),
 )
