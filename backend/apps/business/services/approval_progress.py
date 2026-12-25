@@ -162,21 +162,28 @@ def _others(user, people):
         ]
         done = boss_approval.finished(approval)
         if approval.status != Status.REJECTED:
-            label = {kinds.SALE: '签约', kinds.SHIPMENT: '登记发货'}.get(approval.kind, '财务付款')
+            label = {kinds.SALE: '签约', kinds.SHIPMENT: '登记发货', kinds.CHANGE: '生效'}.get(
+                approval.kind, '财务付款'
+            )
+            redo = approval.kind == kinds.CHANGE and approval.status == Status.APPROVED and not done
             state = 'done' if done else 'now' if approval.status == Status.APPROVED else 'todo'
-            steps.append(_step(label, state))
+            steps.append(_step(label, state, note='请在批准后 24 小时内再操作一次' if redo else ''))
         amount, title = approval.amount, approval.title
         if not finance and approval.created_by_id != user.pk and approval.kind == kinds.SUPPLIER:
             # 采购只看到自己那几张单的金额，合并付款里别人的不显示。
             mine = [line for line in approval.lines.all() if line.entry.purchase.created_by_id == user.pk]
             amount = sum(line.amount for line in mine)
             title = '、'.join(line.entry.purchase.original_po or line.entry.purchase.code for line in mine)[:200]
-        links = {kinds.SALE: '/sales', kinds.SHIPMENT: f'/projects/{approval.project_id}?tab=deliveries'}
+        links = {
+            kinds.CHANGE: '/workbench',
+            kinds.SALE: '/sales',
+            kinds.SHIPMENT: f'/projects/{approval.project_id}?tab=deliveries',
+        }
         yield {
             'key': f'approval:{approval.pk}',
             'kind': approval.get_kind_display(),
             'title': title,
-            'amount': f'{amount:.2f}',
+            'amount': '' if approval.kind == kinds.CHANGE else f'{amount:.2f}',
             'link': links.get(approval.kind, boss_approval.LINK if finance else '/purchases'),
             'steps': steps,
         }

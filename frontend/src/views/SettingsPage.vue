@@ -14,6 +14,7 @@ import WeComSettingsPanel from '../components/WeComSettingsPanel.vue'
 import WeComBotPanel from '../components/WeComBotPanel.vue'
 import AgentSettings from '../components/AgentSettings.vue'
 import AutoRules from '../components/AutoRules.vue'
+import ProcurementRulesPanel from '../components/ProcurementRulesPanel.vue'
 import AISettingsPanel from '../components/AISettingsPanel.vue'
 import CompanyLogoPanel from '../components/CompanyLogoPanel.vue'
 import BackupStatusPanel from '../components/BackupStatusPanel.vue'
@@ -28,6 +29,8 @@ const tabs = computed(() => [
     { key: 'initialization', label: '管理员初始化' }, { key: 'data-checks', label: '历史数据核查' },
     { key: 'backup', label: '数据备份' },
   ] : []),
+  // 与后端可查看的岗位一致；管理员和总经理能改，其他人只看。
+  ...(can(['admin', 'general_manager', 'finance', 'manager', 'purchaser', 'purchase_manager']) ? [{ key: 'rules', label: '审批与管控' }] : []),
   { key: 'account', label: '我的账户' },
 ])
 const command = ref<Command | null>(null)
@@ -83,6 +86,7 @@ function password() {
     </section></template>
     <template #users><ResourcePanel v-if="can(['admin'])" resource="users" title="用户管理" /></template>
     <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /><CompanyLogoPanel v-if="can(['admin'])" /><WeComSettingsPanel v-if="can(['admin'])" /><WeComBotPanel v-if="can(['admin'])" /><MailSettingsPanel v-if="can(['admin'])" /></template>
+    <template #rules><ProcurementRulesPanel /></template>
     <template #ai><AISettingsPanel v-if="can(['admin'])" /></template>
     <template #agents><AgentSettings v-if="can(['admin'])" /><AutoRules v-if="can(['admin'])" /></template>
     <template #codes><CodingRules v-if="can(['admin'])" /><ResourcePanel v-if="can(['admin'])" resource="codes" title="编号规则" /></template>

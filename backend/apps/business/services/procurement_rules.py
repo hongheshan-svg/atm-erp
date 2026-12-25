@@ -34,7 +34,17 @@ from apps.core.permissions import ADMIN, MANAGERS, MONEY_READERS, PURCHASE_APPRO
 from ..models import Invoice, InvoiceAllocation, Item, PriceAgreement, ReservationRelease, Stock
 from .common import ZERO, audit, fields, number, price_text, project_action, save, text
 
+# 一个人就能改掉的重要事项，启用后要总经理批准，见 change_approval.py。
+CHANGE_SWITCHES = {
+    'boss_people': '调薪、年假和调休调账',
+    'boss_due_date': '应收到期日往后延',
+    'boss_price_agreement': '新增协议价',
+    'boss_budget': '调高项目预算',
+    'boss_reversal': '冲销收付款、作废发票和流水',
+    'boss_admin': '管理员的重要操作',
+}
 DEFAULTS = {
+    **dict.fromkeys(CHANGE_SWITCHES, False),
     'second_approval_amount': None,
     'boss_purchase_amount': None,
     'boss_purchase_days': 7,
@@ -57,6 +67,7 @@ DEFAULTS = {
 }
 MATCH_MODES = {'off': '不校验', 'warn': '只提示', 'block': '超出已开票金额不能付款'}
 READERS = PURCHASERS | MONEY_READERS
+EDITORS = ADMIN | {'general_manager'}
 
 
 def rules():
@@ -66,7 +77,7 @@ def rules():
 
 def settings_view(user):
     require_role(user, READERS)
-    return {**rules(), 'match_modes': MATCH_MODES, 'editable': has_role(user, ADMIN)}
+    return {**rules(), 'match_modes': MATCH_MODES, 'editable': has_role(user, EDITORS)}
 
 
 def decimal_value(data, key, *, allow_blank):
@@ -82,9 +93,16 @@ def decimal_value(data, key, *, allow_blank):
     return value
 
 
+def _said(value):
+    return {None: '不启用', True: '启用', False: '不启用'}.get(value, value)
+
+
 def save_settings(user, data):
-    """管理员修改采购管控规则；直接保存并写审计，之后提交的审批、付款、领料按新规则执行。"""
-    require_role(user, ADMIN)
+    """管理员和总经理修改审批与管控规则；保存并写审计，之后提交的审批、付款、领料按新规则执行。
+
+    启用“管理员的重要操作”以后，管理员改审批规则也要总经理批准。
+    """
+    require_role(user, EDITORS)
     fields(data, set(DEFAULTS) - {'boss_payment_since'})
     current = rules()
     amount = decimal_value(data, 'second_approval_amount', allow_blank=True)
@@ -119,7 +137,7 @@ def save_settings(user, data):
     if not re.fullmatch(r'\d{1,2}', str(window)):
         raise ValidationError({'boss_purchase_days': '合并计算的天数须在 0 到 99 之间。'})
     boss['boss_purchase_days'] = int(window)
-    for name in ('boss_overdue_ship', 'verify_new_accounts'):
+    for name in ('boss_overdue_ship', 'verify_new_accounts', *CHANGE_SWITCHES):
         boss[name] = data.get(name, current[name])
         if not isinstance(boss[name], bool):
             raise ValidationError({name: '必须为布尔值。'})
@@ -135,20 +153,31 @@ def save_settings(user, data):
         'payment_separation_amount': None if separation is None else str(separation),
         'remittance_keywords': keywords,
     }
+    from . import boss_approval, change_approval
+
+    if any(configured[name] and not current[name] for name in CHANGE_SWITCHES) and not boss_approval.has_boss():
+        raise ValidationError('系统里还没有在用的总经理账号，启用后没人能批。请先给老板设置“总经理”岗位。')
+    changed = [
+        f'{label} {_said(current[name])} → {_said(configured[name])}'
+        for name, label in boss_approval.LABELS.items()
+        if configured[name] != current[name]
+    ]
+    if changed:
+        change_approval.review(
+            user, 'company.procurement_rules', data, 'boss_admin', '修改审批规则', f'改动：{"、".join(changed)}。'
+        )
     with transaction.atomic():
         company, _ = Company.objects.select_for_update().get_or_create(pk=1)
         before = company.procurement_rules
         company.procurement_rules = configured
         company.save(update_fields=['procurement_rules'])
         audit(user, 'company.procurement_rules', company, before=before, after=configured)
-        from .boss_approval import rules_changed, sweep
-
-        rules_changed(user, current, configured)
+        boss_approval.rules_changed(user, current, configured)
         if any(
             boss[name] is not None and boss[name] != current[name]
             for name in ('boss_payment_amount', 'boss_sale_amount', 'boss_sale_margin')
         ):
-            sweep(user)
+            boss_approval.sweep(user)
     return settings_view(user)
 
 

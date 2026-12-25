@@ -105,6 +105,7 @@ TARGETS = {
         'apps.business.tests.test_ask_data',
         'apps.business.tests.test_partner_bank_change',
         'apps.business.tests.test_boss_approval',
+        'apps.business.tests.test_change_approval',
         'apps.business.tests.test_agents',
         'apps.business.tests.test_agent_purchasing',
         'apps.business.tests.test_agent_auto',
@@ -132,6 +133,7 @@ TARGETS = {
 MODULE_TESTS = {
     'sales': (
         'boss_approval',
+        'change_approval',
         'delivery_notes',
         'inbox_papers',
         'contract_reading',
@@ -234,6 +236,7 @@ MODULE_TESTS = {
         'supplier_monthly',
         'monthly_payment',
         'boss_approval',
+        'change_approval',
         'payment_reading',
         'document_reversal',
         'ux_workspace',
@@ -288,6 +291,7 @@ MODULE_TESTS = {
     ),
     'inventory': (
         'boss_approval',
+        'change_approval',
         'inbox_papers',
         'document_reversal',
         'stock_backdating',
@@ -333,6 +337,7 @@ MODULE_TESTS = {
         'supplier_monthly',
         'monthly_payment',
         'boss_approval',
+        'change_approval',
         'payment_reading',
         'ux_workspace',
         'procurement_controls',
@@ -397,6 +402,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'accounts': (
+        'change_approval',
         'ai',
         'mail',
         'background',
@@ -447,6 +453,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'hr': (
+        'change_approval',
         'inbox_papers',
         'agent_checks',
         'paper_reading',

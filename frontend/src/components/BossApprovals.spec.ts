@@ -62,5 +62,5 @@ it('财务申请借款等其他支出', async () => {
 })
 
 it('没启用时告诉人去哪里设置', async () => {
-  expect((await render([], { line: null })).wrapper.text()).toContain('采购 → 管控规则')
+  expect((await render([], { line: null })).wrapper.text()).toContain('设置 → 审批与管控')
 })

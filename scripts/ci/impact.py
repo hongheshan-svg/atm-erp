@@ -12,6 +12,7 @@ MODULE_FILES = {
     'sales': (
         'boss_approval',
         'boss_approvals',
+        'change_approval',
         'contract_reading',
         'ContractReader',
         'requirement_reading',
@@ -100,6 +101,7 @@ MODULE_FILES = {
     'purchases': (
         'boss_approval',
         'boss_approvals',
+        'change_approval',
         'BossApprovals',
         'approval_progress',
         'ApprovalProgress',
@@ -167,6 +169,7 @@ MODULE_FILES = {
     'inventory': (
         'boss_approval',
         'boss_approvals',
+        'change_approval',
         'inventory',
         'purchase_reversals',
         'document_reversal',
@@ -189,6 +192,7 @@ MODULE_FILES = {
     'finance': (
         'boss_approval',
         'boss_approvals',
+        'change_approval',
         'BossApprovals',
         'approval_progress',
         'ApprovalProgress',

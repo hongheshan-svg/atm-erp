@@ -20,7 +20,7 @@ watch(() => props.revision, async () => {
     <h2>审批进度</h2>
     <p class="muted">你提交的和你批过的，走到了哪一步。</p>
     <article v-for="row in rows" :key="row.key">
-      <h3><router-link :to="row.link">{{ row.kind }} · {{ row.title }}</router-link><span>{{ money(row.amount) }} 元</span></h3>
+      <h3><router-link :to="row.link">{{ row.kind }} · {{ row.title }}</router-link><span v-if="row.amount">{{ money(row.amount) }} 元</span></h3>
       <ol>
         <li v-for="step in row.steps" :key="step.label" :class="step.state">
           <span class="mark" aria-hidden="true">{{ marks[step.state] }}</span>

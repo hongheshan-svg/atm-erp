@@ -62,7 +62,7 @@ const sweep = () => send('/business/boss-approvals/', {}, result => result.creat
       <div>
         <h2>总经理审批</h2>
         <p v-if="data?.line" class="muted">超过 {{ money(data.line) }} 元的付款要总经理批准。对账、报销和费用确认后自动提交到这里。请先等批准，再到网银转账：系统只记账，拦不住网银。<template v-if="data.can_sweep">员工借款、押金和备用金没有单据，请点“申请其他支出”。</template></p>
-        <p v-else-if="data && !data.enabled" class="muted">还没有启用。请管理员到「采购 → 管控规则」填写总经理审批金额。</p>
+        <p v-else-if="data && !data.enabled" class="muted">还没有启用。请管理员或总经理到「设置 → 审批与管控」填写金额或勾选。</p>
       </div>
       <div v-if="data?.can_sweep" class="toolbar"><el-button :disabled="busy" @click="asking = !asking">申请其他支出</el-button><el-button :disabled="busy" @click="sweep">补提审批</el-button></div>
     </header>
@@ -77,8 +77,8 @@ const sweep = () => send('/business/boss-approvals/', {}, result => result.creat
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <p v-if="data && !rows.length" class="muted" role="status">没有{{ filters.find(([value]) => value === status)?.[1].replace('全部', '') }}的审批。</p>
     <article v-for="row in rows" :key="row.id">
-      <h3>{{ money(row.amount) }} 元 · {{ row.title }}</h3>
-      <p class="muted">{{ row.kind_label }} · {{ row.payee || '收款方未填' }} · {{ row.requested_by }} {{ dateTimeText(row.requested_at) }} 提交 · <strong>{{ row.status_label }}</strong><template v-if="row.paid"> · 已付款</template></p>
+      <h3>{{ row.amount ? `${money(row.amount)} 元 · ` : '' }}{{ row.title }}</h3>
+      <p class="muted">{{ row.kind_label }} · {{ row.kind === 'change' ? '' : `${row.payee || '收款方未填'} · ` }}{{ row.requested_by }} {{ dateTimeText(row.requested_at) }} 提交 · <strong>{{ row.status_label }}</strong><template v-if="row.paid"> · 已付款</template></p>
       <p v-if="row.paid && row.status === 'pending'" class="approvals-warn">这笔钱已经付出去了，现在是补批。</p>
       <ul v-if="row.lines.length"><li v-for="line in row.lines" :key="line.entry">{{ line.purchase_code || line.title }} · {{ line.project }} · {{ money(line.amount) }} 元</li></ul>
       <p v-if="row.detail">{{ row.detail }}</p>
@@ -86,7 +86,7 @@ const sweep = () => send('/business/boss-approvals/', {}, result => result.creat
       <p v-else-if="row.note">{{ row.note }}</p>
       <template v-if="row.can_decide || row.can_resubmit">
         <label>{{ row.can_resubmit ? '处理情况' : row.reason_required ? '代批或不批准的原因' : '说明（不批准时必填）' }}<input v-model="notes[row.id]" maxlength="500" :disabled="busy" /></label>
-        <div v-if="row.can_decide" class="toolbar"><el-button type="primary" :loading="busy" @click="decide(row, 'approve', '已批准，已通知财务。')">批准</el-button><el-button :disabled="busy" @click="decide(row, 'reject', '已回复不批准，已通知财务。')">不批准</el-button></div>
+        <div v-if="row.can_decide" class="toolbar"><el-button type="primary" :loading="busy" @click="decide(row, 'approve', row.kind === 'change' ? '已批准，已通知申请人。' : '已批准，已通知经办人。')">批准</el-button><el-button :disabled="busy" @click="decide(row, 'reject', '已回复不批准，已通知经办人。')">不批准</el-button></div>
         <el-button v-else :disabled="busy" @click="decide(row, 'resubmit', '已重新提交总经理审批。')">重新提交</el-button>
       </template>
     </article>

@@ -1,4 +1,4 @@
-"""总经理审批卡片：付款、签约、放行发货。这里只批，付款、签约和发货仍由各自的人去办。"""
+"""总经理审批卡片：付款、签约、放行发货和重要改动。付款、签约和发货批完仍由各自的人去办，改动批完自动生效。"""
 
 from django.utils import timezone
 
@@ -32,7 +32,9 @@ def ready(user, now):
             for line in row['lines']
         ]
         facts = [
-            f'{row["kind_label"]}　{"客户" if row["kind"] in boss_approval.DEALS else "收款方"}：{row["payee"] or "未填"}',
+            row['kind_label']
+            if not row['amount']
+            else f'{row["kind_label"]}　{"客户" if row["kind"] in boss_approval.DEALS else "收款方"}：{row["payee"] or "未填"}',
             f'提交人：{row["requested_by"]}　{timezone.localtime(row["requested_at"]):%m-%d %H:%M}',
             *lines[:12],
             *([f'另有 {len(lines) - 12} 笔，请到系统里看全。'] if len(lines) > 12 else []),
@@ -43,7 +45,7 @@ def ready(user, now):
             user,
             'payment',
             f'payment:{row["id"]}',
-            f'待批{row["kind_label"]}：{row["amount"]} 元，{row["title"]}'[:120],
+            f'待批{row["kind_label"]}：{row["amount"] + " 元，" if row["amount"] else ""}{row["title"]}'[:120],
             '\n'.join(facts),
             buttons=[['ok', '批准', 1], ['no', '不批准', 2]],
             payload={'id': row['id']},

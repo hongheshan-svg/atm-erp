@@ -522,6 +522,7 @@ class BossApproval(StatusFlow, LedgerModel):
         OTHER = 'other', '借款、押金等其他支出'
         SALE = 'sale', '签约'
         SHIPMENT = 'shipment', '有逾期款时发货'
+        CHANGE = 'change', '重要改动'
 
     class Status(models.TextChoices):
         PENDING = 'pending', '待总经理审批'
@@ -553,6 +554,9 @@ class BossApproval(StatusFlow, LedgerModel):
     # 放行一次发货就用掉，下一批有逾期款要重新批。
     used_at = models.DateTimeField(null=True, blank=True)
     detail = models.CharField(max_length=500, blank=True, default='')
+    # 重要改动：批准后按这里存的原申请办理，见 services/change_approval.py。
+    operation = models.CharField(max_length=60, blank=True, default='')
+    payload = models.JSONField(default=dict, blank=True)
     decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     decided_at = models.DateTimeField(null=True, blank=True)
     note = models.CharField(max_length=500, blank=True, default='')
@@ -560,7 +564,11 @@ class BossApproval(StatusFlow, LedgerModel):
     class Meta(LedgerModel.Meta):
         db_table = 'lean_boss_approval'
         indexes = [models.Index(fields=['status', 'id'], name='lean_boss_apr_status')]
-        constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name='lean_boss_apr_positive')]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0) | Q(kind='change', amount=0), name='lean_boss_apr_positive'
+            )
+        ]
 
 
 class BossApprovalLine(ImmutableLedger):

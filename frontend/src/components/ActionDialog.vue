@@ -378,6 +378,14 @@ async function submit() {
     const note = c.successNote?.(result || {})
     if (note) ElMessage({ type: 'warning', message: note, duration: 10000, showClose: true, grouping: true })
   } catch (e) {
+    // 重要改动已存成总经理审批：内容已经提交，关掉窗口，说明还没有生效。
+    if ((e as { response?: { data?: Row } })?.response?.data?.pending_approval) {
+      clearTimeout(draftTimer); clearDraft(currentDraftKey.value)
+      baseline.value = formSignature(data.value)
+      emit('close')
+      ElMessage({ type: 'warning', message: message(e), duration: 10000, showClose: true })
+      return
+    }
     error.value = mapServerIssues(e) ? '' : message(e)
     if (reversalRequest.value) ElMessage.error(`未确认提交成功，请核对「待反审」。${message(e)}`)
     if (steps.value.length && serverIssues.value[0]) step.value = stepOf(serverIssues.value[0].path)

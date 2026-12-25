@@ -36,20 +36,27 @@ from ..models import (
     SalesOrder,
 )
 from .common import ZERO, audit, fields, identity, number, rounded, save, text
-from .procurement_rules import rules
+from .procurement_rules import CHANGE_SWITCHES, rules
 
 BOSS = frozenset({'general_manager'})
 DECIDERS = BOSS | ADMIN
 READERS = DECIDERS | FINANCE
 Status, Kind = BossApproval.Status, BossApproval.Kind
 LINK = '/finance?section=approvals'
-SWITCHES = ('boss_purchase_amount', 'boss_payment_amount', 'boss_sale_amount', 'boss_sale_margin', 'boss_overdue_ship')
+SWITCHES = (
+    'boss_purchase_amount', 'boss_payment_amount', 'boss_sale_amount', 'boss_sale_margin', 'boss_overdue_ship',
+    *CHANGE_SWITCHES,
+)  # fmt: skip
 APPROVED_OPERATIONS = ('purchase.approve', 'purchase.approve_first', 'purchase.amend', 'purchase.revision_confirm')
 PROXY_REASON = '管理员代总经理审批，必须写明原因。'
 
 
 def is_boss(user):
     return has_role(user, BOSS)
+
+
+def has_boss():
+    return any(is_boss(person) for person in get_user_model().objects.filter(is_active=True))
 
 
 def exceeded(rule, amount):
@@ -69,6 +76,10 @@ def in_force(when):
 
 def _bosses(ids):
     return {user.pk for user in get_user_model().objects.filter(pk__in={pk for pk in ids if pk}) if is_boss(user)}
+
+
+def tell_boss(title, description):
+    _tell(title, description, '/settings?section=rules')
 
 
 def _tell(title, description, link, *, exclude=(), in_chat=False):
@@ -292,7 +303,7 @@ def _submit(user, found, title='', *, notify=True):
 
 def _create(user, *, notify=True, **values):
     approval = BossApproval(**values)
-    if is_boss(user):
+    if is_boss(user) and approval.kind != Kind.CHANGE:
         approval.status, approval.note = Status.APPROVED, '总经理本人办理'
         approval.decided_by, approval.decided_at = user, timezone.now()
     save(approval, user)
@@ -301,8 +312,11 @@ def _create(user, *, notify=True, **values):
         status=approval.status,
     )  # fmt: skip
     if notify and approval.status == Status.PENDING:
+        change = approval.kind == Kind.CHANGE
         _tell(
-            f'{"待审批" if approval.kind in DEALS else "付款待审批"}：{approval.amount:,.2f} 元',
+            '重要改动待审批'
+            if change
+            else f'{"待审批" if approval.kind in DEALS else "付款待审批"}：{approval.amount:,.2f} 元',
             f'{approval.get_kind_display()}：{approval.title}\n{approval.detail or "收款方：" + (approval.payee or "未填")}\n'
             f'提交人：{user.display_name or user.username}',
             LINK,
@@ -667,14 +681,14 @@ def finished(approval):
     """批准以后的事是不是已经办完：付了款、签了约或发了货。"""
     if approval.kind == Kind.SALE:
         return approval.sale.status == 'signed'
-    if approval.kind == Kind.SHIPMENT:
+    if approval.kind in {Kind.SHIPMENT, Kind.CHANGE}:
         return approval.used_at is not None
     return _paid(approval)
 
 
 def _paid(approval):
     """批的这些钱是不是已经付出去了。"""
-    if approval.kind in DEALS:
+    if approval.kind in NOT_MONEY:
         return False
     if approval.kind == Kind.OTHER:
         return approval.bank_match_id is not None
@@ -694,7 +708,7 @@ def row(user, approval):
         'kind_label': approval.get_kind_display(),
         'title': approval.title,
         'payee': approval.payee,
-        'amount': f'{approval.amount:.2f}',
+        'amount': '' if approval.kind == Kind.CHANGE else f'{approval.amount:.2f}',
         'status': approval.status,
         'status_label': approval.get_status_display(),
         'paid': _paid(approval),
@@ -715,7 +729,7 @@ def row(user, approval):
             for line in approval.lines.all()
         ],
         'detail': approval.claim.detail if approval.claim_id else approval.company_expense.note if approval.company_expense_id else approval.detail,
-        'can_decide': pending and has_role(user, DECIDERS),
+        'can_decide': pending and may_decide(user, approval),
         'reason_required': pending and not is_boss(user),
         'can_resubmit': approval.status == Status.REJECTED and approval.kind in ENTRY_KINDS and has_role(user, FINANCE) and _open(approval),
     }  # fmt: skip
@@ -724,6 +738,15 @@ def row(user, approval):
 ENTRY_KINDS = {Kind.SUPPLIER, Kind.REFUND, Kind.PROJECT}
 # 不是付款的审批：签约和放行发货。
 DEALS = {Kind.SALE, Kind.SHIPMENT}
+NOT_MONEY = DEALS | {Kind.CHANGE}
+
+
+def may_decide(user, approval):
+    if approval.kind != Kind.CHANGE or is_boss(user):
+        return has_role(user, DECIDERS)
+    from .change_approval import can_stand_in
+
+    return can_stand_in(user, approval)
 
 
 def _open(approval):
@@ -740,6 +763,9 @@ def listed(user, params):
     require_role(user, READERS)
     status = str(params.get('status') or Status.PENDING)
     approvals = _rows(BossApproval.objects.order_by('-pk'))
+    if not has_role(user, DECIDERS):
+        # 财务只看钱的审批；别人的调薪等改动看不到。
+        approvals = approvals.filter(~Q(kind=Kind.CHANGE) | Q(created_by=user))
     if status != 'all':
         if status not in Status.values:
             raise ValidationError({'status': '请选择有效的审批状态。'})
@@ -768,6 +794,8 @@ NEXT = {Kind.SALE: '签约', Kind.SHIPMENT: '登记发货'}
 
 
 def _link(approval):
+    if approval.kind == Kind.CHANGE:
+        return '/workbench'
     if approval.kind == Kind.SALE:
         return '/sales'
     return f'/projects/{approval.project_id}?tab=deliveries' if approval.kind == Kind.SHIPMENT else LINK
@@ -790,7 +818,20 @@ def decide(actor, key, approval_id, name, data):
         approval = BossApproval.objects.select_for_update().get(pk=pk)
         if approval.status != Status.PENDING:
             raise Conflict(f'这项审批{approval.get_status_display()}，请刷新后查看。')
+        if not may_decide(user, approval):
+            raise PermissionDenied('这项改动要总经理本人审批，管理员不能代批自己的申请和管理员操作。')
         reason = text(data, 'reason', default='' if approve and is_boss(user) else None)
+        done = False
+        if approve and approval.kind == Kind.CHANGE:
+            from .change_approval import carry_out, login_reset
+
+            if rules()['boss_admin'] and login_reset(user):
+                raise Conflict(
+                    '这个账号的密码在 24 小时内被别人重设过，为防冒用，暂时不能批准重要改动，请明天再批。付款等审批不受影响。'
+                )
+
+            done = carry_out(approval)
+            approval.used_at = timezone.now() if done else None
         approval.status = Status.APPROVED if approve else Status.REJECTED
         approval.note, approval.decided_by, approval.decided_at = reason, user, timezone.now()
         save(approval, user)
@@ -803,15 +844,20 @@ def decide(actor, key, approval_id, name, data):
         if not approve and expense and not expense.cancelled and not _matched(expense):
             expense.cancelled, expense.cancel_reason = True, f'总经理未批准：{reason}'[:500]
             save(expense, user)
-        outcome = f'说明：{reason}' if reason else f'可以{NEXT.get(approval.kind, "付款")}了。'
+        outcome = f'可以{NEXT.get(approval.kind, "付款")}了。'
+        if approve and approval.kind == Kind.CHANGE:
+            outcome = '已经按申请办好，不用再操作。' if done else '请在 24 小时内回到原页面再操作一次。'
+        if reason:
+            outcome = f'{outcome}\n说明：{reason}' if approve else f'原因：{reason}'
         wecom.notify_on_commit(
             (
                 {approval.created_by_id}
-                if approval.kind in DEALS
+                if approval.kind in NOT_MONEY
                 else {approval.created_by_id, *wecom.users_with_roles({'finance'})}
             )
             - {user.pk, None},
-            f'{approval.get_kind_display()}{"已批准" if approve else "未批准"}：{approval.amount:,.2f} 元',
+            f'{approval.get_kind_display()}{"已批准" if approve else "未批准"}'
+            + ('' if approval.kind == Kind.CHANGE else f'：{approval.amount:,.2f} 元'),
             f'{approval.title}\n{outcome}',
             _link(approval),
         )
@@ -885,12 +931,13 @@ def rules_changed(user, before, after):
     if names and not is_boss(user):
         _tell(
             '审批规则有改动',
-            f'{user.display_name or user.username} 改了：{"、".join(names)}。请到「采购 → 管控规则」核对。',
-            '/purchases?section=rules',
+            f'{user.display_name or user.username} 改了：{"、".join(names)}。请到「设置 → 审批与管控」核对。',
+            '/settings?section=rules',
         )
 
 
 LABELS = {
+    **CHANGE_SWITCHES,
     'boss_purchase_amount': '采购审批金额',
     'boss_purchase_days': '同一供应商合并计算天数',
     'boss_payment_amount': '付款审批金额',

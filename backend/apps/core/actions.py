@@ -35,6 +35,8 @@ def require_key(key):
 def perform(*, actor, key, operation, payload, authorize, execute):
     """Authorize each attempt; receipt creation and business writes commit together."""
     require_key(key)
+    from apps.business.services import change_approval
+
     try:
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -43,7 +45,7 @@ def perform(*, actor, key, operation, payload, authorize, execute):
     with transaction.atomic():
         from .periods import mutation_lock
 
-        mutation_lock(exclusive=operation in {'period.lock', 'record.delete', 'module.purge'})
+        mutation_lock(exclusive=operation in {'period.lock', 'record.delete', 'module.purge', 'boss_approval.approve'})
         current_actor = get_user_model().objects.get(pk=actor.pk)
         if not current_actor.is_active:
             raise PermissionDenied('用户已停用。')
@@ -56,8 +58,10 @@ def perform(*, actor, key, operation, payload, authorize, execute):
         if not created:
             if receipt.operation != operation or receipt.fingerprint != fingerprint:
                 raise Conflict('此操作标识已用于不同数据，请刷新后重试。')
-            return receipt.result
-        result = execute(current_actor)
-        receipt.result = result
-        receipt.save(update_fields=['result'])
-        return result
+            result = receipt.result
+        else:
+            # 启用后，个别重要改动在这里转成总经理审批，见 change_approval。
+            result = change_approval.screen(current_actor, operation, payload, execute)
+            receipt.result = result
+            receipt.save(update_fields=['result'])
+    return change_approval.settle(result)

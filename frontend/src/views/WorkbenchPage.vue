@@ -51,7 +51,7 @@ function kindLabel(key: string, row: Row) {
 const notes: Record<string, string> = {
   handover_projects: '本人负责的新项目，尽快排任务计划、建 BOM、设预算', kitting_projects: '在执行项目的真实物理齐套率（仅计已领+仓库合格在库）与采购交期晚于需求预警', expiring_warranties: '未来 60 天内质保到期的已交付设备，请提前联系客户安排质保巡检或续保', supervised_tasks: '按负责专业确认完成，并按人员和日期登记实际工时', tasks: '按计划推进项目任务', production_tasks: '参与项目的装配、调试、安装与售后任务，安排人员并跟进完成', overdue_purchases: '跟进超出承诺交期的未到货物料', approvals: '确认采购，衔接后续执行',
   prepayments: '按合同条款核准预付款', expense_claims: '及时审核员工费用报销或办理财务核付入账', hr_approvals: '及时审批历史人力行政申请', hr_attendance_pending: '完成企业微信月度考勤差异核销并锁账，供当月自动算薪', hr_payroll_tasks: '跟进月度工资表核算、财务个税复核与批准发放', hr_lifecycle: '30 天内到期的员工试用期转正与劳动合同续签提醒，请及时核对处理', settlements: '处理到期款项与退款', reconciliations: '核对差异，确认可结算额度',
-  inbox_files: '查看没有自动入账的文件和行，逐项处理', partner_bank_changes: '打档案里的电话核实后，再启用新账号', boss_approvals: '付款、签约和有逾期款时的发货，批准后才能办',
+  inbox_files: '查看没有自动入账的文件和行，逐项处理', partner_bank_changes: '打档案里的电话核实后，再启用新账号', boss_approvals: '付款、签约、有逾期款时的发货和重要改动，批准后才能办',
   bank_records: '核实户名和用途后认领或匹配', acceptance_bills: '收票认领到项目应收，付票批量核销已确认应付对账单', receipts: '核对到货，及时更新库存', drafts: '完善采购明细后提交',
   approved_purchases: '归档采购合同、向供应商下单并跟进到货', shortage_projects: '项目 BOM 仍有缺料，点项目直接打开 BOM 缺料清单，勾选后「从 BOM 多选下单」', low_stock: '常备标准件低于安全库存下限，可一键生成公共备库补货采购单',
   revision_reviews: 'BOM 换版后已批准采购里的新版明细，向供应商确认新图或取消余量，确认前仓库不能收货',
@@ -199,7 +199,7 @@ function title(key: string, row: Row) {
 
 function amount(key: string, row: Row) {
   if (key === 'low_stock') return `在库 ${quantityText(row.on_hand)} / 安全库存 ${quantityText(row.safety_stock)}（缺口 ${quantityText(row.deficit)} ${row.unit || ''}）`
-  if (key === 'boss_approvals') return `¥ ${money(row.amount)} · ${row.kind_label}${row.payee ? ` · ${row.payee}` : ''}`
+  if (key === 'boss_approvals') return `${row.amount ? `¥ ${money(row.amount)} · ` : ''}${row.kind_label}${row.payee ? ` · ${row.payee}` : ''}`
   if (key === 'partner_bank_changes') return `新账号 ${row.new_bank_name} ${row.new_bank_account || '（清空）'} · ${row.requested_by}登记`
   if (key === 'inbox_files') return row.message || `已入账 ${row.posted} 行，待确认 ${row.ready} 行，待处理 ${row.waiting} 行`
   if (key === 'expiring_warranties') return `质保截止 ${row.due_date}（剩 ${row.days_left} 天）`
