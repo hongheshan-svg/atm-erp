@@ -237,7 +237,6 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   await selectRemoteOption(dialog(page).getByLabel('供应商（未选采购单时必填）', { exact: true }), { id: supplier.id, text: supplier.name })
   await submitDialog(page, 'business/invoices/')
   await expect(page.getByText(`自动关联 ${poDetail.code}`)).toBeVisible()
-  await page.screenshot({ path: '/private/tmp/claude-501/s/880420246923/scratchpad/inv-' + info.project.name + '.png', fullPage: true })
   await mPanel.getByRole('button', { name: '查询月度对账', exact: true }).click()
   await expect(mPanel).toContainText('对账金额已确认，发票已齐')
 })

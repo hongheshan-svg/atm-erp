@@ -105,7 +105,6 @@ test('供应商月结默认值带入采购，跨月收货显示各自到期金�
   await page.getByRole('button', { name: '对账', exact: true }).click()
   await submitDialog(page, 'business/reconciliations/supplier-monthly/check/')
   await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('对账金额已确认，还有 500.00 元没有收到发票')
-  await page.screenshot({ path: '/private/tmp/claude-501/s/880420246923/scratchpad/stm-' + test.info().project.name + '.png', fullPage: true })
   await page.getByRole('button', { name: '确认月度对账', exact: true }).click()
   await dialog(page).getByLabel('供应商确认的期末余额', { exact: true }).fill('500.00')
   await dialog(page).getByLabel('核对依据与说明', { exact: true }).fill('隔离验收供应商八月账单')
