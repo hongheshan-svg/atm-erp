@@ -138,6 +138,8 @@ class ModulePurgeTests(BusinessFixtures, TestCase):
         )['id']
         self.post('manager', f'time/{time_id}/amend/', {'hours': '3', 'date': TODAY, 'reason': '更正工时'})
 
+        # 两种物料归同一类，才在一张采购单里。
+        models.Item.objects.filter(pk=self.item.pk).update(part_type='custom')
         # BOM + 换版 + 采购 + 采购合同归档 + 采购收货/退货/领料/领料单 + 换版处置 + 质保（关联维修费用）
         demand = self.clients['manager'].get(f'/api/business/projects/{project.pk}/demand/').data
         self.post(

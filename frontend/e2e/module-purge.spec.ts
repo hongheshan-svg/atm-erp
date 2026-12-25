@@ -19,7 +19,7 @@ test('管理员强制清空模块数据支持级联预览、密码拦截、清�
   const me = await (await page.request.get('/api/auth/me/', { headers: { Authorization: `Bearer ${token}` } })).json()
   const buyerName = `purgebuyer${stamp}`
   const buyerPass = 'Purge-Buyer-QA-2026!'
-  await post('/api/auth/users/', { username: buyerName, display_name: '清空验证采购', roles: ['purchaser'], password: buyerPass })
+  await post('/api/auth/users/', { username: buyerName, display_name: '清空验证采购', roles: ['standard_purchaser'], password: buyerPass })
   const buyerLogin = await page.request.post('/api/auth/login/', { data: { username: buyerName, password: buyerPass } })
   expect(buyerLogin.ok()).toBeTruthy()
   const buyerToken = (await buyerLogin.json()).access as string

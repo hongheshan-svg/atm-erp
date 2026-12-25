@@ -1,4 +1,4 @@
-"""进项发票：货收了票没到的每周催一次；已登记、只有一张单据对得上的自动关联。"""
+"""进项发票：该开票还没到的每周催一次，月结的先对账再催；已登记的按已对账金额或单号自动关联采购单。"""
 
 from datetime import timedelta
 
@@ -47,16 +47,33 @@ def _link(setting):
 
 
 def _owed(setting, days):
-    """启用以后收的货，满 days 天还没收到发票的 {供应商: [(采购单, 金额)]}。"""
+    """启用以后收的货还没收到发票的 {供应商: [(采购单, 金额, 是否已对账)]}：月结的对账后就请开票，其余收货满 days 天才催。"""
     cutoff = timezone.localdate() - timedelta(days=days)
     moves = StockMove.objects.filter(
         purchase_line__purchase__entry__isnull=False, kind__in=['receipt', 'purchase_return', 'receipt_reversal']
     ).annotate(day=Coalesce('received_date', TruncDate('created_at')))
-    recent = set(
-        moves.filter(kind='receipt', created_at__gte=setting.since, day__lte=cutoff).values_list(
-            'purchase_line__purchase_id', flat=True
-        )
-    )
+    received = moves.filter(kind='receipt', created_at__gte=setting.since)
+    ids = set(received.values_list('purchase_line__purchase_id', flat=True))
+    orders = {
+        order.pk: order for order in PurchaseOrder.objects.filter(pk__in=ids).select_related('supplier').order_by('pk')
+    }
+    result = {}
+    # 月结的先对账确认金额，再请供应商开票；没对账的不催。
+    for supplier in sorted({order.supplier_id for order in orders.values() if order.monthly_settled}):
+        confirmed = {}
+        for _, shares in monthly.confirmed_uninvoiced(supplier):
+            for pk, amount in shares.items():
+                confirmed[pk] = confirmed.get(pk, ZERO) + amount
+        rows = [
+            (orders[pk], confirmed[pk], True) for pk in sorted(confirmed) if pk in orders and orders[pk].monthly_settled
+        ]
+        if rows:
+            result[supplier] = rows
+    recent = {
+        pk
+        for pk in received.filter(day__lte=cutoff).values_list('purchase_line__purchase_id', flat=True)
+        if not orders[pk].monthly_settled
+    }
     delivered = dict.fromkeys(recent, ZERO)
     for row in (
         moves.filter(purchase_line__purchase_id__in=recent)
@@ -70,11 +87,10 @@ def _owed(setting, days):
         elif row['day'] <= cutoff:
             delivered[row['purchase_line__purchase_id']] += row['value_sum'] or ZERO
     invoiced = monthly.invoiced_totals(recent)
-    result = {}
-    for purchase in PurchaseOrder.objects.filter(pk__in=recent).select_related('supplier').order_by('pk'):
+    for purchase in (order for pk, order in orders.items() if pk in recent):
         amount = monthly.uninvoiced_amount(delivered[purchase.pk], invoiced.get(purchase.pk, ZERO))
         if amount > 0:
-            result.setdefault(purchase.supplier_id, []).append((purchase, amount))
+            result.setdefault(purchase.supplier_id, []).append((purchase, amount, False))
     return result
 
 
@@ -84,13 +100,16 @@ def _chase(setting, days):
         supplier = Partner.objects.get(pk=supplier_id)
         if supplier.invoice_type == 'none' or not supplier.is_active:
             continue
-        total = sum((amount for _, amount in rows), ZERO)
+        total = sum((row[1] for row in rows), ZERO)
         key = f'chase:{supplier_id}:{year}-{week:02d}'
         yield key
         body = '\n'.join(
             [
-                f'{supplier.contact or supplier.name}您好，以下订单的货已收到，还没有收到发票：',
-                *(f'{n}. 采购单 {p.code}｜未开票 {amount:.2f} 元' for n, (p, amount) in enumerate(rows[:LISTED], 1)),
+                f'{supplier.contact or supplier.name}您好，以下订单的货已收到，请按下列金额开具发票：',
+                *(
+                    f'{n}. 采购单 {p.code}｜{"已对账" if checked else "未开票"} {amount:.2f} 元'
+                    for n, (p, amount, checked) in enumerate(rows[:LISTED], 1)
+                ),
                 *([f'另有 {len(rows) - LISTED} 张采购单，请一并核对。'] if len(rows) > LISTED else []),
                 f'合计 {total:.2f} 元。请开票后把电子发票直接回复到本邮箱；已经开过的，请回复发票号码，谢谢！',
             ]
@@ -116,10 +135,10 @@ def run(setting):
 RULE = Rule(
     name='invoice',
     label='催发票和自动关联',
-    brief='收了货没收到票的，每周发邮件催；收到的票自动对上采购单',
-    about='启用以后收的货，过了下面的天数还没收到发票的，每周给供应商发一封邮件，60 天内最多 4 封，之后转给人。已登记的进项发票，只有一张采购单对得上的，或备注写明几张采购单号、金额合计正好的，自动关联。对方发来的电子发票由“来信附件自动进目录”放进发票目录登记。档案里写“无需开票”的不催。',
+    brief='对账后请供应商按确认的金额开票，每周催一次；收到的票自动对上采购单',
+    about='只管启用以后收的货。账期是月结的，采购完成对账后请供应商按确认的金额开票；其他的过了下面的天数还没收到发票才催。每周一封邮件，60 天内最多 4 封，之后转给人。已登记的进项发票，按已对账未开票的金额、备注单号自动分到采购单；超过对账金额的留给人。对方发来的电子发票由“来信附件自动进目录”放进发票目录登记。档案里写“无需开票”的不催。',
     actor_label='以谁的名义催票',
     roles=frozenset(FINANCE),
     run=run,
-    options={'days': Option('收货多少天后开始催', 'days', 15)},
+    options={'days': Option('非月结的，收货多少天后开始催', 'days', 15)},
 )

@@ -8,7 +8,7 @@ import { money } from '../utils/money'
 import type { Row } from '../types'
 
 // 上传供应商发来的对账单，和系统里这个月的收货退货逐行比对。只列差异，不改任何记录。
-const props = defineProps<{ supplier: number | string; month: string }>()
+const props = defineProps<{ supplier: number | string; month: string; kind?: string }>()
 const busy = ref(false)
 const error = ref('')
 const result = ref<Row | null>(null)
@@ -41,6 +41,7 @@ async function recognise(file: File) {
     const body = new FormData()
     body.append('supplier', String(props.supplier))
     body.append('month', props.month)
+    if (props.kind) body.append('kind', props.kind)
     body.append('file', await shrinkPhoto(file))
     const found = await write('/business/reconciliations/supplier-monthly/compare/', body, requestKey())
     if (current === generation) result.value = found

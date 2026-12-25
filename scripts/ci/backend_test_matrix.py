@@ -59,6 +59,7 @@ TARGETS = {
         'apps.business.tests.test_operational_review',
         'apps.business.tests.test_reconciliation',
         'apps.business.tests.test_supplier_monthly',
+        'apps.business.tests.test_purchase_kinds',
         'apps.business.tests.test_monthly_payment',
         'apps.business.tests.test_payment_reading',
         'apps.business.tests.test_bank_import',
@@ -205,6 +206,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'bom': (
+        'purchase_kinds',
         'material_match',
         'layouts',
         'office_text',
@@ -233,6 +235,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'purchases': (
+        'purchase_kinds',
         'inbox_papers',
         'supplier_documents',
         'paper_reading',
@@ -295,6 +298,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'inventory': (
+        'purchase_kinds',
         'boss_approval',
         'change_approval',
         'inbox_papers',
@@ -329,6 +333,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'finance': (
+        'purchase_kinds',
         'agent_checks',
         'ask_data',
         'paper_reading',

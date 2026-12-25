@@ -7,7 +7,7 @@ from datetime import date
 from django.db.models import Count, F, Q, Sum
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core.actions import perform
 from apps.core.api import Conflict
@@ -33,7 +33,7 @@ from ..models import (
     StockMove,
     SupplierStatement,
 )
-from . import tabular
+from . import buy_kinds, tabular
 from .common import ZERO, audit, fields, identity, price_text, save, text
 from .purchase_contract import fingerprint
 
@@ -89,6 +89,7 @@ def entry_totals(entry, month, *, excluded_statement=None):
 
 FACTS = ('opening', 'received', 'returned', 'paid')
 INVOICING = ('invoiced', 'uninvoiced')
+STATEMENT_MONTHS = 24
 STATEMENT_LABELS = {'pending': '未对账', 'confirmed': '已对账', 'changed': '对账后有变动'}
 
 
@@ -118,8 +119,8 @@ def uninvoiced_amount(delivered, invoiced):
     return max(ZERO, delivered - invoiced)
 
 
-def purchase_facts(month, supplier=None):
-    """{采购单: 期初、收货、退货、净付款、收票进度、非本月对账单付款、当月发生笔数}，口径与 summary 相同，在数据库内汇总。"""
+def purchase_facts(month, supplier=None, kind=''):
+    """kind 为空是标准件、非标件都算。{采购单: 期初、收货、退货、净付款、收票进度、非本月对账单付款、当月发生笔数}，口径与 summary 相同，在数据库内汇总。"""
     start, end = bounds(month)
     moves = StockMove.objects.filter(
         purchase_line__purchase__entry__isnull=False, kind__in=['receipt', 'purchase_return', 'receipt_reversal']
@@ -128,6 +129,9 @@ def purchase_facts(month, supplier=None):
     if supplier is not None:
         moves = moves.filter(purchase_line__purchase__supplier_id=supplier)
         payments = payments.filter(entry__purchase__supplier_id=supplier)
+    if kind:
+        moves = moves.filter(purchase_line__purchase__kind=kind)
+        payments = payments.filter(entry__purchase__kind=kind)
     result = {}
 
     def bucket(row):
@@ -135,6 +139,7 @@ def purchase_facts(month, supplier=None):
             row['purchase'],
             {
                 'supplier': row['supplier'],
+                'kind': row['buy_kind'],
                 'project': row['project_key'],
                 **dict.fromkeys((*FACTS, *INVOICING, 'paid_outside'), ZERO),
                 'activity': 0,
@@ -150,6 +155,7 @@ def purchase_facts(month, supplier=None):
             'kind',
             purchase=F('purchase_line__purchase_id'),
             supplier=F('purchase_line__purchase__supplier_id'),
+            buy_kind=F('purchase_line__purchase__kind'),
             project_key=F('purchase_line__purchase__project_id'),
         )
         .annotate(
@@ -181,6 +187,7 @@ def purchase_facts(month, supplier=None):
         .values(
             purchase=F('entry__purchase_id'),
             supplier=F('entry__purchase__supplier_id'),
+            buy_kind=F('entry__purchase__kind'),
             project_key=F('entry__project_id'),
         )
         .annotate(
@@ -202,14 +209,43 @@ def purchase_facts(month, supplier=None):
     return result
 
 
-def supplier_totals(purchases):
-    """按供应商合计；一张采购单各项全为零时不计入，与 summary 的明细行一致。"""
+def confirmed_uninvoiced(supplier):
+    """[(月份, {采购单: 金额})]，从早到晚：采购已对账、供应商还没开票的金额，供应商据此开票，发票据此关联采购单。
+
+    对账后收退货有变动的月份不算；之后又退了货的，以现在还没收票的净收货为限。
+    """
+    statements = list(
+        SupplierStatement.objects.filter(supplier_id=supplier, void_reason='')
+        .select_related('created_by')
+        .order_by('-month')[:STATEMENT_MONTHS]
+    )
+    if not statements:
+        return []
+    today = purchase_facts(f'{timezone.localdate():%Y-%m}', supplier)
+    result, taken = [], {}
+    for statement in reversed(statements):
+        facts = purchase_facts(statement.month, supplier, statement.kind)
+        if statement_state(statement, supplier_totals(facts.values()).get(supplier))['status'] != 'confirmed':
+            continue
+        shares = {}
+        for pk, row in facts.items():
+            left = min(row['uninvoiced'], today[pk]['uninvoiced'] if pk in today else ZERO) - taken.get(pk, ZERO)
+            if left > 0:
+                shares[pk] = left
+                taken[pk] = taken.get(pk, ZERO) + left
+        if shares:
+            result.append((statement.month, shares))
+    return result
+
+
+def supplier_totals(purchases, group=lambda facts: facts['supplier']):
+    """按供应商（或 group 指定的分组）合计；一张采购单各项全为零时不计入，与 summary 的明细行一致。"""
     result = {}
     for facts in purchases:
         if not any(facts[key] for key in FACTS):
             continue
         total = result.setdefault(
-            facts['supplier'],
+            group(facts),
             {**dict.fromkeys((*FACTS, *INVOICING, 'paid_outside'), ZERO), 'activity': 0, 'orders': 0},
         )
         for key in (*FACTS, *INVOICING, 'paid_outside', 'activity'):
@@ -221,10 +257,8 @@ def supplier_totals(purchases):
 
 
 def check_hash(totals):
-    """登记对账时核对页面上看到的金额是否仍是最新；不含每天变化的截至日期。"""
-    return fingerprint(
-        {key: format(totals[key] if totals else ZERO, '.2f') for key in (*FACTS, *INVOICING, 'paid_outside')}
-    )
+    """登记对账时核对页面上看到的金额是否仍是最新；不含每天变化的截至日期，也不含发票：先对账，后开票。"""
+    return fingerprint({key: format(totals[key] if totals else ZERO, '.2f') for key in (*FACTS, 'paid_outside')})
 
 
 def statement_state(statement, totals):
@@ -243,9 +277,7 @@ def statement_state(statement, totals):
         getattr(statement, key) == (totals[key] if totals else ZERO)
         for key in ('opening', 'received', 'returned', 'paid_outside')
     )
-    # 对账后补收发票是正常进展；未收票反而变多说明发票被作废，须重新核对。旧版本的登记没有记录收票情况，不比较。
-    if statement.uninvoiced is not None and totals and totals['uninvoiced'] > statement.uninvoiced:
-        unchanged = False
+    # 发票在对账之后才开，登记、作废或重开都不改变已确认的金额。
     status = 'confirmed' if unchanged else 'changed'
     actor = statement.created_by
     return {
@@ -263,19 +295,52 @@ def live_statements(month):
     return SupplierStatement.objects.filter(month=month, void_reason='').select_related('created_by')
 
 
-def statement_of(supplier, month):
-    """单个供应商的对账状态；按全部项目判断，不受查看人项目范围影响。"""
-    totals = supplier_totals(purchase_facts(month, supplier).values()).get(supplier)
-    return statement_state(live_statements(month).filter(supplier_id=supplier).first(), totals)
+def _state(statement, own, both):
+    """一类的对账状态；own 是这一类的合计，both 是两类合计（分类以前合在一起对的账按它核对）。"""
+    if statement is None or statement.kind:
+        return statement_state(statement, own)
+    # 合对的未开票金额包含另一类，不单独显示。
+    return {**statement_state(statement, both), 'check_hash': check_hash(own), 'checked_uninvoiced': None}
 
 
-def require_checked(supplier, month):
+def statement_of(supplier, month, kind):
+    """一家供应商一类采购的对账状态；按全部项目判断，不受查看人项目范围影响。"""
+    facts = purchase_facts(month, supplier).values()
+    own = supplier_totals(row for row in facts if row['kind'] == kind).get(supplier)
+    # 倒序时按类别对的排在前面，分类以前合对的（类别为空）垫底。
+    statement = live_statements(month).filter(supplier_id=supplier, kind__in=[kind, '']).order_by('-kind').first()
+    return _state(statement, own, supplier_totals(facts).get(supplier))
+
+
+def kinds_present(user, supplier, month):
+    """这家供应商本月有往来或余额、且本人能看的类别。"""
+    found = {row['kind'] for row in purchase_facts(month, supplier).values() if any(row[key] for key in FACTS)}
+    return [kind for kind in buy_kinds.KINDS if kind in found and buy_kinds.allowed(user, kind)]
+
+
+def kind_for(user, supplier, month, value, *, strict=False):
+    """本次对的是哪一类。没有指定时：只有一类就用那一类；两类都有的，查询先显示第一类，写入（strict）要求选定。"""
+    if value not in (None, ''):
+        if value not in buy_kinds.KINDS:
+            raise ValidationError({'kind': '请选择标准件或非标件。'})
+        if not buy_kinds.allowed(user, value):
+            raise PermissionDenied(f'{buy_kinds.LABELS[value]}由{buy_kinds.LABELS[value][:-1]}采购员对账。')
+        return value
+    present = kinds_present(user, supplier, month)
+    if strict and len(present) > 1:
+        raise ValidationError({'kind': '这家供应商标准件、非标件都有供货，请分别对账。'})
+    return (present or buy_kinds.kinds_of(user))[0]
+
+
+def require_checked(supplier, month, kind):
     """月结付款依据以采购完成对账为前提；调用前须已锁定相关项目。"""
-    status = statement_of(supplier, month)['status']
+    status = statement_of(supplier, month, kind)['status']
     if status == 'pending':
-        raise Conflict(f'采购尚未完成该供应商 {month} 的对账，请采购核对收货和发票并点「对账」后再确认。')
+        raise Conflict(
+            f'采购尚未完成该供应商 {month} {buy_kinds.LABELS[kind]}的对账，请采购核对收货、退货并点「对账」后再确认。'
+        )
     if status == 'changed':
-        raise Conflict(f'该供应商 {month} 对账后收退货、付款或发票有变动，请采购重新对账后再确认。')
+        raise Conflict(f'该供应商 {month} 对账后收退货或付款有变动，请采购重新对账后再确认。')
 
 
 def overview(user, month):
@@ -283,24 +348,45 @@ def overview(user, month):
     require_role(user, PURCHASE_MONEY_READERS)
     _, end = bounds(month)
     purchases = list(purchase_facts(month).values())
-    everything = supplier_totals(purchases)
+
+    def pair(facts):
+        return facts['supplier'], facts['kind']
+
+    everything, both = supplier_totals(purchases, pair), supplier_totals(purchases)
     allowed = scoped_project_ids(user, PURCHASE_MONEY_READERS)
-    visible = everything if allowed is None else supplier_totals(row for row in purchases if row['project'] in allowed)
-    partners = {row['id']: row for row in Partner.all_objects.filter(pk__in=visible).values('id', 'name', 'code')}
-    statements = {row.supplier_id: row for row in live_statements(month)}
+    visible = supplier_totals(
+        (
+            row
+            for row in purchases
+            if (allowed is None or row['project'] in allowed) and buy_kinds.allowed(user, row['kind'])
+        ),
+        pair,
+    )
+    partners = {
+        row['id']: row
+        for row in Partner.all_objects.filter(pk__in={pk for pk, _ in visible}).values(
+            'id', 'name', 'code', 'invoice_type'
+        )
+    }
+    statements = {(row.supplier_id, row.kind): row for row in live_statements(month)}
     rows = [
         {
             'supplier': pk,
             'supplier_name': partners[pk]['name'],
             'supplier_code': partners[pk]['code'],
+            'kind': kind,
+            'kind_label': buy_kinds.LABELS[kind],
+            'no_invoice': partners[pk]['invoice_type'] == 'none',
             'orders': total['orders'],
             'active': total['activity'] > 0,
             **{key: format(total[key], '.2f') for key in (*FACTS, 'closing', *INVOICING)},
-            **statement_state(statements.get(pk), everything[pk]),
+            **_state(statements.get((pk, kind)) or statements.get((pk, '')), everything[pk, kind], both.get(pk)),
         }
-        for pk, total in visible.items()
+        for (pk, kind), total in visible.items()
     ]
-    rows.sort(key=lambda row: (not row['active'], row['supplier_name'], row['supplier']))
+    rows.sort(
+        key=lambda row: (not row['active'], row['supplier_name'], row['supplier'], buy_kinds.KINDS.index(row['kind']))
+    )
     return {'month': month, 'through': str(end), 'rows': rows}
 
 
@@ -309,6 +395,7 @@ def export_overview(user, month, file_format='xlsx'):
     headers = [
         '供应商编码',
         '供应商',
+        '类别',
         '对账月份',
         '截至日期',
         '采购单数',
@@ -329,6 +416,7 @@ def export_overview(user, month, file_format='xlsx'):
         [
             row['supplier_code'],
             row['supplier_name'],
+            row['kind_label'],
             report['month'],
             report['through'],
             row['orders'],
@@ -341,20 +429,23 @@ def export_overview(user, month, file_format='xlsx'):
         for row in report['rows']
     ]
     return tabular.document(
-        f'supplier-monthly-all-{month}', headers, rows, file_format, numeric={4, 5, 6, 7, 8, 9, 10, 11}
+        f'supplier-monthly-all-{month}', headers, rows, file_format, numeric={5, 6, 7, 8, 9, 10, 11, 12}
     )
 
 
-def summary(user, supplier, month):
+def summary(user, supplier, month, kind=''):
+    """一家供应商一类采购的月度对账；kind 见 kind_for。"""
     from decimal import Decimal
 
     require_role(user, PURCHASE_MONEY_READERS)
     start, end = bounds(month)
     if not str(supplier).isdigit():
         raise ValidationError({'supplier': '请选择供应商。'})
+    kind = kind_for(user, int(supplier), month, kind)
     entries_meta = list(
         Entry.objects.filter(
             purchase__supplier_id=supplier,
+            purchase__kind=kind,
             project__in=projects_for(user, Project.objects.all(), PURCHASE_MONEY_READERS),
         )
         .values(
@@ -367,7 +458,7 @@ def summary(user, supplier, month):
     buckets = {pk: [ZERO, ZERO, ZERO, ZERO] for pk in entry_ids}
     delivered = dict.fromkeys(entry_ids, ZERO)
     if entry_ids:
-        for purchase_id, kind, received_date, created_at, value, supplier_credit in StockMove.objects.filter(
+        for purchase_id, move_kind, received_date, created_at, value, supplier_credit in StockMove.objects.filter(
             purchase_line__purchase_id__in=list(purchase_to_entry),
             kind__in=['receipt', 'purchase_return', 'receipt_reversal'],
         ).values_list(
@@ -379,14 +470,14 @@ def summary(user, supplier, month):
             'supplier_credit',
         ):
             day = received_date or timezone.localdate(created_at)
-            amount = value if kind == 'receipt' else -supplier_credit
+            amount = value if move_kind == 'receipt' else -supplier_credit
             row_totals = buckets[purchase_to_entry[purchase_id]]
             if day <= end:
                 delivered[purchase_to_entry[purchase_id]] += amount
             if day < start:
                 row_totals[0] += amount
             elif day <= end:
-                if kind in ('receipt', 'receipt_reversal'):
+                if move_kind in ('receipt', 'receipt_reversal'):
                     row_totals[1] += amount
                 else:
                     row_totals[2] -= amount
@@ -431,7 +522,14 @@ def summary(user, supplier, month):
         key: str(sum((Decimal(row[key]) for row in rows), ZERO))
         for key in ('opening', 'received', 'returned', 'paid', 'closing', 'invoiced', 'uninvoiced')
     }
-    result = {'supplier': int(supplier), 'month': month, 'through': str(end), 'rows': rows, 'totals': totals}
+    result = {
+        'supplier': int(supplier),
+        'kind': kind,
+        'month': month,
+        'through': str(end),
+        'rows': rows,
+        'totals': totals,
+    }
     groups = {}
     for row in rows:
         groups.setdefault(row['original_po'], []).append(row)
@@ -448,11 +546,20 @@ def summary(user, supplier, month):
 
     # 只作展示，不进快照：付款方式不影响对账是否一致。
     paid_methods = by_method(Payment.objects.filter(entry_id__in=entry_ids, date__gte=start, date__lte=end))
-    return {**result, 'po_totals': po_totals, 'paid_methods': paid_methods, 'snapshot_hash': fingerprint(result)}
+    return {
+        **result,
+        'kind_label': buy_kinds.LABELS[kind],
+        'kinds': [
+            {'value': value, 'label': buy_kinds.LABELS[value]} for value in kinds_present(user, int(supplier), month)
+        ],
+        'po_totals': po_totals,
+        'paid_methods': paid_methods,
+        'snapshot_hash': fingerprint(result),
+    }
 
 
-def detail_rows(user, supplier, month):
-    """查询该供应商在指定月份内的每一笔收货、退货及反审冲回物料明细（供供应商逐行核账导出）。"""
+def detail_rows(user, supplier, month, kind=''):
+    """kind 为空是本人能看的全部类别。查询该供应商在指定月份内的每一笔收货、退货及反审冲回物料明细（供供应商逐行核账导出）。"""
     require_role(user, PURCHASE_MONEY_READERS)
     start, end = bounds(month)
     if not str(supplier).isdigit():
@@ -467,6 +574,10 @@ def detail_rows(user, supplier, month):
         .select_related('purchase_line__purchase', 'purchase_line__item', 'project')
         .order_by('received_date', 'created_at', 'pk')
     )
+    if kind:
+        kind_for(user, int(supplier), month, kind)
+        moves = moves.filter(purchase_line__purchase__kind=kind)
+    moves = buy_kinds.scope(user, moves, 'purchase_line__purchase__')
     kind_labels = {'receipt': '采购收货', 'purchase_return': '采购退货', 'receipt_reversal': '反审冲回'}
     result = []
     for move in moves:
@@ -497,22 +608,24 @@ def detail_rows(user, supplier, month):
     return result
 
 
-def receipts_hash(user, supplier, month):
+def receipts_hash(user, supplier, month, kind=''):
     """当月收退货的指纹：比对对账单以后有没有再收货、退货或改数量。"""
     return fingerprint(
         [
             [row[key] for key in ('date', 'kind', 'po_code', 'item_code', 'quantity', 'unit_price', 'amount')]
-            for row in detail_rows(user, supplier, month)
+            for row in detail_rows(user, supplier, month, kind)
         ]
     )
 
 
-def export(user, supplier, month, file_format='xlsx', *, detail=False):
+def export(user, supplier, month, file_format='xlsx', *, detail=False, kind=''):
     """导出供应商月度对账单（与界面查询同一口径与权限范围，附带期末合计与进项收票进度；detail=True 附加物料逐行收退货明细）。"""
-    report = summary(user, supplier, month)
+    report = summary(user, supplier, month, kind)
     partner_name = Partner.all_objects.filter(pk=report['supplier']).values_list('name', flat=True).first() or ''
+    file_id = f'{report["supplier"]}-{report["month"]}-{report["kind"]}'
     headers = [
         '供应商',
+        '类别',
         '对账月份',
         '截至日期',
         '项目',
@@ -529,6 +642,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False):
     rows = [
         [
             partner_name or f'供应商 #{report["supplier"]}',
+            report['kind_label'],
             report['month'],
             report['through'],
             row['project_name'],
@@ -548,6 +662,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False):
     rows.append(
         [
             partner_name or f'供应商 #{report["supplier"]}',
+            report['kind_label'],
             report['month'],
             report['through'],
             '合计',
@@ -563,7 +678,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False):
         ]
     )
     if detail:
-        details = detail_rows(user, supplier, month)
+        details = detail_rows(user, supplier, month, report['kind'])
         d_headers = [
             '日期',
             '类型',
@@ -599,27 +714,27 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False):
         ]
         if file_format == 'csv':
             return tabular.document(
-                f'supplier-monthly-detail-{report["supplier"]}-{report["month"]}',
+                f'supplier-monthly-detail-{file_id}',
                 d_headers,
                 d_rows,
                 'csv',
                 numeric={8, 9, 10},
             )
         return tabular.document(
-            f'supplier-monthly-detail-{report["supplier"]}-{report["month"]}',
+            f'supplier-monthly-detail-{file_id}',
             headers,
             rows,
             file_format,
-            numeric={5, 6, 7, 8, 9, 10, 11},
+            numeric={6, 7, 8, 9, 10, 11, 12},
             sheet_name='月度汇总',
             extra_sheets=[('收退货明细', d_headers, d_rows, {8, 9, 10})],
         )
     return tabular.document(
-        f'supplier-monthly-{report["supplier"]}-{report["month"]}',
+        f'supplier-monthly-{file_id}',
         headers,
         rows,
         file_format,
-        numeric={5, 6, 7, 8, 9, 10, 11},
+        numeric={6, 7, 8, 9, 10, 11, 12},
     )
 
 
@@ -629,15 +744,16 @@ def lock_projects(supplier):
     list(Project.objects.filter(pk__in=project_ids).select_for_update().order_by('pk'))
 
 
-def mark(user, supplier, month, totals, reason):
-    """登记已对账；同月原有标记作废留痕，以本次核对的金额为准。"""
-    SupplierStatement.objects.filter(supplier_id=supplier, month=month, void_reason='').update(
+def mark(user, supplier, month, kind, totals, reason):
+    """登记已对账；同月同类原有标记（含分类以前合对的）作废留痕，以本次核对的金额为准。"""
+    SupplierStatement.objects.filter(supplier_id=supplier, month=month, kind__in=[kind, ''], void_reason='').update(
         void_reason='重新对账', updated_by=user, updated_at=timezone.now()
     )
     return save(
         SupplierStatement(
             supplier_id=supplier,
             month=month,
+            kind=kind,
             **{field: totals[field] for field in (*FACTS, 'closing', 'paid_outside', 'uninvoiced')},
             reason=reason,
         ),
@@ -646,37 +762,43 @@ def mark(user, supplier, month, totals, reason):
 
 
 def check(actor, key, data):
-    """采购核对收货和发票、与供应商账单一致后完成对账；本身不产生付款依据，财务据此确认并付款。"""
+    """采购核对收货、退货与供应商账单一致后完成对账，确认的金额就是供应商开票的依据。
+
+    先对账后开票，所以不看发票收没收齐。已经先到的发票在这里自动关联采购单；本身不产生付款依据。
+    """
 
     def execute(user):
-        fields(data, {'supplier', 'month', 'expected_snapshot', 'reason'})
+        fields(data, {'supplier', 'month', 'kind', 'expected_snapshot', 'reason'})
         reason = text(data, 'reason', default='')
         supplier = identity(data.get('supplier'), 'supplier')
         month = text(data, 'month', maximum=7)
         lock_projects(supplier)
-        totals = supplier_totals(purchase_facts(month, supplier).values()).get(supplier)
+        kind = kind_for(user, supplier, month, data.get('kind'), strict=True)
+        totals = supplier_totals(purchase_facts(month, supplier, kind).values()).get(supplier)
         if totals is None:
             raise Conflict('该供应商本月没有收退货、付款或期初余额可核对。')
         if data.get('expected_snapshot') != check_hash(totals):
-            raise Conflict('收退货、付款或发票已变化，请刷新后重新核对。')
-        if totals['uninvoiced'] > 0 and not reason:
-            raise ValidationError(
-                {
-                    'reason': f'还有 {totals["uninvoiced"]:.2f} 元已收货未收票，请先登记发票；确实无票或暂不开票的，请写明原因。'
-                }
-            )
-        reason = reason or '收货、发票与供应商账单核对无误'
-        statement = mark(user, supplier, month, totals, reason)
-        return audit(
+            raise Conflict('收退货或付款已变化，请刷新后重新核对。')
+        from .invoices import link_waiting
+
+        reason = reason or '收货、退货与供应商账单核对无误'
+        statement = mark(user, supplier, month, kind, totals, reason)
+        linked = link_waiting(user, supplier)
+        after = supplier_totals(purchase_facts(month, supplier, kind).values()) if linked else {}
+        left = after[supplier]['uninvoiced'] if linked else None
+        done = audit(
             user,
             'supplier.monthly_check',
             statement,
             supplier=supplier,
             month=month,
+            kind=kind,
             closing=str(totals['closing']),
             uninvoiced=str(totals['uninvoiced']),
+            linked_invoices=linked,
             reason=reason,
         )
+        return {**done, 'linked': linked, 'to_invoice': f'{totals["uninvoiced"] if left is None else left:.2f}'}
 
     return perform(
         actor=actor,
@@ -690,17 +812,27 @@ def check(actor, key, data):
 
 def uncheck(actor, key, data):
     def execute(user):
-        fields(data, {'supplier', 'month', 'reason'})
+        fields(data, {'supplier', 'month', 'kind', 'reason'})
         reason = text(data, 'reason')
         supplier = identity(data.get('supplier'), 'supplier')
         month = text(data, 'month', maximum=7)
         lock_projects(supplier)
-        statement = SupplierStatement.objects.filter(supplier_id=supplier, month=month, void_reason='').first()
+        kind = kind_for(user, supplier, month, data.get('kind'), strict=True)
+        statement = (
+            SupplierStatement.objects.filter(supplier_id=supplier, month=month, kind__in=[kind, ''], void_reason='')
+            .order_by('-kind')
+            .first()
+        )
         if statement is None:
             raise Conflict('该供应商本月尚未对账或已撤销，请刷新。')
+        if not statement.kind and buy_kinds.limited(user):
+            raise Conflict('这个月是标准件、非标件合在一起对的账，请采购经理撤销后各自重新对账。')
         authorized = list(
             Reconciliation.objects.filter(
-                entry__purchase__supplier_id=supplier, settlement_month=month, status='confirmed'
+                entry__purchase__supplier_id=supplier,
+                entry__purchase__kind__in=[statement.kind] if statement.kind else buy_kinds.KINDS,
+                settlement_month=month,
+                status='confirmed',
             )
             .order_by('pk')
             .values_list('code', flat=True)
@@ -730,21 +862,22 @@ def confirm(actor, key, data):
     from . import reconciliation
 
     def execute(user):
-        fields(data, {'supplier', 'month', 'expected_snapshot', 'counterparty_balance', 'reason'})
+        fields(data, {'supplier', 'month', 'kind', 'expected_snapshot', 'counterparty_balance', 'reason'})
         reason = text(data, 'reason', default='') or '月结确认'
         supplier = identity(data.get('supplier'), 'supplier')
         lock_projects(supplier)
-        report = summary(user, data.get('supplier'), data.get('month'))
+        kind = kind_for(user, supplier, data.get('month'), data.get('kind'), strict=True)
+        report = summary(user, data.get('supplier'), data.get('month'), kind)
         if data.get('expected_snapshot') != report['snapshot_hash']:
             raise Conflict('收退货或资金事实已变化，请重新查询月度对账。')
         if reconciliation.signed_number(data.get('counterparty_balance'), 'counterparty_balance') != Decimal(
             report['totals']['closing']
         ):
             raise Conflict('月度期末余额与供应商不一致，请核对原收退货或资金记录后重试。')
-        created = []
+        created, no_invoice = [], False
         if not report['rows']:
             raise Conflict('该供应商本月没有收退货、付款或期初余额可核对。')
-        require_checked(supplier, report['month'])
+        require_checked(supplier, report['month'], kind)
         has_advances = any(Decimal(row['closing']) < 0 for row in report['rows'])
         advance_count = sum(1 for row in report['rows'] if Decimal(row['closing']) < 0)
         for row in report['rows']:
@@ -759,6 +892,8 @@ def confirm(actor, key, data):
             snap = reconciliation.snapshot(provisional)
             eligible = Decimal(snap['eligible'])
             if eligible <= 0:
+                limit = snap['invoice_match']['limit']
+                no_invoice = no_invoice or (limit is not None and Decimal(limit) <= 0)
                 continue
             result = reconciliation.create(
                 user,
@@ -769,7 +904,7 @@ def confirm(actor, key, data):
                     'settlement_month': report['month'],
                     'counterparty_balance': snap['balance'],
                     'approved_amount': str(eligible),
-                    'basis': f'供应商 {report["supplier"]} 月度核对 {report["month"]}',
+                    'basis': f'供应商 {report["supplier"]} 月度核对 {report["month"]} {report["kind_label"]}',
                     'reason': reason,
                 },
                 # Same entry, kind and month under the locks held since the provisional snapshot above.
@@ -783,6 +918,8 @@ def confirm(actor, key, data):
                 checked=True,
             )
             created.append(result['id'])
+        if no_invoice and not created:
+            raise Conflict('对账金额已确认，供应商的发票还没到。公司规则要求见票付款，请登记发票后再确认。')
         from .boss_approval import statements_confirmed
 
         confirmed = reconciliation.Reconciliation.objects.filter(pk__in=created).select_related(
@@ -791,7 +928,7 @@ def confirm(actor, key, data):
         approval = statements_confirmed(
             user,
             confirmed.prefetch_related('payments').order_by('pk'),
-            f'{Partner.all_objects.get(pk=supplier).name} {report["month"]} 月结',
+            f'{Partner.all_objects.get(pk=supplier).name} {report["month"]} {report["kind_label"]}月结',
         )
         AuditLog.objects.create(
             actor=user,

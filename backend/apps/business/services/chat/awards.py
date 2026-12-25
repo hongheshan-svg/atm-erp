@@ -8,7 +8,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.permissions import PURCHASERS, has_role
 
 from ...models import Inquiry
-from .. import inquiries, supply
+from .. import buy_kinds, inquiries, supply
 from ..autopilot.base import child_key, reason_of
 from .items import offer, register
 
@@ -37,7 +37,7 @@ def _due(inquiry, lead_days, today):
 def ready(user, now):
     if now.weekday() > 4 or not 8 <= now.hour < 20 or not has_role(user, PURCHASERS):
         return
-    rows = Inquiry.objects.filter(
+    rows = buy_kinds.scope(user, Inquiry.objects.all()).filter(
         status='open', created_by=user, project__status__in=['active', 'delivering', 'warranty']
     )
     for inquiry in rows.filter(quotes__is_deleted=False).select_related('project').distinct().order_by('pk')[:20]:

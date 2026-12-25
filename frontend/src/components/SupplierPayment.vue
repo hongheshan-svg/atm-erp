@@ -9,7 +9,7 @@ import { shrinkPhoto } from '../utils/photo'
 import { message, requestKey } from '../utils/request'
 
 // 财务确认月度对账后，在这里一次登记几种付款方式。只登记已经付出去的钱，不发起付款。
-const props = defineProps<{ supplier: number | string; month: string; name: string }>()
+const props = defineProps<{ supplier: number | string; month: string; name: string; kind?: string }>()
 const emit = defineEmits<{ saved: [result: Row] }>()
 const PATH = '/business/reconciliations/supplier-monthly/payment/'
 const METHODS: Record<string, string> = { bank: '银行转账', bank_acceptance: '银行承兑', commercial_acceptance: '商业承兑', cash: '现金', other: '其他' }
@@ -23,7 +23,7 @@ onBeforeUnmount(() => { alive = false })
 async function load() {
   error.value = ''
   try {
-    const result = await read(PATH, { supplier: props.supplier, month: props.month })
+    const result = await read(PATH, { supplier: props.supplier, month: props.month, ...(props.kind ? { kind: props.kind } : {}) })
     if (alive) info.value = result
   } catch (e) { if (alive) error.value = message(e) }
 }

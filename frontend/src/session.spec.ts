@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { bomEditor, canImportResource, logout, materialEditor, money, partnerEditor, productionProject, purchaseApprover, purchasing, REMEMBER_LOGIN, REMEMBERED_USERNAME, reports, roleLabels, taskManager, timeAmender, user } from './session'
+import { bomEditor, buyKind, canImportResource, logout, materialEditor, money, partnerEditor, productionProject, purchaseApprover, purchasing, REMEMBER_LOGIN, REMEMBERED_USERNAME, reports, roleChoices, roleLabels, taskManager, timeAmender, user } from './session'
 import { resetSession } from './utils/request'
 import { navigation } from './navigation'
 import { actionNames, createLabel } from './business'
 import { userFields } from './modules/settings'
+import { itemKind } from './product-categories'
 import { resourceFilters } from './resource-ui'
 
 afterEach(() => { user.value = null })
@@ -13,6 +14,7 @@ describe('固定岗位与权限并集', () => {
     admin: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'inbox', 'hr', 'masterdata', 'settings'],
     manager: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'inbox', 'hr', 'masterdata', 'settings'],
     sales_manager: ['workbench', 'sales', 'inbox', 'hr', 'masterdata', 'settings'],
+    standard_purchaser: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'inbox', 'hr', 'masterdata', 'settings'],
     purchaser: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'inbox', 'hr', 'masterdata', 'settings'],
     warehouse: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'inbox', 'hr', 'masterdata', 'settings'],
     finance: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'inbox', 'hr', 'masterdata', 'settings'],
@@ -35,11 +37,24 @@ describe('固定岗位与权限并集', () => {
     expect(purchaseApprover({ can_approve: true })).toBe(false)
   })
 
-  it('用户创建、筛选与标签共用十三个固定岗位', () => {
+  it('用户创建、筛选与标签共用固定岗位，老的采购员只留给已有账号', () => {
     expect(roleLabels).toMatchObject({ general_manager: '总经理', manager: '项目经理', purchase_manager: '采购经理', mechanical_engineer: '机械工程师', electrical_engineer: '电气工程师', production_manager: '生产经理', hr_admin: '人事行政', member: '普通成员' })
-    expect(Object.keys(roleLabels)).toHaveLength(13)
-    expect(userFields.find(field => field.key === 'roles')?.options).toEqual(Object.entries(roleLabels).map(([value, label]) => ({ value, label })))
+    expect(Object.keys(roleLabels)).toHaveLength(15)
+    expect(Object.keys(roleChoices())).not.toContain('purchaser')
+    expect(Object.keys(roleChoices(['purchaser']))).toContain('purchaser')
+    expect(userFields().find(field => field.key === 'roles')?.options).toEqual(Object.entries(roleChoices()).map(([value, label]) => ({ value, label })))
     expect(resourceFilters.users?.options).toEqual(roleLabels)
+  })
+
+  it('只有单一采购分工的人限定一类', () => {
+    const kind = (...roles: string[]) => { user.value = { roles }; return buyKind() }
+    expect(kind('standard_purchaser')).toBe('standard')
+    expect(kind('custom_purchaser', 'warehouse')).toBe('custom')
+    for (const roles of [['purchaser'], ['standard_purchaser', 'custom_purchaser'], ['custom_purchaser', 'purchase_manager'], ['warehouse']]) expect(kind(...roles)).toBe('')
+    expect(itemKind({ part_type: 'standard', drawing_number: 'A' })).toBe('standard')
+    expect(itemKind({ part_type: '', product_category: '12' })).toBe('custom')
+    expect(itemKind({ part_type: '', product_category: '', drawing_number: 'A' })).toBe('custom')
+    expect(itemKind({})).toBe('standard')
   })
 
   it('采购经理全局采购审批依服务端行权限，不取得其他经营管理权限', () => {

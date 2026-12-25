@@ -93,7 +93,8 @@ def _mail(owner, rows):
     groups = defaultdict(list)
     for row in rows:
         # 催货按供应商合并；其他每件事单独一封。
-        groups[row.payload['partner'], row.kind if row.payload.get('merge') else row.pk].append(row)
+        merged = f'{row.kind}:{row.buy_kind}' if row.payload.get('merge') else row.pk
+        groups[row.payload['partner'], merged].append(row)
     try:
         backend = mail.connect()
     except mail.NotSent as exc:

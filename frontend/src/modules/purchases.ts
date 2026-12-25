@@ -121,6 +121,7 @@ export const columns: Record<string, Column[]> = {
     { key: 'original_po', label: '原 PO', format: row => row.original_po || row.code },
     { key: 'submitted_by_name', label: '提交人', format: submitterText },
     { key: 'project_name', label: '项目', link: projectLink },
+    { key: 'kind', label: '类别', format: row => row.kind_label || '—' },
     C('supplier_name', '供应商'),
     // 含税合计按明细汇总；无单价权限（仓管）时显示「—」。
     { key: 'total', label: '含税合计（元）', format: row => purchaseTotal(row.lines || []) },

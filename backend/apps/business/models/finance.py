@@ -11,6 +11,7 @@ from apps.core.models import BaseModel, ImmutableLedger, LedgerModel
 from apps.core.workflow import StatusFlow
 
 from .fields import money
+from .procurement import BuyKind
 
 
 class Entry(LedgerModel):
@@ -120,13 +121,15 @@ class Reconciliation(StatusFlow, LedgerModel):
 
 
 class SupplierStatement(LedgerModel):
-    """供应商某月「已对账」标记：采购核对收货、发票与对方账单后登记，是财务确认月结的前提，
+    """供应商某月「已对账」标记：采购核对收货、退货与对方账单后登记。供应商按确认的金额开票，财务据此确认月结；
     本身不是付款依据（付款依据见 Reconciliation）。
 
     金额是核对当时的口径，之后收退货或付款有变化时据此提示重新核对。
     """
 
     supplier = models.ForeignKey('Partner', models.PROTECT, related_name='monthly_statements')
+    # 标准件、非标件由各自的采购员分别对账；为空是分类以前两类合在一起对的账。
+    kind = models.CharField(max_length=10, choices=BuyKind.choices, blank=True, default='')
     month = models.CharField(max_length=7)
     opening = money()
     received = money()
@@ -135,7 +138,7 @@ class SupplierStatement(LedgerModel):
     closing = money()
     # 当月净付款中不是按本月对账单支付的部分：按本月对账单付款是对账的正常结果，不算对账后有变动。
     paid_outside = money()
-    # 对账当时截至月末已收货未收票的金额；为空表示旧版本登记，没有核对发票。
+    # 对账确认、当时还没开票的金额，即供应商应开票金额；为空表示旧版本登记。
     uninvoiced = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     reason = models.CharField(max_length=500)
     void_reason = models.CharField(max_length=500, blank=True)
@@ -145,7 +148,7 @@ class SupplierStatement(LedgerModel):
         verbose_name = '供应商月度对账'
         constraints = [
             models.UniqueConstraint(
-                fields=['supplier', 'month'], condition=Q(void_reason=''), name='lean_supplier_statement_unique'
+                fields=['supplier', 'month', 'kind'], condition=Q(void_reason=''), name='lean_supplier_statement_unique'
             )
         ]
 

@@ -16,6 +16,7 @@ from apps.core.models import AuditLog
 from apps.core.permissions import PURCHASERS, project_allowed, require_project
 
 from ..models import PurchaseLine, StockMove
+from . import buy_kinds
 from .common import (
     MATERIAL_KINDS,
     RECEIPT_CREDIT_KINDS,
@@ -193,6 +194,7 @@ def form(user, project, params):
     """GET：带 purchase 时列出该单全部明细；不带时只列本项目认出来、还没确认的。"""
     require_project(user, project, PURCHASERS)
     lines = PurchaseLine.objects.filter(purchase__project=project).exclude(purchase__status='cancelled')
+    lines = buy_kinds.scope(user, lines, 'purchase__')
     purchase = params.get('purchase')
     if purchase:
         lines = lines.filter(purchase_id=identity(purchase, 'purchase'))
@@ -243,6 +245,8 @@ def mark(actor, key, project_id, data):
         )
         if len(lines) != len(wanted):
             raise Conflict('有采购明细不属于本项目或已作废，请刷新后重试。')
+        for line in lines:
+            buy_kinds.require_purchase(user, line.purchase)
         if any(line.cost_reason != seen[line.pk] for line in lines):
             raise Conflict('归类已被他人修改，请刷新后重试。')
         changes = defaultdict(list)

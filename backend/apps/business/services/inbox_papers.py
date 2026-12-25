@@ -14,6 +14,7 @@ from apps.core.permissions import ADMIN, ALL_ROLES, PURCHASERS, SALES, WAREHOUSE
 
 from ..models import InboxFolder, Partner
 from . import contract_reading, monthly, paper_reading, quote_reading, statement_reading
+from .buy_kinds import LABELS
 
 Flow = InboxFolder.Flow
 
@@ -75,7 +76,12 @@ def _quote(actor, upload):
     return Found(
         f'{who} 的报价，对应询价单「{inquiry.title}」（{total} 行里对上 {hits} 行）{others}',
         _link('/purchases', section='inquiries', inquiry=inquiry.pk, supplier=supplier and supplier.pk),
-        data={'inquiry': inquiry.pk, 'supplier': supplier and supplier.pk, 'only': len(inquiries) == 1},
+        data={
+            'inquiry': inquiry.pk,
+            'supplier': supplier and supplier.pk,
+            'only': len(inquiries) == 1,
+            'buy_kind': inquiry.kind,
+        },
     )
 
 
@@ -93,12 +99,15 @@ def _statement(actor, upload):
     if not supplier or not month:
         lacking = [*([] if supplier else ['供应商']), *([] if month else ['月份'])]
         return Found(f'{name or "供应商"} 的对账单，没有认出{"和".join(lacking)}，请选择后比对', link)
-    found = statement_reading.compare(actor, {'supplier': supplier.pk, 'month': month}, upload, read)
-    label = f'{supplier.name} {month} 对账单'
+    kind, found = statement_reading.compare_any(actor, supplier.pk, month, upload, read)
+    link = _link('/purchases', section='monthly', supplier=supplier.pk, month=month, kind=kind or None)
+    label = f'{supplier.name} {month} {LABELS.get(kind, "")}对账单'
     data = {
         'supplier': supplier.pk,
         'month': month,
-        'receipts': monthly.receipts_hash(actor, supplier.pk, month),
+        'kind': kind,
+        'buy_kind': kind,
+        'receipts': monthly.receipts_hash(actor, supplier.pk, month, kind),
     }
     if not found['differences'] and found['complete'] and float(found['difference']) == 0 and not found['notices']:
         return Found(

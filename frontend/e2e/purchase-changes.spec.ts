@@ -9,10 +9,10 @@ test('跨项目后缀单关联、收货图号候选与合并收票', async ({ pa
   const suffix = String(Date.now()), password = 'Sample-Buyer-only-2026'
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const me = await api(page, 'auth/me/')
-  const buyer = await api(page, 'auth/users/', { username: `buyer${suffix}`, display_name: '分单采购', roles: ['purchaser'], password }, 201)
+  const buyer = await api(page, 'auth/users/', { username: `buyer${suffix}`, display_name: '分单采购', roles: ['standard_purchaser'], password }, 201)
   const buyerPage = await session(buyer.username, password)
   const partner = await api(page, 'business/partners/', { name: `示例五金${suffix}`, kind: 'both' }, 201)
-  const item = await api(page, 'business/items/', { name: `定位板${suffix}`, unit: '件', drawing_number: `D-${suffix}01A`, drawing_revision: 'A' }, 201)
+  const item = await api(page, 'business/items/', { name: `定位板${suffix}`, unit: '件', part_type: 'standard', drawing_number: `D-${suffix}01A`, drawing_revision: 'A' }, 201)
   const other = await api(page, 'business/items/', { name: `调节座${suffix}`, unit: '件' }, 201)
   const original = 'P' + suffix
   for (const part of ['', '-1']) {
@@ -63,7 +63,7 @@ test('跨项目后缀单关联、收货图号候选与合并收票', async ({ pa
 test('采购主动申请修改：独立审批人驳回或退回，修改后重新审批', async ({ page, browser }, info) => {
   const suffix = String(Date.now()), password = 'PurchaseChange-QA-2026-only'
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
-  const buyer = await api(page, 'auth/users/', { username: `changebuyer${suffix}`, display_name: '采购申请人', roles: ['purchaser'], password }, 201)
+  const buyer = await api(page, 'auth/users/', { username: `changebuyer${suffix}`, display_name: '采购申请人', roles: ['standard_purchaser'], password }, 201)
   const reviewer = await api(page, 'auth/users/', { username: `changereviewer${suffix}`, display_name: '采购审批人', roles: ['purchase_manager'], password }, 201)
   const me = await api(page, 'auth/me/')
   const partner = await api(page, 'business/partners/', { name: `修改申请单位${suffix}`, kind: 'both' }, 201)
@@ -146,7 +146,7 @@ test('采购主动申请修改：独立审批人驳回或退回，修改后重�
 test('采购反审：已收货采购退回草稿，采购在列表看到谁、为什么退回，改单后重新批准收货', async ({ page, session }, info) => {
   const suffix = `${Date.now()}${info.project.name}`, password = 'PurchaseUnapprove-QA-2026-only'
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
-  const buyer = await api(page, 'auth/users/', { username: `unapbuyer${suffix}`, display_name: '反审采购员', roles: ['purchaser'], password }, 201)
+  const buyer = await api(page, 'auth/users/', { username: `unapbuyer${suffix}`, display_name: '反审采购员', roles: ['standard_purchaser'], password }, 201)
   const reviewer = await api(page, 'auth/users/', { username: `unapreviewer${suffix}`, display_name: '反审审批人', roles: ['purchase_manager'], password }, 201)
   const me = await api(page, 'auth/me/')
   const partner = await api(page, 'business/partners/', { name: `反审单位${suffix}`, kind: 'both' }, 201)

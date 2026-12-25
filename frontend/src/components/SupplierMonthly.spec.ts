@@ -11,7 +11,7 @@ vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn(), download: vi.fn(), all
 const PATH = '/business/reconciliations/supplier-monthly/'
 const amounts = { opening: '0.00', received: '500.00', returned: '0.00', paid: '0.00', closing: '500.00', invoiced: '500.00', uninvoiced: '0.00' }
 const row = (supplier: number, name: string, status: string, label: string, extra = {}) => ({
-  supplier, supplier_name: name, supplier_code: `S${supplier}`, orders: 1, active: true, ...amounts,
+  supplier, kind: 'standard', kind_label: '标准件', supplier_name: name, supplier_code: `S${supplier}`, orders: 1, active: true, ...amounts,
   status, status_label: label, confirmed_by: status === 'pending' ? '' : '采购甲', confirmed_at: null, check_reason: '', checked_uninvoiced: status === 'pending' ? null : '0.00', check_hash: `h${supplier}`, ...extra,
 })
 const overview = { month: '2026-12', through: '2026-12-16', rows: [
@@ -33,7 +33,7 @@ it('不选供应商列出当月全部供应商，采购核对后完成对账', a
   await flushPromises()
   expect(vi.mocked(read).mock.calls[0]![0]).toBe(PATH)
   expect(vi.mocked(read).mock.calls[0]![1]).not.toHaveProperty('supplier')
-  expect(wrapper.text()).toContain('当月有往来的供应商 3 家，已对账 1 家')
+  expect(wrapper.text()).toContain('当月要对的账 3 份，已对账 1 份')
   expect(wrapper.text()).not.toContain('丁供应商')
   await wrapper.get('input[type=checkbox]').setValue(true)
   expect(wrapper.text()).toContain('丁供应商')
@@ -45,7 +45,7 @@ it('不选供应商列出当月全部供应商，采购核对后完成对账', a
   await button(wrapper, '对账')[0]!.trigger('click')
   const dialog = wrapper.getComponent(ActionDialog), command = dialog.props('command') as Command
   expect(command.path).toBe(`${PATH}check/`)
-  expect(command.notice?.text).toContain('由财务确认并付款')
+  expect(command.notice?.text).toContain('请与供应商对账单核对')
   expect(command.fields[0]).toMatchObject({ key: 'reason', optional: true })
   expect(command.prepare!({ reason: '' })).toMatchObject({ supplier: 1, expected_snapshot: 'h1' })
   dialog.vm.$emit('saved', { id: 9 })
@@ -56,17 +56,22 @@ it('不选供应商列出当月全部供应商，采购核对后完成对账', a
   wrapper.unmount()
 })
 
-it('发票未收齐时，对账必须写明原因', async () => {
+it('先对账后开票：没收到发票也能对账，完成后提示应开票金额', async () => {
   user.value = { id: 2, roles: ['purchase_manager'] }
-  vi.mocked(read).mockResolvedValue({ ...overview, rows: [row(1, '甲供应商', 'pending', '未对账', { invoiced: '300.00', uninvoiced: '200.00' })] })
+  const open = { invoiced: '300.00', uninvoiced: '200.00' }
+  vi.mocked(read).mockResolvedValue({ ...overview, rows: [row(1, '甲供应商', 'pending', '未对账', open), row(2, '乙供应商', 'confirmed', '已对账', open), row(3, '丙供应商', 'confirmed', '已对账'), row(4, '丁供应商', 'confirmed', '已对账', { ...open, no_invoice: true })] })
   const wrapper = mountPanel()
   await flushPromises()
+  expect(wrapper.text().match(/待供应商开票 200.00/g)).toHaveLength(1)
+  expect(wrapper.text().match(/发票已齐/g)).toHaveLength(1)
   await button(wrapper, '对账')[0]!.trigger('click')
-  const command = wrapper.getComponent(ActionDialog).props('command') as Command
-  expect(command.notice).toMatchObject({ type: 'warning' })
-  expect(command.notice?.text).toContain('200.00 元已收货未收票')
-  expect(command.fields[0]).toMatchObject({ key: 'reason', label: '发票未齐的原因' })
-  expect(command.fields[0]!.optional).toBeFalsy()
+  const dialog = wrapper.getComponent(ActionDialog), command = dialog.props('command') as Command
+  expect(command.notice?.type).toBe('info')
+  expect(command.notice?.text).toContain('按 200.00 元开票')
+  expect(command.fields[0]).toMatchObject({ key: 'reason', optional: true })
+  dialog.vm.$emit('saved', { id: 9, linked: 1, to_invoice: '200.00' })
+  await flushPromises()
+  expect(wrapper.text()).toContain('已把先到的 1 张发票关联到采购单。请供应商按 200.00 元开票')
   wrapper.unmount()
 })
 
@@ -107,10 +112,36 @@ it('财务不能代替采购对账，采购完成对账后才能确认付款', a
   for (const [status, count] of [['changed', 0], ['confirmed', 1]] as const) {
     await button(wrapper, '← 返回当月全部供应商')[0]!.trigger('click')
     await flushPromises()
-    current = detail(status, status === 'confirmed' ? { check_reason: '余款次月开票', checked_uninvoiced: '80.00' } : {})
+    current = detail(status, status === 'confirmed' ? { check_reason: '对账单 12 号' } : {})
     await open()
     expect(button(wrapper, '确认月度对账')).toHaveLength(count)
   }
-  expect(wrapper.text()).toContain('对账时未收票 80.00 元，采购说明：余款次月开票')
+  expect(wrapper.text()).toContain('对账金额已确认，发票已齐。采购备注：对账单 12 号')
+  wrapper.unmount()
+})
+
+it('两类都供货的供应商按类别分开对账', async () => {
+  user.value = { id: 1, roles: ['purchase_manager'] }
+  const report = (kind: string, label: string) => ({ supplier: 1, kind, kind_label: label, kinds: [{ value: 'standard', label: '标准件' }, { value: 'custom', label: '非标件' }], month: '2026-12', through: '2026-12-16', totals: amounts, rows: [{ code: 'PO1', entry: 1, purchase: 1, ...amounts }], po_totals: [], paid_methods: [], statement: { status: 'pending', status_label: '未对账', check_hash: `h-${kind}` } })
+  vi.mocked(read).mockImplementation(async (path, params) => {
+    if (path !== PATH) return { name: '甲供应商' }
+    const query = params as Record<string, unknown>
+    if (!query.supplier) return { ...overview, rows: [row(1, '甲供应商', 'pending', '未对账'), row(1, '甲供应商', 'pending', '未对账', { kind: 'custom', kind_label: '非标件', check_hash: 'h1c' })] }
+    return query.kind === 'custom' ? report('custom', '非标件') : report('standard', '标准件')
+  })
+  const wrapper = mountPanel()
+  await flushPromises()
+  const command = () => wrapper.getComponent(ActionDialog).props('command') as Command
+  await button(wrapper, '对账')[1]!.trigger('click')
+  expect(command().subject).toContain('非标件')
+  expect(command().prepare!({ reason: '' })).toMatchObject({ supplier: 1, kind: 'custom', expected_snapshot: 'h1c' })
+  await button(wrapper, '查看明细')[1]!.trigger('click')
+  await flushPromises()
+  expect(vi.mocked(read).mock.calls.filter(call => call[0] === PATH).at(-1)![1]).toMatchObject({ supplier: 1, kind: 'custom' })
+  expect(wrapper.text()).toContain('当前报告：甲供应商 · 非标件')
+  await button(wrapper, '标准件')[0]!.trigger('click')
+  await flushPromises()
+  await button(wrapper, '对账')[0]!.trigger('click')
+  expect(command().prepare!({ reason: '' })).toMatchObject({ kind: 'standard', expected_snapshot: 'h-standard' })
   wrapper.unmount()
 })

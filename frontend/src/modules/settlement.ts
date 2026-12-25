@@ -101,7 +101,7 @@ async function reconciliationDocuments(project: unknown) {
   return groups.flat().filter(d => d.sale || d.purchase || ['contract', 'receipt'].includes(d.category)).sort((a, b) => Number(b.id) - Number(a.id))
 }
 // 月结采购以采购对账为准：结算付款只能在采购完成月度对账后，由财务在同一页确认。
-export const monthlyCheckText = '该采购单账期为月结：请采购先在「供应商月度对账」核对收货和发票并完成对账，再由财务「确认月度对账」后付款。'
+export const monthlyCheckText = '该采购单账期为月结：请采购先在「供应商月度对账」核对收货、退货并完成对账，再由财务「确认月度对账」后付款。'
 export const monthlyCheckLink = { label: '前往供应商月度对账', path: '/purchases?section=monthly' }
 export async function reconciliationCommand(entry: Row, prepayment = false): Promise<Command> {
   if (!prepayment && entry.monthly_settled && Number(entry.balance) > 0) return {

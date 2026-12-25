@@ -15,7 +15,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core import ai
-from apps.core.permissions import has_role
+from apps.core.permissions import PURCHASER_ROLES, has_role
 
 from ...models import AgentSetting, ChatItem, ChatMessage
 from .. import sheets
@@ -28,9 +28,10 @@ LINK = re.compile(r'这件事要核对表单再提交：.*?我把表单填好。
 LOOK_EVERY = 60  # 反复开关窗口时，一分钟只找一次有没有新的事
 COUNT_EVERY = 10 * 60  # 没打开窗口时，十分钟找一次，角标才会自己变
 WHO = {'你是谁', '你好', '您好', '在吗', '你能帮我做什么', '你能做什么', '岗位助手是什么', '岗位助手怎么用'}
+BUYERS = PURCHASER_ROLES | {'purchase_manager'}
 IDEAS = (
-    ({'purchaser', 'purchase_manager'}, '怎么从 BOM 多选下单'),
-    ({'purchaser', 'purchase_manager'}, '还没到货的采购明细，按交期排'),
+    (BUYERS, '怎么从 BOM 多选下单'),
+    (BUYERS, '还没到货的采购明细，按交期排'),
     ({'warehouse'}, '怎么拍送货单收货'),
     ({'warehouse'}, '收货填错了怎么改'),
     ({'finance'}, '怎么导入银行流水'),

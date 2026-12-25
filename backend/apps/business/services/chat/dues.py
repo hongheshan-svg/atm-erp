@@ -10,7 +10,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import PURCHASERS, has_role
 
 from ...models import PurchaseLine
-from .. import field_notes, purchase_expedite
+from .. import buy_kinds, field_notes, purchase_expedite
 from ..autopilot.base import child_key
 from ..paper_reading import _key
 from .items import offer, register
@@ -21,7 +21,8 @@ LIMIT = 50
 def _open_lines(user):
     projects = [project.pk for project in field_notes._visible_projects(user)]
     return (
-        PurchaseLine.objects.filter(
+        buy_kinds.scope(user, PurchaseLine.objects.all(), 'purchase__')
+        .filter(
             purchase__project__in=projects,
             purchase__status__in=purchase_expedite.OPEN_PO_STATUSES,
             quantity__gt=F('received_quantity') + F('cancelled_quantity') - F('replace_quantity'),

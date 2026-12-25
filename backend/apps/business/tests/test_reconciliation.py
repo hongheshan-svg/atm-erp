@@ -1445,7 +1445,7 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
             xlsx_resp = client.get(path, {'supplier': self.supplier.pk, 'month': month, 'file_format': 'xlsx'})
             self.assertEqual(xlsx_resp.status_code, 200)
             wb = load_workbook(io.BytesIO(xlsx_resp.content))
-            self.assertEqual(wb.active.cell(row=2, column=10).value, 500)
+            self.assertEqual(wb.active.cell(row=2, column=11).value, 500)
             # 采财分离：采购不能确认月度对账，也不能读取通用对账单列表
             confirm_resp = client.post(
                 path,

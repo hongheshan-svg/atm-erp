@@ -209,7 +209,7 @@ def require_purchasing_check(purchase, month):
     from .monthly import require_checked
 
     if month:
-        require_checked(purchase.supplier_id, month)
+        require_checked(purchase.supplier_id, month, purchase.kind)
     elif purchase.monthly_settled:
         raise Conflict(
             '该采购单账期为月结：请采购先在「采购 → 供应商月度对账」完成对账，再由财务在该供应商明细里「确认月度对账」后付款。'

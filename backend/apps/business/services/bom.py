@@ -14,6 +14,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import BOM_WRITERS, PURCHASERS, WAREHOUSE, require_project
 
 from ..models import BOMLine, Item, PurchaseLine, PurchaseOrder, Stock, StockMove
+from . import buy_kinds
 from .common import (
     ZERO,
     audit,
@@ -1220,7 +1221,7 @@ def preview_revision(actor, project, data):
     }
 
 
-def impact(project):
+def impact(project, user=None):
     """Read-only source links for resolving an engineering change, never a second ledger."""
     items = {}
     lines, plan = allocation(project)
@@ -1257,7 +1258,9 @@ def impact(project):
             for row in items.values()
         ],
         'purchases': list(
-            project.purchases.exclude(status__in=['received', 'cancelled']).values('id', 'code', 'status')
+            (buy_kinds.scope(user, project.purchases.all()) if user else project.purchases)
+            .exclude(status__in=['received', 'cancelled'])
+            .values('id', 'code', 'status')
         ),
         'note': '减少总量前先取消采购余量、处理隔离到货和退回未用材料；替换型号请新增物料行。已交付所需材料不能退回。单元的已领、在途和库存优先计入关联该行的采购（已收扣除退货），其余按行顺序分摊显示，不代表单元专属库存。',
     }

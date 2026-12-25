@@ -13,7 +13,7 @@ from django.utils import timezone
 from apps.core.permissions import PURCHASERS, projects_for
 
 from ...models import InquiryLine, Item, Project, PurchaseLine, PurchaseOrder
-from .. import bom, inquiries
+from .. import bom, buy_kinds, inquiries
 from ..autopilot.purchases import approved_since
 from ..common import price_text
 from ..inventory import low_stocks
@@ -82,19 +82,26 @@ def _buyers(desk, projects, item_ids):
     """缺料归谁：先看谁最近给这个项目下过单，再看谁最近买过这些物料。"""
     team = [person.pk for person in desk.team]
     placed = PurchaseOrder.objects.filter(created_by__in=team).exclude(status='cancelled')
-    by_project = dict(
-        placed.filter(project__in=projects)
-        .order_by('project_id', '-order_date', '-pk')
-        .distinct('project_id')
-        .values_list('project_id', 'created_by_id')
-    )
+    by_project = {
+        (project, kind): person
+        for project, kind, person in placed.filter(project__in=projects)
+        .order_by('project_id', 'kind', '-order_date', '-pk')
+        .distinct('project_id', 'kind')
+        .values_list('project_id', 'kind', 'created_by_id')
+    }
     by_item = dict(
         PurchaseLine.objects.filter(item_id__in=item_ids, purchase__in=placed)
         .order_by('item_id', '-purchase__order_date', '-purchase_id', '-pk')
         .distinct('item_id')
         .values_list('item_id', 'purchase__created_by_id')
     )
-    return lambda project, items: by_project.get(project) or next((by_item[i] for i in items if i in by_item), None)
+    people = {person.pk: person for person in desk.team}
+
+    def buyer(project, items, kind):
+        found = [by_project.get((project, kind)), *(by_item.get(item) for item in items)]
+        return next((pk for pk in found if pk and buy_kinds.allowed(people[pk], kind)), None)
+
+    return buyer
 
 
 def _shortages(user, today, desk):
@@ -105,7 +112,11 @@ def _shortages(user, today, desk):
             if Decimal(row['shortage']) > 0 and row['is_active'] and row['order_by']:
                 if row['order_by'] <= today.isoformat():
                     due.append((project, row))
-    basis = _price_basis({row['item'] for _, row in due})
+    kinds = {
+        pk: buy_kinds.item_kind(item) for pk, item in Item.objects.in_bulk({row['item'] for _, row in due}).items()
+    }
+    due = [(project, row) for project, row in due if buy_kinds.allowed(user, kinds[row['item']])]
+    basis = _price_basis(set(kinds))
     asked = {
         (line.inquiry.project_id, line.item_id): inquiries.code(line.inquiry)
         for line in InquiryLine.objects.filter(
@@ -115,15 +126,15 @@ def _shortages(user, today, desk):
     buyer = _buyers(desk, {project.pk for project, _ in due}, set(basis))
     orders, manual, unpriced = {}, {}, {}
     for project, row in due:
-        found = basis[row['item']]
+        found, kind = basis[row['item']], kinds[row['item']]
         if found == NO_BASIS and (project.pk, row['item']) not in asked:
-            unpriced.setdefault(project, []).append(row)
+            unpriced.setdefault((project, kind), []).append(row)
         elif isinstance(found, str):
             code = asked.get((project.pk, row['item']))
             found = f'{found}；已在询价单 {code} 里，等报价后定标' if code else found
-            manual.setdefault(project, []).append((row, found))
+            manual.setdefault((project, kind), []).append((row, found))
         else:
-            orders.setdefault((project, found[0]), []).append((row, found[1], found[2]))
+            orders.setdefault((project, found[0], kind), []).append((row, found[1], found[2]))
 
     def late(rows):
         return any(r['order_by'] < today.isoformat() or r['required_date'] <= today.isoformat() for r in rows)
@@ -138,7 +149,7 @@ def _shortages(user, today, desk):
     def since(rows):
         return f'最晚下单日最早是 {min(r["order_by"] for r in rows)}（需求日期减采购周期），现在还缺料。'
 
-    for (project, supplier), lines in orders.items():
+    for (project, supplier, kind), lines in orders.items():
         lines = sorted(lines, key=lambda x: (x[0]['required_date'], x[0]['bom_line']))[:MAX_BATCH_LINES]
         rows = [row for row, _, _ in lines]
         yield Suggestion(
@@ -167,9 +178,10 @@ def _shortages(user, today, desk):
                 ],
             },
             urgent=late(rows),
-            holder=buyer(project.pk, [row['item'] for row in rows]),
+            holder=buyer(project.pk, [row['item'] for row in rows], kind),
+            buy=kind,
         )
-    for project, rows in unpriced.items():
+    for (project, kind), rows in unpriced.items():
         rows = sorted(rows, key=lambda row: (row['required_date'], row['bom_line']))[:200]
         yield Suggestion(
             kind='inquiry',
@@ -186,9 +198,10 @@ def _shortages(user, today, desk):
                 ],
             },
             urgent=late(rows),
-            holder=buyer(project.pk, [row['item'] for row in rows]),
+            holder=buyer(project.pk, [row['item'] for row in rows], kind),
+            buy=kind,
         )
-    for project, lines in manual.items():
+    for (project, kind), lines in manual.items():
         rows = [row for row, _ in lines]
         yield Suggestion(
             kind='shortage_manual',
@@ -198,7 +211,8 @@ def _shortages(user, today, desk):
             facts=tuple((label(row), f'{need(row)}；{why}') for row, why in lines),
             link=f'/bom?project={project.pk}&view=purchase',
             urgent=late(rows),
-            holder=buyer(project.pk, [row['item'] for row in rows]),
+            holder=buyer(project.pk, [row['item'] for row in rows], kind),
+            buy=kind,
         )
 
 
@@ -224,7 +238,7 @@ def _chase(user, today, desk):
     recent = (today - timedelta(days=FOLLOWED_DAYS)).isoformat()
     suppliers = expedite_board(user, {'scope': '3d'})['suppliers']
     codes = {line['purchase'] for supplier in suppliers for line in supplier['lines']}
-    placed_by = dict(PurchaseOrder.objects.filter(pk__in=codes).values_list('pk', 'created_by_id'))
+    placed_by = PurchaseOrder.objects.only('created_by', 'kind').in_bulk(codes)
     for supplier in suppliers:
         orders = {}
         for line in supplier['lines']:
@@ -255,18 +269,19 @@ def _chase(user, today, desk):
                     'merge': True,
                 },
                 urgent=late > 0,
-                holder=desk.holder(placed_by[purchase]),
+                holder=desk.holder(placed_by[purchase].created_by_id),
+                buy=placed_by[purchase].kind,
             )
 
 
 def _low_stock(user):
     rows = low_stocks(user)['results']
     basis = _price_basis({row['item'] for row in rows})
-    lead = dict(Item.objects.filter(pk__in=basis).values_list('pk', 'lead_days'))
+    items = Item.objects.in_bulk(basis)
     groups = {}
     for row in rows:
         unit = row['unit']
-        found = basis[row['item']]
+        found, kind = basis[row['item']], buy_kinds.item_kind(items[row['item']])
         facts = (
             ('安全库存', f'{_qty(row["safety_stock"])} {unit}'),
             ('在库', f'{_qty(row["on_hand"])} {unit}'),
@@ -274,7 +289,7 @@ def _low_stock(user):
             ('缺口', f'{_qty(row["deficit"])} {unit}'),
         )
         if not isinstance(found, str):
-            groups.setdefault(found[0], []).append((row, found[1], found[2]))
+            groups.setdefault((found[0], kind), []).append((row, found[1], found[2]))
             continue
         yield Suggestion(
             kind='low_stock',
@@ -284,8 +299,9 @@ def _low_stock(user):
             facts=facts,
             link='/inventory?section=low-stock',
             urgent=Decimal(row['on_hand']) <= 0,
+            buy=kind,
         )
-    for supplier, lines in groups.items():
+    for (supplier, kind), lines in groups.items():
         lines = sorted(lines, key=lambda line: line[0]['item'])[:MAX_BATCH_LINES]
         ids = ','.join(str(row['item']) for row, _, _ in lines)
         yield Suggestion(
@@ -308,18 +324,20 @@ def _low_stock(user):
                         'item': row['item'],
                         'quantity': row['deficit'],
                         'unit_price': price,
-                        'lead_days': lead[row['item']],
+                        'lead_days': items[row['item']].lead_days,
                     }
                     for row, price, _ in lines
                 ],
             },
             urgent=any(Decimal(row['on_hand']) <= 0 for row, _, _ in lines),
+            buy=kind,
         )
 
 
 def _drafts(user, today, desk):
     purchases = list(
-        PurchaseOrder.objects.filter(
+        buy_kinds.scope(user, PurchaseOrder.objects.all())
+        .filter(
             status='draft',
             project__in=projects_for(user, Project.objects.all(), PURCHASERS),
             project__status__in=['active', 'delivering', 'warranty'],
@@ -359,13 +377,15 @@ def _drafts(user, today, desk):
             link=f'/projects/{purchase.project_id}?tab=purchases&resource=purchases&focus={purchase.pk}',
             urgent=bool(returned),
             holder=holder,
+            buy=purchase.kind,
         )
 
 
 def _letters(user, desk):
     """自动批准的采购单把订单发给供应商；人批准的仍由人发。"""
     orders = (
-        PurchaseOrder.objects.filter(
+        buy_kinds.scope(user, PurchaseOrder.objects.all())
+        .filter(
             pk__in=list(approved_since(LETTER_DAYS)),
             status='approved',
             project__in=projects_for(user, Project.objects.all(), PURCHASERS),
@@ -405,6 +425,7 @@ def _letters(user, desk):
                 'times': 1,
             },
             holder=desk.holder(order.created_by_id),
+            buy=order.kind,
         )
 
 
@@ -478,7 +499,8 @@ AGENT = Agent(
     name='purchasing',
     label='采购助手',
     about='直接办：缺料和低库存生成采购草稿、没有价格依据的建询价单、给供应商发催货邮件；开了“小额采购自动批准”的，批准后把订单发给供应商。留给人：选供应商定价、提交和审批其余采购单。',
-    roles=('purchaser', 'purchase_manager'),
+    roles=('purchaser', 'standard_purchaser', 'custom_purchaser', 'purchase_manager'),
+    by_purchase=True,
     kinds={
         'order_shortage': '缺料下单',
         'inquiry': '缺料询价',

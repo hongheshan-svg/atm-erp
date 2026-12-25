@@ -13,7 +13,7 @@ from apps.core.permissions import (
     scope_by_project,
 )
 
-from ..services import tabular, transfers
+from ..services import buy_kinds, tabular, transfers
 
 # 按项目归属限定范围的单据：{模型: (项目路径, 公共备库是否按采购业务开放)}。
 # 对账单含补库采购预付款核准，经理凭 MANAGERS 办理，显式开放备库；款项与流水随岗位默认规则。
@@ -103,6 +103,8 @@ class ReadView(PermissionMixin, viewsets.ReadOnlyModelViewSet):
         if model_name in PROJECT_PATHS:
             path, stock_pool = PROJECT_PATHS[model_name]
             queryset = scope_by_project(self.request.user, queryset, path, self.read_roles, stock_pool=stock_pool)
+        if model_name == 'purchaseorder':
+            queryset = buy_kinds.scope(self.request.user, queryset)
         return queryset
 
     def export_size(self, queryset):

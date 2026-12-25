@@ -72,6 +72,7 @@ MODULE_FILES = {
         'ProjectProgress',
     ),
     'bom': (
+        'buy_kinds',
         'material_match',
         'bom',
         'engineering',
@@ -99,6 +100,7 @@ MODULE_FILES = {
         'MaterialTrackingTable',
     ),
     'purchases': (
+        'buy_kinds',
         'boss_approval',
         'boss_approvals',
         'change_approval',
@@ -173,6 +175,7 @@ MODULE_FILES = {
         'business-date',
     ),
     'inventory': (
+        'buy_kinds',
         'boss_approval',
         'boss_approvals',
         'change_approval',
@@ -196,6 +199,7 @@ MODULE_FILES = {
         'WarehouseLines',
     ),
     'finance': (
+        'buy_kinds',
         'boss_approval',
         'boss_approvals',
         'change_approval',

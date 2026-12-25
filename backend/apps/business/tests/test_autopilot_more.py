@@ -62,29 +62,14 @@ class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
         rows = [['2026-09-30', 'SH', self.order_.code, '伺服电机', '台', *row] for row in rows]
         return self.put(self.folder_, book([[f'供应商：{self.supplier.name}'], self.header, *rows]), role='purchaser')
 
-    def invoiced(self, amount='400.00'):
-        Invoice.objects.create(
-            direction='input',
-            invoice_number='26319000000000000001',
-            invoice_date='2026-09-30',
-            partner=self.supplier,
-            purchase=self.order_,
-            project=self.project,
-            amount=amount,
-        )
-
     def next_month(self):
         self.enterContext(freeze_today('2026-10-08'))
 
-    def test_identical_statement_is_checked_after_the_month_once_invoices_are_in(self):
+    def test_identical_statement_is_checked_after_the_month_without_waiting_for_invoices(self):
         self.assertEqual(self.statement([4, 100, 400])['status'], 'done')
         self.run_rules()
         self.assertIn('还没结束', self.record(rule='statement').detail)
         self.next_month()
-        self.run_rules()
-        self.assertIn('400.00 元没收到发票', self.record(rule='statement').detail)
-        self.assertFalse(SupplierStatement.objects.exists())
-        self.invoiced()
         self.run_rules()
         statement = SupplierStatement.objects.get()
         self.assertEqual((statement.month, statement.created_by), ('2026-09', self.users['purchaser']))
@@ -101,7 +86,6 @@ class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
     def test_goods_received_after_the_comparison_stop_it(self):
         self.statement([4, 100, 400])
         self.receive(1)
-        self.invoiced('500.00')
         self.next_month()
         self.run_rules()
         self.assertIn('有变动', self.record(rule='statement').detail)
@@ -179,6 +163,18 @@ class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
             sent += self.chase()
         self.assertEqual(len(sent), 4)
         self.assertIn('请你联系对方', AutoRecord.objects.get(rule='invoice', done=False).detail)
+
+    def test_monthly_supplier_is_asked_only_after_the_check(self):
+        type(self.order_).objects.update(payment_term='month30')
+        self.later(16)
+        self.assertEqual(self.chase(), [])
+        month = f'{date.today():%Y-%m}'
+        path = 'reconciliations/supplier-monthly/'
+        [row] = self.get('purchaser', path, {'month': month})['rows']
+        data = {'supplier': self.supplier.pk, 'month': month, 'expected_snapshot': row['check_hash']}
+        self.post('purchaser', path + 'check/', data)
+        [sent] = self.chase()
+        self.assertIn(f'采购单 {self.order_.code}｜已对账 400.00 元', sent.body)
 
     def test_no_letter_when_no_invoice_is_expected_or_it_arrived(self):
         self.later(16)

@@ -24,6 +24,7 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, Item, Project, PurchaseLine, Stock
+from . import buy_kinds
 from .bom_material_import import CHANNEL_BRANDS
 from .masterdata import candidates, comparison_key
 from .paper_reading import _object
@@ -256,7 +257,7 @@ def _usage(user, ids):
         ):
             used_in[item][pk] = {'id': pk, 'code': code, 'name': name}
     if has_role(user, PURCHASE_READERS):
-        lines = PurchaseLine.objects.filter(
+        lines = buy_kinds.scope(user, PurchaseLine.objects.all(), 'purchase__').filter(
             item__in=ids,
             purchase__is_deleted=False,
             purchase__project__in=projects_for(user, Project.objects.all(), PURCHASE_READERS),

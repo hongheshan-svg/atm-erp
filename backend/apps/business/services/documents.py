@@ -32,6 +32,7 @@ from apps.core.permissions import (
 )
 
 from ..models import Document, ExpenseClaim, HRRequest, Item, Project, PurchaseOrder, SalesOrder
+from . import buy_kinds
 from .common import audit, fields, identity, project_action, save, text
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -57,8 +58,11 @@ def visible_documents(user, queryset):
         allowed |= Q(sale__in=sales) & (~Q(category__in=MONEY_CATEGORIES) | money)
     if has_role(user, PURCHASERS | FINANCE):
         allowed |= Q(
-            purchase__in=PurchaseOrder.objects.filter(
-                project__in=projects_for(user, Project.objects.all(), PURCHASERS | FINANCE)
+            purchase__in=buy_kinds.scope(
+                user,
+                PurchaseOrder.objects.filter(
+                    project__in=projects_for(user, Project.objects.all(), PURCHASERS | FINANCE)
+                ),
             )
         )
     if has_role(user, WAREHOUSE):
@@ -274,8 +278,9 @@ def upload(
                     require_sale(user, source)
                     if project is not None and source.manager_id != user.pk:
                         require_project(user, project, SALES_ADMINS)
-                elif project:
+                else:
                     require_project(user, project, roles)
+                    buy_kinds.require_purchase(user, source)
                 context.update(project=project, source=source)
 
             return perform(
@@ -350,7 +355,7 @@ def removal_allowed(user, document, owner=None, project=None):
     if document.purchase_id:
         purchase = owner or document.purchase
         project = project if project is not None else purchase.project
-        if project is None or not project_allowed(user, project, PURCHASERS):
+        if project is None or not project_allowed(user, project, PURCHASERS) or not buy_kinds.sees(user, purchase):
             return False
         return document.created_by_id == user.pk or project_allowed(user, project, MANAGERS)
     if document.hr_request_id:

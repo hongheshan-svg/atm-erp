@@ -1,6 +1,7 @@
 import importlib
 from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.apps import apps
 from django.db import connection
@@ -102,15 +103,85 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.link(self.bill('400.00'), (first, '200.00'), (second, '200.00'))
         self.assertEqual(InvoiceAllocation.objects.filter(invoice__void_reason='').count(), 2)
 
-    def test_note_naming_every_order_with_equal_total_is_suggested(self):
+    def shares(self, *orders):
+        found = monthly.invoiced_totals([order.pk for order in orders])
+        return [int(found.get(order.pk, 0)) for order in orders]
+
+    def test_note_naming_every_order_with_equal_total_is_linked(self):
         first, second = self.received(), self.received(self.active_project())
-        named = self.bill('1000.00', note=f'{first.code} {second.code}')
         self.bill('900.00', 'HB-2', note=f'{first.code} {second.code}')
-        found = self.get('finance', 'invoices/match/')
-        [row] = found['results']
-        self.assertEqual((row['invoice'], len(found['unmatched'])), (named, 1))
-        self.post('finance', 'invoices/match/', {'links': [{'invoice': named, 'allocations': row['allocations']}]})
-        self.assertEqual(monthly.invoiced_totals([first.pk, second.pk]), {first.pk: 500, second.pk: 500})
+        self.assertEqual(self.shares(first, second), [0, 0])
+        self.bill('1000.00', note=f'{first.code} {second.code}')
+        self.assertEqual(self.shares(first, second), [500, 500])
+
+    def test_invoice_for_the_confirmed_amount_is_shared_by_its_orders(self):
+        first, second = self.received(), self.received(self.active_project(), '3')
+        self.check(reason='')
+        self.bill('500.00')
+        self.assertEqual(self.shares(first, second), [200, 300])
+        row = self.row()
+        self.assertEqual((row['status'], row['uninvoiced'], row['checked_uninvoiced']), ('confirmed', '0.00', '500.00'))
+        self.assertFalse(self.get('finance', 'invoices/match/')['unmatched'])
+
+    def test_invoices_in_parts_never_exceed_the_confirmed_amount(self):
+        first, second = self.received(), self.received(self.active_project(), '3')
+        self.check()
+        self.bill('250.00')
+        self.assertEqual(self.shares(first, second), [200, 50])
+        # 超过已对账金额的、备注写了别的单号的不硬挂，留给人。
+        self.bill('260.00', 'HB-2')
+        self.bill('100.00', 'HB-3', note='PO-99999999')
+        self.assertEqual(self.shares(first, second), [200, 50])
+        waiting = self.get('finance', 'invoices/match/')['unmatched']
+        self.assertEqual(len(waiting), 2)
+        self.assertIn('大于已对账未开票金额 250.00', waiting[0]['reason'])
+        self.bill('250.00', 'HB-4')
+        self.assertEqual(self.shares(first, second), [200, 300])
+
+    def test_invoice_waits_for_the_check_when_terms_are_monthly(self):
+        first, second = self.received(), self.received(self.active_project(), '3')
+        type(first).objects.update(payment_term='month30')
+        # 对账前先到的发票照常登记，但备注写了单号也不关联。
+        self.bill('200.00', note=first.code)
+        self.bill('300.00', 'HB-2')
+        [row, _] = self.get('finance', 'invoices/match/')['unmatched']
+        self.assertIn('还没有和这家供应商对账', row['reason'])
+        self.assertEqual(self.shares(first, second), [0, 0])
+        result = self.check()
+        self.assertEqual((result['linked'], result['to_invoice']), (2, '0.00'))
+        self.assertEqual(self.shares(first, second), [200, 300])
+
+    def test_each_month_is_matched_by_its_own_amount(self):
+        old = self.received()
+        last_month = str(timezone.localdate().replace(day=1) - timedelta(days=1))[:7]
+        with connection.cursor() as cursor:
+            cursor.execute(f'UPDATE {StockMove._meta.db_table} SET received_date = %s', [f'{last_month}-15'])
+        new = self.received(self.active_project(), '3')
+        rows = self.get('purchaser', PATH, {'month': last_month})['rows']
+        self.check(rows[0], month=last_month)
+        self.assertEqual(monthly.confirmed_uninvoiced(self.supplier.pk), [(last_month, {old.pk: 200})])
+        self.check()
+        self.bill('300.00')
+        self.assertEqual(self.shares(old, new), [0, 300])
+        self.bill('200.00', 'HB-2')
+        self.assertEqual(self.shares(old, new), [200, 300])
+
+    def test_changed_statement_gives_no_amount_to_invoice(self):
+        purchase = self.received()
+        self.check()
+        self.receive(purchase, '1')
+        self.assertEqual(monthly.confirmed_uninvoiced(self.supplier.pk), [])
+
+    def test_confirmation_waits_for_the_invoice_when_the_rule_blocks(self):
+        from apps.business.services import procurement_rules
+
+        self.received()
+        self.check()
+        rules = {**procurement_rules.rules(), 'invoice_match': 'block', 'invoice_tolerance': '0'}
+        with patch.object(procurement_rules, 'rules', return_value=rules):
+            self.assertIn('发票还没到', str(self.confirm(status=409)))
+            self.bill('200.00')
+            self.assertEqual(len(self.confirm()['reconciliations']), 1)
 
     def test_all_suppliers_are_listed_with_the_same_totals_as_the_single_report(self):
         second = Partner.objects.create(code='S-2', name='第二供应商', kind='supplier')
@@ -198,34 +269,24 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
             status=201,
         )
 
-    def test_missing_invoices_need_an_explanation(self):
+    def test_amount_is_checked_before_any_invoice(self):
         purchase = self.received()
         row = self.row()
         self.assertEqual((row['invoiced'], row['uninvoiced']), ('0.00', '200.00'))
-        self.assertIn('reason', self.check(row, status=400, reason=''))
+        # 不用等发票，也不用写原因；对账期间登记发票不影响核对的金额。
         self.invoice(purchase, '120.00')
-        # 发票登记后页面上的数据已过期，须刷新再对账。
-        self.check(row, status=409)
-        self.check(status=400, reason='')
-        self.check(reason='余款次月开票')
-        row = self.row('finance')
-        self.assertEqual((row['status'], row['check_reason']), ('confirmed', '余款次月开票'))
-        self.assertEqual((row['uninvoiced'], row['checked_uninvoiced']), ('80.00', '80.00'))
-        # 补齐发票不算变动；发票齐全时不必写说明。
+        self.assertEqual(self.check(row, reason='')['to_invoice'], '80.00')
         self.invoice(purchase, '80.00', 'INV-2')
-        self.assertEqual(self.row()['status'], 'confirmed')
-        self.check(reason='')
-        self.assertEqual(self.row()['uninvoiced'], '0.00')
+        self.assertEqual((self.row()['status'], self.row()['uninvoiced']), ('confirmed', '0.00'))
 
-    def test_voided_invoice_after_check_blocks_confirmation(self):
+    def test_voided_invoice_does_not_undo_the_checked_amount(self):
         purchase = self.received()
         invoice = self.invoice(purchase, '200.00')
         self.check(reason='')
         self.post('finance', f'invoices/{invoice["id"]}/void/', {'reason': '供应商重开'})
-        self.assertEqual(self.row()['status'], 'changed')
-        self.confirm(status=409)
-        self.invoice(purchase, '200.00', 'INV-3')
-        self.assertEqual(self.row()['status'], 'confirmed')
+        self.assertEqual((self.row()['status'], self.row()['uninvoiced']), ('confirmed', '200.00'))
+        self.bill('200.00', 'INV-3')
+        self.assertEqual(self.shares(purchase), [200])
         self.confirm()
 
     def test_goods_received_after_the_month_do_not_count_as_uninvoiced(self):

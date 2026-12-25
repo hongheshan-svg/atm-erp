@@ -159,7 +159,7 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   const salesUser = `reconsales${stamp}`
   const buyerUser = `reconbuyer${stamp}`
   await post('/api/auth/users/', { username: salesUser, display_name: '客户对账销售', roles: ['sales_manager'], password: userPass })
-  await post('/api/auth/users/', { username: buyerUser, display_name: '月结采购员', roles: ['purchaser'], password: userPass })
+  await post('/api/auth/users/', { username: buyerUser, display_name: '月结采购员', roles: ['standard_purchaser'], password: userPass })
   const salesToken = (await (await page.request.post('/api/auth/login/', { data: { username: salesUser, password: userPass } })).json()).access as string
   const buyerToken = (await (await page.request.post('/api/auth/login/', { data: { username: buyerUser, password: userPass } })).json()).access as string
 
@@ -221,11 +221,22 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   await expect(mPanel.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
   await expect(mPanel.getByRole('button', { name: '导出 Excel', exact: true })).toBeVisible()
   await mPanel.getByRole('button', { name: '对账', exact: true }).click()
-  await expect(buyerPage.getByRole('dialog')).toContainText('600.00 元已收货未收票')
-  await buyerPage.getByRole('dialog').getByLabel('发票未齐的原因', { exact: true }).fill('供应商次月开票')
+  await expect(buyerPage.getByRole('dialog')).toContainText('按 600.00 元开票')
+  await buyerPage.getByRole('dialog').getByLabel('备注', { exact: true }).fill('对账单 12 号')
   await submitDialog(buyerPage, 'business/reconciliations/supplier-monthly/check/')
   await expect(mPanel).toContainText('已对账')
-  await expect(mPanel).toContainText('采购说明：供应商次月开票')
+  await expect(mPanel).toContainText('还有 600.00 元没有收到发票。采购备注：对账单 12 号')
   await expect(mPanel.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
   await buyerPage.screenshot({ path: info.outputPath('purchases-supplier-monthly-buyer.png'), fullPage: true, animations: 'disabled' })
+
+  // 4) 供应商按对账金额开票：只填供应商和金额，登记后自动关联采购单
+  await page.goto('/erp/finance?section=invoices')
+  await page.getByRole('button', { name: '登记进项收票', exact: true }).click()
+  await dialog(page).getByLabel('发票号码', { exact: true }).fill(`HB${stamp}`)
+  await dialog(page).getByLabel('含税金额（元）', { exact: true }).fill('600')
+  await selectRemoteOption(dialog(page).getByLabel('供应商（未选采购单时必填）', { exact: true }), { id: supplier.id, text: supplier.name })
+  await submitDialog(page, 'business/invoices/')
+  await expect(page.getByText(`自动关联 ${poDetail.code}`)).toBeVisible()
+  await mPanel.getByRole('button', { name: '查询月度对账', exact: true }).click()
+  await expect(mPanel).toContainText('对账金额已确认，发票已齐')
 })

@@ -11,7 +11,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.core.permissions import MANAGERS, has_role, projects_for, roles
+from apps.core.permissions import MANAGERS, PURCHASER_ROLES, has_role, projects_for, roles
 
 from ...models import Delivery, DeliveryPunchItem, Project, Task
 from ...task_milestones import AUTOMATIC, PHASES, node_label, stage_label
@@ -155,7 +155,7 @@ def _shortages(user, projects, tasks, today):
     buyers = [
         person
         for person in User.objects.filter(is_active=True)
-        if person.pk != user.pk and not {'purchaser', 'purchase_manager'}.isdisjoint(roles(person))
+        if person.pk != user.pk and not (PURCHASER_ROLES | {'purchase_manager'}).isdisjoint(roles(person))
     ]
     found = []
     for row in kitting_projects(user):

@@ -29,7 +29,7 @@ from apps.core.permissions import (
 
 from ..models import BOMLine, Entry, Project, PurchaseLine, PurchaseOrder, Task
 from ..serializers import EntrySerializer, PurchaseSerializer, TaskSerializer
-from . import boss_approval
+from . import boss_approval, buy_kinds
 from .bom import allocations, line_supply, shortage
 from .common import ZERO
 from .execution import with_task_flags
@@ -108,11 +108,13 @@ def shortage_projects(user):
     )
     # 各项目的 BOM、已领、库存与在途一次分组读取，再逐个项目分摊，与逐个调用 allocation 同一口径。
     planned = allocations([project.pk for project in projects])
-    rows = []
+    rows, viewer = [], buy_kinds.Viewer(user)
     for project in projects:
         lines, plan = planned.get(project.pk, ([], {}))
         short = []
         for line in lines:
+            if not viewer.sees_item(line.item):
+                continue
             entry = plan[line.pk]
             ordered = entry['assigned'] + entry['shared'] + entry['shared_unapproved']
             if max(ZERO, line.quantity - entry['used']) - ordered - entry['available'] > ZERO:
@@ -476,7 +478,7 @@ def summary(request):
         )
         result['production_tasks'] = bucket(production_tasks, TaskSerializer, 'production_tasks')
     purchases = (
-        PurchaseOrder.objects.filter(project__in=projects)
+        buy_kinds.scope(user, PurchaseOrder.objects.filter(project__in=projects))
         .select_related('project', 'supplier', 'created_by')
         .prefetch_related('lines__item', 'lines__bom_line', 'lines__revision__old_item', 'project__members')
         .order_by('due_date', 'pk')
@@ -737,7 +739,7 @@ def push_reminders(actor, key):
             groups.append({'kind': 'pending_po', 'count': pending_pos, **res})
 
         # 2. 已逾期或 3 天内到期未收货采购
-        due_pos = (
+        orders = (
             PurchaseOrder.objects.filter(status__in=['approved', 'partial'])
             .filter(
                 Q(lines__due_date__lte=soon) | Q(lines__due_date__isnull=True, due_date__lte=soon),
@@ -747,10 +749,11 @@ def push_reminders(actor, key):
                 - F('lines__replace_quantity'),
             )
             .distinct()
-            .count()
         )
-        if due_pos:
-            targets = wecom.users_with_roles(PURCHASERS)
+        for kind, targets in buy_kinds.audiences(wecom.users_with_roles(PURCHASERS)).items():
+            due_pos = (orders.filter(kind=kind) if kind else orders).count()
+            if not due_pos:
+                continue
             res = wecom.send_card(
                 targets,
                 f'采购交期预警（{due_pos} 单逾期或3日内到期）',
@@ -786,12 +789,13 @@ def push_reminders(actor, key):
         # 4. 低安全库存预警
         from .inventory import low_stocks
 
-        low_cnt = low_stocks(user)['count']
-        if low_cnt:
-            targets = wecom.users_with_roles(PURCHASERS)
+        for kind, targets in buy_kinds.audiences(wecom.users_with_roles(PURCHASERS)).items():
+            low_cnt = low_stocks(user, kind=kind)['count']
+            if not low_cnt:
+                continue
             res = wecom.send_card(
                 targets,
-                f'标准件安全库存低位预警（{low_cnt} 种物料）',
+                f'安全库存低位预警（{low_cnt} 种物料）',
                 f'截至 {today}，有 {low_cnt} 种常备物料低于安全库存下限，请前往库存页查看并安排补库。',
                 '/inventory?section=low-stock',
             )

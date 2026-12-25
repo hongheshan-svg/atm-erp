@@ -34,7 +34,7 @@ from .models import (
     Task,
     TimeEntry,
 )
-from .services import payment_terms
+from .services import buy_kinds, payment_terms
 from .services.common import ZERO, live_receipts, move_day, price_text, rounded
 from .services.execution import stage_cancel_block
 from .services.finance import balance, paid
@@ -70,6 +70,14 @@ class PersonNameField(serializers.Field):
         if not hasattr(root, '_ambiguous_people'):
             root._ambiguous_people = ambiguous_people()
         return person_name(user, root._ambiguous_people)
+
+
+def buy_viewer(serializer):
+    """整页共用一个采购分工判断，不逐行查项目。"""
+    root = serializer.root
+    if not hasattr(root, '_buy_viewer'):
+        root._buy_viewer = buy_kinds.Viewer(serializer.context['request'].user)
+    return root._buy_viewer
 
 
 class MoneyFilter:
@@ -449,6 +457,7 @@ class PurchaseLineDetailSerializer(PurchaseLineSerializer):
 
 class PurchaseSerializer(serializers.ModelSerializer):
     original_po = serializers.CharField(read_only=True)
+    kind_label = serializers.CharField(source='get_kind_display', read_only=True)
     can_manage = serializers.SerializerMethodField()
     can_approve = serializers.SerializerMethodField()
     can_edit_purchase = serializers.SerializerMethodField()
@@ -588,6 +597,8 @@ class PurchaseSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseOrder
         fields = [
+            'kind',
+            'kind_label',
             'first_approved_by_name',
             'first_approved_at',
             'can_manage',
@@ -660,6 +671,9 @@ class StockSerializer(MoneyFilter, serializers.ModelSerializer):
     # 启用库存差异审核后经理也能盘点；列表各行相同，只读一次设置。
     manager_count = serializers.SerializerMethodField()
 
+    def money_visible(self, instance):
+        return super().money_visible(instance) and buy_viewer(self).sees_item(instance.item)
+
     def get_manager_count(self, stock) -> bool:
         if not hasattr(self, '_manager_count'):
             self._manager_count = stock_reviewing()
@@ -711,6 +725,16 @@ class MoveSerializer(MoneyFilter, serializers.ModelSerializer):
     received_date = serializers.SerializerMethodField()
     # 采购收货已在反审时冲回（列表查询带注解；其他读取默认未冲回）。
     reversed = serializers.BooleanField(read_only=True, default=False)
+
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        line = instance.purchase_line
+        kind = line.purchase.kind if line else buy_kinds.item_kind(instance.stock.item)
+        if not buy_viewer(self).sees(kind, instance.project_id):
+            # 另一类采购的流水只看数量。
+            for field in ('value', 'supplier_credit', 'partner', 'partner_name', 'purchase', 'purchase_code'):
+                result.pop(field, None)
+        return result
 
     def get_business_date(self, obj):
         return move_day(obj).isoformat()

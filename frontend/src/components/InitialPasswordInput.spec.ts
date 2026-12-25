@@ -27,7 +27,7 @@ describe('管理员初始密码', () => {
   })
 
   it('用户表单提交随机或手动密码，编辑留空不重置密码', async () => {
-    const field = userFields.find(field => field.key === 'password')!
+    const field = userFields().find(field => field.key === 'password')!
     const data = { password: '' }
     const wrapper = mount(FormFields, { props: { fields: [field], modelValue: data } })
     await wrapper.get('button').trigger('click')

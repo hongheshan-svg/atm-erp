@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, provide, ref } from 'vue'
-import { user, can, logout } from '../session'
+import { BUYER_ROLES, user, can, logout } from '../session'
 import type { Command } from '../types'
 import ResourcePanel from '../components/ResourcePanel.vue'
 import TransferTools from '../components/TransferTools.vue'
@@ -31,7 +31,7 @@ const tabs = computed(() => [
     { key: 'backup', label: '数据备份' },
   ] : []),
   // 与后端可查看的岗位一致；管理员和总经理能改，其他人只看。
-  ...(can(['admin', 'general_manager', 'finance', 'manager', 'purchaser', 'purchase_manager']) ? [{ key: 'rules', label: '审批与管控' }] : []),
+  ...(can(['admin', 'general_manager', 'finance', 'manager', ...BUYER_ROLES, 'purchase_manager']) ? [{ key: 'rules', label: '审批与管控' }] : []),
   { key: 'account', label: '我的账户' },
 ])
 const command = ref<Command | null>(null)

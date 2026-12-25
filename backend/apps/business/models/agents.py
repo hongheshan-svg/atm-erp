@@ -7,6 +7,8 @@ from django.db.models import Q
 from apps.core.models import BaseModel
 from apps.core.workflow import StatusFlow
 
+from .procurement import BuyKind
+
 
 class AgentSetting(BaseModel):
     """一个岗位助手一条；默认停用，管理员启用；owner 是按岗位自动定的兜底的人，每件事归谁见 agents/desk.py。"""
@@ -48,6 +50,8 @@ class AgentSuggestion(StatusFlow, BaseModel):
     # 没有归属的事：同岗位的人都能看到，谁先处理算谁的；owner 是助手自动办时用的账号。
     shared = models.BooleanField(default=False)
     kind = models.CharField(max_length=40)
+    # 标准件还是非标件；空的看不出来，或与采购无关。
+    buy_kind = models.CharField(max_length=10, blank=True, default='', choices=BuyKind.choices)
     key = models.CharField(max_length=100)
     title = models.CharField(max_length=300)
     reason = models.TextField(blank=True, default='')

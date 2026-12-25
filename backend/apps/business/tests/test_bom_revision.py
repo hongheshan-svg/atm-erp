@@ -930,7 +930,7 @@ class ContractUpdateTests(RevisionFixtures, TestCase):
     def test_cancelled_converted_line_also_flags_stale_contract(self):
         from apps.business.models import Document
 
-        other = Item.objects.create(code='JG-OTHER', name='辅件', unit='件')
+        other = Item.objects.create(code='JG-OTHER', name='辅件', unit='件', drawing_number='JG-OTHER')
         other_bom = BOMLine.objects.create(
             project=self.project, item=other, quantity=Decimal('2.000'), assembly_unit='U2'
         )

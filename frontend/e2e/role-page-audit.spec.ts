@@ -8,7 +8,7 @@ const identities = [
   { key: 'general_manager', roles: ['general_manager'], pages: ['workbench', 'reports', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'inbox', 'hr', 'masterdata', 'settings'] },
   { key: 'manager', roles: ['manager'], pages: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'inbox', 'hr', 'masterdata', 'settings'] },
   { key: 'sales_manager', roles: ['sales_manager'], pages: ['workbench', 'sales', 'inbox', 'hr', 'masterdata', 'settings'] },
-  { key: 'purchaser', roles: ['purchaser'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'inbox', 'hr', 'masterdata', 'settings'] },
+  { key: 'standard_purchaser', roles: ['standard_purchaser'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'inbox', 'hr', 'masterdata', 'settings'] },
   { key: 'warehouse', roles: ['warehouse'], pages: ['workbench', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'inbox', 'hr', 'masterdata', 'settings'] },
   { key: 'finance', roles: ['finance'], pages: ['workbench', 'sales', 'projects', 'bom', 'tracking', 'purchases', 'inventory', 'finance', 'inbox', 'hr', 'masterdata', 'settings'] },
   { key: 'hr_admin', roles: ['hr_admin'], pages: ['workbench', 'inbox', 'hr', 'masterdata', 'settings'] },
@@ -39,14 +39,14 @@ const pageTabs: Record<string, { label: string; roles?: string[] }[]> = {
     { label: '低库存补货' },
     { label: '委外收发' },
     { label: '调拨与盘点' },
-    { label: '库存流水', roles: ['admin', 'general_manager', 'manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'] },
-    { label: '领料单', roles: ['admin', 'general_manager', 'manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'] },
+    { label: '库存流水', roles: ['admin', 'general_manager', 'manager', 'standard_purchaser', 'purchase_manager', 'warehouse', 'finance'] },
+    { label: '领料单', roles: ['admin', 'general_manager', 'manager', 'standard_purchaser', 'purchase_manager', 'warehouse', 'finance'] },
     { label: '采购收货', roles: ['admin', 'warehouse'] },
   ],
   sales: [{ label: '销售订单' }, { label: '客户对账' }],
   purchases: [
     { label: '采购订单' },
-    { label: '供应商月度对账', roles: ['admin', 'general_manager', 'manager', 'finance', 'purchaser', 'purchase_manager'] },
+    { label: '供应商月度对账', roles: ['admin', 'general_manager', 'manager', 'finance', 'standard_purchaser', 'purchase_manager'] },
   ],
   projects: [{ label: '项目列表' }, { label: '任务' }, { label: '工时记录' }, { label: '项目排期与负荷' }, { label: '设备质保台账' }],
   finance: [
@@ -193,7 +193,7 @@ for (const identity of identities) {
     const reports = await page.request.get('/api/business/reports/', { headers })
     expect(reports.status()).toBe(['admin', 'general_manager'].includes(identity.key) ? 200 : 403)
     if (identity.pages.includes('projects')) {
-      const tabs = ['tasks', 'bom', 'deliveries', 'documents', ...(['admin', 'general_manager', 'manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'].includes(identity.key) ? ['purchases'] : []), ...(['admin', 'manager', 'general_manager', 'finance'].includes(identity.key) ? ['finance', 'cost'] : [])]
+      const tabs = ['tasks', 'bom', 'deliveries', 'documents', ...(['admin', 'general_manager', 'manager', 'standard_purchaser', 'purchase_manager', 'warehouse', 'finance'].includes(identity.key) ? ['purchases'] : []), ...(['admin', 'manager', 'general_manager', 'finance'].includes(identity.key) ? ['finance', 'cost'] : [])]
       for (const tab of tabs) {
         await page.goto(`/erp/projects/${projectId}?tab=${tab}`)
         await expect(page.locator('h1')).toContainText('岗位页面巡检')

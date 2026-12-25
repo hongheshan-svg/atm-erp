@@ -19,6 +19,7 @@ from apps.core.permissions import (
 )
 
 from ..models import Item, Partner, Project, Stock, StockMove
+from . import buy_kinds
 from .common import (
     ZERO,
     audit,
@@ -177,6 +178,7 @@ def balance(user, params):
         .order_by('partner__name', 'stock__item__code')
     )
     show_value = can_read_stock_value(user)
+    own = buy_kinds.Viewer(user).own_items({row['stock__item_id'] for row in rows})
     results = []
     for row in rows:
         held = -(row['net_qty'] or ZERO)
@@ -193,7 +195,7 @@ def balance(user, params):
             'returned': str(row['returned'] or ZERO),
             'held': str(held),
         }
-        if show_value:
+        if show_value and row['stock__item_id'] in own:
             result['value'] = str(-(row['net_val'] or Decimal('0')))
         results.append(result)
     return {'count': len(results), 'results': results, 'value_visible': show_value}

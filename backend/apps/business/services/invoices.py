@@ -2,6 +2,7 @@
 
 from decimal import ROUND_HALF_UP, Decimal
 
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -32,7 +33,7 @@ from ..models import (
     Reconciliation,
     SalesOrder,
 )
-from . import tabular, tax_invoices
+from . import buy_kinds, tabular, tax_invoices
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, text
 from .invoice_matching import Matcher
 
@@ -57,6 +58,26 @@ def _compute_tax(amount, tax_rate):
     return (amount - net).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
+def _own_kind(user):
+    """标准采购员、非标采购员只看自己那一类的进项发票；还没关联采购单的，看得出是自己这类才显示。"""
+    kind = buy_kinds.limited(user)
+    if not kind:
+        return Q()
+    others = PurchaseOrder.objects.exclude(kind=kind)
+    linked = Q(purchase__isnull=False) | Q(entry__isnull=False) | Q(allocations__isnull=False)
+    clear = Q(created_by=user) | (
+        Q(partner__in=PurchaseOrder.objects.filter(kind=kind).values('supplier'))
+        & ~Q(partner__in=others.values('supplier'))
+    )
+    foreign = InvoiceAllocation.objects.filter(entry__purchase__in=others).values('invoice_id')
+    return (
+        (linked | clear)
+        & (Q(purchase__isnull=True) | Q(purchase__kind=kind))
+        & (Q(entry__purchase__isnull=True) | Q(entry__purchase__kind=kind))
+        & ~Q(pk__in=foreign)
+    )
+
+
 def visible_invoices(user, queryset=None):
     require_role(user, INVOICE_READERS)
     qs = Invoice.objects.all() if queryset is None else queryset
@@ -64,7 +85,7 @@ def visible_invoices(user, queryset=None):
         return qs
     cond = Q(pk__in=[])
     if has_role(user, GLOBAL_PROJECT_ROLES & PURCHASERS):
-        cond |= Q(direction=Invoice.Direction.INPUT)
+        cond |= Q(direction=Invoice.Direction.INPUT) & _own_kind(user)
     if has_role(user, MONEY_READERS):
         allowed_projects = projects_for(user, Project.objects.all(), MONEY_READERS)
         # 整张票包含所有分摊项目及金额。只参与部分项目时，按项目从四流和关联单据查看本份。
@@ -534,6 +555,13 @@ def create_invoice(actor, key, data):
                 raise Conflict('收票供应商与采购单不一致。')
             _check_single_input(purchase, entry, amount)
 
+        # 没有指定采购单的进项发票，登记后按已对账金额自动关联；先锁项目再写发票，与对账的加锁顺序一致。
+        waiting = direction == Invoice.Direction.INPUT and not (purchase or entry or plan)
+        if waiting:
+            from .monthly import lock_projects
+
+            lock_projects(partner.pk)
+
         document = None
         if data.get('document') not in (None, ''):
             document = lookup(Document, data['document'], 'document')
@@ -576,7 +604,12 @@ def create_invoice(actor, key, data):
             partner=partner.name,
             allocations={str(pk): str(value) for pk, value in plan.items()},
         )
-        return serialize_invoice(inv)
+        if not waiting:
+            return serialize_invoice(inv)
+        matcher = Matcher()
+        basis = _auto_link(user, inv, matcher)
+        hint = '' if basis else matcher.why_not(partner, amount)
+        return {**serialize_invoice(inv), 'auto_linked': basis, 'link_hint': hint}
 
     return perform(
         actor=actor,
@@ -653,6 +686,11 @@ def attach_document(actor, key, invoice_id, data):
     )
 
 
+def _kind(inv):
+    """标准采购员、非标采购员登记的票只能是他那一类的。"""
+    return buy_kinds.limited(inv.created_by) if inv.created_by_id else None
+
+
 def match_suggestions(user):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
@@ -661,7 +699,6 @@ def match_suggestions(user):
         void_reason='', sale=None, purchase=None, entry=None, allocations__isnull=True
     ).select_related('partner')
     for inv in rows.order_by('invoice_date', 'pk'):
-        found = matcher.find(inv.direction, inv.partner, inv.note, inv.amount)
         row = {
             'invoice': inv.pk,
             'direction': inv.direction,
@@ -671,41 +708,114 @@ def match_suggestions(user):
             'partner_name': inv.partner.name,
             'amount': f'{inv.amount:.2f}',
         }
-        if found and inv.project_id:
-            # 登记时已选过项目的，只接受同一项目下的单据。
-            model = SalesOrder if inv.direction == Invoice.Direction.OUTPUT else PurchaseOrder
-            if not model.objects.filter(pk=found['id'], project_id=inv.project_id).exists():
-                found = None
-        if found is None:
-            parts = None if inv.project_id else matcher.find_many(inv.direction, inv.partner, inv.note, inv.amount)
-            if parts is None:
-                unmatched.append(row)
-                continue
-            results.append(
-                {
-                    **row,
-                    'target': None,
-                    'target_code': '、'.join(part['code'] for part in parts),
-                    'target_name': f'合开 {len(parts)} 张采购单',
-                    'entry': None,
-                    'entry_title': '',
-                    'basis': '备注写了这几张采购单号，未收票余额合计等于票面',
-                    'allocations': [{'purchase': part['id'], 'amount': f'{part["amount"]:.2f}'} for part in parts],
-                }
-            )
-            continue
-        results.append(
-            {
-                **row,
-                'target': found['id'],
-                'target_code': found['code'],
-                'target_name': found['name'],
-                'entry': found['entry'],
-                'entry_title': found['entry_title'],
-                'basis': found['basis'],
-            }
-        )
+        found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
+        if found:
+            results.append({**row, **found})
+        else:
+            incoming = inv.direction == Invoice.Direction.INPUT
+            unmatched.append({**row, 'reason': matcher.why_not(inv.partner, inv.amount) if incoming else ''})
     return {'results': results, 'unmatched': unmatched}
+
+
+def _link(user, inv, row, **detail):
+    """把一张发票挂到销售单 / 采购单，或分到几张采购单；调用方负责加锁和事务。"""
+    label = f'发票 {inv.invoice_number}'
+    if inv.void_reason:
+        raise Conflict(f'{label} 已作废，不能关联单据。')
+    if inv.allocations.exists():
+        raise Conflict(f'{label} 已分到几张采购单，不能直接更换；分错了请作废后重新登记。')
+    before = {
+        'sale': inv.sale_id,
+        'purchase': inv.purchase_id,
+        'entry': inv.entry_id,
+        'project': inv.project_id,
+    }
+    if 'allocations' in row:
+        shares = _purchase_shares(inv, row['allocations'])
+        inv.purchase = inv.entry = inv.project = None
+        save(inv, user)
+        for entry_id, amount in shares.items():
+            save(InvoiceAllocation(invoice=inv, entry_id=entry_id, amount=amount), user)
+        audit(
+            user,
+            'invoice.link',
+            inv,
+            invoice_number=inv.invoice_number,
+            before=before,
+            allocations={str(pk): str(value) for pk, value in shares.items()},
+            **detail,
+        )
+        return
+    target = 'sale' if inv.direction == Invoice.Direction.OUTPUT else 'purchase'
+    if row.get(target) in (None, ''):
+        raise ValidationError({target: f'{label} 请选择要关联的{"销售单" if target == "sale" else "采购单"}。'})
+    had_link = inv.sale_id or inv.purchase_id or inv.entry_id
+    # 首次关联时保留登记时选的项目作校验；更换单据时项目随新单据走。
+    keep = {'project': inv.project_id} if inv.project_id and not had_link else {}
+    sale, purchase, entry, project, _ = _resolve_links(
+        inv.direction,
+        {
+            **{name: value for name, value in row.items() if name != 'invoice'},
+            'partner': inv.partner_id,
+            **keep,
+        },
+    )
+    owner = sale.customer_id if target == 'sale' else purchase.supplier_id
+    if owner != inv.partner_id:
+        raise ValidationError({target: f'{label} 的往来单位是「{inv.partner.name}」，与所选单据不一致。'})
+    if purchase:
+        _check_single_input(purchase, entry, inv.amount, previous=inv)
+    if inv.document_id:
+        _check_document(inv.document, project)
+    inv.sale, inv.purchase, inv.entry, inv.project = sale, purchase, entry, project
+    save(inv, user)
+    audit(
+        user,
+        'invoice.link',
+        inv,
+        invoice_number=inv.invoice_number,
+        before=before,
+        sale=inv.sale_id,
+        purchase=inv.purchase_id,
+        entry=inv.entry_id,
+        project=inv.project_id,
+        **detail,
+    )
+
+
+def _unlinked_input():
+    return Invoice.objects.filter(
+        direction=Invoice.Direction.INPUT,
+        void_reason='',
+        sale=None,
+        purchase=None,
+        entry=None,
+        allocations__isnull=True,
+    ).select_related('partner', 'project', 'document')
+
+
+def _auto_link(user, inv, matcher):
+    """对得上就关联采购单，返回依据；对不上或不合规则的留给人，不影响登记和对账本身。"""
+    found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
+    if not found:
+        return ''
+    parts = found.get('allocations')
+    row = {'allocations': parts} if parts else {'purchase': found['target']}
+    before = inv.purchase, inv.entry, inv.project
+    try:
+        with transaction.atomic():
+            _link(user, inv, {'invoice': inv.pk, **row}, automatic=found['basis'])
+    except (Conflict, ValidationError):
+        inv.purchase, inv.entry, inv.project = before
+        return ''
+    return f'{found["target_code"]}（{found["basis"]}）'
+
+
+def link_waiting(user, supplier):
+    """采购完成对账后，把这家供应商先到的、还没关联的发票挂到采购单；返回关联的张数。调用前须已锁定相关项目。"""
+    matcher = Matcher()
+    rows = _unlinked_input().filter(partner_id=supplier).select_for_update(of=('self',))
+    return sum(bool(_auto_link(user, inv, matcher)) for inv in rows.order_by('invoice_date', 'pk'))
 
 
 def link_invoices(actor, key, data):
@@ -723,6 +833,12 @@ def link_invoices(actor, key, data):
         raise ValidationError({'links': '同一张发票不能重复提交。'})
 
     def execute(user):
+        from .monthly import lock_projects
+
+        # 与登记发票、完成对账的加锁顺序一致：先项目后发票。
+        suppliers = Invoice.objects.filter(pk__in=ids, direction=Invoice.Direction.INPUT).values_list('partner_id')
+        for (supplier,) in sorted(set(suppliers)):
+            lock_projects(supplier)
         found = {
             inv.pk: inv
             for inv in Invoice.objects.select_for_update(of=('self',))
@@ -734,66 +850,7 @@ def link_invoices(actor, key, data):
             inv = found.get(pk)
             if inv is None:
                 raise ValidationError({'links': '有发票已不存在，请刷新后重试。'})
-            label = f'发票 {inv.invoice_number}'
-            if inv.void_reason:
-                raise Conflict(f'{label} 已作废，不能关联单据。')
-            if inv.allocations.exists():
-                raise Conflict(f'{label} 已分到几张采购单，不能直接更换；分错了请作废后重新登记。')
-            before = {
-                'sale': inv.sale_id,
-                'purchase': inv.purchase_id,
-                'entry': inv.entry_id,
-                'project': inv.project_id,
-            }
-            if 'allocations' in row:
-                shares = _purchase_shares(inv, row['allocations'])
-                inv.purchase = inv.entry = inv.project = None
-                save(inv, user)
-                for entry_id, amount in shares.items():
-                    save(InvoiceAllocation(invoice=inv, entry_id=entry_id, amount=amount), user)
-                audit(
-                    user,
-                    'invoice.link',
-                    inv,
-                    invoice_number=inv.invoice_number,
-                    before=before,
-                    allocations={str(pk): str(value) for pk, value in shares.items()},
-                )
-                continue
-            target = 'sale' if inv.direction == Invoice.Direction.OUTPUT else 'purchase'
-            if row.get(target) in (None, ''):
-                raise ValidationError({target: f'{label} 请选择要关联的{"销售单" if target == "sale" else "采购单"}。'})
-            had_link = inv.sale_id or inv.purchase_id or inv.entry_id
-            # 首次关联时保留登记时选的项目作校验；更换单据时项目随新单据走。
-            keep = {'project': inv.project_id} if inv.project_id and not had_link else {}
-            sale, purchase, entry, project, _ = _resolve_links(
-                inv.direction,
-                {
-                    **{name: value for name, value in row.items() if name != 'invoice'},
-                    'partner': inv.partner_id,
-                    **keep,
-                },
-            )
-            owner = sale.customer_id if target == 'sale' else purchase.supplier_id
-            if owner != inv.partner_id:
-                raise ValidationError({target: f'{label} 的往来单位是「{inv.partner.name}」，与所选单据不一致。'})
-            if purchase:
-                _check_single_input(purchase, entry, inv.amount, previous=inv)
-            if inv.document_id:
-                _check_document(inv.document, project)
-            inv.sale, inv.purchase, inv.entry, inv.project = sale, purchase, entry, project
-            save(inv, user)
-            audit(
-                user,
-                'invoice.link',
-                inv,
-                invoice_number=inv.invoice_number,
-                before=before,
-                sale=inv.sale_id,
-                purchase=inv.purchase_id,
-                entry=inv.entry_id,
-                project=inv.project_id,
-            )
+            _link(user, inv, row)
         return {'count': len(ids)}
 
     return perform(

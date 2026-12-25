@@ -1,11 +1,11 @@
 import { choices } from './shared'
 import { dateTimeText } from '../utils/datetime'
 import { select } from './shared'
-export const userFields: Field[] = [
+export const userFields = (current: string[] = []): Field[] => [
   t('username', '用户名'),
   t('display_name', '姓名'),
   { key: 'roles', label: '角色', type: 'checks', initial: ['member'], hint: '勾选可兼任的岗位，至少选择一个。权限按业务合并，报表需单独授权；本人申请仍需他人审批。',
-    options: choices(roleLabels),
+    options: choices(roleChoices(current)),
   },
   { key: 'hourly_cost', label: '小时成本（元）', initial: '0.00' },
   { key: 'department', label: '所属部门', optional: true, placeholder: '如：机械部、电气部、装配车间、采购部' },
@@ -17,7 +17,7 @@ export const userFields: Field[] = [
   { key: 'password', label: '密码', type: 'password', randomPassword: true, hint: '可随机生成或自行设置，不限制长度和字符组合。请通知用户登录后在“设置 → 我的账户”修改密码；编辑时留空则不修改，重设密码会同时解除登录锁定。' },
   { key: 'is_active', label: '启用', type: 'boolean' },
 ]
-import { can, roleLabels } from '../session'
+import { can, roleChoices, roleLabels } from '../session'
 import type { Command } from '../types'
 import type { Field } from '../types'
 import type { Row } from '../types'
@@ -137,7 +137,7 @@ export function createLabel(resource: string) {
 export async function createCommand(resource: string, projectId?: number): Promise<Command> {
   let fields: Field[] = []
   let path = endpoint(resource)
-  if (resource === 'users') fields = userFields
+  if (resource === 'users') fields = userFields()
   return {
     title: String(createLabel(resource)),
     path,
@@ -191,7 +191,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       t('address', '地址', true),
       t('phone', '电话', true),
     ]
-    : userFields.map(f => f.key === 'password' ? { ...f, optional: true } : f)
+    : userFields(r.roles ?? [r.role]).map(f => f.key === 'password' ? { ...f, optional: true } : f)
   return { title: name, path: endpoint(resource) + r.id + '/', fields, initial: r, method: 'patch',
     // 公司选填资料清空后也提交空串，否则 PATCH 不带该字段会保留原值。
     ...(resource === 'company' ? { prepare: (data: Row) => ({ ...data, address: data.address ?? '', phone: data.phone ?? '', tax_id: data.tax_id ?? '', bank_name: data.bank_name ?? '', bank_account: data.bank_account ?? '' }) } : {}) }

@@ -373,6 +373,8 @@ async function submit() {
     clearTimeout(draftTimer); clearDraft(currentDraftKey.value)
     baseline.value = formSignature(data.value)
     c.learn?.(data.value)
+    // 选的物料标准件、非标件都有时，后端按类别拆成两张。
+    if (Array.isArray(result?.split)) ElMessage({ type: 'success', duration: 8000, showClose: true, message: `已按标准件、非标件拆成两张：${result.split.map((row: Row) => `${row.code}（${row.kind_label}）`).join('、')}。` })
     emit('saved', result)
     emit('close')
     ElMessage.success(`${c.title}成功${result?.code ? ` · ${result.code}` : ''}`)

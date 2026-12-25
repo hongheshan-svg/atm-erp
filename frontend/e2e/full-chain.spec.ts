@@ -93,7 +93,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
     await page.getByRole('button', { name: '新增用户', exact: true }).click()
     await fill(page, '用户名', role + suffix)
     await fill(page, '姓名', role + suffix)
-    await selectRoles(dialog(page), combinedRoles && role === 'manager' ? ['manager', 'purchaser'] : [role])
+    await selectRoles(dialog(page), combinedRoles && role === 'manager' ? ['manager', 'standard_purchaser'] : [role === 'purchaser' ? 'standard_purchaser' : role])
     await fill(page, '小时成本（元）', role === 'member' ? '50' : '0')
     await fill(page, '密码', password)
     await submitDialog(page)
@@ -113,7 +113,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   const { sales_manager: salesperson, manager, purchaser, warehouse, finance, member } = people
   if (combinedRoles) {
     const identity = await read(manager, 'auth/me/')
-    expect(identity.roles.slice().sort()).toEqual(['manager', 'purchaser'])
+    expect(identity.roles.slice().sort()).toEqual(['manager', 'standard_purchaser'])
     expect(identity.management_reports).toBe(false)
     expect((await read(purchaser, 'auth/me/')).id).toBe(identity.id)
     const nav = manager.getByRole('navigation', { name: '主导航', includeHidden: true })
@@ -387,7 +387,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   for (let i = 0; i < 2; i++) {
     await manager.reload()
     await projectAction(manager, '发货')
-    await fill(manager, '日期', day(-1))
+    await fill(manager, '实际发货日期', day(-1))
     await choose(manager, '安装人', 'member' + suffix)
     await submitDialog(manager)
     const deliveries = (await read(manager, `business/deliveries/?project=${id}`)).results

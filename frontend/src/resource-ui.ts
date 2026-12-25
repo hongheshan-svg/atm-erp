@@ -40,6 +40,7 @@ export const extraFilters: Record<string, ExtraFilter[]> = {
     { key: 'ordering', label: '排序', kind: 'sort', options: { '': '默认排序', due_date: '计划交期最近', '-due_date': '计划交期最远', '-task_overdue': '逾期任务最多' } },
   ],
   reconciliations: [{ key: 'kind', label: '对账类型', kind: 'select', options: { settlement: '业务对账', prepayment: '预付款核准', refund: '退款对账' } }],
+  purchases: [{ key: 'kind', label: '采购类别', kind: 'select', options: partTypes }],
   'acceptance-bills': [
     { key: 'bill_type', label: '票据种类', kind: 'select', options: { bank_acceptance: '银行承兑', commercial_acceptance: '商业承兑' } },
     { key: 'direction', label: '收付方向', kind: 'select', options: { in: '收票', out: '付票' } },

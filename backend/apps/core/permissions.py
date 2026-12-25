@@ -11,7 +11,11 @@ PRODUCTION_TASK_KINDS = ('assembly', 'test', 'install', 'service')
 ENGINEERS = {'mechanical_engineer', 'electrical_engineer'}
 BOM_WRITERS = MANAGERS | ENGINEERS
 PURCHASE_APPROVERS = MANAGERS | {'purchase_manager'}
-PURCHASERS = PURCHASE_APPROVERS | {'purchaser'}
+# 采购员按物料类别分工：标准采购员只办标准件，非标采购员只办非标件，互相看不到对方的采购、价格、对账和发票。
+# purchaser 是分工以前的老账号，改成新岗位之前两类都能办。范围判断见 services/buy_kinds.py。
+KIND_PURCHASERS = {'standard_purchaser': 'standard', 'custom_purchaser': 'custom'}
+PURCHASER_ROLES = {'purchaser', *KIND_PURCHASERS}
+PURCHASERS = PURCHASE_APPROVERS | PURCHASER_ROLES
 ITEM_WRITERS = PURCHASERS | ENGINEERS
 WAREHOUSE = {'admin', 'warehouse'}
 FINANCE = {'admin', 'finance'}
@@ -36,12 +40,12 @@ CUSTOMER_WRITERS = SALES | {'manager'}
 SUPPLIER_WRITERS = PURCHASERS | FINANCE | HR_ADMINS
 PARTNER_WRITERS = CUSTOMER_WRITERS | SUPPLIER_WRITERS
 SUPPLIER_READERS = OPERATION_ROLES | HR_ADMINS
-GLOBAL_PROJECT_ROLES = {'admin', 'general_manager', 'purchaser', 'purchase_manager', 'warehouse', 'finance'}
+GLOBAL_PROJECT_ROLES = {'admin', 'general_manager', 'purchase_manager', 'warehouse', 'finance'} | PURCHASER_ROLES
 # 没有项目归属的库存金额（库存结存、期初与盘点流水）汇总了各项目的采购成本：只对管理员、财务和采购岗位开放，
 # 外加总经理和获报表授权的项目经理（见 can_read_stock_value）；普通项目经理只看负责或参与项目的金额，仓管不可见成本。
-STOCK_VALUE_READERS = {'admin', 'general_manager', 'finance', 'purchaser', 'purchase_manager'}
-PURCHASE_ROLES = {'purchaser', 'purchase_manager'}
-# 供应商月底对账由采购核对收货和发票后完成，财务据此确认并付款；项目经理只看得到部分项目，不能代表整家供应商对账。
+STOCK_VALUE_READERS = {'admin', 'general_manager', 'finance', 'purchase_manager'} | PURCHASER_ROLES
+PURCHASE_ROLES = {'purchase_manager'} | PURCHASER_ROLES
+# 供应商月底对账由采购核对收货、退货后完成，供应商按确认的金额开票，财务据此确认并付款；项目经理只看得到部分项目，不能代表整家供应商对账。
 SUPPLIER_CHECKERS = ADMIN | PURCHASE_ROLES
 # 采购业务的岗位范围：所需角色含采购岗位、且只在采购、仓库、财务、工程岗位内取值的动作（采购单、补库、采购合同、
 # 图纸包等）才算采购业务；含普通成员、生产主管的通用项目范围，以及只含经理、财务的项目金额与维护动作都不算。

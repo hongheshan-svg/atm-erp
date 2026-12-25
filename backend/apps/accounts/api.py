@@ -360,6 +360,10 @@ class UserSerializer(serializers.ModelSerializer):
             attrs.get('role', self.instance.role if self.instance else 'member'),
             *attrs.get('additional_roles', self.instance.additional_roles if self.instance else []),
         }
+        if 'purchaser' in target_roles and not (self.instance and 'purchaser' in roles(self.instance)):
+            raise ValidationError(
+                {'roles': '采购员已分为标准采购员和非标采购员，请选择其中一种；两类都买的可以同时选。'}
+            )
         if report_access and 'manager' not in target_roles:
             raise ValidationError({'management_reports': '经营报表授权仅用于项目经理账号；管理员和总经理默认可查看。'})
         if not self.instance and 'password' not in attrs:

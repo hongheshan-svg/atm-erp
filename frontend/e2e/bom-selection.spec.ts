@@ -139,7 +139,12 @@ test('BOM 同屏采购跨页筛选保留草稿编辑，按准确含税金额保�
   await order.getByRole('button', { name: '只保存草稿', exact: true }).click()
   const response = await pending
   expect(response.status(), await response.text()).toBe(201)
-  const purchase = await read(page, `purchases/${(await response.json()).id}/`)
+  // 选了标准件和非标件，按类别拆成两张采购单，明细合起来一行不少。
+  const saved = await response.json()
+  expect(saved.split.map((row: { kind_label: string }) => row.kind_label)).toEqual(['标准件', '非标件'])
+  const purchase = await read(page, `purchases/${saved.split[0].id}/`), custom = await read(page, `purchases/${saved.split[1].id}/`)
+  expect(custom.lines).toHaveLength(1)
+  purchase.lines.push(...custom.lines)
   expect(purchase.lines.map((r: { item: number }) => r.item).sort()).toEqual([0, 10, 12].map(i => items.results[i].id).sort())
   expect(purchase.status).toBe('draft')
   expect(purchase.supplier).toBe(partnerRow.id)

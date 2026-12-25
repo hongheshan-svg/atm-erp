@@ -19,7 +19,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.permissions import MANAGERS, STOCK_VALUE_READERS, WAREHOUSE, can_read_stock_value, require_role
 
 from ..models import Item, Stock, StockMove
-from . import tabular
+from . import buy_kinds, tabular
 
 ZERO = Decimal('0')
 READERS = WAREHOUSE | STOCK_VALUE_READERS | MANAGERS
@@ -58,7 +58,7 @@ def totals(queryset, *keys):
     }
 
 
-def build(params):
+def build(params, only=None):
     start, end = period(params)
     search = (params.get('search') or '').strip()
     items = Item.all_objects.all()
@@ -66,6 +66,8 @@ def build(params):
         items = items.filter(Q(code__icontains=search) | Q(name__icontains=search) | Q(specification__icontains=search))
     item_filter = {'stock__item__in': items} if search else {}
     base = moves().filter(**item_filter)
+    if only is not None:
+        base = base.filter(stock__item__in=only)
     opening = totals(base.filter(day__lt=start), 'stock__item')
     closing = totals(base.filter(day__lte=end), 'stock__item')
     split = {}
@@ -163,8 +165,12 @@ def summary(user, params):
     require_role(user, READERS)
     visible = can_read_stock_value(user)
     start, end, rows, by_kind = build(params)
+    own = buy_kinds.Viewer(user).own_items({row['item'] for row in rows})
+    if len(own) < len(rows):
+        # 只管一类的采购员：另一类物料只看数量，合计和构成也只算自己这一类。
+        by_kind = build(params, own)[3]
     totals_row = {
-        key: sum((row[key] for row in rows), ZERO)
+        key: sum((row[key] for row in rows if row['item'] in own), ZERO)
         for key in (
             'opening_value',
             'in_value',
@@ -185,7 +191,7 @@ def summary(user, params):
     for row in rows:
         shown = {**row}
         for key in ('opening_value', 'in_value', 'out_value', 'closing_value'):
-            shown[key] = money_text(row[key], visible)
+            shown[key] = money_text(row[key], visible and row['item'] in own)
         for key in ('opening_quantity', 'in_quantity', 'out_quantity', 'closing_quantity'):
             shown[key] = str(row[key])
         result_rows.append(shown)

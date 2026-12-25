@@ -13,7 +13,7 @@ async function fixture(page: Page) {
   const me = await admin.get('/api/auth/me/')
   const financeName = `uxfinance_${suffix}`
   const purchaserName = `uxbuyer_${suffix}`
-  for (const [username, role] of [[financeName, 'finance'], [purchaserName, 'purchaser']]) {
+  for (const [username, role] of [[financeName, 'finance'], [purchaserName, 'standard_purchaser']]) {
     const user = await admin.post('/api/auth/users/', {
       username, display_name: `易用性${role}-${suffix}`, roles: [role], password: fixturePassword,
     }, 201)
@@ -188,7 +188,7 @@ test('U14 有效核准后在付款表单上传并选中凭证，实际付款及�
   const deniedDownload = await page.request.get(doc.download_url, { headers: f.purchaser.headers })
   expect(deniedDownload.status()).toBe(404)
   expect((await f.finance.get('/api/auth/me/')).roles).toEqual(['finance'])
-  expect((await f.purchaser.get('/api/auth/me/')).roles).toEqual(['purchaser'])
+  expect((await f.purchaser.get('/api/auth/me/')).roles).toEqual(['standard_purchaser'])
   await info.attach('payment-facts', { body: JSON.stringify({ entry: f.entry.id, reconciliation: statement.id, payment: stored, paid: balance.paid_amount, balance: balance.balance }), contentType: 'application/json' })
   await expect(form).toBeHidden()
   // 保存提示随款项方向，采购应付显示「登记付款成功」。

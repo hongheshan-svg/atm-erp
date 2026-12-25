@@ -37,6 +37,7 @@ from apps.core.permissions import (
 
 from ..models import BOMLine, Delivery, Entry, PurchaseOrder, StockMove, Task, TimeEntry
 from ..task_milestones import AUTOMATIC, DEFINITIONS, PHASES, PRE_SHIPMENT
+from . import buy_kinds
 from .bom import issued_by_item
 from .common import (
     ZERO,
@@ -532,7 +533,7 @@ def attention(user, project):
     can_read_purchases = project_allowed(user, project, PURCHASE_READERS)
     can_approve_purchases = project_allowed(user, project, PURCHASE_APPROVERS)
     if can_read_purchases or can_approve_purchases:
-        po_counts = visible_rows(PurchaseOrder.objects.filter(project=project)).aggregate(
+        po_counts = visible_rows(buy_kinds.scope(user, PurchaseOrder.objects.filter(project=project))).aggregate(
             drafts=Count('id', filter=Q(status='draft')),
             approvals=Count('id', filter=Q(status='submitted')),
             receipts=Count('id', filter=Q(status='approved')),

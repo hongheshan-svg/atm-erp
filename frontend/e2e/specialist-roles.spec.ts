@@ -107,7 +107,7 @@ for (const [role, label, category] of [
 test('采购经理从工作台审核采购与超预算摘要，本人申请仍不可自批', async ({ page: admin, session }, info) => {
   const suffix = String(Date.now())
   const person = await account(admin, 'purchase_manager', '采购经理', suffix)
-  const buyer = await account(admin, 'purchaser', '采购员', suffix)
+  const buyer = await account(admin, 'standard_purchaser', '标准采购员', suffix)
   const current = await project(admin, '采购审核验收' + suffix)
   await api(admin, `business/projects/${current.id}/budget/`, { materials: '100', labor: '777', expenses: '888', expected_revision: 0, reason: '设置独立材料额度' })
   const item = await api(admin, 'business/items/', { name: '审核物料' + suffix }, 201)

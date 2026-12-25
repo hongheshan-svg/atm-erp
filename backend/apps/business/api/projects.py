@@ -249,7 +249,7 @@ class ProjectView(ImportableMixin, ReadView):
     def bom_impact(self, request, pk=None):
         project = self.get_object()
         require_project(request.user, project, BOM_WRITERS)
-        return Response(bom.impact(project))
+        return Response(bom.impact(project, request.user))
 
     @action(detail=True, methods=['post'], url_path='bom-change-preview')
     def bom_change_preview(self, request, pk=None):

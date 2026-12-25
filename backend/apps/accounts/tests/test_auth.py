@@ -155,7 +155,8 @@ class AuthenticationTests(TestCase):
 
     def test_all_fixed_roles_can_be_assigned_and_unknown_roles_are_rejected(self):
         self.login()
-        selected = list(User.Role.values)
+        # 老的“采购员”只保留给已有账号，不能再选。
+        selected = [name for name in User.Role.values if name != 'purchaser']
         self.assertEqual(
             dict(User.Role.choices),
             {
@@ -165,7 +166,9 @@ class AuthenticationTests(TestCase):
                 'production_manager': '生产经理',
                 'sales_manager': '销售经理',
                 'purchase_manager': '采购经理',
-                'purchaser': '采购员',
+                'standard_purchaser': '标准采购员',
+                'custom_purchaser': '非标采购员',
+                'purchaser': '采购员（未分类）',
                 'warehouse': '仓管',
                 'finance': '财务',
                 'hr_admin': '人事行政',
@@ -184,7 +187,12 @@ class AuthenticationTests(TestCase):
         self.assertNotIn('password', response.data)
         before = User.objects.count()
         audits = AuditLog.objects.count()
-        for invalid in [selected + ['admin'], ['mechanical_engineer', 'unlisted'], ['purchase_manager'] * 2]:
+        for invalid in [
+            selected + ['admin'],
+            ['purchaser'],
+            ['mechanical_engineer', 'unlisted'],
+            ['purchase_manager'] * 2,
+        ]:
             with self.subTest(roles=invalid):
                 response = self.client.post(
                     '/api/auth/users/',

@@ -15,6 +15,8 @@ from rest_framework.request import Request
 
 from apps.core.permissions import ADMIN, can_read_stock_value, has_role, project_read_allowed, require_role
 
+from ..services import buy_kinds
+
 
 @dataclass(frozen=True)
 class Resource:
@@ -92,11 +94,17 @@ def unscoped_money(request, obj):
 
 
 def stock_value(request, obj):
-    return can_read_stock_value(request.user)
+    return can_read_stock_value(request.user) and buy_kinds.sees_item(request.user, obj.item)
+
+
+def stocktake_value(request, obj):
+    return can_read_stock_value(request.user) and not buy_kinds.limited(request.user)
 
 
 def move_money(request, obj):
     # 与 MoveSerializer 一致：关联项目的流水按项目金额范围，期初、盘点等无项目流水按库存金额口径。
+    if not buy_kinds.Viewer(request.user).sees_item(obj.stock.item, obj.project_id):
+        return False
     return can_read_stock_value(request.user) if obj.project_id is None else project_money(request, obj)
 
 
@@ -123,7 +131,7 @@ RESOURCES = {
     'stock': Resource(view_scope('apps.business.api.inventory.StockView'), stock_value),
     'stockmove': Resource(view_scope('apps.business.api.inventory.MoveView'), move_money),
     'issueslip': Resource(view_scope('apps.business.api.inventory.IssueSlipView'), project_money),
-    'stocktakebatch': Resource(stocktakes_scope, stock_value),
+    'stocktakebatch': Resource(stocktakes_scope, stocktake_value),
     'item': Resource(view_scope('apps.business.api.masterdata.ItemView'), unscoped_money),
     'partner': Resource(view_scope('apps.business.api.masterdata.PartnerView'), unscoped_money),
 }

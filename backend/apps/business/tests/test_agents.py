@@ -14,6 +14,7 @@ from apps.business.models import AgentRun, AgentSetting, AgentSuggestion, Item, 
 from apps.business.services.agents import registry, runner
 from apps.business.services.agents.base import Suggestion
 from apps.core.models import AuditLog
+from apps.core.permissions import PURCHASER_ROLES
 
 from .agent_fixtures import AgentFixtures
 from .test_commercial_chain import ConcurrencyHelpers
@@ -262,6 +263,7 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
         with collecting('purchasing', reminder()):
             self.check()
         row = self.suggestion('chase')
+        User.objects.filter(role__in=['standard_purchaser', 'custom_purchaser']).update(is_active=False)
         User.objects.filter(pk=self.users['purchaser'].pk).update(role='warehouse')
         self.clients['purchaser'].force_authenticate(User.objects.get(pk=self.users['purchaser'].pk))
         self.act(row, 'done', status=403)
@@ -275,7 +277,7 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
         self.assertEqual(len(self.mine('purchase_manager')['items']), 1)
         # 一个合适的人都没有才停，并提醒管理员。
         User.objects.filter(role='purchase_manager').update(is_active=False)
-        self.assertIn('没有在职的采购员或采购经理', self.mine('admin')['alerts'][0])
+        self.assertIn('没有在职的标准采购员或非标采购员或采购经理', self.mine('admin')['alerts'][0])
         runs = AgentRun.objects.count()
         call_command('run_agents', verbosity=0)
         self.assertEqual(AgentRun.objects.count(), runs)
@@ -286,7 +288,7 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
         with collecting('purchasing', reminder()):
             self.check()
             self.act(self.suggestion('chase'), 'done')
-            User.objects.filter(role='purchaser').update(is_active=False)
+            User.objects.filter(role__in=PURCHASER_ROLES).update(is_active=False)
             runner.run('purchasing', force=True)
         self.assertEqual(self.owner('purchasing'), self.users['purchase_manager'])
         self.assertEqual(AgentSuggestion.objects.count(), 1)

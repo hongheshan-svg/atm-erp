@@ -13,7 +13,7 @@ from apps.core.permissions import ADMIN, PURCHASE_APPROVERS, PURCHASERS, has_rol
 
 from ...models import AutoRecord, ChatMessage, ExpenseClaim, HRRequest, PurchaseOrder, TimeDraft, TimeEntry
 from ...task_milestones import AUTOMATIC
-from .. import boss_approval, expenses, hr, supply, workbench
+from .. import boss_approval, buy_kinds, expenses, hr, supply, workbench
 from ..autopilot import runner
 from ..autopilot.base import reason_of
 from ..task_supervision import supervisor_id
@@ -126,7 +126,7 @@ def _drafts(user, now):
     """采购草稿放了半小时还没提交的，问本人要不要提交；退回过的要先改，不在这里催。"""
     if not has_role(user, PURCHASERS):
         return
-    rows = PurchaseOrder.objects.filter(
+    rows = buy_kinds.scope(user, PurchaseOrder.objects.all()).filter(
         created_by=user,
         status='draft',
         project__status__in=['active', 'delivering', 'warranty'],

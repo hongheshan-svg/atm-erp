@@ -9,7 +9,7 @@ from django.utils import timezone
 from apps.core.permissions import ADMIN, FINANCE, PURCHASE_APPROVERS, has_role, project_allowed
 
 from ..models import BossApproval, ExpenseClaim, PurchaseOrder
-from . import boss_approval
+from . import boss_approval, buy_kinds
 from .expenses import can_approve_claim
 
 # 办完以后再留几天，让人看到结果。
@@ -48,7 +48,8 @@ def _purchases(user, people):
     from .supply import total
 
     orders = (
-        PurchaseOrder.objects.filter(Q(created_by=user) | Q(first_approved_by=user), status='submitted')
+        buy_kinds.scope(user, PurchaseOrder.objects.all())
+        .filter(Q(created_by=user) | Q(first_approved_by=user), status='submitted')
         .select_related('supplier', 'project', 'created_by', 'first_approved_by')
         .prefetch_related('lines', 'project__members')
         .order_by('-pk')[:LIMIT]

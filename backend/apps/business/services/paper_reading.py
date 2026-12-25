@@ -12,7 +12,7 @@ from apps.core.models import Company
 from apps.core.permissions import ALL_ROLES, WAREHOUSE, projects_for, require_role
 
 from ..models import ExpenseClaim, Project, PurchaseOrder, StockMove
-from . import ai_documents, sheets
+from . import ai_documents, buy_kinds, sheets
 from .layouts import _date
 
 MAX_LINES = 200
@@ -219,7 +219,8 @@ def read_tickets(actor, upload):
 
 def _open_purchases(user):
     return (
-        PurchaseOrder.objects.filter(
+        buy_kinds.scope(user, PurchaseOrder.objects.all())
+        .filter(
             status__in=['approved', 'partial'],
             project__in=projects_for(user, Project.objects.all(), WAREHOUSE),
             project__status__in=['active', 'delivering', 'warranty'],

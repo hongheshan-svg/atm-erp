@@ -3,6 +3,7 @@
 按现有岗位权限与项目范围严格过滤，金额类风险（四流缺口、超预算/低毛利）仅对 MONEY_READERS 可见。
 """
 
+from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
 
@@ -26,7 +27,7 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, DeliveryPunchItem, Project, PurchaseLine
-from . import bom, budgets, finance, four_flow
+from . import bom, budgets, buy_kinds, finance, four_flow
 from .common import ZERO, rounded
 
 CATEGORY_LABELS = {
@@ -126,7 +127,8 @@ def _stale_overdue_po_items(user, today):
         return []
     allowed_projects = projects_for(user, Project.objects.all(), PURCHASE_READERS)
     open_lines = list(
-        PurchaseLine.objects.filter(
+        buy_kinds.scope(user, PurchaseLine.objects.all(), 'purchase__')
+        .filter(
             purchase__is_deleted=False,
             purchase__status__in=['approved', 'partial'],
             purchase__project__in=allowed_projects,
@@ -183,6 +185,7 @@ def _stale_overdue_po_items(user, today):
                 'category_label': CATEGORY_LABELS['stale_overdue_po'],
                 'severity': 'high' if rec['max_delay'] >= 5 else 'medium',
                 'project': po.project_id,
+                'buy_kind': po.kind,
                 'code': po.code,
                 'title': f'{po.code} · {po.supplier.name if po.supplier_id else ""}',
                 'summary': (
@@ -433,20 +436,26 @@ def push_daily_brief(actor, key):
         ops_items = [it for it in report['items'] if it['category'] not in {'four_flow_risk', 'margin_budget_risk'}]
         if ops_items:
             ops_cats = [c for c in report['categories'] if c['key'] not in {'four_flow_risk', 'margin_budget_risk'}]
-            ops_preview = _brief_text(today, ops_cats, ops_items)
-            ops_targets = wecom.users_with_roles(
+            audience = wecom.users_with_roles(
                 PURCHASERS | PRODUCTION_MANAGERS,
                 exclude_ids=wecom.users_with_roles(ADMIN | MANAGERS),
             )
-            res = wecom.send_card(
-                ops_targets,
-                f'ERP 每日交付与催料早报（{len(ops_items)} 项）',
-                ops_preview,
-                '/workbench',
-            )
-            sent_cards += 1 if res.get('sent', 0) > 0 else 0
-            total_recipients += res.get('sent', 0)
-            groups.append({'audience': 'operations', 'count': len(ops_items), **res})
+            for kind, ops_targets in buy_kinds.audiences(audience).items():
+                # 只管一类的采购员收不到另一类的单号和供应商。
+                shown = [it for it in ops_items if not kind or it.get('buy_kind', kind) == kind]
+                if not shown:
+                    continue
+                left = Counter(it['category'] for it in shown)
+                cats = [{**c, 'count': left[c['key']]} for c in ops_cats if left[c['key']] or not c['count']]
+                res = wecom.send_card(
+                    ops_targets,
+                    f'ERP 每日交付与催料早报（{len(shown)} 项）',
+                    _brief_text(today, cats, shown),
+                    '/workbench',
+                )
+                sent_cards += 1 if res.get('sent', 0) > 0 else 0
+                total_recipients += res.get('sent', 0)
+                groups.append({'audience': 'operations', 'count': len(shown), **res})
 
         AuditLog.objects.create(
             actor=user,

@@ -16,6 +16,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import MANAGERS, MONEY_READERS, PURCHASERS, require_project, require_role
 
 from ..models import BOMLine, PurchaseLine
+from . import buy_kinds
 from .bom import demand
 from .common import ZERO, audit, fields, project_action, rounded, save, state, text
 from .procurement_rules import active_agreements
@@ -53,7 +54,7 @@ def report(user, project):
     totals = {unit: {'purchased': ZERO, 'pending': ZERO, 'estimate': ZERO, 'unpriced': 0} for unit in units}
     net = F('quantity') - F('cancelled_quantity') - F('returned_quantity')
     for row in (
-        PurchaseLine.objects.filter(bom_line__in=line_unit)
+        buy_kinds.scope(user, PurchaseLine.objects.filter(bom_line__in=line_unit), 'purchase__')
         .exclude(purchase__status='cancelled')
         .values('bom_line_id', 'purchase__status')
         .annotate(value=Sum(Round(net * F('unit_price'), 2)))
@@ -61,7 +62,9 @@ def report(user, project):
         key = 'pending' if row['purchase__status'] in ('draft', 'submitted') else 'purchased'
         totals[line_unit[row['bom_line_id']]][key] += row['value'] or ZERO
     shortages = [row for row in demand(project) if Decimal(row['shortage']) > ZERO]
-    prices = reference_prices({row['item'] for row in shortages})
+    own = buy_kinds.Viewer(user).own_items({row['item'] for row in shortages})
+    shortages = [row for row in shortages if row['item'] in own]
+    prices = reference_prices(own)
     for row in shortages:
         unit = line_unit.get(row['bom_line'])
         if unit is None:

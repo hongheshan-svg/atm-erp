@@ -5,6 +5,8 @@ from django.db import models
 
 from apps.core.models import BaseModel
 
+from .procurement import BuyKind
+
 
 class MailMessage(BaseModel):
     # 信头里的编号；同一封信重复读到时靠它去重。
@@ -19,6 +21,8 @@ class MailMessage(BaseModel):
     # 回复的是助手发出的哪封信：当时的标题、页面和负责人。
     about = models.CharField(max_length=300, blank=True, default='')
     link = models.CharField(max_length=300, blank=True, default='')
+    # 标准件还是非标件；空的看不出来，或与采购无关。
+    buy_kind = models.CharField(max_length=10, blank=True, default='', choices=BuyKind.choices)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     # 自动回复和退信不算对方已经答复。
     automatic = models.BooleanField(default=False)
