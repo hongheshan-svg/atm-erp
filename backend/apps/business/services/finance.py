@@ -364,6 +364,7 @@ def costs(project_ids):
             purchase_return_variance=ZERO,
             labor=ZERO,
             expenses=ZERO,
+            auxiliary=ZERO,
             service_materials=ZERO,
             service_labor=ZERO,
             service_expenses=ZERO,
@@ -410,9 +411,16 @@ def costs(project_ids):
     ):
         result[row['project_id']]['expenses'] = row['total'] or ZERO
         result[row['project_id']]['service_expenses'] = row['service_total'] or ZERO
+    from . import auxiliary
+
+    for pk, value in auxiliary.shares().items():
+        if pk in result:
+            result[pk]['auxiliary'] = value
     output = {}
     for pk, values in result.items():
-        total = values['materials'] + values['purchase_return_variance'] + values['labor'] + values['expenses']
+        total = sum(
+            values[name] for name in ('materials', 'purchase_return_variance', 'auxiliary', 'labor', 'expenses')
+        )
         service_total = values['service_materials'] + values['service_labor'] + values['service_expenses']
         delivery_total = total - service_total
         output[pk] = {

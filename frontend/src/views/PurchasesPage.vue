@@ -13,6 +13,7 @@ import SupplierMonthly from '../components/SupplierMonthly.vue'
 import InquiryPanel from '../components/InquiryPanel.vue'
 import SupplierScorePanel from '../components/SupplierScorePanel.vue'
 import PriceAgreementPanel from '../components/PriceAgreementPanel.vue'
+import AuxiliaryPanel from '../components/AuxiliaryPanel.vue'
 import PurchaseExpeditePanel from '../components/PurchaseExpeditePanel.vue'
 import ConsolidatedPurchasePanel from '../components/ConsolidatedPurchasePanel.vue'
 
@@ -54,11 +55,12 @@ const tabs = computed(() => [
     { key: 'inquiries', label: '询价比价' },
     { key: 'scorecard', label: '供应商评价' },
     { key: 'agreements', label: '协议价' },
+    { key: 'auxiliary', label: '生产辅料' },
   ] : []),
 ])
 </script>
 <template>
-  <ModulePage title="采购" :project-filter="!['monthly', 'scorecard', 'agreements'].includes(String(route.query.section))" v-slot="{ revision, projectId, refresh }">
+  <ModulePage title="采购" :project-filter="!['monthly', 'scorecard', 'agreements', 'auxiliary'].includes(String(route.query.section))" v-slot="{ revision, projectId, refresh }">
     <ModuleTabs :tabs="tabs" storage-key="purchases">
       <template #orders>
         <ResourcePanel resource="purchases" title="采购订单" :params="{ project: projectId }" :project-id="projectId" :revision="revision" @changed="refresh">
@@ -77,6 +79,7 @@ const tabs = computed(() => [
       <template #monthly><SupplierMonthly /></template>
       <template #inquiries><InquiryPanel :project-id="projectId" :revision="revision" @changed="refresh" /></template>
       <template #scorecard><SupplierScorePanel :revision="revision" /></template>
+      <template #auxiliary><AuxiliaryPanel :revision="revision" /></template>
       <template #agreements><PriceAgreementPanel :revision="revision" /></template>
     </ModuleTabs>
   </ModulePage>

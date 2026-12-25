@@ -22,6 +22,7 @@ from .api.assistant import (
     AssistantView,
 )
 from .api.autopilot import AutoRecordView, AutoRuleView
+from .api.auxiliary import AuxiliaryPurchaseView
 from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
 from .api.boss_approvals import ApprovalProgressView, BossApprovalView
@@ -162,6 +163,7 @@ router.register('issue-slips', IssueSlipView)
 router.register('entries', EntryView)
 router.register('payments', PaymentView)
 router.register('reconciliations', ReconciliationView)
+router.register('auxiliary-purchases', AuxiliaryPurchaseView, basename='auxiliary-purchases')
 router.register('invoices', InvoiceImportView, basename='invoice-import')
 router.register('bank-accounts', BankAccountView)
 router.register('bank-records', BankView)

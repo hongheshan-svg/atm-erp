@@ -5,7 +5,7 @@ import { today } from '../forms'
 export const importTitles: Record<string, string> = {
   reconciliations: '业务对账', items: '物料', partners: '往来单位', sales: '销售', projects: '项目', tasks: '项目任务',
   purchases: '采购', stocks: '期初库存', moves: '项目领料', entries: '费用', payments: '收付款',
-  time: '工时', deliveries: '发货', bom: 'BOM', 'bank-records': '银行流水', 'acceptance-bills': '承兑汇票', invoices: '发票',
+  time: '工时', deliveries: '发货', bom: 'BOM', 'bank-records': '银行流水', 'acceptance-bills': '承兑汇票', invoices: '发票', 'auxiliary-purchases': '生产辅料',
 }
 
 export function scopedImportProject(params?: Row, projectId?: number) {
@@ -52,6 +52,7 @@ export function importDestination(resource: string, project?: number) {
   if (resource === 'bom') return manager() || engineer() ? { path: '/bom' } : null
   if (!canImportResource(resource)) return null
   if (resource === 'stocks') return { path: '/settings', query: { section: 'initialization' } }
+  if (resource === 'auxiliary-purchases') return { path: '/purchases', query: { section: 'auxiliary' } }
   if (resource === 'invoices') return { path: '/finance', query: { section: 'invoices' } }
   if (resource === 'acceptance-bills') return { path: '/finance', query: { section: 'bills', resource: 'acceptance-bills' } }
   if (['tasks', 'time', 'deliveries'].includes(resource) && project) {

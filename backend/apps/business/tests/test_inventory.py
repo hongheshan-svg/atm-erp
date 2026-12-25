@@ -186,6 +186,7 @@ class InventoryTests(BusinessFixtures, TestCase):
             {
                 'materials': '180.00',
                 'purchase_return_variance': '-80.00',
+                'auxiliary': '0.00',
                 'labor': '0.00',
                 'expenses': '0.00',
                 'service_materials': '0.00',

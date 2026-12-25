@@ -125,6 +125,7 @@ MODULES = (
             ('inquiry_lines', '询价明细', models.InquiryLine),
             ('inquiries', '询价比价单', models.Inquiry),
             ('price_agreements', '供应商协议价', models.PriceAgreement),
+            ('auxiliary_purchases', '生产辅料', models.AuxiliaryPurchase),
             ('purchase_contracts', '采购合同归档', models.PurchaseContractVersion),
             ('purchase_lines', '采购明细', models.PurchaseLine),
             ('purchases', '采购单', models.PurchaseOrder),
@@ -539,6 +540,7 @@ def purge(actor, key, data):
                 record_delete('purchases', '询价明细', _delete_table(cursor, models.InquiryLine))
                 record_delete('purchases', '询价比价单', _delete_table(cursor, models.Inquiry))
                 record_delete('purchases', '供应商协议价', _delete_table(cursor, models.PriceAgreement))
+                record_delete('purchases', '生产辅料', _delete_table(cursor, models.AuxiliaryPurchase))
                 record_delete('purchases', '采购合同归档', _delete_table(cursor, models.PurchaseContractVersion))
                 docs = _delete_documents(cursor, 'purchase_id')
                 deleted_documents += docs

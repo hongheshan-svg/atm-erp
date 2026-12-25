@@ -679,6 +679,7 @@ class ExecutionTests(ExecutionFixtures, TestCase):
             {
                 'materials': '500.00',
                 'purchase_return_variance': '0.00',
+                'auxiliary': '0.00',
                 'labor': '400.00',
                 'expenses': '50.00',
                 'service_materials': '100.00',

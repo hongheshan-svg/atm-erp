@@ -73,7 +73,7 @@ def effective(revision_role, cost_reason):
     return cost_reason or (Reason.DESIGN.value if revision_role in REWORK else Reason.NORMAL.value)
 
 
-def split(project, row):
+def split(project, row, auxiliary=ZERO):
     """把成本分析里的材料一行按原因拆开；采购物料取余数，保证合计与材料一行一致。
 
     领料流水不带采购明细，同一物料按本项目各类净到货数量的比例分摊；领用超过到货的部分是公司共享库存，算采购物料。
@@ -131,7 +131,7 @@ def split(project, row):
     ):
         kind = effective(move['purchase_line__revision_role'], move['purchase_line__cost_reason'])
         actual[kind] -= move['v'] + move['credit']
-    totals = {'actual': Decimal(row['actual']), 'committed': Decimal(row['committed'])}
+    totals = {'actual': Decimal(row['actual']) - auxiliary, 'committed': Decimal(row['committed'])}
     parts = {'actual': actual, 'committed': committed}
     result = {}
     for name, total in totals.items():
@@ -147,7 +147,20 @@ def split(project, row):
                 'occupied': str(result['actual'][kind] + result['committed'][kind]),
             }
             for kind, label in LABELS.items()
-        ],
+        ]
+        + (
+            [
+                {
+                    'key': 'auxiliary',
+                    'label': '生产辅料分摊',
+                    'actual': str(auxiliary),
+                    'committed': '0.00',
+                    'occupied': str(auxiliary),
+                }
+            ]
+            if auxiliary
+            else []
+        ),
         'unmarked': unmarked,
     }
 
