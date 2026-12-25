@@ -206,6 +206,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'bom': (
+        'purchase_kinds',
         'material_match',
         'layouts',
         'office_text',
@@ -234,6 +235,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'purchases': (
+        'purchase_kinds',
         'inbox_papers',
         'supplier_documents',
         'paper_reading',
@@ -296,6 +298,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'inventory': (
+        'purchase_kinds',
         'boss_approval',
         'change_approval',
         'inbox_papers',
@@ -330,6 +333,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'finance': (
+        'purchase_kinds',
         'agent_checks',
         'ask_data',
         'paper_reading',
