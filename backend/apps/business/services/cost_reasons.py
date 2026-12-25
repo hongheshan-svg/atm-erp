@@ -1,7 +1,7 @@
-"""材料成本归类：每行采购标明是正常采购、设计变更还是客户新增，成本页据此把材料成本拆成三部分。
+"""材料成本按变更原因归类：每行采购标明是采购物料、设计更改、客户更改还是生产丢失/损坏，成本页据此拆开材料成本。
 
 下单时没有选的，按说明、备注和超 BOM 原因里的明确说法自动识别；以前的采购单给出建议，由采购或项目经理确认。
-拆分只是材料成本的投影，三部分相加恒等于材料一行，不另存金额。
+拆分只是材料成本的投影，各部分相加恒等于材料一行，不另存金额。
 """
 
 import re
@@ -30,41 +30,50 @@ from .common import (
 )
 
 Reason = PurchaseLine.CostReason
-CHOICES = {Reason.NORMAL.value, Reason.DESIGN.value, Reason.CUSTOMER.value}
-LABELS = {'normal': '采购成本', 'design': '设计变更成本', 'customer': '客户新增成本'}
+LABELS = {value: label for value, label in Reason.choices if value}
+CHOICES = set(LABELS)
 REWORK = {'rework_stock', 'rework_issued'}
 LIMIT = 500
-# 只认明确说法：「按客户要求送货」这类交付说明不算客户新增。
+# 只认明确说法：「按客户要求送货」这类交付说明不算客户更改。
 CHANGE = '新增|追加|增加|增补|加购|加装|变更|更改|改动'
 CUSTOMER = re.compile(rf'(客户|甲方)(临时|后期|后来|要求|提出|又|再)*({CHANGE})')
 DESIGN = re.compile(r'设计(变更|更改|改动|修改|调整|错误|失误|遗漏|漏)|改图|漏画|图纸(变更|更改|修改|错误|有误|升版)')
+
+# 来料、运输损坏由供应商负责，不算生产丢失/损坏；「防止损坏」这类包装要求也不算。
+BROKEN = '丢失|遗失|弄丢|丢了|损坏|弄坏|摔坏|打坏|烧坏|碰坏|撞坏|做坏|加工坏|报废'
+LOSS = re.compile(
+    rf'(生产|车间|装配|加工|调试|安装|现场)(过程|时|中|不慎|导致|造成)*({BROKEN})'
+    rf'|(?<!运输)(?<!来料)(?<!到货)({BROKEN})(后|，|,|需|要|重新)*(补买|补购|补采|补料|重买|重购|采购)'
+)
 
 
 def recognise(*texts):
     words = '；'.join(value for value in texts if value)
     if CUSTOMER.search(words):
         return Reason.CUSTOMER.value
-    return Reason.DESIGN.value if DESIGN.search(words) else ''
+    if DESIGN.search(words):
+        return Reason.DESIGN.value
+    return Reason.LOSS.value if LOSS.search(words) else ''
 
 
 def reason_value(data, key='cost_reason'):
     value = data.get(key) or ''
     if not isinstance(value, str) or (value and value not in CHOICES):
-        raise ValidationError({key: '请选择正常采购、设计变更或客户新增。'})
+        raise ValidationError({key: '请选择采购物料、设计更改、客户更改或生产丢失/损坏。'})
     return value
 
 
 def effective(revision_role, cost_reason):
-    """计入哪一类：人标的优先；旧版返修没有标记时算设计变更，其余未归类的算正常采购。"""
+    """计入哪一类：人标的优先；旧版返修没有标记时算设计更改，其余未归类的算采购物料。"""
     return cost_reason or (Reason.DESIGN.value if revision_role in REWORK else Reason.NORMAL.value)
 
 
 def split(project, row):
-    """把成本分析里的材料一行拆成三部分；正常采购取余数，保证合计与材料一行一致。
+    """把成本分析里的材料一行按原因拆开；采购物料取余数，保证合计与材料一行一致。
 
-    领料流水不带采购明细，同一物料按本项目各类净到货数量的比例分摊；领用超过到货的部分是公司共享库存，算正常采购。
+    领料流水不带采购明细，同一物料按本项目各类净到货数量的比例分摊；领用超过到货的部分是公司共享库存，算采购物料。
     """
-    marked = (Reason.DESIGN.value, Reason.CUSTOMER.value)
+    marked = [kind for kind in LABELS if kind != Reason.NORMAL.value]
     arrived = defaultdict(lambda: dict.fromkeys(CHOICES, ZERO))
     committed = dict.fromkeys(CHOICES, ZERO)
     unmarked = 0
@@ -228,7 +237,7 @@ def mark(actor, key, project_id, data):
                 save(line, user)
         if not changes:
             raise ValidationError({'lines': '归类没有变化。'})
-        reason = text(data, 'reason', default='') or '成本归类'
+        reason = text(data, 'reason', default='') or '变更原因归类'
         for purchase, detail in changes.items():
             audit(user, 'purchase.cost_reason', purchase, lines=detail, reason=reason)
         return {'id': project.pk, 'count': sum(len(detail) for detail in changes.values())}

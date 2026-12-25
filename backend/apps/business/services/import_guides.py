@@ -17,6 +17,7 @@ from openpyxl.worksheet.hyperlink import Hyperlink
 from rest_framework.exceptions import ValidationError
 
 from ..models import Item, Partner
+from .cost_reasons import LABELS
 from .tabular import document
 
 GUIDE_SHEET = '填写说明'
@@ -505,6 +506,11 @@ OVERRIDES = {
         '填写本行物料明细备注，最多500字符；同组不同行可分别填写，与整单“说明”分开（如赠品、库存调拨、加急要求）。',
         '供应商赠送，单价按0计',
     ),
+    ('purchases', 'cost_reason'): (
+        '可空',
+        '本行为什么买，成本页据此拆分材料成本。留空时按备注识别，认不出的算采购物料；同组各行可以不同。',
+        '设计更改',
+    ),
     ('projects', 'project_type'): (
         '选填',
         '销售项目、内部研发、试制项目、自用项目、售前项目。留空按销售项目处理。',
@@ -772,6 +778,8 @@ def choices(resource, key):
         return list(Item.ProductCategory.labels)
     if key == 'method':
         return ['银行转账', '银行承兑', '商业承兑', '现金', '其他']
+    if key == 'cost_reason':
+        return list(LABELS.values())
     if key in ('part_type', 'payment_term', 'project_type'):
         return list(ENUMS[key])
     if (resource, key) == ('acceptance-bills', 'bill_type'):

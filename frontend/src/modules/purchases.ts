@@ -19,22 +19,22 @@ const supplierField = () => remote('supplier', '供应商', '/business/partners/
   remoteFilter: p => p.kind !== 'customer',
   remoteLabel: p => `${p.code} · ${p.name} · ${termLabel(p)}`,
 })
-// 为什么买：成本页据此把材料成本拆成采购、设计变更、客户新增三部分；不选时按备注、说明里的明确说法识别。
-export const costReasonOptions = [{ value: 'normal', label: '正常采购' }, { value: 'design', label: '设计变更' }, { value: 'customer', label: '客户新增' }]
+// 为什么买：成本页据此按原因拆开材料成本；不选时按备注、说明里的明确说法识别。
+export const costReasonOptions = [{ value: 'normal', label: '采购物料' }, { value: 'design', label: '设计更改' }, { value: 'customer', label: '客户更改' }, { value: 'loss', label: '生产丢失/损坏' }]
 export const costReasonLabel = (value: unknown) => costReasonOptions.find(option => option.value === value)?.label || '未归类'
-const costReason = (label = '成本归类') => select('cost_reason', label, costReasonOptions, true)
+const costReason = (label = '变更原因') => select('cost_reason', label, costReasonOptions, true)
 // 按采购单改归类，或在成本页一次确认本项目里系统认出来的变更采购。
 export async function costReasonCommand(projectId: number, purchase?: { id: number; code: string }): Promise<Command> {
   const path = `/business/projects/${projectId}/cost-reasons/`
   const form = await read(path, purchase ? { purchase: purchase.id } : {})
   const suggested = form.lines.filter((line: Row) => line.suggested).length
   return {
-    title: purchase ? '成本归类' : '确认变更采购', subject: purchase?.code, path,
-    submitLabel: '保存归类',
-    blocked: form.lines.length ? undefined : '没有需要归类的采购明细。',
-    notice: { type: 'info', text: `${suggested ? `有 ${suggested} 行按备注、说明或超 BOM 原因认出了归类，请核对。` : ''}归类只用于成本页拆分材料成本，不改数量、金额、收货和应付。${form.count > form.lines.length ? `共 ${form.count} 行，本次先处理 ${form.lines.length} 行。` : ''}` },
+    title: purchase ? '变更原因' : '确认变更原因', subject: purchase?.code, path,
+    submitLabel: '保存',
+    blocked: form.lines.length ? undefined : '没有需要确认的采购明细。',
+    notice: { type: 'info', text: `${suggested ? `有 ${suggested} 行按备注、说明或超 BOM 原因认出了原因，请核对。` : ''}变更原因只用于成本页拆分材料成本，不改数量、金额、收货和应付。${form.count > form.lines.length ? `共 ${form.count} 行，本次先处理 ${form.lines.length} 行。` : ''}` },
     fields: [
-      { ...rows('lines', '采购明细', [{ key: 'id', label: '明细ID', hidden: true }, { key: 'before', label: '原归类', hidden: true }, ...(purchase ? [] : [{ ...t('purchase_code', '采购单'), readonly: true, displayOnly: true, width: 120 }]), { ...t('item', '物料'), readonly: true, displayOnly: true }, { ...t('quantity', '数量'), readonly: true, displayOnly: true, width: 90 }, { ...t('remark', '备注 / 说明'), readonly: true, displayOnly: true }, { ...select('cost_reason', '成本归类', costReasonOptions), width: 130 }]), readonly: true, dense: true },
+      { ...rows('lines', '采购明细', [{ key: 'id', label: '明细ID', hidden: true }, { key: 'before', label: '原来的原因', hidden: true }, ...(purchase ? [] : [{ ...t('purchase_code', '采购单'), readonly: true, displayOnly: true, width: 120 }]), { ...t('item', '物料'), readonly: true, displayOnly: true }, { ...t('quantity', '数量'), readonly: true, displayOnly: true, width: 90 }, { ...t('remark', '备注 / 说明'), readonly: true, displayOnly: true }, { ...select('cost_reason', '变更原因', costReasonOptions), width: 150 }]), readonly: true, dense: true },
       optionalReason(),
     ],
     initial: { lines: form.lines.map((line: Row) => ({ ...line, quantity: quantityText(line.quantity), remark: line.remark || '—' })) },
@@ -50,7 +50,7 @@ export const purchaseFields = (): Field[] => [
   ...termFields(true),
   { ...date('payment_due_date', '付款到期日'), optional: true, initial: '', hint: '仅指定日期账期填写；现付/月结请留空，实际到期明细在应收应付中查看。历史手工账期留空仍沿用订单交期。' },
   t('note', '说明', true),
-  { ...costReason('成本归类（整单）'), hint: '选了就用于整单；不选时按每行备注识别，认不出的算正常采购。多行单子只在整单说明里写了变更的，由成本页列出逐行确认。' },
+  { ...costReason('变更原因（整单）'), hint: '选了就用于整单；不选时按每行备注识别，认不出的算采购物料。多行单子只在整单说明里写了变更的，由成本页列出逐行确认。' },
   overBomReason,
   { key: 'warranty_months', label: '供应商质保月数', initial: '12', numeric: { scale: 0, min: 1, max: 120 }, hint: '按每批合格收货日起算，写入采购合同质保条款；默认 12 个月。' },
   rows('lines', '采购明细', [item(), { ...qty, numeric: { scale: 3, min: 0.001 } }, price, { ...date('due_date', '明细交期'), optional: true }, t('remark', '备注', true), costReason()]),
@@ -192,7 +192,7 @@ export function actionNames(resource: string, r: Row): string[] {
     // 已批准采购改单价（只限尚未收货的明细）和补充说明不用反审：前者同步应付、调高由审批人办理，后者不影响金额。
     if (editable && readableMoney && ['approved', 'partial'].includes(r.status)) a.push('变更单价')
     if (editable && ['approved', 'partial', 'received'].includes(r.status)) a.push('补充说明')
-    if (editable && r.project && r.status !== 'cancelled') a.push('成本归类')
+    if (editable && r.project && r.status !== 'cancelled') a.push('变更原因')
     if (warehouse() && r.lines?.some((l: Row) => Number(l.pending_quantity) > 0)) a.push('隔离品合格入库', '隔离品退回供应商')
     if (canEditDraft(r) && r.status === 'draft') a.push('作废采购')
     if (editable && ['approved', 'partial'].includes(r.status)) a.push('取消未收余量', '整单取消未收余量')
@@ -428,14 +428,14 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       },
       fields: [
         { ...rows('lines', '可改价明细', [{ key: 'id', label: '明细ID', hidden: true }, { ...t('item', '物料'), readonly: true }, { ...t('quantity_text', '数量'), readonly: true, displayOnly: true }, { ...t('old_price', '原含税单价'), readonly: true, displayOnly: true }, { key: 'unit_price', label: '新含税单价（元）', numeric: { scale: UNIT_PRICE_SCALE, min: 0 } }]), readonly: true },
-        { ...reason, label: '变更原因', type: 'textarea', hint: '如：供应商 3 月起调价，报价单号 Q2026-031。' },
+        { ...reason, label: '改价原因', type: 'textarea', hint: '如：供应商 3 月起调价，报价单号 Q2026-031。' },
       ],
       initial: { lines: editableLines.map(line => ({ id: line.id, item: line.item, quantity_text: quantityText(line.quantity), old_price: formatMoney(line.unit_price), unit_price: line.unit_price })) },
       prepare: data => ({ reason: data.reason, expected_updated_at: form.expected_updated_at, lines: (data.lines || []).map((line: Row) => ({ id: line.id, unit_price: line.unit_price })) }),
       successNote: () => '单价已变更，应付已同步调整。变更记入「处理记录」。',
     }
   }
-  if (name === '成本归类') return costReasonCommand(Number(r.project), { id: Number(r.id), code: r.code || `采购单 #${r.id}` })
+  if (name === '变更原因') return costReasonCommand(Number(r.project), { id: Number(r.id), code: r.code || `采购单 #${r.id}` })
   if (name === '补充说明') {
     const detail = await read(`${endpoint(resource)}${r.id}/`)
     return {
@@ -471,7 +471,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       const text = (l.lines || []).map((row: Row) => `明细${row.line || row.id}：数量 ${row.quantity || '0'}${l.operation === 'purchase.cancel_remainder' ? '' : `，隔离 ${row.pending_quantity || '0'}`}${row.remark ? `，备注：${row.remark}` : ''}`).join('；')
       return (l.operation === 'purchase.cancel_remainder' && l.credit ? `${text}${text ? '；' : ''}冲减 ¥${formatMoney(l.credit)}` : text) + concessionText
     }
-    return { title: name, path: '', readonly: true, initial: { lines: (await all(`/business/purchases/${r.id}/handling-history/`)).map(l => ({ ...l, date: dateTimeText(l.date), quantity_summary: summary(l), operation: ({ 'purchase.request_reversal': '提交反审申请', 'purchase.reject_reversal': '驳回反审申请', 'purchase.reverse_receipts': '反审入库（冲回收货）', 'purchase.request_change': '申请修改', 'purchase.review_change': l.decision === 'approve' ? '同意修改申请' : '驳回修改申请', 'purchase.reject': '退回修改', 'purchase.edit': '修改采购', 'purchase.receive': '到货登记', 'purchase.quality_accept': '隔离品合格入库', 'purchase.quality_return': '隔离品退回供应商', 'purchase.delivery_plan': '更新到货计划', 'purchase.cancel_remainder': '取消未收余量', 'purchase.revision_convert': '换版按新图改单', 'purchase.revision_confirm': '确认换版改单', 'purchase.revision_cancel': '取消换版余量', 'purchase.unapprove': '反审（退回草稿）', 'purchase.amend': '变更单价', 'purchase.note': '补充说明', 'purchase.cost_reason': '成本归类' } as Record<string, string>)[l.operation] || l.operation })) }, fields: [rows('lines', '处理记录', [t('date', '时间'), t('actor', '操作人'), t('operation', '操作'), t('reason', '原因 / 处理意见'), t('quantity_summary', '明细与数量'), t('next_step', '后续处理')])] }
+    return { title: name, path: '', readonly: true, initial: { lines: (await all(`/business/purchases/${r.id}/handling-history/`)).map(l => ({ ...l, date: dateTimeText(l.date), quantity_summary: summary(l), operation: ({ 'purchase.request_reversal': '提交反审申请', 'purchase.reject_reversal': '驳回反审申请', 'purchase.reverse_receipts': '反审入库（冲回收货）', 'purchase.request_change': '申请修改', 'purchase.review_change': l.decision === 'approve' ? '同意修改申请' : '驳回修改申请', 'purchase.reject': '退回修改', 'purchase.edit': '修改采购', 'purchase.receive': '到货登记', 'purchase.quality_accept': '隔离品合格入库', 'purchase.quality_return': '隔离品退回供应商', 'purchase.delivery_plan': '更新到货计划', 'purchase.cancel_remainder': '取消未收余量', 'purchase.revision_convert': '换版按新图改单', 'purchase.revision_confirm': '确认换版改单', 'purchase.revision_cancel': '取消换版余量', 'purchase.unapprove': '反审（退回草稿）', 'purchase.amend': '变更单价', 'purchase.note': '补充说明', 'purchase.cost_reason': '变更原因' } as Record<string, string>)[l.operation] || l.operation })) }, fields: [rows('lines', '处理记录', [t('date', '时间'), t('actor', '操作人'), t('operation', '操作'), t('reason', '原因 / 处理意见'), t('quantity_summary', '明细与数量'), t('next_step', '后续处理')])] }
   }
   if (name === '修改采购') {
     const detail = await read(`${endpoint(resource)}${r.id}/`)
@@ -623,7 +623,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
           ...(has('pending_quantity') ? [{ ...t('pending_quantity', '到货待检'), width: 88, short: true }] : []),
           { key: 'received_label', label: '入库日期', multiline: true, width: 136 },
           { ...t('remark', '备注'), multiline: true, width: 132 },
-          ...(lines.some((line: Row) => line.cost_reason) ? [{ ...t('cost_reason_label', '成本归类'), width: 80, short: true }] : []),
+          ...(lines.some((line: Row) => line.cost_reason) ? [{ ...t('cost_reason_label', '变更原因'), width: 120, short: true }] : []),
         ]),
       ]
       initial = { ...detail, receipt_status: receiptStatus(detail), last_received_label: latest, payment_term_label: termLabel(detail), project_label: [detail.project_code, detail.project_name].filter(Boolean).join(' · '), total_label: purchaseTotal(detail.lines || []), lines: lines.map((line: Row) => ({ ...line, cost_reason_label: costReasonLabel(line.cost_reason), ...Object.fromEntries(['quantity', 'received_quantity', 'cancelled_quantity', 'returned_quantity', 'pending_quantity', 'remaining'].filter(key => key in line).map(key => [key, quantityText(line[key])])), ...(line.unit_price == null || line.unit_price === '' ? {} : { unit_price: formatMoney(line.unit_price) }) })) }

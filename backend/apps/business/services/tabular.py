@@ -249,7 +249,7 @@ LABELS = {
     'confirmed_at': '确认时间',
     'size': '文件大小（字节）',
     'supplier_credit': '退货冲减货款',
-    'cost_reason': '成本归类',
+    'cost_reason': '变更原因',
     'revision_role': '换版来源',
     'revision_pending': '换版待确认',
     'revision_from': '原物料编码',
@@ -397,6 +397,14 @@ def export_rows(name, rows, file_format='csv', fields=None, exclude=()):
             )
         else:
             flattened.append(row)
+    if any('cost_reason' in row for row in flattened):
+        # 与页面、导入模板用同一套中文选项，导出的内容可以直接填回模板。
+        from .cost_reasons import LABELS as REASONS
+
+        flattened = [
+            {**row, 'cost_reason': REASONS.get(row['cost_reason'], '')} if 'cost_reason' in row else row
+            for row in flattened
+        ]
     rows = flattened
     keys = list(dict.fromkeys(key for row in rows for key in row)) if rows else list(fields or [])
     # 行数据里由 to_representation 追加的按钮显隐等内部键不在 fields 里，只能按键名剔除。

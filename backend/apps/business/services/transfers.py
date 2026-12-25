@@ -53,6 +53,7 @@ from ..models import (
     Task,
 )
 from . import (
+    cost_reasons,
     execution,
     finance,
     inventory,
@@ -334,6 +335,9 @@ SCHEMAS['purchases'][1].append(('下单日期', 'order_date'))
 # 明细备注列加在最后；不含此列的上一版模板仍可导入，明细备注留空。
 PREVIOUS_ORDER_DATE_COLUMNS = SCHEMAS['purchases'][1][:]
 SCHEMAS['purchases'][1].append(('备注', 'remark'))
+# 变更原因列加在最后；不含此列的上一版模板仍可导入，按备注识别。
+PREVIOUS_REMARK_COLUMNS = SCHEMAS['purchases'][1][:]
+SCHEMAS['purchases'][1].append(('变更原因', 'cost_reason'))
 # 业务日期列加在最后，补录以前的期初和领料时填写；之前下载的模板即 PREVIOUS_SCHEMAS，照常接受，按导入当天计。
 SCHEMAS['stocks'][1].append(('入库日期', 'date'))
 SCHEMAS['moves'][1].append(('领料日期', 'date'))
@@ -388,6 +392,15 @@ ENUMS = {
         '普票': 'vat_normal',
     },
     'part_type': {'标准件': 'standard', '非标件': 'custom'},
+    'cost_reason': {
+        **{label: value for value, label in cost_reasons.LABELS.items()},
+        '正常采购': 'normal',
+        '设计变更': 'design',
+        '客户变更': 'customer',
+        '客户新增': 'customer',
+        '生产丢失': 'loss',
+        '生产损坏': 'loss',
+    },
     'payment_term': {
         '指定日期': 'manual',
         '现付': 'cash',
@@ -760,6 +773,10 @@ def _execute_purchase(actor, raw, key, *, line_rows=None, explicit_line_due=None
         raw_remark = str(line.get('remark') or '').strip()
         if len(raw_remark) > 500:
             err['remark'] = f'备注不能超过 500 字符（当前 {len(raw_remark)} 字符）。'
+        try:
+            cost_reasons.reason_value(line)
+        except ValidationError as exc:
+            err['cost_reason'] = exc.detail['cost_reason']
 
         if err:
             line_errors[index] = err
@@ -834,7 +851,12 @@ def accepted_schemas(resource):
         *([PREVIOUS_TASK_COLUMNS] if resource == 'tasks' else []),
         *([PREVIOUS_PROJECT_COLUMNS] if resource == 'projects' else []),
         *(
-            [PREVIOUS_ORDER_DATE_COLUMNS, PREVIOUS_OVER_BOM_COLUMNS, PREVIOUS_PURCHASE_COLUMNS]
+            [
+                PREVIOUS_REMARK_COLUMNS,
+                PREVIOUS_ORDER_DATE_COLUMNS,
+                PREVIOUS_OVER_BOM_COLUMNS,
+                PREVIOUS_PURCHASE_COLUMNS,
+            ]
             if resource == 'purchases'
             else []
         ),
@@ -932,7 +954,7 @@ def executable_records(resource, records):
             if data.get('code'):
                 group = (group, data['project'])
             explicit_due = data.pop('line_due_date', '')
-            line = {key: data.pop(key) for key in ['item', 'quantity', 'unit_price', 'remark']}
+            line = {key: data.pop(key) for key in ['item', 'quantity', 'unit_price', 'remark', 'cost_reason']}
             line['due_date'] = explicit_due or data['due_date']
             # 超 BOM 原因通常只写在超出的那一行：同组任一行填写即作为整单原因，不同原因去重后合并，留空行不算不一致。
             reason = data.pop('over_bom_reason', '').strip()

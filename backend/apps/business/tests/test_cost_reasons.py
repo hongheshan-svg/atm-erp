@@ -21,6 +21,11 @@ class RecogniseTests(SimpleTestCase):
             '按客户要求送货': '',
             '设计确认后发货': '',
             '备件损耗': '',
+            '装配时损坏，重新买': 'loss',
+            '丢失补买': 'loss',
+            '车间加工报废': 'loss',
+            '运输损坏补买': '',
+            '包装牢固，防止损坏': '',
             '': '',
         }.items():
             self.assertEqual(recognise(words), expected, words)
@@ -111,6 +116,17 @@ class CostReasonTests(BusinessFixtures, TestCase):
         # 领 4 个：到货 5 个正常、3 个客户新增，按 3/8 分摊。
         self.assertEqual(rows['customer']['actual'], '150.00')
         self.assertEqual(rows['design']['actual'], '0.00')
+
+    def test_loss_in_production_is_its_own_part(self):
+        self.order('5')
+        lost = self.order('2', '50', cost_reason='loss')
+        rows, split = self.split()
+        self.assertEqual((rows['normal']['committed'], rows['loss']['committed']), ('500.00', '100.00'))
+        self.assertEqual([row['label'] for row in split['rows']], ['采购物料', '设计更改', '客户更改', '生产丢失/损坏'])
+        stock = self.receive(lost, '2')
+        self.issue(stock, '2')
+        rows, _ = self.split()
+        self.assertEqual((rows['loss']['actual'], rows['normal']['actual']), ('100.00', '0.00'))
 
     def test_stock_beyond_project_receipts_is_normal_cost(self):
         self.receive(self.order('2', cost_reason='customer'), '2')
