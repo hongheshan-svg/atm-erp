@@ -12,6 +12,7 @@ from apps.core.permissions import ADMIN, PURCHASE_APPROVERS, project_allowed
 
 from ...models import AgentSuggestion, AutoRecord, Project, PurchaseLine, PurchaseOrder
 from .. import supply
+from ..boss_approval import purchase_line
 from ..budgets import analysis
 from ..common import ZERO, price_text
 from ..procurement_rules import active_agreements, second_approval_line
@@ -87,6 +88,8 @@ def problem(setting, purchase, options, *, assistant):
         return f'这家今天已自动批准 {spent:.2f} 元，加上这张超过每日限额 {daily:.2f} 元'
     if second_approval_line(amount) is not None:
         return '达到二级审批金额，要两个人审批'
+    if purchase_line(purchase, amount) is not None:
+        return '超过总经理审批金额，要总经理批准'
     earlier = PurchaseOrder.objects.filter(supplier=purchase.supplier, status__in=BOUGHT).exclude(pk=purchase.pk)
     if not earlier.exists():
         return '第一次向这家供应商采购'

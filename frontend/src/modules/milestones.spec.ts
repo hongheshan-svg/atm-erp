@@ -270,6 +270,25 @@ it('发货、结项前读取推进检查：缺项一次列全并给出跳转，�
   expect(readinessPath(7, { tab: 'tasks', attention: 'open-tasks' })).toBe('/projects/7?tab=tasks&section=tasks&attention=open-tasks')
 })
 
+it('有逾期款要总经理放行：缺项办齐后改为申请放行，待批时拦住，放行后照常登记', async () => {
+  const project = { id: 7, code: 'P7', manager: 1, members: [], can_manage: true, status: 'active', equipment_quantity: 1 }
+  const overdue = { key: 'receivable', ok: false, label: '应收状态', detail: '已逾期 1 笔', blocking: false, target: { tab: 'finance' } }
+  const ship = (release: string, ok = true) => {
+    vi.mocked(read).mockImplementation(async path => path.endsWith('/readiness/')
+      ? { status: 'active', release, ship: [{ key: 'bom', ok, label: '设备 BOM', detail: '未登记', blocking: true, target: { tab: 'bom' } }, overdue], accept: [], close: [] }
+      : path.endsWith('/demand/') ? { lines: [] } : project)
+    return actionCommand('projects', project, '发货')
+  }
+  const command = await ship('needed')
+  expect([command.title, command.path]).toEqual(['申请放行发货', '/business/boss-approvals/'])
+  expect(command.prepare!({ reason: '客户下周付款' })).toEqual({ kind: 'shipment', project: 7, reason: '客户下周付款' })
+  expect((await ship('pending')).blocked).toContain('已申请总经理放行')
+  expect((await ship('needed', false)).blocked).toContain('设备 BOM')
+  const released = await ship('approved')
+  expect(released.blocked).toBeUndefined()
+  expect(released.notice).toEqual({ type: 'warning', text: '应收状态：已逾期 1 笔。总经理已放行。' })
+})
+
 it('改计划日期单独入口：只填日期和原因，走 reschedule 接口', async () => {
   const row = { id: 4, project: 7, assignee: 1, kind: 'design', status: 'open', can_manage: true, due_date: '2026-12-20' }
   expect(actionNames('tasks', row)).toContain('改计划日期')

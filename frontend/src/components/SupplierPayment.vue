@@ -149,6 +149,7 @@ async function submit() {
     <p><strong>付款情况</strong>：财务已确认 {{ money(info.approved) }} 元<template v-if="info.paid.length">，已付
       <template v-for="(row, index) in info.paid" :key="row.method">{{ index ? '、' : '' }}{{ row.label }} {{ money(row.amount) }}</template></template><template v-else>，还没有付款</template>，还可以付 <strong>{{ money(info.available) }}</strong> 元。</p>
     <ul v-if="info.blocked.length" class="blocked"><li v-for="row in info.blocked" :key="row.reconciliation">{{ row.purchase_code }}（{{ money(row.available) }} 元）暂时不能付：{{ row.reason }}</li></ul>
+    <el-alert v-if="info.approval_notice" :title="info.approval_notice" type="warning" :closable="false" />
     <el-button v-if="orders.length" type="primary" @click="start">登记付款</el-button>
     <el-dialog v-model="open" :title="`登记付款 · ${name} · ${month}`" width="min(860px, 96vw)" :close-on-click-modal="false">
       <p class="muted">登记已经付出去的钱，系统不会发起付款。可以分几种方式付，也可以只付一部分。</p>

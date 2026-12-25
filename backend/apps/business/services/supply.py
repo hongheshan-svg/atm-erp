@@ -29,6 +29,7 @@ from apps.core.permissions import (
 from ..models import BOMLine, Entry, Partner, Project, PurchaseLine, PurchaseOrder, StockMove
 from .approval import independent_approval
 from .bom import ItemSupply, allocation, check_line_limit, demand, issued, shortage
+from .boss_approval import BOSS, exceeded, purchase_line, purchase_reason, stand_in
 from .common import (
     ZERO,
     audit,
@@ -724,15 +725,22 @@ def approve(actor, key, purchase_id, data, *, override=False):
         amount = total(purchase)
         tier = second_approval_line(amount)
         second_exception = False
-        if tier is not None and purchase.first_approved_by_id is None:
-            # 达到二级审批线：第一位审批人只做一级审批，单据仍待批准，交经理终审。
+        # 超过总经理审批金额：总经理（或写明原因的管理员）批过才算批准，其他审批人批的只算一级审批。
+        boss_line = purchase_line(purchase, amount)
+        agreed = boss_line is None or stand_in(user, reason)
+        first = purchase.first_approved_by_id is None
+        if not first and not agreed:
+            raise PermissionDenied(f'{purchase_reason(purchase, amount, boss_line)}，须由总经理批准。')
+        if first and (tier is not None or not agreed):
+            # 第一位审批人只做一级审批，单据仍待批准，交总经理或经理终审。
             purchase.first_approved_by, purchase.first_approved_at = user, timezone.now()
             save(purchase, user)
-            finals = wecom.users_with_roles(MANAGERS, exclude_ids={user.pk})
+            finals = wecom.users_with_roles(MANAGERS if agreed else BOSS, exclude_ids={user.pk})
+            line, label = (tier, '达到二级审批线') if agreed else (boss_line, '超过总经理审批金额')
             wecom.notify_on_commit(
                 finals,
                 f'采购单待终审：{purchase.code}',
-                f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{amount:.2f}（达到二级审批线 ¥{tier:.2f}）\n一级审批：{user.display_name or user.username}',
+                f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{amount:.2f}（{label} ¥{line:.2f}）\n一级审批：{user.display_name or user.username}',
                 f'/purchases?focus={purchase.pk}',
             )
             return audit(
@@ -740,8 +748,9 @@ def approve(actor, key, purchase_id, data, *, override=False):
                 'purchase.approve_first',
                 purchase,
                 reason=reason or '一级审批',
-                tier=str(tier),
+                tier=None if tier is None else str(tier),
                 amount=str(amount),
+                boss_approved=agreed and (boss_line is not None or None),
                 over_budget=override,
                 self_approval=self_approval,
                 price_overruns=overruns,
@@ -775,6 +784,8 @@ def approve(actor, key, purchase_id, data, *, override=False):
             purchase,
             over_budget=override,
             reason=reason,
+            amount=str(amount),
+            boss_approved=True if exceeded('boss_purchase_amount', amount) is not None else None,
             self_approval=self_approval,
             budget_adjuster_approval=budget_adjuster_approval,
             budget_check=report,

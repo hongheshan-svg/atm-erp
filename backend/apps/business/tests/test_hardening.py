@@ -652,6 +652,10 @@ class RoleResponsibilityTests(BusinessFixtures, TestCase):
                 # 二级审批金额线与本单明细对协议价的比较，不含项目成本。
                 'second_approval_amount',
                 'agreement_overruns',
+                # 总经理审批的金额线和采购单合计，不含项目成本。
+                'boss_line',
+                'boss_reason',
+                'is_boss',
             },
         )
         rejected = self.post('purchase_manager', f'purchases/{purchase.pk}/approve/', status=409)

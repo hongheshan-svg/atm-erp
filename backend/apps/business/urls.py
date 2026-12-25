@@ -12,6 +12,7 @@ from .api.ask_data import AskDataView
 from .api.autopilot import AutoRecordView, AutoRuleView
 from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
+from .api.boss_approvals import ApprovalProgressView, BossApprovalView
 from .api.chat import ChatBindingView
 from .api.data_checks import DataCheckView
 from .api.deletions import DeletionView
@@ -202,6 +203,9 @@ urlpatterns = [
     path('reconciliations/supplier-monthly/compare/', SupplierStatementCompareView.as_view()),
     path('partner-bank-changes/', PartnerBankChangeView.as_view()),
     path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),
+    path('approval-progress/', ApprovalProgressView.as_view()),
+    path('boss-approvals/', BossApprovalView.as_view()),
+    path('boss-approvals/<int:pk>/<str:name>/', BossApprovalView.as_view()),
     path('auto-records/', AutoRecordView.as_view()),
     path('auto-records/<int:pk>/apply/', AutoRecordView.as_view()),
     path('auto-rules/', AutoRuleView.as_view()),

@@ -519,3 +519,11 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 企业微信聊天助手（`apps/core/wecom_bot.py`、`services/chat`）由应用进程主动建立长连接，多进程用数据库锁保证只连一个，`BACKGROUND_TASKS=0` 关闭。消息按 `msgid` 只收一次，发信人须唯一对应在职账号；群聊和外部企业的人不处理。每张卡片是 `lean_chat_item` 的一行，点按钮以本人账号调用原业务服务，重新授权并校验状态，幂等键由卡片编号、轮次和按钮生成；审批类卡片记下单据的 `updated_at`，变过则拒绝。AI 只把话拆成原文片段，程序核对片段确实出自原话再换算日期和数量；没有本人点按钮不写业务数据。付款、改收款账号、工资、签约和验收不得做成卡片。发货卡片出卡前在回滚的事务里按 `execution.ship` 试办一遍，卡片记下已发批次数，变过则拒绝；BOM 卡片保存预览凭据，一天内有效，导入时整批重新校验；盘点表须每行填实盘数，漏填不当作与账面一致，过账卡片只发给提交人以外的总经理和仓管；报价金额只取本人原话。定标卡片只发给建询价单的采购，记下报价指纹，变过则拒绝，选非最低价须回复原因，定标成功后在另一事务提交审批，提交不了留草稿；交期卡片记下每行原交期，变过则拒绝；关闭整改前先锁项目再确认仍未关闭；退料按本项目领料流水退回原库位；改收货信息只认写明了名称的内容，认不出整句退回。
 
 单据类目录（`contract`、`quote`、`statement`、`delivery`、`ticket`）只读取并返回 `link`，不写业务记录；`process` 带 `post` 表示标为已处理。报销票据只对放文件的本人和管理员可见，合同只对本人、总经理和管理员可见。服务器文件夹由 `INBOX_DROP_ROOT` 指定，以目录的 `drop_user` 名义走同一个 `upload`，不处理链接和正在写入的文件。来信只保存回复本系统的和发件人是往来单位的，只读打开邮箱，本身不触发业务动作；登记交期和放附件由自动办理规则办，默认停用。
+
+## 总经理审批（2026-12-25）
+
+- 规则：`procurement-rules/` 增加 `boss_purchase_amount`、`boss_purchase_days`（默认 7）、`boss_payment_amount`、`boss_sale_amount`、`boss_sale_margin`、`boss_overdue_ship`、`stock_review_amount`、`verify_new_accounts`，未送的字段保持原值；`boss_payment_since` 由系统在启用付款审批时记录，客户端不能提交。金额为空即不启用。
+- 数据：`lean_boss_approval` 一行一次审批（kind：supplier/refund/project/claim/company/other/sale/shipment；status：pending/approved/rejected/void），`lean_boss_approval_line` 记到款项和累计可付上限 `limit`。付款事实仍只在 Payment、报销单和银行核销里。
+- 采购不建审批行：沿用 `first_approved_by` 与审计。`purchase.approve`、`approve_first`、`amend`、`revision_confirm` 的审计带 `boss_approved` 和 `amount`，据此算出总经理批过的金额，付款时抵用。
+- 付款：手工登记（`entries/{id}/pay|refund`、月结登记、报销核付、当场支付的费用）前检查，未批返回 409；银行和票据核销不拦，日期不早于 `boss_payment_since` 的提交补批。
+- 接口：`boss-approvals/` GET（总经理、管理员、财务，`?status=`）；POST 空体为补提（财务），`{kind: 'other', title, payee, amount, reason?}`（财务），`{kind: 'shipment', project, reason}`（项目经理）；`boss-approvals/{id}/approve|reject|resubmit/` POST `{reason?}`。`approval-progress/` GET 对所有岗位开放，只返回本人有关的单据。`projects/{id}/readiness/` 增加 `release`：''、needed、pending、approved。

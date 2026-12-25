@@ -9,15 +9,15 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from apps.core.models import AuditLog
-from apps.core.permissions import PURCHASE_APPROVERS, PURCHASERS, has_role
+from apps.core.permissions import ADMIN, PURCHASE_APPROVERS, PURCHASERS, has_role
 
 from ...models import AutoRecord, ChatMessage, ExpenseClaim, HRRequest, PurchaseOrder, TimeDraft, TimeEntry
 from ...task_milestones import AUTOMATIC
-from .. import expenses, hr, supply, workbench
+from .. import boss_approval, expenses, hr, supply, workbench
 from ..autopilot import runner
 from ..autopilot.base import reason_of
 from ..task_supervision import supervisor_id
-from . import awards, costs, nodes, punches, reports, shipping, slips, stocktakes
+from . import awards, costs, nodes, payments, punches, reports, shipping, slips, stocktakes
 from .actions import my_tasks, name_of, stamp
 from .items import offer, tidy
 
@@ -65,6 +65,7 @@ def run_for(person):
         nodes.ready,
         nodes.morning,
         costs.ready,
+        payments.ready,
         reports.due,
     ):
         try:
@@ -83,6 +84,11 @@ def _purchases(user, now):
     orders = PurchaseOrder.objects.filter(pk__in=ids).select_related('project', 'supplier', 'created_by')
     for order in orders.prefetch_related('lines__item'):
         total, facts = _order_facts(order)
+        needs_boss = boss_approval.purchase_line(order, supply.total(order)) is not None
+        if needs_boss and not boss_approval.is_boss(user):
+            if has_role(user, ADMIN):
+                continue  # 管理员代总经理批要写原因，到系统里办
+            facts.append('这张单超过总经理审批金额：你批准后会转给总经理。')
         offer(
             user,
             'purchase',

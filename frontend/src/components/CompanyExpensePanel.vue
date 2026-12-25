@@ -165,6 +165,7 @@ void load()
         <template #default="{ row }">
           <strong :class="{ 'is-cancelled': row.cancelled }">{{ row.title }}</strong>
           <small v-if="row.cancelled" class="record-secondary">已取消（{{ row.cancel_reason }}）</small>
+          <small v-else-if="row.boss_approval" class="record-secondary">{{ row.boss_approval }}</small>
         </template>
       </el-table-column>
       <el-table-column label="收款方" min-width="130"><template #default="{ row }">{{ row.payee || '—' }}</template></el-table-column>

@@ -136,8 +136,12 @@ def pay(actor, key, entry_id, data, *, refund=False, bank_allocation=False):
             from .procurement_rules import purchase_approvers, require_separate_payer
 
             require_separate_payer(user, entry.amount, purchase_approvers(entry.purchase), '本采购单')
+        from . import boss_approval
         from .reconciliation import authorize_payment
 
+        going_out = boss_approval.outgoing(entry, refund=refund)
+        if going_out and not bank_allocation:
+            boss_approval.require_payment(user, [(entry, boss_approval.spent(entry) + abs(amount))])
         statement = authorize_payment(entry, data, amount, refund)
         method = text(data, 'method', default='', maximum=30)
         if method not in {'', 'bank', 'bank_acceptance', 'commercial_acceptance', 'cash', 'other'}:
@@ -194,6 +198,8 @@ def pay(actor, key, entry_id, data, *, refund=False, bank_allocation=False):
             user,
         )
         audit(user, operation, entry, payment=payment.pk, amount=str(amount))
+        if going_out and bank_allocation:
+            boss_approval.paid_already(user, entry, date)
         return {'id': payment.pk}
 
     return entry_action(actor, key, operation, entry_id, data, execute)
@@ -280,6 +286,12 @@ def expense(actor, key, data):
             ),
             user,
         )
+        from . import boss_approval
+
+        if paid_now:
+            boss_approval.require_payment(user, [(entry, entry.amount)])
+        else:
+            boss_approval.request_payment(user, [(entry, entry.amount)])
         result = audit(user, 'expense.create', entry, **({'paid': True} if paid_now else {}))
         if paid_now:
             payment = save(
@@ -301,6 +313,9 @@ def cancel_expense(actor, key, entry_id, data):
         entry.cancelled = True
         entry.credit_amount = entry.amount
         save(entry, user)
+        from .boss_approval import entry_closed
+
+        entry_closed(user, entry, f'费用已取消：{reason}')
         return audit(user, 'expense.cancel', entry, reason=reason)
 
     return entry_action(actor, key, 'expense.cancel', entry_id, data, execute)

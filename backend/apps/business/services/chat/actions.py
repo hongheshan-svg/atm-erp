@@ -237,7 +237,7 @@ def _purchase(user, item, button, words, key):
         return f'已退回采购单 {row.original_po}。'
     supply.approve(user, key, row.pk, {'reason': '企业微信批准'})
     row.refresh_from_db()
-    return f'已批准采购单 {row.original_po}。' if row.status != 'submitted' else '一级审批已通过，等终审。'
+    return f'已批准采购单 {row.original_po}。' if row.status != 'submitted' else '你这一级已通过，等总经理或经理终审。'
 
 
 @register(

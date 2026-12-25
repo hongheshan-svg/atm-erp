@@ -657,6 +657,9 @@ def match_non_operating(actor, key, bank_id, data):
         label = BankMatch.NonOperatingKind(kind).label
         reason = text(data, 'reason', default='') or f'非经营往来核销：{label}'
         created = save(BankMatch(bank=bank, non_operating_kind=kind, amount=amount, reason=reason), user)
+        from .boss_approval import other_paid
+
+        other_paid(user, created, bank)
         return audit(user, 'bank.match_non_operating', created, kind=kind, amount=str(amount))
 
     return bank_action(actor, key, 'bank.match_non_operating', {'bank': bank_id, 'data': data}, execute)
@@ -853,6 +856,9 @@ def unmatch(actor, key, match_id, data):
                 ),
                 user,
             )
+            from .boss_approval import other_unmatched
+
+            other_unmatched(user, source)
             return audit(user, 'bank.unmatch', reverse)
 
         return bank_action(actor, key, 'bank.unmatch', {'match': match_id, 'data': data}, execute_non_payment)

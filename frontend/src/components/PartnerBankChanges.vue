@@ -51,6 +51,7 @@ async function decide(row: Row, name: string, done: string) {
         <div><dt>档案电话</dt><dd>{{ [row.contact, row.phone].filter(Boolean).join(' ') || '档案里没有电话，请从合同或以往往来中找号码' }}</dd></div>
         <div><dt>登记</dt><dd>{{ row.requested_by }} · {{ dateTimeText(row.requested_at) }}</dd></div>
       </dl>
+      <p v-if="row.first_account" class="bank-changes-warn">这是第一次填写账号，电话和账号是同一个人填的。请用合同、发票或以往单据上的号码核实。</p>
       <p v-if="row.phone_changed" class="bank-changes-warn">这个供应商的电话近 90 天内改过，请另找合同或以往单据上的号码核实。</p>
       <template v-if="row.can_decide">
         <label>核实情况或驳回原因<input v-model="notes[row.id]" maxlength="500" placeholder="如：7月3日打 0755-… 找财务王经理核实无误" :disabled="busy" /></label>

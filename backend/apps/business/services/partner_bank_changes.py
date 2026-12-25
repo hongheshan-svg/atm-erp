@@ -18,6 +18,7 @@ from apps.core.wecom import notify_on_commit, users_with_roles
 
 from ..models import Partner, PartnerBankChange
 from .common import audit, fields, identity, save, text
+from .procurement_rules import rules
 
 FIELDS = ('bank_name', 'bank_account')
 READERS = FINANCE | SUPPLIER_WRITERS
@@ -33,10 +34,14 @@ def plain(value):
 def hold(partner, before, actor):
     """保存往来单位前调用：供应商的收款账号改动先不写进档案，返回待登记的改动；没有改动返回 None。
 
-    before 为保存前的档案快照。原来只是客户的，改成供应商后原有账号同样要核实，否则可以先当客户改好账号再改类型。
+    before 为保存前的档案快照；新建供应商为 None，启用“新账号也要核实”时同样先不写进档案。原来只是客户的，改成供应商后原有账号同样要核实，否则可以先当客户改好账号再改类型。
     """
-    if before is None or partner.kind == Partner.Kind.CUSTOMER:
+    if partner.kind == Partner.Kind.CUSTOMER:
         return None
+    if before is None:
+        if not rules()['verify_new_accounts']:
+            return None
+        before = {'kind': Partner.Kind.CUSTOMER, 'contact': partner.contact, 'phone': partner.phone}
     was_supplier = before['kind'] != Partner.Kind.CUSTOMER
     old = {field: before[field] if was_supplier else '' for field in FIELDS}
     new = {field: getattr(partner, field) for field in FIELDS}
@@ -44,7 +49,7 @@ def hold(partner, before, actor):
         return None
     for field in FIELDS:
         setattr(partner, field, old[field])
-    current = PartnerBankChange.objects.filter(partner=partner, status=Status.PENDING).first()
+    current = partner.pk and PartnerBankChange.objects.filter(partner=partner, status=Status.PENDING).first()
     if current:
         if all(plain(getattr(current, f'new_{field}')) == plain(new[field]) for field in FIELDS):
             return None
@@ -59,6 +64,7 @@ def hold(partner, before, actor):
 
 
 def register(change, actor):
+    change.partner = change.partner  # 新建供应商时，登记改动之后才有主键
     save(change, actor)
     audit(actor, 'partner_bank_change.request', change, partner=change.partner_id)
     notify_on_commit(
@@ -102,6 +108,8 @@ def rows(user, changes):
             **{f'{side}_{field}': getattr(change, f'{side}_{field}') for side in ('old', 'new') for field in FIELDS},
             'contact': change.contact,
             'phone': change.phone,
+            # 第一次填账号：电话和账号是同一个人填的，不能只打这个电话。
+            'first_account': not (change.old_bank_name or change.old_bank_account),
             'phone_changed': f'partner:{change.partner_id}' in recent,
             'status': change.status,
             'status_label': change.get_status_display(),

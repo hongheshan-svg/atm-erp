@@ -505,3 +505,77 @@ class ExpenseClaim(StatusFlow, BaseModel):
             models.Index(fields=['project', 'status'], name='lean_exp_claim_prj_st'),
         ]
         constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name='lean_exp_claim_positive')]
+
+
+class BossApproval(StatusFlow, LedgerModel):
+    """总经理审批：付款（货款、退款、费用、报销、其他支出）、低毛利或大额签约、有逾期款时发货。
+
+    只记录批没批、批到多少，不是第二套账；实际付款仍看 Payment、报销单和银行核销。
+    """
+
+    class Kind(models.TextChoices):
+        SUPPLIER = 'supplier', '供应商付款'
+        REFUND = 'refund', '退客户款'
+        PROJECT = 'project', '项目费用'
+        CLAIM = 'claim', '员工报销'
+        COMPANY = 'company', '公司日常费用'
+        OTHER = 'other', '借款、押金等其他支出'
+        SALE = 'sale', '签约'
+        SHIPMENT = 'shipment', '有逾期款时发货'
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', '待总经理审批'
+        APPROVED = 'approved', '已批准'
+        REJECTED = 'rejected', '未批准'
+        VOID = 'void', '已失效'
+
+    STATUS_FLOW_LABEL = '总经理审批'
+    STATUS_FLOW = {
+        'pending': {'approved', 'rejected', 'void'},
+        'approved': {'void'},
+        'rejected': {'void'},
+        'void': set(),
+    }
+
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    title = models.CharField(max_length=200)
+    payee = models.CharField(max_length=150, blank=True, default='')
+    amount = money()
+    claim = models.ForeignKey('ExpenseClaim', models.PROTECT, null=True, blank=True, related_name='boss_approvals')
+    company_expense = models.ForeignKey(
+        'CompanyExpense', models.PROTECT, null=True, blank=True, related_name='boss_approvals'
+    )
+    sale = models.ForeignKey('SalesOrder', models.PROTECT, null=True, blank=True, related_name='boss_approvals')
+    project = models.ForeignKey('Project', models.PROTECT, null=True, blank=True, related_name='boss_approvals')
+    # 其他支出核销到的银行流水；先批后付的在核销时填上，先付的在补批时就有。
+    bank_match = models.ForeignKey('BankMatch', models.PROTECT, null=True, blank=True, related_name='boss_approvals')
+    # 放行一次发货就用掉，下一批有逾期款要重新批。
+    used_at = models.DateTimeField(null=True, blank=True)
+    detail = models.CharField(max_length=500, blank=True, default='')
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    decided_at = models.DateTimeField(null=True, blank=True)
+    note = models.CharField(max_length=500, blank=True, default='')
+
+    class Meta(LedgerModel.Meta):
+        db_table = 'lean_boss_approval'
+        indexes = [models.Index(fields=['status', 'id'], name='lean_boss_apr_status')]
+        constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name='lean_boss_apr_positive')]
+
+
+class BossApprovalLine(ImmutableLedger):
+    """批到哪笔款项、累计可以付到多少（limit 含审批前已付的），分次付款不用逐次扣减。"""
+
+    approval = models.ForeignKey(BossApproval, models.PROTECT, related_name='lines')
+    entry = models.ForeignKey(Entry, models.PROTECT, related_name='approval_lines')
+    amount = money()
+    limit = money()
+
+    class Meta(ImmutableLedger.Meta):
+        db_table = 'lean_boss_approval_line'
+        constraints = [
+            models.UniqueConstraint(fields=['approval', 'entry'], name='lean_boss_apr_line_entry'),
+            models.CheckConstraint(
+                condition=Q(amount__gt=0, limit__gte=F('amount')), name='lean_boss_apr_line_positive'
+            ),
+        ]

@@ -519,6 +519,7 @@
   "item_name",
   "last_received_date",
   "location",
+  "manager_count",
   "part_type",
   "product_category",
   "quantity",

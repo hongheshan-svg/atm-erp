@@ -2,6 +2,13 @@
 
 规则存在 Company.procurement_rules（JSON），缺省值见 DEFAULTS：
 - second_approval_amount：采购单含税合计达到该金额时须两人审批，第二人须为经理或管理员；空为不启用。
+- boss_purchase_amount、boss_payment_amount：采购单或付款超过该金额须总经理批准，见 boss_approval；空为不启用。
+  boss_payment_since 是付款审批启用的日期，由系统记录，以前发生的不追溯。
+- boss_purchase_days：同一供应商这么多天内的采购单合起来判断，0 为只看单张。
+- boss_sale_amount、boss_sale_margin：合同额超过、或预计毛利率低于时，签约前须总经理批准；空为不启用。
+- boss_overdue_ship：客户有逾期款时，发货须总经理放行。
+- stock_review_amount：盘点、单项调整、登记实物、报废的金额超过时由经理办理，且盘点人不能审自己的单；空为不启用。
+- verify_new_accounts：新建供应商时填的收款账号也要另一个人核实后才写进档案。
 - invoice_match：结算付款时对照进项发票。off 不校验；warn 只在对账单上提示；block 付款不得超过
   已开票金额加容差（预付款不受限）。invoice_tolerance 为容差金额。
 - payment_separation_amount：审付分离金额。采购单或报销单金额达到该金额时，批准过它的人不能再登记付款或核付，
@@ -29,6 +36,15 @@ from .common import ZERO, audit, fields, number, price_text, project_action, sav
 
 DEFAULTS = {
     'second_approval_amount': None,
+    'boss_purchase_amount': None,
+    'boss_purchase_days': 7,
+    'boss_payment_amount': None,
+    'boss_payment_since': None,
+    'boss_sale_amount': None,
+    'boss_sale_margin': None,
+    'boss_overdue_ship': False,
+    'stock_review_amount': None,
+    'verify_new_accounts': False,
     'invoice_match': 'off',
     'invoice_tolerance': '1.00',
     'reserve_lead_days': 30,
@@ -69,7 +85,8 @@ def decimal_value(data, key, *, allow_blank):
 def save_settings(user, data):
     """管理员修改采购管控规则；直接保存并写审计，之后提交的审批、付款、领料按新规则执行。"""
     require_role(user, ADMIN)
-    fields(data, set(DEFAULTS))
+    fields(data, set(DEFAULTS) - {'boss_payment_since'})
+    current = rules()
     amount = decimal_value(data, 'second_approval_amount', allow_blank=True)
     if amount is not None and amount <= ZERO:
         raise ValidationError({'second_approval_amount': '二级审批金额须大于 0；不启用请留空。'})
@@ -86,9 +103,32 @@ def save_settings(user, data):
     separation = decimal_value(data, 'payment_separation_amount', allow_blank=True)
     if separation is not None and separation <= ZERO:
         raise ValidationError({'payment_separation_amount': '审付分离金额须大于 0；不启用请留空。'})
+    boss = {}
+    for name in ('boss_purchase_amount', 'boss_payment_amount', 'boss_sale_amount', 'stock_review_amount'):
+        value = decimal_value(data if name in data else current, name, allow_blank=True)
+        if value is not None and value <= ZERO:
+            raise ValidationError({name: '审批金额须大于 0；不启用请留空。'})
+        boss[name] = None if value is None else str(value)
+    margin = decimal_value(data if 'boss_sale_margin' in data else current, 'boss_sale_margin', allow_blank=True)
+    if margin is not None and margin > 100:
+        raise ValidationError({'boss_sale_margin': '毛利率须在 0 到 100 之间；填 0 表示低于成本才要批。'})
+    boss['boss_sale_margin'] = None if margin is None else str(margin)
+    window = data.get('boss_purchase_days', current['boss_purchase_days'])
+    if window in (None, ''):
+        window = 0
+    if not re.fullmatch(r'\d{1,2}', str(window)):
+        raise ValidationError({'boss_purchase_days': '合并计算的天数须在 0 到 99 之间。'})
+    boss['boss_purchase_days'] = int(window)
+    for name in ('boss_overdue_ship', 'verify_new_accounts'):
+        boss[name] = data.get(name, current[name])
+        if not isinstance(boss[name], bool):
+            raise ValidationError({name: '必须为布尔值。'})
+    since = (current['boss_payment_since'] or str(timezone.localdate())) if boss['boss_payment_amount'] else None
     keywords = remittance_keywords(data.get('remittance_keywords', DEFAULTS['remittance_keywords']))
     configured = {
         'second_approval_amount': None if amount is None else str(amount),
+        **boss,
+        'boss_payment_since': since,
         'invoice_match': mode,
         'invoice_tolerance': str(tolerance),
         'reserve_lead_days': days,
@@ -101,6 +141,14 @@ def save_settings(user, data):
         company.procurement_rules = configured
         company.save(update_fields=['procurement_rules'])
         audit(user, 'company.procurement_rules', company, before=before, after=configured)
+        from .boss_approval import rules_changed, sweep
+
+        rules_changed(user, current, configured)
+        if any(
+            boss[name] is not None and boss[name] != current[name]
+            for name in ('boss_payment_amount', 'boss_sale_amount', 'boss_sale_margin')
+        ):
+            sweep(user)
     return settings_view(user)
 
 
@@ -155,6 +203,35 @@ def require_separate_payer(user, amount, approver_ids, document):
             f'{document}金额 {amount:,.2f} 元达到审付分离金额 {line:,.2f} 元，您批准过该单，'
             '不能再办理付款，请由另一位财务人员办理。'
         )
+
+
+# ---- 库存差异审核 ----
+
+
+def stock_reviewing():
+    return rules()['stock_review_amount'] not in (None, '')
+
+
+def stock_roles(regular):
+    """能调整库存的岗位：启用库存差异审核后加上经理和总经理，由他们办理仓库办不了的大额调整。"""
+    return regular | MANAGERS if stock_reviewing() else regular
+
+
+def stock_review_line(value):
+    """库存金额变动超过设定值时返回设定值，否则 None。"""
+    line = rules()['stock_review_amount']
+    if line in (None, ''):
+        return None
+    line = Decimal(str(line))
+    return line if abs(value) > line else None
+
+
+def require_stock_review(user, value, action):
+    """大额的库存增减由经理办理，仓库一个人改不了。"""
+    line = stock_review_line(value)
+    if line is not None and not has_role(user, MANAGERS):
+        # 仓库看不到成本，提示里不写涉及多少钱。
+        raise PermissionDenied(f'{action}涉及的库存金额超过设定的 {line:,.2f} 元，须由经理或总经理办理。')
 
 
 # ---- 二级审批 ----

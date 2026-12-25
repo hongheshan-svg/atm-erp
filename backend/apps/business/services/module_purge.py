@@ -145,6 +145,8 @@ MODULES = (
         'cascades': (),
         'document_field': 'expense_claim_id',
         'tables': (
+            ('boss_approval_lines', '总经理审批明细', models.BossApprovalLine),
+            ('boss_approvals', '总经理审批', models.BossApproval),
             ('bill_matches', '承兑汇票核销', models.BillMatch),
             ('acceptance_bills', '承兑汇票', models.AcceptanceBill),
             ('inbox_entries', '收件目录处理明细', models.InboxEntry),
@@ -475,6 +477,8 @@ def purge(actor, key, data):
                     ('收件目录处理明细', models.InboxEntry),
                     ('收件目录收到的文件', models.InboxFile),
                     ('收件目录设置', models.InboxFolder),
+                    ('总经理审批明细', models.BossApprovalLine),
+                    ('总经理审批', models.BossApproval),
                     ('承兑汇票核销', models.BillMatch),
                     ('承兑汇票', models.AcceptanceBill),
                     ('银行匹配', models.BankMatch),

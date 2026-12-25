@@ -104,6 +104,7 @@ TARGETS = {
         'apps.business.tests.test_title_block',
         'apps.business.tests.test_ask_data',
         'apps.business.tests.test_partner_bank_change',
+        'apps.business.tests.test_boss_approval',
         'apps.business.tests.test_agents',
         'apps.business.tests.test_agent_purchasing',
         'apps.business.tests.test_agent_auto',
@@ -130,6 +131,7 @@ TARGETS = {
 # concurrency 同时匹配 core 与 business 的并发用例。
 MODULE_TESTS = {
     'sales': (
+        'boss_approval',
         'delivery_notes',
         'inbox_papers',
         'contract_reading',
@@ -231,6 +233,7 @@ MODULE_TESTS = {
         'paper_reading',
         'supplier_monthly',
         'monthly_payment',
+        'boss_approval',
         'payment_reading',
         'document_reversal',
         'ux_workspace',
@@ -284,6 +287,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'inventory': (
+        'boss_approval',
         'inbox_papers',
         'document_reversal',
         'stock_backdating',
@@ -328,6 +332,7 @@ MODULE_TESTS = {
         'partner_bank_change',
         'supplier_monthly',
         'monthly_payment',
+        'boss_approval',
         'payment_reading',
         'ux_workspace',
         'procurement_controls',

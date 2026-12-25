@@ -10,6 +10,7 @@ from apps.core.permissions import ADMIN, FINANCE, HR_ADMINS, MANAGERS
 
 from ...models import AutoRecord, ExpenseClaim
 from .. import expenses, paper_reading
+from ..boss_approval import exceeded
 from ..common import ZERO
 from .base import Option, Rule, child_key, note, options_of, reason_of, sweep
 
@@ -41,6 +42,8 @@ def problem(setting, claim, options):
     limit, monthly = Decimal(options['claim_limit']), Decimal(options['month_limit'])
     if claim.amount > limit:
         return f'金额超过单张限额 {limit:.2f} 元'
+    if exceeded('boss_payment_amount', claim.amount) is not None:
+        return '超过总经理审批金额，要总经理批准'
     spent = _month_total(setting, claim.applicant_id)
     if spent + claim.amount > monthly:
         return f'本人本月已自动通过 {spent:.2f} 元，加上这张超过每月限额 {monthly:.2f} 元'

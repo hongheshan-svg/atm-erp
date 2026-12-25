@@ -14,7 +14,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.permissions import MANAGERS, MONEY_READERS, project_allowed
 
 from ...models import Project
-from .. import execution, field_notes
+from .. import boss_approval, execution, field_notes
 from ..autopilot.base import reason_of
 from ..rules import failed
 from .items import offer, register
@@ -73,6 +73,13 @@ def request(user, row):
     data |= {'serial_numbers': row['item']} if row['item'] else {}
     problem = _rehearse(user, project, data)
     if problem:
+        if (
+            problem.startswith('客户有逾期款')
+            and boss_approval.shipment_state(project) == 'needed'
+            and not boss_approval.is_boss(user)
+        ):
+            boss_approval.ask_release(user, project, '准备发货')
+            return f'{_label(project)} 的客户有逾期款，已替你申请总经理放行。批准后再说一遍就能登记。'
         return f'{_label(project)} 还不能登记发货：{problem}'
     facts = [f'项目：{_label(project)}', f'数量：{data["quantity"]} 台　日期：{day}']
     facts += [f'物流：{data["logistics_info"]}'] if 'logistics_info' in data else ['物流：没有说']
@@ -130,7 +137,11 @@ def _same_batch(user, item):
 def _done(user, key, item, data):
     if not _same_batch(user, item):
         raise ValidationError('这个项目在发出卡片以后已经登记过发货，请到系统里核对。')
-    execution.ship(user, key, item.payload['project'], data)
+    project = get_object_or_404(Project, pk=item.payload['project'])
+    if boss_approval.shipment_state(project) == 'needed' and not boss_approval.is_boss(user):
+        boss_approval.ask_release(user, project, '准备发货')
+        return '客户有逾期款，已替你申请总经理放行，这次没有登记。批准后跟我说一声发货就能登记。'
+    execution.ship(user, key, project.pk, data)
     return f'已登记发货 {data["quantity"]} 台，{date.fromisoformat(data["date"]):%m-%d}。安装和验收任务已生成。'
 
 

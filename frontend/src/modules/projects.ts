@@ -273,13 +273,18 @@ export function shipDateNote(result: Row): string {
   return rows.length ? `收款到期日已重算：${rows.map(row => `${row.title} ${row.before} → ${row.after}`).join('；')}。请告知财务。` : ''
 }
 // 发货、结项、取消项目前先读同一组推进检查：未满足项一次列全并给出跳转，不必提交后逐条试错；读取失败时仍以服务端校验为准。
-async function readinessGate(r: Row, key: 'ship' | 'close' | 'cancel', title: string): Promise<Partial<Command>> {
+async function readinessGate(r: Row, key: 'ship' | 'close' | 'cancel', title: string): Promise<Partial<Command> & { release?: boolean }> {
   let checks: Check[]
+  let release = ''
   try {
     const result = await read(`/business/projects/${r.id}/readiness/`)
     checks = Array.isArray(result?.[key]) ? result[key] : []
+    if (key === 'ship') release = result?.release || ''
   } catch { return {} }
   const missing = checks.filter(item => item.blocking !== false && !item.ok)
+  // 先把缺项办齐，再为逾期款申请放行，免得批准了还发不了货。
+  if (!missing.length && release === 'pending') return { blocked: '客户有逾期款，已申请总经理放行，批准后再登记发货。' }
+  if (!missing.length && release === 'needed') return { release: true }
   const info = checks.filter(item => item.blocking === false)
   const links = [...new Map(missing.filter(item => item.target?.tab).map(item => {
     const path = readinessPath(r.id, item.target)
@@ -287,7 +292,7 @@ async function readinessGate(r: Row, key: 'ship' | 'close' | 'cancel', title: st
   })).values()]
   return {
     ...(missing.length ? { blocked: `${title}前还差：${missing.map(item => `${item.label}（${item.detail}）`).join('；')}`, links } : {}),
-    ...(info.length ? { notice: { type: info.some(item => !item.ok) ? 'warning' as const : 'info' as const, text: info.map(item => `${item.label}：${item.detail}`).join('；') + (info.some(item => !item.ok) ? '。仅作提示，不影响发货。' : '') } } : {}),
+    ...(info.length ? { notice: { type: info.some(item => !item.ok) ? 'warning' as const : 'info' as const, text: info.map(item => `${item.label}：${item.detail}`).join('；') + (info.some(item => !item.ok) ? release ? (release === 'approved' ? '。总经理已放行。' : '。发货前要总经理放行。') : '。仅作提示，不影响发货。' : '') } } : {}),
   }
 }
 export async function actionCommand(resource: string, r: Row, name: string): Promise<Command> {
@@ -384,9 +389,16 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     ]
     initial = { code: r.code }
   }
-  let gate: Partial<Command> = {}
+  let gate: Partial<Command> & { release?: boolean } = {}
   const gates: Record<string, 'ship' | 'close' | 'cancel'> = { 发货: 'ship', 结项: 'close', 取消项目: 'cancel' }
   if (gates[name]) gate = await readinessGate(r, gates[name], name)
+  // 客户有逾期款：先申请总经理放行，批准后再来登记发货。
+  if (gate.release) return {
+    title: '申请放行发货', subject: [r.code, r.name].filter(Boolean).join(' · '), path: '/business/boss-approvals/',
+    fields: [{ ...reason, label: '申请原因', hint: '写明客户什么时候付款、为什么要先发货。' }],
+    prepare: data => ({ kind: 'shipment', project: r.id, reason: data.reason }),
+    notice: { type: 'warning', text: '这个项目有逾期没收的款，发货前要总经理放行。提交后总经理会收到通知，批准后再点“发货”登记。' },
+  }
   if (name === '结项' && r.requires_delivery === false) {
     const labels: Record<string, string> = { research: '研发评审结论', trial: '试制验证结果', self_use: '内部验收结论', presale: '售前终止原因' }
     fields = [{ ...reason, label: labels[r.project_type] || '结项说明', hint: '结项后仍可查看项目记录。需要继续执行时，请先重新打开项目。' }]

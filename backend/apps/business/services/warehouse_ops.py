@@ -37,6 +37,7 @@ from .common import (
     text,
 )
 from .inventory import take_value
+from .procurement_rules import require_stock_review, stock_reviewing
 
 STOCKTAKE_READERS = PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS
 STOCKTAKE_APPROVERS = WAREHOUSE | MANAGERS
@@ -286,7 +287,9 @@ def approve_stocktake(actor, key, batch_id, data):
             s.pk: s
             for s in Stock.objects.select_for_update().filter(pk__in=[line.stock_id for line in lines]).order_by('pk')
         }
-        adjusted = 0
+        if stock_reviewing() and batch.created_by_id == user.pk and not has_role(user, ADMIN):
+            raise PermissionDenied('盘点人不能审核自己的盘点单，请由其他仓管或经理审核。')
+        adjusted, changed = 0, ZERO
         for line in lines:
             if line.counted_quantity is None:
                 raise Conflict(f'物料 {line.stock.item.code} 尚未录入实盘数。')
@@ -310,6 +313,7 @@ def approve_stocktake(actor, key, batch_id, data):
             else:
                 new_value = rounded(stock.value * qty / stock.quantity) if stock.quantity else ZERO
             delta_val = new_value - stock.value
+            changed += abs(delta_val)
             stock.quantity = qty
             stock.value = new_value
             save(stock, user)
@@ -326,6 +330,7 @@ def approve_stocktake(actor, key, batch_id, data):
             save(line, user)
             adjusted += 1
 
+        require_stock_review(user, changed, '本次盘点')
         batch.status = StocktakeBatch.Status.APPROVED
         batch.approved_by = user
         batch.approved_at = timezone.now()

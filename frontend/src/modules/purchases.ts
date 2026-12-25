@@ -87,7 +87,7 @@ export function receiptStatus(row: Row): string {
   if (row.reversal_request) return row.reversal_request.kind === 'order' ? '待反审 · 整单' : '待反审 · 入库'
   if (row.change_request) return '修改申请待处理'
   if (row.status === 'draft' && row.returned_action) return returnedLabels[row.returned_action] || '已退回，待修改'
-  // 两级审批：一级已批、等经理终审时写明一审人，工作台和列表不再只显示「待批准」。
+  // 两级审批：一级已批、等总经理或经理终审时写明一审人，工作台和列表不再只显示「待批准」。
   if (row.status === 'submitted' && row.first_approved_by_name) return `待终审 · 一审 ${row.first_approved_by_name}`
   const pending = (row.lines || []).reduce((sum: bigint, line: Row) => sum + (toScaled(line.pending_quantity || '0', QUANTITY_SCALE) ?? 0n), 0n)
   if (!pending) return display(row.status)
@@ -536,8 +536,11 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const amount = Number(check.purchase_amount ?? 0)
     const tierLine = check.second_approval_amount ? Number(check.second_approval_amount) : null
     // 二级审批：已过一级的显示一级审批人；达到金额线但尚未一级审批的，提示批准后还需经理终审。
+    // 超过总经理审批金额：总经理批准即生效，其他人批准后转给总经理。
+    const bossText = check.boss_line ? `${check.boss_reason}。` : ''
     const tierText = r.first_approved_by_name
-      ? `一级审批：${r.first_approved_by_name}（${dateTimeText(r.first_approved_at, '')}）。本单达到二级审批线，本次为经理终审。`
+      ? `一级审批：${r.first_approved_by_name}（${dateTimeText(r.first_approved_at, '')}）。${bossText ? `${bossText}本次为总经理审批。` : '本单达到二级审批线，本次为经理终审。'}`
+      : bossText && !check.is_boss ? `${bossText}你批准后还要总经理批准。`
       : tierLine !== null && amount >= tierLine ? `本单金额达到二级审批线 ¥${formatMoney(tierLine)}：你批准后为一级审批，还需另一位经理终审。` : ''
     const overAgreement = Boolean(check.agreement_overruns?.length)
     const summary = check.scope === 'purchasing'

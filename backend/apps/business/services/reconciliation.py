@@ -335,6 +335,12 @@ def action(actor, key, statement_id, data, *, void=False, checked=False):
             statement.status, statement.confirmed_at, statement.confirmed_by = 'confirmed', timezone.now(), user
             reason = reason or '确认对账'
         save(statement, user)
+        from . import boss_approval
+
+        if void:
+            boss_approval.entry_closed(user, statement.entry, f'对账单 {statement.code} 已作废')
+        elif not checked:
+            boss_approval.statements_confirmed(user, [statement])
         return audit(
             user,
             'reconciliation.void' if void else 'reconciliation.confirm',
