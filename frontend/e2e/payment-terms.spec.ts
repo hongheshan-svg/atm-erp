@@ -111,7 +111,7 @@ test('供应商月结默认值带入采购，跨月收货显示各自到期金�
   await submitDialog(page, 'business/reconciliations/supplier-monthly/')
   // 返回总表：该供应商已标记已对账。
   await page.getByRole('button', { name: '← 返回当月全部供应商', exact: true }).click()
-  await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('当月有往来的供应商')
+  await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('当月要对的账')
   await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText(name + '供应商')
   await page.screenshot({ path: info.outputPath('supplier-monthly.png'), animations: 'disabled' })
 

@@ -387,7 +387,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   for (let i = 0; i < 2; i++) {
     await manager.reload()
     await projectAction(manager, '发货')
-    await fill(manager, '日期', day(-1))
+    await fill(manager, '实际发货日期', day(-1))
     await choose(manager, '安装人', 'member' + suffix)
     await submitDialog(manager)
     const deliveries = (await read(manager, `business/deliveries/?project=${id}`)).results

@@ -12,7 +12,7 @@ test('跨项目后缀单关联、收货图号候选与合并收票', async ({ pa
   const buyer = await api(page, 'auth/users/', { username: `buyer${suffix}`, display_name: '分单采购', roles: ['standard_purchaser'], password }, 201)
   const buyerPage = await session(buyer.username, password)
   const partner = await api(page, 'business/partners/', { name: `示例五金${suffix}`, kind: 'both' }, 201)
-  const item = await api(page, 'business/items/', { name: `定位板${suffix}`, unit: '件', drawing_number: `D-${suffix}01A`, drawing_revision: 'A' }, 201)
+  const item = await api(page, 'business/items/', { name: `定位板${suffix}`, unit: '件', part_type: 'standard', drawing_number: `D-${suffix}01A`, drawing_revision: 'A' }, 201)
   const other = await api(page, 'business/items/', { name: `调节座${suffix}`, unit: '件' }, 201)
   const original = 'P' + suffix
   for (const part of ['', '-1']) {
