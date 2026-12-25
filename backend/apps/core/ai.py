@@ -356,6 +356,9 @@ PURPOSES = {
     'material-match': '判断相似物料',
     'title-block': '识别图纸标题栏',
     'weekly_report': '周报润色',
+    'chat': '听懂助手里说的话',
+    'chat-photo': '分辨发给助手的照片',
+    'guide': '按使用手册回答操作问题',
     'test': '连接测试',
 }
 MILLION = Decimal(1_000_000)

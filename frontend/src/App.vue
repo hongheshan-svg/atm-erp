@@ -4,7 +4,7 @@ import { ElConfigProvider } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { useRoute, useRouter } from 'vue-router'
 import { user, logout } from './session'
-import { defaultTheme, loadPreferences, preference, resetPreferences, setPreference, type Theme } from './preferences'
+import { defaultTheme, loadPreferences, preference, preferencesReady, resetPreferences, setPreference, type Theme } from './preferences'
 import { handleGlobalKey } from './shortcuts'
 import { navigation } from './navigation'
 import SystemUpgrade from './components/SystemUpgrade.vue'
@@ -14,7 +14,10 @@ const DocumentPreview = defineAsyncComponent(() => import('./components/Document
 const AskDataDialog = defineAsyncComponent(() => import('./components/AskDataDialog.vue'))
 const GlobalSearchDialog = defineAsyncComponent(() => import('./components/GlobalSearchDialog.vue'))
 const ShortcutHelp = defineAsyncComponent(() => import('./components/ShortcutHelp.vue'))
+const AssistantMascot = defineAsyncComponent(() => import('./components/AssistantMascot.vue'))
 const helpOpen = ref(false)
+// 右下角的小岗可以收起来，跟着账号走。
+const mascotShown = computed(() => !preference<boolean>('assistant-hidden', false))
 // 左上角品牌用「设置 → 公司资料」里的名称和 Logo（随登录资料 /auth/me/ 返回）；未填写时仍显示产品名。
 const { logoSrc, loadLogo } = useCompanyLogo()
 const companyName = computed(() => String(user.value?.company?.name || '').trim())
@@ -23,6 +26,7 @@ function setTheme(patch: Partial<Theme>) { setPreference('theme', { ...theme.val
 function accountCommand(command: string) {
   if (command === 'logout') logout()
   else if (command === 'help') helpOpen.value = true
+  else if (command === 'assistant') setPreference('assistant-hidden', mascotShown.value, 0)
   else if (command.startsWith('mode:')) setTheme({ mode: command.slice(5) as Theme['mode'] })
   else if (command.startsWith('density:')) setTheme({ density: command.slice(8) as Theme['density'] })
 }
@@ -107,7 +111,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
                 <li class="action-group-label" role="presentation">列表行高</li>
                 <el-dropdown-item command="density:comfortable">{{ theme.density === 'comfortable' ? '✓ ' : '' }}舒适</el-dropdown-item>
                 <el-dropdown-item command="density:compact">{{ theme.density === 'compact' ? '✓ ' : '' }}紧凑</el-dropdown-item>
-                <el-dropdown-item command="help" divided>快捷键（?）</el-dropdown-item>
+                <el-dropdown-item command="assistant" divided>{{ mascotShown ? '隐藏右下角的小岗' : '显示右下角的小岗' }}</el-dropdown-item>
+                <el-dropdown-item command="help">快捷键（?）</el-dropdown-item>
                 <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu></template>
             </el-dropdown>
@@ -115,6 +120,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
         </header>
         <div class="content"><router-view :key="route.path" /></div>
       </main>
+      <AssistantMascot v-if="mascotShown && preferencesReady" :key="user.id" />
     </div>
   </ElConfigProvider>
 </template>

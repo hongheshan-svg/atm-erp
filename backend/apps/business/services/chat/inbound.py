@@ -160,6 +160,11 @@ def _answer(bot, user, message, body):
         reply = _join(replies)
         incomplete = any(getattr(row, 'incomplete', False) for row in replies)
         return talk.ask_again(reply) if incomplete else reply
+    return respond(user, message)
+
+
+def respond(user, message):
+    """对一句文字的回话；企业微信和网页共用。"""
     words = message.text
     if not words:
         return '我能看文字、语音、照片和文件，这一条看不了。'

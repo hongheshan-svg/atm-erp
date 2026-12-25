@@ -3,7 +3,6 @@
 import io
 from decimal import Decimal, InvalidOperation
 
-from django.contrib.auth import get_user_model
 from django.db.models import F
 from django.shortcuts import get_object_or_404
 from openpyxl import Workbook
@@ -13,12 +12,12 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.permissions import WAREHOUSE, has_role, roles
 
-from ...models import ChatItem, ChatMessage, Stock, StocktakeBatch
+from ...models import ChatItem, Stock, StocktakeBatch
 from .. import bom_import, warehouse_ops
 from ..autopilot.base import child_key
 from ..common import ZERO
 from ..paper_reading import _key
-from .actions import WHY, _tell, name_of, stamp, unchanged
+from .actions import WHY, _tell, name_of, reachable, stamp, unchanged
 from .items import offer, register
 from .reports import Attachment
 
@@ -257,8 +256,7 @@ def _counted(user, item, button, words, key):
 
 def _checkers():
     """总经理和仓库的人核对；所有项目经理都有权限，但不该都来打扰。"""
-    people = get_user_model().objects.filter(is_active=True, pk__in=ChatMessage.objects.values('user'))
-    return [p for p in people.exclude(wecom_userid='') if roles(p) & {'general_manager', 'warehouse'}]
+    return [p for p in reachable() if roles(p) & {'general_manager', 'warehouse'}]
 
 
 def waiting(user, now):

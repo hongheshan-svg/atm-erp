@@ -8,7 +8,9 @@ from apps.core.models import BaseModel
 
 
 class ChatMessage(BaseModel):
-    """收到的一条消息；msgid 防止企业微信重发时办两次。"""
+    """收到的一条消息；msgid 防止重发时办两次。网页上说的以 WEB 开头，不代表能在企业微信里找到本人。"""
+
+    WEB = 'web-'
 
     msgid = models.CharField(max_length=200, unique=True)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='+')

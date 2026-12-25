@@ -3,17 +3,16 @@
 import re
 from decimal import Decimal
 
-from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
 from apps.core.permissions import OPERATION_ROLES, WAREHOUSE, has_role
 
-from ...models import ChatItem, ChatMessage, Project
+from ...models import ChatItem, Project
 from .. import field_notes, inventory
 from ..autopilot.base import child_key
 from ..paper_reading import _key
-from .actions import WHY, _tell, name_of
+from .actions import WHY, _tell, name_of, reachable
 from .items import offer, register
 
 ALL = r'全部|所有|按\s*BOM|整套'
@@ -108,10 +107,8 @@ def request(user, rows):
 
 
 def _keepers():
-    people = get_user_model().objects.filter(is_active=True, pk__in=ChatMessage.objects.values('user'))
-    people = people.exclude(wecom_userid='')
     # 管理员也有仓库权限，但不该收领料卡片。
-    return [person for person in people if has_role(person, {'warehouse'})]
+    return [person for person in reachable() if has_role(person, {'warehouse'})]
 
 
 def _others(item):

@@ -20,16 +20,19 @@ from ..ai_documents import _plain
 from ..autopilot.base import child_key
 from ..paper_reading import _key, _object
 from ..task_supervision import supervised_tasks
+from . import guide
 from .actions import my_tasks
 from .items import CONFIRM, offer
 
 KINDS = (
-    'query', 'record', 'done', 'leave', 'issue', 'return', 'report', 'ship', 'slip', 'due', 'stocktake', 'quote', 'other',
+    'query', 'howto', 'record', 'done', 'leave', 'issue', 'return', 'report', 'ship', 'slip', 'due', 'stocktake', 'quote',
+    'other',
 )  # fmt: skip
 WORDS = ('excerpt', 'task', 'project', 'item', 'count', 'start', 'end', 'length', 'place', 'reason')
 RULES = (
-    '你负责给员工在企业微信里发来的话分类，供程序办理。\n'
-    '1. 一件事一条，按原话顺序列出。kind：query 想查数据或问情况；record 记工时、安排任务、登记整改问题；'
+    '你负责给员工发来的话分类，供程序办理。\n'
+    '1. 一件事一条，按原话顺序列出。kind：query 想查数据或问情况；'
+    'howto 问系统怎么操作、某个功能或名词是什么意思、该找谁办、助手能做什么；record 记工时、安排任务、登记整改问题；'
     'done 说某项任务或整改问题已经做完、改好；leave 请假、出差、外出、加班；issue 从仓库领料，一种料一条；'
     'return 把领过的料退回仓库，一种料一条；report 要日报、周报、月报；'
     'ship 说设备已经发货、要登记发货；slip 要某个项目给客户的送货单；due 供应商说了新的到货日期、要改采购交期；stocktake 要盘点仓库；quote 要给客户报价；'
@@ -79,6 +82,7 @@ HELP = (
     '• **报价**：把客户的技术要求发给我，或说“拧紧工作站报价 58 万”\n'
     '• **登记新客户**：登记新客户某某精机，联系人王工 13800000000\n'
     '• **查数据**：A 项目还缺哪些料\n'
+    '• **问操作**：发货日期填错了怎么改，我按使用手册告诉你\n'
     '回复“待办”，我把等你处理的事重新发一遍。\n付款和改收款账号请到系统里办。'
 )
 
@@ -103,7 +107,12 @@ def listen(user, words):
     if new:
         return customers.propose(user, new[1])
     if not ai.status()['ready']:
-        raise ValidationError('还没有启用 AI，我暂时听不懂整句话。请管理员在“设置 → AI 识别”里选择服务商。')
+        found = guide.excerpt(words) if guide.ASKING.search(words) else ''
+        if found:
+            return found
+        raise ValidationError(
+            '还没有启用 AI，我暂时听不懂整句话。请管理员在“设置 → AI 识别”里选择服务商。问操作可以这样说：怎么登记发货。'
+        )
     if len(words) > field_notes.MAX_TEXT:
         raise ValidationError(f'一次最多 {field_notes.MAX_TEXT} 字，请分几次说。')
     try:
@@ -133,6 +142,9 @@ def listen(user, words):
             continue
         if row['kind'] == 'return':
             back.append(row)
+            continue
+        if row['kind'] == 'howto':
+            replies.append(guide.answer(user, row['excerpt'] or words))
             continue
         if row['kind'] == 'report':
             replies.append(_report(user, row['excerpt'] or words))

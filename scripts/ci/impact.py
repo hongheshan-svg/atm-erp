@@ -446,6 +446,8 @@ SHARED_PATHS = (
             'backend/apps/business/services/chat/',
             'backend/apps/business/models/chat.py',
             'backend/apps/business/api/chat.py',
+            'backend/apps/business/api/assistant.py',
+            'backend/apps/business/help/',
         ),
         ('projects', 'purchases', 'inventory', 'hr'),
     ),

@@ -158,9 +158,10 @@ def expecting(user):
     )
 
 
-def tidy():
-    """别处已经办过的、放了一周没人理的卡片收掉。"""
-    for item in ChatItem.objects.filter(status=OPEN).select_related('user'):
+def tidy(user=None):
+    """别处已经办过的、放了一周没人理的卡片收掉；给了 user 只看他的。"""
+    rows = ChatItem.objects.filter(status=OPEN).select_related('user')
+    for item in rows.filter(user=user) if user else rows:
         kind = KINDS.get(item.kind)
         try:
             alive = bool(kind) and item.user.is_active and (not kind.waiting or kind.waiting(item.user, item))

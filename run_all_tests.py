@@ -50,6 +50,7 @@ def commands(stage):
             (ROOT / 'backend', [sys.executable, 'manage.py', 'makemigrations', '--check', '--dry-run']),
             # 前端列名核对所用的接口字段表须与序列化器一致。
             (ROOT, [sys.executable, 'scripts/ci/api_fields.py', '--check']),
+            (ROOT, [sys.executable, 'scripts/ci/help_pages.py', '--check']),
         ]
     if stage in TARGETS:
         return [
