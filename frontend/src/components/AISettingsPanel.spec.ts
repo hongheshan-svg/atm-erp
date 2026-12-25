@@ -26,7 +26,7 @@ it('说明表格只发表头样例、PDF 和照片整页发送，默认不发送
   const wrapper = await render()
   expect(wrapper.text()).toContain('只发表头和前面约 12 行样例')
   expect(wrapper.text()).toContain('客户名称、银行账号、金额都会传到所选的服务商')
-  expect((wrapper.findAll('input[type=checkbox]')[1]!.element as HTMLInputElement).checked).toBe(false)
+  expect((wrapper.get('input[aria-label="允许发送 PDF 和照片"]').element as HTMLInputElement).checked).toBe(false)
   expect(wrapper.findAll('optgroup').map(group => group.attributes('label'))).toEqual(['国内服务商', '境外服务商', '自己填写'])
 })
 
@@ -40,6 +40,15 @@ it('换服务商带出地址和模型，并要求重新填写密钥', async () =
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', document: null, documents: false, report_polish: false, price_in: '', price_out: '', monthly_limit: '', api_key: 'k-1' }, expect.any(String))
+})
+
+it('没有改动时不出现保存条，改了可以撤销', async () => {
+  const wrapper = await render()
+  expect(wrapper.find('.settings-save').exists()).toBe(false)
+  await wrapper.get('input[aria-label="每月上限"]').setValue('50')
+  await wrapper.get('.settings-save button').trigger('click')
+  expect((wrapper.get('input[aria-label="每月上限"]').element as HTMLInputElement).value).toBe('')
+  expect(wrapper.find('.settings-save').exists()).toBe(false)
 })
 
 it('没改密钥时不提交密钥字段', async () => {
@@ -66,8 +75,7 @@ it('显示本月用量和估算费用，到上限时说明已暂停；单价和�
   expect(wrapper.get('.ai-usage').text()).toContain('估算 ¥1.23')
   expect(wrapper.get('.ai-usage').text()).toContain('识别发票')
   expect(wrapper.text()).toContain('已到每月上限 1 元，AI 识别暂停')
-  const [price] = wrapper.findAll('input[inputmode=decimal]')
-  await price!.setValue('2.5')
+  await wrapper.get('input[aria-label="输入单价"]').setValue('2.5')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(write).toHaveBeenCalledWith('/core/ai/settings/', expect.objectContaining({ price_in: '2.5', monthly_limit: '' }), expect.any(String))

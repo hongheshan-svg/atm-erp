@@ -42,6 +42,36 @@ class AssistantSkill(BaseModel):
         ]
 
 
+class AssistantTerm(BaseModel):
+    """公司自己的叫法指哪个项目、物料或单位；由人选定后记住。"""
+
+    kind = models.CharField(max_length=10)
+    phrase = models.CharField(max_length=60)
+    target = models.PositiveBigIntegerField()
+    label = models.CharField(max_length=200)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_assistant_term'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['kind', 'phrase'], condition=Q(is_deleted=False), name='lean_assistant_term_phrase'
+            )
+        ]
+
+
+class ChatReminder(BaseModel):
+    """本人让助手到时候提醒的事。"""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name='+')
+    text = models.CharField(max_length=200)
+    due_at = models.DateTimeField()
+    done = models.BooleanField(default=False)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_chat_reminder'
+        indexes = [models.Index(fields=['user', 'done', 'due_at'], name='lean_chat_reminder_due')]
+
+
 class ChatItem(BaseModel):
     """一张卡片：等本人点按钮的一件事。点了以后用本人的权限办，办理规则与页面相同。"""
 

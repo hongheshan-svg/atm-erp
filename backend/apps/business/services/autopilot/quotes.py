@@ -79,6 +79,7 @@ def run(setting):
 RULE = Rule(
     name='quote',
     label='供应商报价自动登记',
+    brief='对得上询价单的报价文件，自动登记并指出谁最低',
     about='放进“供应商报价单”目录的文件，供应商和询价单都唯一对得上、写明含税、没有任何疑点的，直接登记报价，并指出报全的几家里谁合计最低。照片和扫描件要人核对。选哪家仍由人定。',
     actor_label='以谁的名义登记',
     roles=frozenset(PURCHASERS),

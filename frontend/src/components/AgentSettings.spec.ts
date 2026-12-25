@@ -13,26 +13,40 @@ const agent = {
 
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(read).mockResolvedValue({ agents: [agent] }); vi.mocked(write).mockResolvedValue({}) })
 
-it('写明不会做什么，显示采用数量，负责人自动显示不用选', async () => {
+const render = async () => {
   const wrapper = mount(AgentSettings, { global: { plugins: [ElementPlus] } })
   await flushPromises()
-  expect(wrapper.text()).toContain('助手不会发起新的付款、催款、审批、改收款账号、发工资或签合同')
+  return wrapper
+}
+
+it('写明不会做什么，详情里有负责人和效果；启用前先确认，取消就不变', async () => {
+  const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as never)
+  const wrapper = await render()
+  expect(wrapper.text()).toContain('不会发起新的付款、催款、审批、改收款账号、发工资或签合同')
+  await wrapper.findAll('button').find(item => item.text() === '详情')!.trigger('click')
   expect(wrapper.text()).toContain('自动办了 4 · 已采用 3 · 改后采用 1 · 不用处理 2')
-  await wrapper.get('input[aria-label="启用采购助手"]').setValue(true)
   expect(wrapper.text()).toContain('王采购、小陈，各跟自己下的采购单；没有归属的同岗位共用，自动办时用王采购的账号')
-  expect(wrapper.find('select').exists()).toBe(false)
-  await wrapper.get('form').trigger('submit')
+  const box = wrapper.get('input[aria-label="启用采购助手"]')
+  await box.setValue(true)
   await flushPromises()
+  expect(write).not.toHaveBeenCalled()
+  expect((box.element as HTMLInputElement).checked).toBe(false)
+  await box.setValue(true)
+  await flushPromises()
+  expect(confirm.mock.calls[1]![0]).toContain('发出后收不回来')
   expect(write).toHaveBeenCalledWith('/business/agents/settings/purchasing/', { enabled: true, auto: true }, expect.any(String))
 })
 
-it('保存被拒绝时显示原因', async () => {
+it('停用不用确认；被拒绝时显示原因并退回开关', async () => {
+  vi.mocked(read).mockResolvedValue({ agents: [{ ...agent, enabled: true }] })
   vi.mocked(write).mockRejectedValue(new Error('请指定负责人'))
-  const wrapper = mount(AgentSettings, { global: { plugins: [ElementPlus] } })
+  const wrapper = await render()
+  const box = wrapper.get('input[aria-label="启用采购助手"]')
+  await box.setValue(false)
   await flushPromises()
-  await wrapper.get('form').trigger('submit')
-  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/agents/settings/purchasing/', { enabled: false, auto: true }, expect.any(String))
   expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+  expect((box.element as HTMLInputElement).checked).toBe(true)
 })
 
 it('一键启用先列出各助手的负责人，确认后一次提交；没有合适岗位的不含在内', async () => {

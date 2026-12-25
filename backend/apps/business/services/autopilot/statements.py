@@ -112,6 +112,7 @@ def run(setting):
 RULE = Rule(
     name='statement',
     label='供应商对账自动登记',
+    brief='对账单和收退货、发票逐笔一致的，自动登记“已对账”',
     about='放进“供应商对账单”目录的文件，和系统的收退货逐笔一致、发票也收齐的，月份结束后自动登记“已对账”。不一致的发邮件请供应商核对。照片、扫描件和没写含税的留给人。只核对当月收退货，不核对对方写的期末欠款；财务确认和付款仍由人办。',
     actor_label='以谁的名义对账',
     roles=frozenset(SUPPLIER_CHECKERS),

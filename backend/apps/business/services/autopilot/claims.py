@@ -100,6 +100,7 @@ def run(setting):
 RULE = Rule(
     name='claim',
     label='小额报销自动通过',
+    brief='限额以内、票据齐全的电子发票报销，自动通过审核',
     about='用“拍票识别”读取的电子发票，抬头税号是本公司、每张都有号码、没有报过、报销额不超过票面合计，并且在限额以内的自动通过审核，付款仍由财务办。照片、扫描件和没有号码的票要人审。系统不能到税务局查验真伪。要先在公司资料里填好税号。',
     actor_label='以谁的名义审核',
     roles=frozenset(ADMIN | MANAGERS | FINANCE | HR_ADMINS),

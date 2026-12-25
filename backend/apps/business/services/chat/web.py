@@ -5,6 +5,7 @@
 
 import base64
 import hashlib
+import re
 from pathlib import Path
 
 from django.core.cache import cache
@@ -23,6 +24,7 @@ from ..autopilot.base import reason_of
 from . import inbound, items, papers, talk, watch
 
 HISTORY = 30
+LINK = re.compile(r'这件事要核对表单再提交：.*?我把表单填好。', re.S)
 LOOK_EVERY = 60  # 反复开关窗口时，一分钟只找一次有没有新的事
 COUNT_EVERY = 10 * 60  # 没打开窗口时，十分钟找一次，角标才会自己变
 WHO = {'你是谁', '你好', '您好', '在吗', '你能帮我做什么', '你能做什么', '岗位助手是什么', '岗位助手怎么用'}
@@ -43,7 +45,7 @@ IDEAS = (
 
 
 def _cards(user):
-    return ChatItem.objects.filter(user=user, status=items.OPEN).order_by('-pk')
+    return ChatItem.objects.filter(user=user, status=items.OPEN).order_by('-updated_at', '-pk')
 
 
 def waiting(user):
@@ -155,20 +157,23 @@ def say(user, key, data, upload=None):
         raise ValidationError({'text': '请输入要说的话，或选择一个文件。'})
     started = timezone.now()
     message, new = _keep(user, key, text, upload)
-    file = None
+    file, form = None, ''
     if new:
         try:
             reply = _answer(user, message)
         except Exception as exc:
             reply = reason_of(exc)
-        file = _file(reply)
+        file, form = _file(reply), getattr(reply, 'form', '')
+        if form:
+            # 就在网页上，不用再给链接。
+            reply = LINK.sub('我来打开对应的表单。', str(reply))
         message.reply = str(reply)[:5000]
         # 只改这两列：听懂时会把补充的话和上一句连起来存。
         ChatMessage.objects.filter(pk=message.pk).update(
             reply=message.reply, incomplete=bool(getattr(reply, 'incomplete', False))
         )
         _seen(user, started)
-    return {**_state(user), 'reply': message.reply or '上一次发送还在处理，请稍等。', 'file': file}
+    return {**_state(user), 'reply': message.reply or '上一次发送还在处理，请稍等。', 'file': file, 'form': form}
 
 
 def press(user, data):

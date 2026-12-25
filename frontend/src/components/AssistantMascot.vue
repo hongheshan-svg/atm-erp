@@ -1,20 +1,30 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { routerKey } from 'vue-router'
 import { read, saveBlob, write } from '../api'
-import type { Row } from '../types'
+import type { Command, Row } from '../types'
+import type { Choice, Step } from '../doing'
+import { dropped, MOST, READABLE, sort } from '../utils/dropped'
 import { message, requestKey } from '../utils/request'
 
+// 表单和各模块的操作定义用到时才加载，不拖慢每个页面。
+const ActionDialog = defineAsyncComponent(() => import('./ActionDialog.vue'))
 // 右下角的岗位助手“小岗”：和企业微信里的助手是同一个。说话、发文件、点卡片都用本人的权限办理；问操作时按使用手册回答。
 type Line = { id: string; mine: boolean; text: string; file?: string; failed?: boolean }
 const CHECK_EVERY = 3 * 60_000
 const open = ref(false)
 const waiting = ref(0)
+const command = ref<Command | null>(null)
+const choices = ref<Choice[]>([])
+const router = inject(routerKey, undefined)
 const intro = ref('')
 const ideas = ref<string[]>([])
 const cards = ref<Row[]>([])
 const lines = ref<Line[]>([])
 const draft = ref('')
-const picked = ref<File | null>(null)
+const picked = ref<File[]>([])
+const progress = ref('')
+const dragging = ref(false)
 const skills = ref<Row | null>(null)
 const listed = ref(false)
 const busy = ref(false)
@@ -42,6 +52,14 @@ async function look() {
 }
 onMounted(() => {
   void look()
+  // 从企业微信点过来的：话放进输入框，由本人按发送。
+  const asked = router?.currentRoute.value.query.ask
+  if (typeof asked === 'string' && asked) {
+    const { ask: _ask, ...query } = router!.currentRoute.value.query
+    void router!.replace({ query })
+    draft.value = asked.slice(0, 200)
+    void show()
+  }
   timer = setInterval(look, CHECK_EVERY)
 })
 onBeforeUnmount(() => { alive = false; clearInterval(timer) })
@@ -103,26 +121,118 @@ function close() {
   open.value = false
   void nextTick(() => face.value?.focus())
 }
-function receive(state: Row) {
+function receive(state: Row, head = '') {
   apply(state)
-  add(false, state.reply)
+  add(false, head + state.reply)
   if (state.file) {
     const bytes = Uint8Array.from(atob(state.file.data), char => char.charCodeAt(0))
     saveBlob(new Blob([bytes]), state.file.name)
     add(false, `已下载“${state.file.name}”。`)
   }
 }
+// 有现成表单的事：打开表单并填好，由本人核对提交；说不准是哪一条时列出来选。
+async function handle(next: () => Promise<Step>) {
+  busy.value = true
+  choices.value = []
+  void toEnd()
+  try {
+    const step = await next()
+    if (!alive) return
+    add(false, step.text)
+    choices.value = step.choices || []
+    if (step.to) await router?.push(step.to)
+    if (step.command) { command.value = step.command; open.value = false }
+  } catch (e) {
+    if (alive) error.value = message(e)
+  } finally {
+    busy.value = false
+  }
+  if (open.value) await toEnd()
+}
+function pickChoice(choice: Choice) {
+  if (busy.value) return
+  add(true, choice.label)
+  void handle(choice.run)
+}
+async function formSaved(result: Row) {
+  const done = command.value
+  const said = lines.value
+  // 当前页面的列表不知道有改动，提醒它重新读取。
+  window.dispatchEvent(new Event('erp-changed'))
+  command.value = null
+  await show()
+  lines.value = said
+  add(false, `办好了：${done?.title || '已保存'}${result?.code ? ` · ${result.code}` : done?.subject ? ` · ${done.subject}` : ''}。`)
+  await toEnd()
+}
+// 一批文件逐份识别：能办的出卡片，认不出的来问，没成的留下来重发。同一份重发沿用同一个标识，不会办两次。
+const keys = new WeakMap<File, string>()
+const later = (seconds: number) => new Promise(resolve => setTimeout(resolve, seconds * 1000))
+async function sendOne(file: File, words: string): Promise<Row> {
+  if (!keys.has(file)) keys.set(file, requestKey())
+  const payload = new FormData()
+  payload.append('text', words)
+  payload.append('file', file)
+  for (let turn = 0; ; turn++) {
+    try { return await write('/business/assistant/say/', payload, keys.get(file)!) } catch (e) {
+      // 发得太快被限流：等一会儿接着发，不算失败。
+      if ((e as { response?: { status?: number } }).response?.status !== 429 || turn >= 6) throw e
+      await later(15)
+    }
+  }
+}
+async function sendAll(files: File[], words: string) {
+  busy.value = true
+  listed.value = false
+  error.value = ''
+  choices.value = []
+  draft.value = ''
+  picked.value = []
+  add(true, words, { file: `${files.length} 个文件` })
+  const failed: File[] = []
+  for (const [index, file] of files.entries()) {
+    progress.value = `正在识别第 ${index + 1} / ${files.length} 份：${file.name}`
+    void toEnd()
+    try {
+      const state = await sendOne(file, words)
+      if (!alive) return
+      receive(state, `**${file.name}**\n`)
+    } catch (e) {
+      if (!alive) return
+      failed.push(file)
+      add(false, `**${file.name}**\n没有办成：${message(e)}`)
+    }
+  }
+  progress.value = ''
+  busy.value = false
+  picked.value = failed
+  if (failed.length) draft.value = words
+  add(false, `${files.length} 份都看过了${failed.length ? `，${failed.length} 份没有办成，已放回下面，按发送可以重试` : ''}。${waiting.value ? `有 ${waiting.value} 张卡片等你核对，点了才会存进系统。` : ''}`)
+  await toEnd()
+}
+function take(found: File[]) {
+  const { files, skipped } = sort([...picked.value, ...found])
+  picked.value = files
+  error.value = skipped.length ? `${skipped.length} 个文件没有放进来（类型不支持，或超过一次 ${MOST} 个）：${skipped.slice(0, 5).join('、')}${skipped.length > 5 ? ' 等' : ''}` : ''
+}
+async function drop(event: DragEvent) {
+  dragging.value = false
+  if (busy.value) return
+  try { take(await dropped(event.dataTransfer)) } catch { error.value = '文件夹没有读出来，请改为选择文件。' }
+}
 async function say(text = draft.value) {
   const words = text.trim()
-  const file = picked.value
+  if (picked.value.length > 1 && !busy.value) return sendAll(picked.value, words)
+  const file = picked.value[0] || null
   if ((!words && !file) || busy.value) return
   if (!attempt || attempt.text !== words || attempt.file !== file) attempt = { key: requestKey(), text: words, file }
   busy.value = true
   listed.value = false
   error.value = ''
+  choices.value = []
   add(true, words, { file: file?.name })
   draft.value = ''
-  picked.value = null
+  picked.value = []
   void toEnd()
   let payload: Row | FormData = { text: words }
   if (file) {
@@ -134,12 +244,13 @@ async function say(text = draft.value) {
     const state = await write('/business/assistant/say/', payload, attempt.key)
     attempt = null
     if (alive) receive(state)
+    if (alive && state.form) { const words = state.form; await handle(async () => (await import('../doing')).begin(words)); return }
   } catch (e) {
     if (!alive) return
     // 没发出去：放回输入框，改不改都能再发。
     lines.value.pop()
     draft.value = words
-    picked.value = file
+    picked.value = file ? [file] : []
     error.value = message(e)
   } finally {
     busy.value = false
@@ -168,7 +279,7 @@ async function press(card: Row, button: Row) {
 }
 function choose(event: Event) {
   const target = event.target as HTMLInputElement
-  picked.value = target.files?.[0] || null
+  take([...(target.files || [])])
   target.value = ''
   input.value?.focus()
 }
@@ -178,8 +289,11 @@ function enter(event: KeyboardEvent) {
   event.preventDefault()
   void say()
 }
-// 只认 **加粗**，其余按文字显示，不渲染 HTML。
-const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((value, index) => ({ value, bold: index % 2 === 1 }))
+// 只认 **加粗** 和站内链接 [名称](/页面)，其余按文字显示，不渲染 HTML。
+const parts = (text: string) => String(text || '').split(/(\*\*.+?\*\*|\[[^\]\n]+\]\(\/(?!\/)[^)\s]*\))/g).filter(Boolean).map(value => {
+  const link = /^\[([^\]\n]+)\]\((\/[^)\s]*)\)$/.exec(value)
+  return link ? { value: link[1]!, bold: false, to: link[2]! } : { value: value.replace(/^\*\*(.+)\*\*$/, '$1'), bold: /^\*\*.+\*\*$/.test(value), to: '' }
+})
 </script>
 
 <template>
@@ -199,7 +313,7 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
       </svg>
       <span v-if="waiting" class="mascot-badge" aria-hidden="true">{{ waiting > 99 ? '99+' : waiting }}</span>
     </button>
-    <section v-else class="mascot-panel" role="dialog" aria-label="小岗 · 岗位助手">
+    <section v-else class="mascot-panel" role="dialog" aria-label="小岗 · 岗位助手" :class="{ dragging }" @dragover.prevent="dragging = true" @dragleave.self="dragging = false" @drop.prevent="drop">
       <header><div><strong>小岗</strong><small>岗位助手 · 办事、查数据、问操作</small></div><el-button size="small" text :aria-expanded="listed" @click="toggleSkills">{{ listed ? '回到对话' : '技能' }}</el-button><button type="button" class="mascot-close" aria-label="收起小岗" @click="close">×</button></header>
       <div v-if="listed" class="mascot-body mascot-skills" aria-label="助手的技能">
         <p v-if="!skills" class="muted">正在读取…</p>
@@ -211,31 +325,33 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
       </div>
       <div v-show="!listed" ref="body" class="mascot-body" aria-live="polite">
         <p v-if="loading && !intro" class="muted">正在看看有没有等你办的事…</p>
-        <div v-if="intro" class="bubble"><template v-for="(part, index) in parts(intro)" :key="index"><b v-if="part.bold">{{ part.value }}</b><template v-else>{{ part.value }}</template></template></div>
-        <div v-for="line in lines" :key="line.id" class="bubble" :class="{ mine: line.mine }"><span v-if="line.file" class="bubble-file">附件：{{ line.file }}</span><template v-for="(part, index) in parts(line.text)" :key="index"><b v-if="part.bold">{{ part.value }}</b><template v-else>{{ part.value }}</template></template></div>
+        <div v-if="intro" class="bubble"><template v-for="(part, index) in parts(intro)" :key="index"><b v-if="part.bold">{{ part.value }}</b><router-link v-else-if="part.to" :to="part.to" @click="close">{{ part.value }}</router-link><template v-else>{{ part.value }}</template></template></div>
+        <div v-for="line in lines" :key="line.id" class="bubble" :class="{ mine: line.mine }"><span v-if="line.file" class="bubble-file">附件：{{ line.file }}</span><template v-for="(part, index) in parts(line.text)" :key="index"><b v-if="part.bold">{{ part.value }}</b><router-link v-else-if="part.to" :to="part.to" @click="close">{{ part.value }}</router-link><template v-else>{{ part.value }}</template></template></div>
+        <div v-if="choices.length" class="mascot-choices"><button v-for="choice in choices" :key="choice.label" type="button" :disabled="busy" @click="pickChoice(choice)">{{ choice.label }}</button></div>
         <article v-for="card in cards" :key="`${card.id}-${card.round}`" class="mascot-card" :class="{ info: card.info }">
           <h4>{{ card.title }}</h4>
-          <p v-if="card.detail"><template v-for="(part, index) in parts(card.detail)" :key="index"><b v-if="part.bold">{{ part.value }}</b><template v-else>{{ part.value }}</template></template></p>
+          <p v-if="card.detail"><template v-for="(part, index) in parts(card.detail)" :key="index"><b v-if="part.bold">{{ part.value }}</b><router-link v-else-if="part.to" :to="part.to" @click="close">{{ part.value }}</router-link><template v-else>{{ part.value }}</template></template></p>
           <div class="mascot-actions">
             <el-button v-for="button in card.buttons" :key="button.key" size="small" :type="button.main ? 'primary' : undefined" :disabled="busy" :loading="pressing === `${card.id}:${button.key}`" @click="press(card, button)">{{ button.text }}</el-button>
             <router-link v-if="card.link" :to="card.link" @click="close">去看单据</router-link>
           </div>
         </article>
-        <p v-if="busy && !pressing" class="muted">正在处理…</p>
+        <p v-if="busy && !pressing" class="muted">{{ progress || '正在处理…' }}</p>
       </div>
       <div v-if="ideas.length && !listed" class="mascot-ideas"><button v-for="text in ideas" :key="text" type="button" :disabled="busy" @click="say(text)">{{ text }}</button></div>
       <p v-if="error" class="mascot-error" role="alert">{{ error }}</p>
       <form @submit.prevent="say()">
-        <span v-if="picked" class="mascot-picked">{{ picked.name }}<button type="button" aria-label="去掉文件" @click="picked = null">×</button></span>
-        <input ref="chooser" type="file" hidden accept=".jpg,.jpeg,.png,.pdf,.xlsx,.xls,.csv,.docx,.txt" aria-label="选择文件" @change="choose" />
+        <span v-if="picked.length" class="mascot-picked">{{ picked.length > 1 ? `${picked.length} 个文件：${picked.slice(0, 3).map(file => file.name).join('、')}${picked.length > 3 ? '…' : ''}` : picked[0]!.name }}<button type="button" aria-label="去掉文件" @click="picked = []">×</button></span>
+        <input ref="chooser" type="file" hidden multiple :accept="READABLE.join(',')" aria-label="选择文件" @change="choose" />
         <div class="mascot-input">
-          <el-button aria-label="发照片或文件" title="发照片或文件" :disabled="busy" @click="chooser?.click()">＋</el-button>
+          <el-button aria-label="发照片或文件" title="发照片或文件，可以一次选很多；也可以把文件或文件夹拖进来" :disabled="busy" @click="chooser?.click()">＋</el-button>
           <textarea ref="input" v-model="draft" rows="2" maxlength="5000" aria-label="跟小岗说" placeholder="例如：发货日期填错了怎么改" @keydown.enter="enter" />
-          <el-button type="primary" native-type="submit" :loading="busy && !pressing" :disabled="!draft.trim() && !picked">发送</el-button>
+          <el-button type="primary" native-type="submit" :loading="busy && !pressing" :disabled="!draft.trim() && !picked.length">发送</el-button>
         </div>
       </form>
       <p class="mascot-foot">点了卡片上的按钮才会办理，用的是你自己的权限。</p>
     </section>
+    <ActionDialog v-if="command" :command="command" @replace="command = $event" @close="command = null" @saved="formSaved" />
   </div>
 </template>
 
@@ -255,6 +371,7 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
 @keyframes wave { 50% { transform: rotate(14deg); } }
 .mascot-badge { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: #dc2626; color: #fff; font-size: 12px; line-height: 20px; }
 .mascot-panel { position: fixed; right: 18px; bottom: 18px; z-index: 1500; display: flex; flex-direction: column; width: min(400px, calc(100vw - 24px)); height: min(640px, calc(100dvh - 90px)); border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 16px 48px #0f1f3638; overflow: hidden; }
+.mascot-panel.dragging { outline: 3px dashed var(--brand); outline-offset: -6px; }
 .mascot-panel header { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line-2); }
 .mascot-panel header small { margin-left: 8px; color: var(--ink-4); font-size: 12px; }
 .mascot-panel header .el-button { margin-left: auto; }
@@ -268,8 +385,9 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
 .mascot-card.info { border-color: var(--line); }
 .mascot-card h4 { margin: 0 0 4px; font-size: 14px; }
 .mascot-card p { margin: 0 0 9px; color: var(--ink-3); font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.mascot-skills button { padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: none; color: var(--ink); text-align: left; font: inherit; font-size: 14px; cursor: pointer; }
-.mascot-skills button:hover { border-color: var(--brand); }
+.mascot-choices { display: flex; flex-direction: column; gap: 6px; }
+.mascot-skills button, .mascot-choices button { padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: none; color: var(--ink); text-align: left; font: inherit; font-size: 14px; cursor: pointer; }
+.mascot-skills button:hover, .mascot-choices button:hover { border-color: var(--brand); }
 .mascot-skills em { margin-left: 8px; color: var(--brand-ink); font-size: 12px; font-style: normal; }
 .mascot-skills small { display: block; margin-top: 2px; color: var(--ink-4); font-size: 12.5px; line-height: 1.5; }
 .mascot-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
@@ -291,4 +409,9 @@ const parts = (text: string) => String(text || '').split(/\*\*(.+?)\*\*/g).map((
 }
 @media (prefers-reduced-motion: reduce) { .eyes, .gear, .mascot-face:hover .claw { animation: none; } .mascot-face { transition: none; } }
 @media print { .mascot-root { display: none; } }
+</style>
+
+<style>
+/* 手机上页面底部留空，最后一行的按钮不会被小岗挡住。 */
+@media (max-width: 600px) { .shell .content { padding-bottom: 96px; } }
 </style>

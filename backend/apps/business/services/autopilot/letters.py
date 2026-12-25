@@ -163,6 +163,7 @@ def files(setting):
 REPLIES = Rule(
     name='reply',
     label='供应商交期自动更新',
+    brief='供应商回信写明日期、不耽误项目的，直接更新交期',
     about='供应商从档案里的邮箱回复系统发出的信，写明了日期、对得上采购明细，并且不晚于需求日期和项目节点的，直接更新交期。写“下周五”这类算出来的日期、供不了货、提到账号或付款的，都留给人。',
     actor_label='以谁的名义登记',
     roles=frozenset(PURCHASERS),
@@ -172,6 +173,7 @@ REPLIES = Rule(
 FILES = Rule(
     name='mail_file',
     label='来信附件自动进目录',
+    brief='邮件里的报价单、对账单、发票等，自动放进对应的收件目录',
     about='按文件名和邮件标题认出报价单、对账单、发票、送货单、客户合同，放进对应的收件目录，再按目录原来的设置处理。同一种目录有多个，或认不出类型时留给人。PDF 和照片会发给所选的 AI 服务商。',
     actor_label='以谁的名义放入',
     roles=frozenset(ADMIN | PURCHASERS | SALES | FINANCE),

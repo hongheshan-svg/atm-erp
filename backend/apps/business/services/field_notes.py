@@ -213,6 +213,12 @@ def _match_project(phrase, projects):
     ]
     if len(partial) == 1:
         return partial[0], [partial[0].pk], f'项目是按“{phrase}”对上的，请核对'
+    from .chat import terms
+
+    # 公司自己的叫法；只在本来就看得到的项目里认。
+    known = terms.lookup('/business/projects/', short) or terms.lookup('/business/projects/', phrase)
+    if named := next((p for p in projects if p.pk == known), None):
+        return named, [named.pk], f'项目是按公司叫法“{phrase}”对上的，请核对'
     if partial:
         return None, [p.pk for p in partial[:10]], f'“{phrase}”对得上几个项目，请选择'
     return None, [], f'没有找到叫“{phrase}”的项目，请选择'

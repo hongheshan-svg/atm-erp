@@ -154,6 +154,7 @@ def apply(user, record, key):
 RULE = Rule(
     name='stock',
     label='补货参数自动更新',
+    brief='每月按实际到货和领用，更新采购周期和安全库存',
     about='每月一次，按最近几次实际到货天数重算采购周期，按近 180 天领用量重算安全库存（日均用量 × 采购周期 × 1.5）。变化在下面的幅度以内直接改，超过的、以前没填过采购周期的列出来等人确认。没设安全库存的物料不会自动开始备库。',
     actor_label='以谁的名义修改',
     roles=frozenset(PURCHASERS),

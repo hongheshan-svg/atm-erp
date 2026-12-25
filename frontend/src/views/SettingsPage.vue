@@ -90,7 +90,7 @@ function password() {
     <template #rules><ProcurementRulesPanel /></template>
     <template #ai><AISettingsPanel v-if="can(['admin'])" /></template>
     <template #skills><AssistantSkills v-if="can(['admin'])" /></template>
-    <template #agents><AgentSettings v-if="can(['admin'])" /><AutoRules v-if="can(['admin'])" /></template>
+    <template #agents><div v-if="can(['admin'])" class="settings-page"><AgentSettings /><AutoRules /></div></template>
     <template #codes><CodingRules v-if="can(['admin'])" /><ResourcePanel v-if="can(['admin'])" resource="codes" title="编号规则" /></template>
     <template #audit>
       <div v-if="can(['admin'])" class="toolbar" style="margin-bottom: 10px">

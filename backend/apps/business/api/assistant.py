@@ -4,7 +4,7 @@ from rest_framework.views import APIView
 
 from apps.core.permissions import ADMIN, ALL_ROLES, PermissionMixin
 
-from ..services.chat import skills, web
+from ..services.chat import forms, skills, terms, web
 from .common import ImportThrottle, key
 
 
@@ -36,6 +36,13 @@ class AssistantSayView(AssistantView):
         return Response(web.say(request.user, key(request), request.data, request.FILES.get('file')))
 
 
+class AssistantFillView(AssistantSayView):
+    """从一句话里摘出表单各栏的内容；只返回给本人看，不保存。"""
+
+    def post(self, request):
+        return Response(forms.fill(request.user, request.data))
+
+
 class AssistantPressView(AssistantView):
     http_method_names = ['post', 'options']
 
@@ -63,10 +70,27 @@ class AssistantSkillDeleteView(AssistantView):
         return Response(skills.remove(request.user, key(request), pk))
 
 
+class AssistantTermView(AssistantView):
+    """记住公司自己的叫法：本人选定的那一条，之后大家说同样的话就认得。"""
+
+    http_method_names = ['post', 'options']
+
+    def post(self, request):
+        return Response(terms.learn(request.user, key(request), request.data))
+
+
+class AssistantTermDeleteView(AssistantView):
+    read_roles = write_roles = ADMIN
+    http_method_names = ['post', 'options']
+
+    def post(self, request, pk):
+        return Response(terms.forget(request.user, key(request), pk))
+
+
 class AssistantSkillDraftView(AssistantSayView):
     """粘贴公司制度，AI 拆成几条技能草稿；不保存，由管理员核对后逐条存。"""
 
     read_roles = write_roles = ADMIN
 
     def post(self, request):
-        return Response(skills.draft(request.user, request.data))
+        return Response(skills.draft(request.user, request.data, request.FILES.get('file')))

@@ -144,6 +144,7 @@ def _row(rule, setting, users, ambiguous):
     return {
         'name': rule.name,
         'label': rule.label,
+        'brief': rule.brief,
         'about': rule.about,
         'actor_label': rule.actor_label,
         'enabled': bool(setting and setting.enabled),

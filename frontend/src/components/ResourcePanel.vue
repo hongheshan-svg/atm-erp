@@ -693,6 +693,10 @@ function listKeydown(event: KeyboardEvent) {
   }
 }
 window.addEventListener('keydown', listKeydown)
+// 小岗在别处办完了事，这里的列表跟着更新；正在填的表单不受影响。
+const refreshed = () => { if (active.value && loaded.value) void load() }
+window.addEventListener('erp-changed', refreshed)
+onBeforeUnmount(() => window.removeEventListener('erp-changed', refreshed))
 onBeforeUnmount(() => window.removeEventListener('keydown', listKeydown))
 // 行首色条：逾期标红，待批准、有修改申请标黄。
 function rowTone(row: Row) {

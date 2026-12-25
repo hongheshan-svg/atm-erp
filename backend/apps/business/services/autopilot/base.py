@@ -28,7 +28,8 @@ class Option:
 class Rule:
     name: str
     label: str
-    about: str
+    brief: str  # 列表上的一句话
+    about: str  # 完整条件，点“说明”才展开
     actor_label: str
     roles: frozenset[str]
     run: Callable  # (setting) -> None

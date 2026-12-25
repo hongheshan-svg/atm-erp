@@ -48,6 +48,11 @@ LOSS = re.compile(
 
 
 def recognise(*texts):
+    for value in texts:
+        # 在 BOM 里选了原因的，写成“设计更改：说明”，以选的为准。
+        chosen = next((kind for kind, label in LABELS.items() if (value or '').startswith(label)), '')
+        if chosen and chosen != Reason.NORMAL.value:
+            return chosen
     words = '；'.join(value for value in texts if value)
     if CUSTOMER.search(words):
         return Reason.CUSTOMER.value

@@ -152,7 +152,8 @@ def _source(titles):
 def _hint(found):
     """能直接办的，告诉他可以怎么说。"""
     say = next((skill.say for skill in found if skill.say), '')
-    return f'\n也可以直接跟我说：“{say}”' if say else ''
+    link = found[0].link if found else ''
+    return (f'\n也可以直接跟我说：“{say}”' if say else '') + (f'\n[去办理]({link})' if link else '')
 
 
 def _near(body, wanted, most=700):

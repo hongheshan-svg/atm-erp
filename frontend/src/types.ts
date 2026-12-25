@@ -67,6 +67,8 @@ export type Command = {
   notice?: { type: 'warning' | 'info'; text: string }
   successNote?: (result: Row) => string
   prepare?: (data: Row) => Row
+  // 保存成功后，把本人最后选定的内容交回去（小岗记住公司自己的叫法）。
+  learn?: (data: Row) => void
   // 指定字段变化后（含打开时）调用 run，返回的键值合并回表单；用于按日期自动带出项目等联动。
   onChange?: { keys: string[]; run: (data: Row, changed: string) => Promise<Row | void> }
   actions?: { label: string; run: () => void | Promise<void> }[]

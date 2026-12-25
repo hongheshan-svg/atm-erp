@@ -244,3 +244,15 @@ class CostReasonTests(BusinessFixtures, TestCase):
 
         self.assertEqual(edit(remark='加急'), 'customer')
         self.assertEqual(edit(cost_reason='design'), 'design')
+
+
+class ChosenInBOMTests(SimpleTestCase):
+    def test_reason_chosen_in_bom_wins_over_words_in_the_note(self):
+        for note, expected in {
+            '设计更改：客户要求新增安全门': 'design',
+            '客户更改': 'customer',
+            '生产丢失/损坏：装配时摔坏': 'loss',
+            '新增用料': '',
+            '其他：整体延期': '',
+        }.items():
+            self.assertEqual(recognise(note), expected, note)

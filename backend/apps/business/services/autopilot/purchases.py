@@ -205,6 +205,7 @@ def approved_since(days):
 RULE = Rule(
     name='purchase',
     label='小额采购自动批准',
+    brief='限额以内、价格不高于以往的采购单，自动批准',
     about='采购助手生成的草稿自动提交并批准，员工提交的自动批准。要同时满足：单价不高于这家的协议价或上次采购价、数量不超 BOM 缺口、不超项目预算、不是第一次合作的供应商、在下面的限额以内。批准后由采购助手把订单发给供应商。',
     actor_label='以谁的名义批准',
     roles=frozenset(PURCHASE_APPROVERS | ADMIN),

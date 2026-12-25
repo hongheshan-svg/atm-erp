@@ -320,11 +320,15 @@ def _claim(user, item, button, words, key):
 def _read_paper(user, item, button):
     from .papers import handle
 
-    return handle(user, item.payload['message'], button) if button != 'no' else ''
+    return handle(user, item.payload['message'], item.payload.get('named') or button) if button != 'no' else ''
 
 
-@register('paper', after=_read_paper)
+@register('paper', after=_read_paper, asks={'say': '请回复是什么文件，例如“供应商名单”“送货单”。'})
 def _paper(user, item, button, words, key):
+    if button == 'say':
+        from .papers import named
+
+        item.payload['named'] = named(user, item.payload['message'], words)
     return SKIPPED if button == 'no' else '收到，正在识别。'
 
 

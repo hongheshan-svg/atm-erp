@@ -89,6 +89,7 @@ def receive(bot, frame):
 
 
 def _say(bot, number, stream, text, user=None):
+    text = items.linked(text)
     try:
         bot.stream(number, stream, text, finish=True)
     except Uncertain:
@@ -189,15 +190,17 @@ def respond(user, message):
         return _report(user, *REPORTS[short])
     if short in YES | NO:
         return _short(user, short)
-    last = (
+    recent = list(
         ChatMessage.objects.filter(user=user, created_at__gte=timezone.now() - FOLLOW, pk__lt=message.pk)
-        .order_by('-pk')
-        .first()
+        .exclude(text='')
+        .order_by('-pk')[:4]
     )
+    last = recent[0] if recent else None
     if last and last.incomplete:
+        recent = recent[1:]
         words = f'{last.text}，{words}'
         ChatMessage.objects.filter(pk=message.pk).update(text=words[:5000])
-    return talk.listen(user, words)
+    return talk.listen(user, words, [row.text[:300] for row in reversed(recent[:3])])
 
 
 def _join(replies):

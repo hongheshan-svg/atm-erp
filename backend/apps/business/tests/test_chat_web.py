@@ -2,15 +2,29 @@
 
 import base64
 import uuid
+from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
-from apps.business.models import AssistantSkill, BOMLine, ChatItem, ChatMessage, Stock, StockMove, Task, TimeDraft
-from apps.business.services.chat import actions, guide, outgoing, skills, talk, watch
+from apps.business.models import (
+    AssistantSkill,
+    BOMLine,
+    ChatItem,
+    ChatMessage,
+    ChatReminder,
+    Partner,
+    Stock,
+    StockMove,
+    Task,
+    TimeDraft,
+)
+from apps.business.services import field_notes, transfers
+from apps.business.services.chat import actions, guide, items, outgoing, papers, reminders, skills, talk, terms, watch
 from apps.business.services.chat.catalog import SKILLS
 from apps.business.services.chat.items import offer
 from apps.core import ai
@@ -208,6 +222,8 @@ class SkillTests(ChatFixtures, TestCase):
     def test_every_built_in_skill_points_to_real_chapters_and_actions(self):
         titles = {section.title for section in guide.sections()}
         self.assertEqual([(s.title, name) for s in SKILLS for name in s.manual if name not in titles], [])
+        # 手册每一节都有技能引用，助手才找得全；目录页不算。
+        self.assertEqual(titles - {name for s in SKILLS for name in s.manual} - {'Lean ERP 日常使用'}, set())
         self.assertEqual(set(talk.KINDS) - {skill.does for skill in SKILLS}, {'howto', 'other'})
         self.assertEqual({skill.does for skill in SKILLS} - {''} - set(talk.KINDS), set())
         self.assertEqual(len({skill.title for skill in SKILLS}), len(SKILLS))
@@ -313,3 +329,223 @@ class SkillTests(ChatFixtures, TestCase):
         drafts = self.post('admin', 'assistant/skills/draft/', {'text': '食堂 12:00 开饭。'})['skills']
         self.assertEqual([(row['title'], row['exists']) for row in drafts], [('午餐时间', False)])
         self.assertFalse(AssistantSkill.objects.exists())
+        self.script({'skills': [{'title': '住宿标准', 'when': '住宿', 'body': '每晚 300 元。'}]})
+        with patch('apps.core.ai.status', return_value={'ready': True, 'documents': True}):
+            response = self.clients['admin'].post(
+                '/api/business/assistant/skills/draft/',
+                {'file': SimpleUploadedFile('制度.csv', '项目,标准\n住宿,每晚 300 元'.encode())},
+                format='multipart',
+                HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+            )
+        self.assertEqual(response.data['skills'][0]['title'], '住宿标准', response.data)
+        self.assertIn('每晚 300 元', self.sent())
+
+
+class IntentTests(ChatFixtures, TestCase):
+    """说一句话就办：接着上一句、找卡片、开页面、设提醒。"""
+
+    talk = WebTests.talk
+
+    def test_next_sentence_continues_the_last_and_replaces_its_card(self):
+        cylinder = said('issue', project='P1', item='气缸', count='3个')
+        with patch('apps.business.services.chat.materials.request', return_value='请核对'):
+            self.talk('member', 'P1 项目领气缸 3个', cylinder)
+        self.assertNotIn('前面说过：', self.sent())
+        old = items.offer(self.users['member'], 'issue', 'old', '领料：气缸 3 个')
+        rows = []
+
+        def request(user, wanted):
+            rows.extend(wanted)
+            items.offer(user, 'issue', 'new', '领料：气缸 5 个')
+            return '请核对'
+
+        with patch('apps.business.services.chat.materials.request', request):
+            self.talk('member', '改成 5个', said('issue', project='P1', item='气缸', count='5个'))
+        self.assertIn('前面说过：', self.sent())
+        self.assertEqual((rows[0]['project'], rows[0]['item'], rows[0]['count']), ('P1', '气缸', '5个'))
+        old.refresh_from_db()
+        self.assertEqual(old.status, 'closed')
+        # 数量不能从前面接过来，这一句没说就当没说。
+        rows.clear()
+        with patch('apps.business.services.chat.materials.request', request):
+            self.talk('member', '再领一次', said('issue', project='P1', item='气缸', count='3个'))
+        self.assertEqual(rows[0]['count'], '')
+
+    def test_naming_a_card_brings_it_up_but_never_presses_it(self):
+        boss = self.users['general_manager']
+        leave = items.offer(boss, 'request', 'a', '请假：小陈', '明天半天')
+        other = items.offer(boss, 'purchase', 'b', '采购 PO000123', '供应商甲')
+        state = self.talk('general_manager', '小陈的请假我批准', said('card', task='请假', place='小陈'))
+        self.assertIn('找到了：**请假：小陈**', state['reply'])
+        self.assertEqual(state['cards'][0]['id'], leave.pk)
+        state = self.talk('general_manager', 'PO000123 不同意，太贵', said('card', task='PO000123', reason='太贵'))
+        self.assertEqual(state['cards'][0]['id'], other.pk)
+        self.assertIn('太贵', state['reply'])
+        self.assertIn(
+            '没有找到', self.talk('general_manager', '批小王的请假', said('card', task='请假', place='小王'))['reply']
+        )
+        self.assertEqual(ChatItem.objects.filter(user=boss, status='open').count(), 2)
+
+    def test_opens_only_what_the_person_can_reach(self):
+        reply = self.talk('manager', f'打开{self.project.name}', said('open', project=self.project.name))['reply']
+        self.assertIn(f'](/projects/{self.project.pk})', reply)
+        self.assertIn(
+            '/finance?section=vouchers', self.talk('finance', '去导出凭证', said('open', task='导出凭证'))['reply']
+        )
+        self.assertNotIn('/finance', self.talk('member', '去导出凭证', said('open', task='导出凭证'))['reply'])
+        self.assertEqual(items.linked('看 [甲](/projects/1)'), '看 甲')
+        Company.objects.update(wecom_base_url='https://erp.test/erp')
+        self.assertEqual(items.linked('看 [甲](/projects/1)'), '看 [甲](https://erp.test/erp/projects/1)')
+
+    def test_reminder_comes_back_on_time_only_to_its_owner(self):
+        words = '两小时后提醒我催货'
+        reply = self.talk('purchaser', words, said('remind', task='催货', start='两小时后'))['reply']
+        self.assertIn('提醒你：催货', reply)
+        row = ChatReminder.objects.get()
+        self.assertFalse(ChatItem.objects.filter(kind='remind').exists())
+        ChatReminder.objects.update(due_at=timezone.now() - timedelta(minutes=1))
+        reminders.ready(self.users['finance'], timezone.localtime())
+        reminders.ready(self.users['purchaser'], timezone.localtime())
+        reminders.ready(self.users['purchaser'], timezone.localtime())
+        card = ChatItem.objects.get(kind='remind')
+        self.assertEqual((card.user, card.title), (self.users['purchaser'], '到时间了：催货'))
+        items.press(self.users['purchaser'], card.pk, 'later')
+        self.assertEqual(ChatReminder.objects.filter(done=False, text='催货').exclude(pk=row.pk).count(), 1)
+        self.assertIn('什么时候', self.talk('purchaser', '提醒我开会', said('remind', task='开会'))['reply'])
+
+    def test_reminder_times(self):
+        now = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.get_current_timezone())  # 周五
+        for phrase, expected in (
+            ('明天上午10点', '12-26 10:00'),
+            ('明天', '12-26 09:00'),
+            ('下午四点半', '12-25 16:30'),
+            ('今晚8点', '12-25 20:00'),
+            ('半小时后', '12-25 15:30'),
+            ('20分钟后', '12-25 15:20'),
+            ('明天下午', '12-26 14:00'),
+        ):
+            with self.subTest(phrase):
+                self.assertEqual(f'{reminders.moment(phrase, now):%m-%d %H:%M}', expected)
+        for phrase in ('上午9点', '有空的时候', ''):
+            self.assertIsNone(reminders.moment(phrase, now), phrase)
+
+    def test_unclear_words_get_a_guess_not_an_action(self):
+        state = self.talk('manager', '登记发货的事', said('other'))
+        self.assertIn('没有完全听懂', state['reply'])
+        self.assertIn('登记发货', state['reply'])
+        self.assertEqual([card for card in state['cards'] if not card['info']], [])
+
+    def test_work_with_a_form_is_handed_to_the_page(self):
+        words = '把 P1 的接线改到周五'
+        state = self.talk('manager', words, said('do', task='改计划日期'))
+        self.assertEqual((state['form'], state['reply']), (words, '我来打开对应的表单。'))
+        reply = talk._form('甲&乙')
+        self.assertIn('/workbench?ask=%E7%94%B2%26%E4%B9%99', reply)
+
+    def fill(self, text, answer, fields, role='manager'):
+        with patch('apps.core.ai.ask', return_value=[answer]):
+            return self.clients[role].post(
+                '/api/business/assistant/fill/', {'text': text, 'title': '表单', 'fields': fields}, format='json'
+            )
+
+    def test_fill_only_takes_what_was_said(self):
+        fields = [
+            {'key': 'name', 'label': '名称', 'type': 'text'},
+            {'key': 'amount', 'label': '金额', 'type': 'number'},
+            {'key': 'due_date', 'label': '付款到期日', 'type': 'date'},
+            {'key': 'kind', 'label': '类别', 'type': 'select', 'options': ['运费', '差旅']},
+            {'key': 'paid', 'label': '已付', 'type': 'boolean'},
+            {'key': 'lines', 'label': '明细', 'type': 'rows', 'lines': ['气缸', '导轨'],
+             'fields': [{'key': 'quantity', 'label': '数量', 'type': 'number'}]},
+        ]  # fmt: skip
+        answer = {'name': '顺丰', 'amount': '1.2万', 'due_date': '明天', 'kind': '运费', 'paid': '是',
+                  'lines': [{'row': '2', 'quantity': '3根'}, {'row': '9', 'quantity': '3根'}]}  # fmt: skip
+        response = self.fill('顺丰运费1.2万，明天到期，已经付了，导轨3根', answer, fields)
+        self.assertEqual(response.status_code, 200, response.data)
+        tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
+        self.assertEqual(
+            response.data['values'],
+            {'name': '顺丰', 'amount': '12000', 'due_date': tomorrow, 'kind': '运费', 'paid': True,
+             'lines': [{'quantity': '3', 'row': 2}]},
+        )  # fmt: skip
+        made_up = {'name': '德邦', 'amount': '500', 'due_date': '后天', 'kind': '别的', 'paid': '', 'lines': []}
+        self.assertEqual(self.fill('记一笔费用', made_up, fields).data['values'], {})
+
+    def test_fill_refuses_odd_requests(self):
+        good = {'key': 'a', 'label': '甲', 'type': 'text'}
+        for fields in ([], 'x', [good] * 61, [{**good, 'key': '甲'}], [{**good, 'type': 'file'}],
+                       [{**good, 'type': 'select', 'options': ['x'] * 201}]):  # fmt: skip
+            self.assertEqual(self.fill('做事', {}, fields).status_code, 400)
+        self.assertEqual(self.fill('', {}, [good]).status_code, 400)
+
+    def test_company_names_are_learned_once_and_stay_within_what_one_can_see(self):
+        path = '/business/projects/'
+        data = {'path': path, 'phrase': '老厂那条线', 'id': self.project.pk}
+        self.post('admin', 'assistant/terms/', data)
+        self.assertEqual(terms.lookup(path, '老厂那条线'), self.project.pk)
+        found = field_notes._match_project('老厂那条线', field_notes._visible_projects(self.users['admin']))
+        self.assertEqual(found[0], self.project)
+        # 看不到这个项目的人，说出叫法也对不上，更不能教。
+        self.assertIsNone(field_notes._match_project('老厂那条线', [])[0])
+        self.project.members.clear()
+        self.post('member', 'assistant/terms/', data, status=404)
+        for bad in ({'path': '/business/users/'}, {'phrase': '1'}, {'phrase': '12345'}, {'id': '1'}):
+            self.post('admin', 'assistant/terms/', {**data, **bad}, status=400)
+        field = {'key': 'project', 'label': '项目', 'type': 'text', 'path': path}
+        response = self.fill('老厂那条线加一笔运费', {'project': '老厂那条线'}, [field])
+        self.assertEqual(response.data['known'], {f'{path}|老厂那条线': self.project.pk})
+        row = self.get('admin', 'assistant/skills/')['terms'][0]
+        self.assertIn(self.project.name, row['label'])
+        self.post('manager', f'assistant/terms/{row["id"]}/delete/', {}, status=403)
+        self.post('admin', f'assistant/terms/{row["id"]}/delete/', {})
+        self.assertIsNone(terms.lookup(path, '老厂那条线'))
+
+
+class ImportTests(ChatFixtures, TestCase):
+    """丢给助手的普通表格：认出是什么、整份预览、点了才导入。"""
+
+    talk, click, post = WebTests.talk, WebTests.click, WebTests.post
+
+    def sheet(self, resource, *rows, name='数据.csv'):
+        columns = transfers.SCHEMAS[resource][1]
+        lines = [[label for label, _ in columns], *([row.get(key, '') for _, key in columns] for row in rows)]
+        return SimpleUploadedFile(name, '\n'.join(','.join(line) for line in lines).encode('utf-8-sig'))
+
+    def test_template_is_recognised_by_its_headings_and_saved_only_after_the_press(self):
+        Company.objects.update(ai_settings={})
+        file = self.sheet('partners', {'name': '丙供应商', 'kind': '供应商'}, {'name': '丁供应商', 'kind': '供应商'})
+        state = self.talk('purchaser', '', file=file)
+        [card] = [card for card in state['cards'] if card['title'].startswith('导入客户、供应商资料')]
+        self.assertIn('丙供应商', card['detail'])
+        self.assertFalse(Partner.objects.filter(name='丙供应商').exists())
+        self.assertIn('已导入 2 条', self.click('purchaser', card)['reply'])
+        self.assertEqual(Partner.objects.filter(name__in=['丙供应商', '丁供应商']).count(), 2)
+
+    def test_wrong_rows_are_explained_and_nothing_is_saved(self):
+        file = self.sheet('partners', {'name': '丙供应商', 'kind': '供应商'}, {'name': '', 'kind': '供应商'}, name='供应商名单.csv')  # fmt: skip
+        state = self.talk('purchaser', '', file=file)
+        self.assertIn('还不能导入', state['reply'])
+        self.assertIn('第 3 行', state['reply'])
+        self.assertFalse(Partner.objects.filter(name='丙供应商').exists())
+
+    def test_changed_data_is_not_imported_and_others_are_not_offered(self):
+        file = self.sheet('partners', {'name': '丙供应商', 'kind': '供应商'}, name='供应商名单.csv')
+        self.talk('purchaser', '', file=file)
+        item = ChatItem.objects.get(kind='sheet')
+        item.payload['rows'] = 'x'
+        item.save()
+        self.assertIn('没有导入', self.click('purchaser', {'id': item.pk, 'round': item.round})['reply'])
+        self.assertFalse(Partner.objects.filter(name='丙供应商').exists())
+        self.assertNotIn('sheet-partners', papers.choices(self.users['member']))
+        self.assertNotIn('sheet-stocks', papers.choices(self.users['purchaser']))
+
+    def test_unclear_file_can_be_named_in_words(self):
+        Company.objects.update(ai_settings={})
+        file = SimpleUploadedFile('新建.csv', '甲,乙\n1,2'.encode())
+        state = self.talk('admin', '', file=file)
+        [card] = [card for card in state['cards'] if card['title'] == '这是什么文件？']
+        self.assertIn('say', [button['key'] for button in card['buttons']])
+        self.assertIn('请回复是什么文件', self.click('admin', card, 'say')['reply'])
+        reply = self.talk('admin', '供应商名单')['reply']
+        self.assertNotIn('没有听出', reply)
+        self.assertIn('新建.csv', ChatItem.objects.get(kind='paper').detail)

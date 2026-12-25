@@ -17,7 +17,7 @@ from .. import boss_approval, expenses, hr, supply, workbench
 from ..autopilot import runner
 from ..autopilot.base import reason_of
 from ..task_supervision import supervisor_id
-from . import awards, costs, nodes, payments, punches, reports, shipping, slips, stocktakes
+from . import awards, costs, nodes, payments, punches, reminders, reports, shipping, slips, stocktakes
 from .actions import my_tasks, name_of, stamp
 from .items import offer, tidy
 
@@ -69,6 +69,7 @@ def run_for(person):
         costs.ready,
         payments.ready,
         reports.due,
+        reminders.ready,
     ):
         try:
             find(person, now)

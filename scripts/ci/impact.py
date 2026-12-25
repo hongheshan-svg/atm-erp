@@ -111,6 +111,8 @@ MODULE_FILES = {
         'run_agents',
         'AgentSuggestions',
         'AgentSettings',
+        'SettingRow',
+        'AmountSwitch',
         'AssistantMascot',
         'AssistantSkills',
         'autopilot',
@@ -457,6 +459,7 @@ SHARED_PATHS = (
     (('frontend/src/api/bom.ts', 'frontend/src/api/bom.spec.ts'), ('bom',)),
     # 缺料行的「已取消采购」提示，用于 BOM 缺料、选料下单和合并采购。
     (('frontend/src/cancelled-order.ts',), ('bom', 'purchases')),
+    (('frontend/src/doing.ts', 'frontend/src/doing.spec.ts'), ('purchases',)),
     (
         (
             'backend/apps/business/services/deletions.py',

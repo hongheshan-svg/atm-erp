@@ -8,7 +8,7 @@ import { read, write } from '../api'
 vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn() }))
 
 const rule = {
-  name: 'purchase', label: '小额采购自动批准', about: '限额以内', actor_label: '以谁的名义批准', enabled: false, actor: null, problem: '',
+  name: 'purchase', label: '小额采购自动批准', brief: '限额以内自动批准', about: '单价不高于协议价', actor_label: '以谁的名义批准', enabled: false, actor: null, problem: '',
   options: [{ name: 'order_limit', label: '单张限额（元）', kind: 'amount', value: '2000.00' }],
   candidates: [{ id: 1, name: '管理员' }, { id: 7, name: '李经理' }], suggested: 7, done: 3, left: 1,
 }
@@ -28,13 +28,22 @@ it('写明不会办什么，保存时提交名义和限额', async () => {
   const wrapper = mount(AutoRules, { global })
   await flushPromises()
   expect(wrapper.text()).toContain('付款、改收款账号、选供应商、签约、收发货和验收不在这里')
-  expect(wrapper.text()).toContain('已自动办 3 件 · 留给人 1 件')
+  expect(wrapper.find('form').exists()).toBe(false)
   await wrapper.get('input[aria-label="启用小额采购自动批准"]').setValue(true)
-  await wrapper.get('select').setValue(7)
+  expect(write).not.toHaveBeenCalled()
+  expect((wrapper.get('select').element as HTMLSelectElement).value).toBe('7')
   await wrapper.get('.auto-amount').setValue('800')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(write).toHaveBeenCalledWith('/business/auto-rules/purchase/', { enabled: true, actor: 7, options: { order_limit: '800' } }, expect.any(String))
+  // 关掉即时生效，不带没保存的改动。
+  vi.mocked(read).mockResolvedValue({ rules: [{ ...rule, enabled: true, actor: 7 }] })
+  const running = mount(AutoRules, { global })
+  await flushPromises()
+  expect(running.text()).toContain('李经理 · 单张限额 2000.00 元 · 已自动办 3 件 · 留给人 1 件')
+  await running.get('input[aria-label="启用小额采购自动批准"]').setValue(false)
+  await flushPromises()
+  expect(write).toHaveBeenLastCalledWith('/business/auto-rules/purchase/', { enabled: false, actor: 7, options: { order_limit: '2000.00' } }, expect.any(String))
 })
 
 it('工作台先列留给人的并写明原因，没有内容时不显示', async () => {

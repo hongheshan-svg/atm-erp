@@ -3,9 +3,12 @@ import ElementPlus from 'element-plus'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import AssistantMascot from './AssistantMascot.vue'
 import { read, saveBlob, write } from '../api'
+import { begin } from '../doing'
+import { sort } from '../utils/dropped'
 
 vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn(), saveBlob: vi.fn() }))
 const card = { id: 7, round: 2, title: '填工时：5 小时', detail: '任务：<img src=x>', link: '/projects/3', info: false, buttons: [{ key: 'ok', text: '确认', main: true }, { key: 'no', text: '取消', main: false }] }
+vi.mock('../doing', () => ({ begin: vi.fn() }))
 const state = (extra = {}) => ({ waiting: 1, cards: [card], messages: [], intro: '我是**小岗**', ideas: ['待办'], ...extra })
 let wrapper: ReturnType<typeof mount>
 const render = async () => {
@@ -60,4 +63,45 @@ it('输入法选字时的回车不发送；点按钮带上卡片版本', async (
   expect(vi.mocked(write).mock.calls.at(-1)!.slice(0, 2)).toEqual(['/business/assistant/press/', { item: 7, round: 2, button: 'ok' }])
   expect(wrapper.find('.mascot-card').exists()).toBe(false)
   expect(wrapper.text()).toContain('已登记')
+})
+
+it('要填表的事：说不准时列出来选，选定后打开表单由本人提交，保存后回到对话', async () => {
+  await render()
+  const run = vi.fn().mockResolvedValue({ text: '已打开“编辑”。', command: { title: '编辑', subject: 'C2', path: '/business/partners/2/', fields: [{ key: 'name', label: '名称' }], initial: { name: '乙' } } })
+  vi.mocked(begin).mockResolvedValueOnce({ text: '是哪一条？', choices: [{ label: '乙精机', run }] })
+  vi.mocked(write).mockResolvedValueOnce(state({ reply: '我来打开对应的表单。', form: '改精机资料' }))
+  await wrapper.get('textarea').setValue('改精机资料')
+  await wrapper.get('form').trigger('submit')
+  await vi.waitFor(() => expect(wrapper.find('.mascot-choices button').exists()).toBe(true))
+  expect(begin).toHaveBeenCalledWith('改精机资料')
+  await wrapper.get('.mascot-choices button').trigger('click')
+  await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ActionDialog' }).exists()).toBe(true))
+  expect(wrapper.find('.mascot-panel').exists()).toBe(false)
+  wrapper.findComponent({ name: 'ActionDialog' }).vm.$emit('saved', { code: 'C2' })
+  await flushPromises()
+  expect(wrapper.text()).toContain('办好了：编辑 · C2')
+})
+
+it('只把站内路径变成链接', async () => {
+  vi.mocked(write).mockResolvedValue(state({ intro: '[打开甲](/projects/3) [坏的](//evil.test) [外链](https://evil.test)' }))
+  await render()
+  expect(wrapper.findAll('.bubble a').map(link => link.attributes('href'))).toEqual(['/projects/3'])
+})
+
+it('一次拖进来很多文件：逐份识别，没成的留下重发且不会办两次', async () => {
+  await render()
+  vi.mocked(write).mockClear()
+  const files = [new File(['a'], '送货单.jpg'), new File(['b'], '供应商名单.xlsx'), new File(['c'], '说明.exe')]
+  vi.mocked(write).mockResolvedValueOnce(state({ reply: '请核对卡片' })).mockRejectedValueOnce(new Error('网络断开'))
+  await wrapper.get('.mascot-panel').trigger('drop', { dataTransfer: { items: [], files } })
+  await flushPromises()
+  expect(wrapper.get('.mascot-error').text()).toContain('说明.exe')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(vi.mocked(write)).toHaveBeenCalledTimes(2)
+  expect(wrapper.text()).toContain('2 份都看过了，1 份没有办成')
+  expect(wrapper.get('.mascot-picked').text()).toContain('供应商名单.xlsx')
+  const key = vi.mocked(write).mock.calls[1]![2]
+  expect(key).not.toBe(vi.mocked(write).mock.calls[0]![2])
+  expect(sort([new File([''], '.DS_Store'), new File([''], '~$表.xlsx'), new File([''], '表.xlsx')])).toMatchObject({ files: [{ name: '表.xlsx' }], skipped: [] })
 })

@@ -17,6 +17,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import ADMIN, ALL_ROLES, has_role, require_role
 
 from ...models import AssistantSkill, ChatMessage
+from .. import ai_documents, sheets
 from ..common import audit, fields, save
 from ..paper_reading import _object
 from .catalog import SKILLS, Skill
@@ -44,6 +45,10 @@ DRAFT = _object(
 
 def _usable(user, roles):
     return not roles or has_role(user, set(roles))
+
+
+def usable(user, skill):
+    return _usable(user, skill.roles)
 
 
 def _own(user):
@@ -127,10 +132,12 @@ def _row(row):
 def _unanswered():
     """最近 90 天助手答不上来的问题，问得多的在前；写成技能以后就答得上来了。只给管理员看，不写是谁问的。"""
     from .guide import NOT_FOUND
+    from .talk import PUZZLED
 
     texts = {}
     since = timezone.now() - timedelta(days=90)
-    rows = ChatMessage.objects.filter(created_at__gte=since, reply__contains=NOT_FOUND[:20]).order_by('-pk')
+    kind = Q(reply__contains=NOT_FOUND[:20]) | Q(reply__contains=PUZZLED)
+    rows = ChatMessage.objects.filter(kind).order_by('-pk')
     for text in rows.values_list('text', flat=True)[:500]:
         text = text.strip()[:200]
         texts[text] = texts.get(text, 0) + 1
@@ -155,7 +162,11 @@ def listing(user):
             if _usable(user, skill.roles)
         ],
     }
-    return {**result, 'unanswered': _unanswered()} if admin else result
+    if not admin:
+        return result
+    from . import guide, terms
+
+    return {**result, 'unanswered': _unanswered(), 'terms': terms.listing(), 'chapters': len(guide.sections())}
 
 
 # ---- 维护 ----
@@ -227,11 +238,44 @@ def remove(actor, key, pk):
     )
 
 
-def draft(user, data):
+def _material(data, upload):
+    """要整理的原文：粘贴的文字，或一份文件。返回 (几段内容, 每段的图片, 文件名)。"""
+    if upload is None:
+        return [f'原文：\n{_text(data, "text", "制度或流程原文", SOURCE)}'], None, ''
+    source = sheets.read(upload)
+    if not ai.status()['documents']:
+        raise ValidationError({'file': '管理员还没有允许把文件发给 AI 服务商，请改为粘贴文字。'})
+    if source.kind == sheets.TABLE and not source.pages:
+        text = '\n'.join('\t'.join(map(str, row)) for rows in source.sheets.values() for row in rows)
+    elif source.pages:
+        text = '\n'.join(source.pages)
+    else:
+        pages = ai_documents.pages(source)
+        parts = [pages[at : at + 4] for at in range(0, len(pages), 4)]
+        return (
+            [f'原文见图片，共 {len(part)} 页。' for part in parts],
+            [[(page.mime, page.image) for page in part] for part in parts],
+            source.name,
+        )
+    if len(text) > SOURCE * 5:
+        raise ValidationError({'file': f'文件太长，一次最多 {SOURCE * 5} 字，请拆开上传。'})
+    return [f'原文：\n{text[at : at + SOURCE]}' for at in range(0, len(text), SOURCE)], None, source.name
+
+
+def draft(user, data, upload=None):
     require_role(user, ADMIN)
-    text = _text(data, 'text', '制度或流程原文', SOURCE)
+    contents, images, name = _material(data, upload)
     try:
-        rows = ai.ask(DRAFT_RULES, [f'原文：\n{text}'], DRAFT, actor=user, purpose='skills')[0]['skills'][:20]
+        answers = ai.ask(
+            DRAFT_RULES,
+            contents,
+            DRAFT,
+            actor=user,
+            purpose='skills',
+            source=name,
+            images=images,
+            document=bool(name),
+        )
     except ai.AIError as exc:
         raise ValidationError(exc.message) from exc
     known = set(AssistantSkill.objects.values_list('title', flat=True))
@@ -243,7 +287,7 @@ def draft(user, data):
                 'body': row['body'].strip()[:BODY],
                 'exists': title in known,
             }
-            for row in rows
+            for row in [row for answer in answers for row in answer['skills'][:20]]
             if (title := row['title'].strip()[:60]) and row['body'].strip()
         ]
     }

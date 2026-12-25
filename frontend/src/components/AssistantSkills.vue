@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { read, write } from '../api'
+import { DOING, NEW } from '../doing'
 import { roleLabels } from '../session'
 import type { Row } from '../types'
 import { message, requestKey } from '../utils/request'
@@ -16,6 +17,8 @@ const formError = ref('')
 const saving = ref(false)
 const drafting = ref(false)
 const source = ref<string | null>(null)
+const paper = ref<File | null>(null)
+const operations = Object.values(DOING).reduce((sum, entry) => sum + entry.names.length, 0) + Object.values(NEW).flat().length
 const drafts = ref<Row[]>([])
 const filter = ref('')
 let key = requestKey()
@@ -62,23 +65,33 @@ async function remove(row: Row) {
   } catch (e) { error.value = message(e) }
 }
 async function split() {
-  if (!source.value?.trim() || drafting.value) return
+  if ((!source.value?.trim() && !paper.value) || drafting.value) return
   drafting.value = true
   formError.value = ''
   try {
-    const result = await write('/business/assistant/skills/draft/', { text: source.value }, requestKey())
+    let payload: Row | FormData = { text: source.value }
+    if (paper.value) { payload = new FormData(); payload.append('file', paper.value) }
+    const result = await write('/business/assistant/skills/draft/', payload, requestKey())
+    paper.value = null
     drafts.value = result.skills
     source.value = null
     if (!result.skills.length) ElMessage.warning('没有整理出具体的做法，请换一段写得更具体的内容。')
   } catch (e) { formError.value = message(e) } finally { drafting.value = false }
+}
+async function forget(row: Row) {
+  try {
+    await write(`/business/assistant/terms/${row.id}/delete/`, {}, requestKey())
+    await load()
+  } catch (e) { error.value = message(e) }
 }
 const audience = (roles: string[]) => roles.length ? roles.map(role => roleLabels[role] || role).join('、') : '所有岗位'
 </script>
 
 <template>
   <section class="panel assistant-skills" aria-label="助手技能">
-    <header><h2>助手技能</h2><div><el-button @click="source = ''; formError = ''">粘贴制度，AI 整理</el-button><el-button type="primary" @click="edit(blank())">新增技能</el-button></div></header>
+    <header><h2>知识库和技能</h2><div><el-button @click="source = ''; paper = null; formError = ''">让 AI 学公司文件</el-button><el-button type="primary" @click="edit(blank())">新增技能</el-button></div></header>
     <p class="muted">小岗回答“怎么办”时先查这里。把公司自己的规定写成技能，例如“出差住宿标准”“急料找谁”，助手就按公司的说法回答。技能只用来回答，不会替人办理，也不会多给任何权限。</p>
+    <dl v-if="data" class="known" aria-label="小岗现在懂的"><div><dt>使用手册</dt><dd>{{ data.chapters }} 节</dd></div><div><dt>能打开填好的操作</dt><dd>{{ operations }} 种</dd></div><div><dt>内置技能</dt><dd>{{ data.built_in.length }} 条</dd></div><div><dt>公司技能</dt><dd>{{ data.company.length }} 条</dd></div><div><dt>公司叫法</dt><dd>{{ data.terms.length }} 个</dd></div></dl>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
 
     <template v-if="drafts.length">
@@ -94,8 +107,13 @@ const audience = (roles: string[]) => roles.length ? roles.map(role => roleLabel
         <article v-for="row in data.unanswered" :key="row.text"><div>{{ row.text }}<span v-if="row.count > 1" class="muted">（问了 {{ row.count }} 次）</span></div><span class="skill-actions"><el-button size="small" @click="edit(blank({ when: row.text }))">写成技能</el-button></span></article>
       </template>
       <h3>公司技能（{{ data.company.length }}）</h3>
-      <p v-if="!data.company.length" class="muted">还没有。可以把现成的制度粘贴进来，让 AI 拆成几条再核对。</p>
+      <p v-if="!data.company.length" class="muted">还没有。可以上传现成的制度，让 AI 拆成几条再核对。</p>
       <article v-for="row in data.company" :key="row.id"><div><strong>{{ row.title }}</strong><span v-if="!row.enabled" class="muted">（已停用）</span><p class="muted">{{ audience(row.roles) }}{{ row.when ? ` · ${row.when}` : '' }}</p></div><span class="skill-actions"><el-button size="small" @click="change(row)">修改</el-button><el-button size="small" @click="remove(row)">删除</el-button></span></article>
+      <details>
+        <summary>公司叫法（{{ data.terms.length }}）</summary>
+        <p class="muted">员工说的简称、俗名没对上时，在表单里选定并保存一次，小岗就记住了。记错的删掉。</p>
+        <article v-for="row in data.terms" :key="row.id"><div>“{{ row.phrase }}” → {{ row.label }}<span class="muted">（{{ row.kind }}）</span></div><span class="skill-actions"><el-button size="small" @click="forget(row)">删除</el-button></span></article>
+      </details>
       <details>
         <summary>内置技能（{{ data.built_in.length }}）</summary>
         <input v-model="filter" class="skill-filter" placeholder="筛选" aria-label="筛选内置技能" />
@@ -114,16 +132,21 @@ const audience = (roles: string[]) => roles.length ? roles.map(role => roleLabel
       </form>
       <template #footer><el-button @click="form = null">取消</el-button><el-button type="primary" native-type="submit" form="skill-form" :loading="saving">保存</el-button></template>
     </el-dialog>
-    <el-dialog v-if="source !== null" :model-value="true" title="粘贴制度，AI 整理" width="min(640px, 94vw)" append-to-body :close-on-click-modal="false" @close="source = null">
-      <p class="muted">把制度、流程或操作说明的文字粘贴进来，AI 拆成几条草稿，核对后才保存。内容会发给你们选的 AI 服务商，工资、账号密码等不要粘贴。</p>
-      <textarea v-model="source" class="skill-source" rows="12" maxlength="20000" aria-label="制度或流程原文" />
+    <el-dialog v-if="source !== null" :model-value="true" title="让 AI 学公司文件" width="min(640px, 94vw)" append-to-body :close-on-click-modal="false" @close="source = null">
+      <p class="muted">上传制度、作业指导、流程说明（PDF、Word、表格或照片），或把文字粘贴进来，AI 拆成几条草稿，核对后才保存。内容会发给你们选的 AI 服务商，工资、账号密码等不要放进来。</p>
+      <input type="file" accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.jpg,.jpeg,.png" aria-label="选择公司文件" @change="paper = ($event.target as HTMLInputElement).files?.[0] || null" />
+      <textarea v-model="source" class="skill-source" :disabled="Boolean(paper)" placeholder="或在这里粘贴文字" rows="10" maxlength="20000" aria-label="制度或流程原文" />
       <el-alert v-if="formError" :title="formError" type="error" :closable="false" role="alert" />
-      <template #footer><el-button @click="source = null">取消</el-button><el-button type="primary" :loading="drafting" :disabled="!source.trim()" @click="split">整理</el-button></template>
+      <template #footer><el-button @click="source = null">取消</el-button><el-button type="primary" :loading="drafting" :disabled="!source.trim() && !paper" @click="split">整理</el-button></template>
     </el-dialog>
   </section>
 </template>
 
 <style scoped>
+.known { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 12px 0 0; }
+.known dt { color: var(--ink-4); font-size: 13px; }
+.known dd { margin: 0; font-size: 18px; font-weight: 600; }
+.skill-source { margin-top: 10px; }
 .assistant-skills header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .assistant-skills h2 { margin: 0; }
 .assistant-skills h3 { margin: 20px 0 4px; font-size: 15px; }
