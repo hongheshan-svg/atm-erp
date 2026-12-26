@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from django.db.models import Sum
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core import ai
 from apps.core.permissions import (
@@ -191,6 +191,14 @@ def _visible_projects(user):
     """本人可见、还在做的项目。备库项目不是现场项目。"""
     queryset = projects_for(user, Project.objects.filter(status__in=OPEN, is_stock_pool=False))
     return list(queryset.select_related('customer', 'manager').prefetch_related('members').order_by('-pk'))
+
+
+def seen_projects(user):
+    """同上；没有项目权限的岗位（人事、部分销售）返回空，不当成出错。"""
+    try:
+        return _visible_projects(user)
+    except PermissionDenied:
+        return []
 
 
 def _match_project(phrase, projects):
