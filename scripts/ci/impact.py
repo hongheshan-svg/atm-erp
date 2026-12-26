@@ -36,6 +36,7 @@ MODULE_FILES = {
     'projects': (
         'trade',
         'open_items',
+        'delivery_corrections',
         'shipping-options',
         'weekly_report',
         'WeeklyReport',
@@ -185,6 +186,7 @@ MODULE_FILES = {
     'inventory': (
         'trade',
         'open_items',
+        'delivery_corrections',
         'buy_kinds',
         'boss_approval',
         'boss_approvals',
