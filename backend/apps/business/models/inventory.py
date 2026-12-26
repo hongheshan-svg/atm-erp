@@ -67,6 +67,8 @@ class StockMove(ImmutableLedger):
     task = models.ForeignKey('Task', models.PROTECT, null=True, blank=True)
     purchase_line = models.ForeignKey('PurchaseLine', models.PROTECT, null=True, blank=True)
     source = models.ForeignKey('self', models.PROTECT, null=True, blank=True, related_name='returns')
+    # 采购退货登记错了：撤销时追加一条方向相反的流水，指向被撤销的那条。
+    undoes = models.OneToOneField('self', models.PROTECT, null=True, blank=True, related_name='undone_by')
     # 领料流水所属领料单；领料单上线前的历史领料和其他类型流水为空。
     slip = models.ForeignKey(IssueSlip, models.PROTECT, null=True, blank=True, related_name='moves')
     kind = models.CharField(max_length=30, choices=Kind.choices)

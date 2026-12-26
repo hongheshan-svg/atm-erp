@@ -165,6 +165,20 @@ def _due_dates(user, payload, logs, before):
     return f'{project.code} {project.name} 收款到期日延后', '；'.join([*lines, f'原因：{later[0][3]}'])
 
 
+def _restart_due_dates(user, payload, logs, before):
+    """撤销发货或验收后，收款到期日会按重新登记的日期再算，等于可以往后延，所以同样要批。"""
+    undone = [log for log in logs if log.operation == 'entry.trigger_undo']
+    if not undone:
+        return None
+    entries = Entry.objects.select_related('project').in_bulk([_pk(log) for log in undone])
+    project = entries[_pk(undone[0])].project
+    lines = [f'{row.title} {row.amount:,.2f} 元（现到期 {row.due_date}）' for row in entries.values()]
+    return (
+        f'{project.code} {project.name} 撤销发货或验收，收款重新起算',
+        '；'.join([*lines, f'原因：{undone[0].detail["reason"]}']),
+    )
+
+
 def _agreement(user, payload, logs, before):
     d = logs[-1].detail
     supplier, item = Partner.objects.get(pk=d['supplier']), Item.objects.get(pk=d['item'])
@@ -200,6 +214,11 @@ def _reverse(user, payload, logs, before):
 def _party(row):
     name = getattr(row, 'counterparty', '') or getattr(getattr(row, 'partner', None), 'name', '')
     return f'{name}，' if name else ''
+
+
+def _unpay(user, payload, logs, before):
+    d = logs[-1].detail
+    return f'撤销报销核付 {d["code"]}', f'金额 {Decimal(d["amount"]):,.2f} 元。原因：{d["reason"]}'
 
 
 def _void(label, model_name, number, amount):
@@ -287,7 +306,9 @@ def _replay(operation, actor, key, p):
         banking,
         bills,
         budgets,
+        delivery_corrections,
         delivery_ledger,
+        expenses,
         finance,
         hr_payroll,
         hr_quota,
@@ -305,10 +326,14 @@ def _replay(operation, actor, key, p):
         'hrcompoff.adjust': lambda: hr_quota.adjust_comp_off(actor, key, data),
         'entry.due_date': lambda: finance.adjust_due_date(actor, key, data['entry'], data['data']),
         'delivery.ship_date': lambda: delivery_ledger.correct_ship_date(actor, key, data['delivery'], data['data']),
+        'delivery.undo_accept': lambda: delivery_corrections.undo_accept(actor, key, data['delivery'], data['data']),
+        'delivery.undo_ship': lambda: delivery_corrections.undo_ship(actor, key, data['delivery'], data['data']),
+        'delivery.undo_finish': lambda: delivery_corrections.undo_finish(actor, key, data['delivery'], data['data']),
         'project.delay': lambda: schedules.delay(actor, key, p['sale'], data),
         'price_agreement.create': lambda: inquiries.save_agreement(actor, key, p),
         'project.budget': lambda: budgets.revise(actor, key, p['project'], data),
         'payment.reverse': lambda: finance.reverse(actor, key, data['data']['payment'], data['data']['data']),
+        'expenseclaim.unpay': lambda: expenses.unpay_claim(actor, key, p['id'], {'reason': p['reason']}),
         'invoice.void': lambda: invoices.void_invoice(actor, key, p['invoice'], {'reason': p['reason']}),
         'bank.void': lambda: banking.void(actor, key, p['id'], data),
         'bill.void': lambda: bills.void(actor, key, p['id'], data),
@@ -330,10 +355,14 @@ GUARDS = {
     'hrcompoff.adjust': ('boss_people', _comp_off),
     'entry.due_date': ('boss_due_date', _due_dates),
     'delivery.ship_date': ('boss_due_date', _due_dates),
+    'delivery.undo_accept': ('boss_due_date', _restart_due_dates),
+    'delivery.undo_ship': ('boss_due_date', _restart_due_dates),
+    'delivery.undo_finish': ('boss_due_date', _restart_due_dates),
     'project.delay': ('boss_due_date', _due_dates),
     'price_agreement.create': ('boss_price_agreement', _agreement),
     'project.budget': ('boss_budget', _budget),
     'payment.reverse': ('boss_reversal', _reverse),
+    'expenseclaim.unpay': ('boss_reversal', _unpay),
     'invoice.void': ('boss_reversal', _void('发票', 'Invoice', 'invoice_number', 'amount')),
     'bank.void': ('boss_reversal', _void('银行流水', 'BankRecord', 'reference', 'amount')),
     'bill.void': ('boss_reversal', _void('承兑汇票', 'AcceptanceBill', 'bill_no', 'amount')),

@@ -44,7 +44,9 @@ async function revealTab() {
   await revealActiveTab(() => tabsRef.value)
 }
 const projectMoney = computed(() => project.value ? (project.value.can_read_money ?? money()) : money())
-const allowedTabs = computed(() => ['progress', 'tasks', 'bom', ...(purchaseReader() ? ['purchases'] : []), ...(project.value?.requires_delivery === false ? [] : ['deliveries']), ...(projectMoney.value ? ['finance', 'cost'] : []), 'documents'])
+// 代采购项目没有 BOM 和台数，发的是货物。
+const trade = computed(() => project.value?.project_type === 'trade')
+const allowedTabs = computed(() => ['progress', 'tasks', ...(trade.value ? [] : ['bom']), ...(purchaseReader() ? ['purchases'] : []), ...(project.value?.requires_delivery === false ? [] : ['deliveries']), ...(projectMoney.value ? ['finance', 'cost'] : []), 'documents'])
 const initialTab = String(route.query.tab || sessionStore.get(`project-tab-${id}`) || 'tasks')
 const tab = ref(allowedTabs.value.includes(initialTab) ? initialTab : 'tasks')
 // 概览默认收起，任务 / BOM / 成本紧跟页头；展开过的用户在本机沿用自己的选择（storage 已内置 try/catch）。
@@ -71,7 +73,7 @@ const dueFlag = computed(() => {
   return flag?.risk ? flag.text : ''
 })
 // 收起时的一行摘要，交期单独成段以便标红；合同金额与四宫格一样只在 money() 通过时才拼进来。
-const briefHead = computed(() => project.value && project.value.requires_delivery !== false ? `${project.value.equipment_quantity} 台 · ` : '')
+const briefHead = computed(() => project.value && project.value.requires_delivery !== false && !trade.value ? `${project.value.equipment_quantity} 台 · ` : '')
 const briefDue = computed(() => project.value ? `交期 ${project.value.due_date || '未设置'}${dueFlag.value ? ` ${dueFlag.value}` : ''}` : '')
 const briefTail = computed(() => project.value && projectMoney.value && project.value.requires_delivery !== false ? ` · ${project.value.has_sale === false ? contractText.value : `合同 ${contractText.value}`}` : '')
 const memberNames = computed((): string[] | null => Array.isArray(project.value?.member_names) ? project.value!.member_names : null)
@@ -94,7 +96,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', measureRequirement))
 const readinessVisible = computed(() => Boolean(project.value && manager() && project.value.can_manage !== false && ['active', 'delivering', 'warranty'].includes(project.value.status)))
 // 交付页签里的「登记发货」与页头「项目操作」同一条件。
 const canShip = computed(() => Boolean(project.value && actionNames('projects', project.value).includes('发货')))
-const deliveryEmpty = computed(() => canShip.value
+const deliveryEmpty = computed(() => trade.value ? '尚未发货。采购到货并领料出库后登记发货；供应商直发的，客户签收后登记。' : canShip.value
   ? '尚未发货。完成设计、装配、调试任务后在此登记发货；每批发货会自动生成安装和验收任务。'
   : '尚未发货。发货由项目经理登记，每批发货会自动生成安装和验收任务。')
 const command = ref<Command | null>(null)
@@ -180,7 +182,7 @@ onMounted(load)
     <p v-if="project.project_type === 'presale' && !finished" class="muted"><template v-if="project.pending_sale_code">已关联待签销售单 {{ project.pending_sale_code }}，销售签约时将沿用本项目和已有排期。</template><template v-else>项目经理可在项目列表关联待签销售单，也可由销售签约时选择「售前项目转正式」，搜索 {{ project.code }}。</template></p>
     <div v-show="overview">
     <section class="project-summary">
-      <div v-if="project.requires_delivery !== false">
+      <div v-if="project.requires_delivery !== false && !trade">
         <small>设备数量</small><strong>{{ project.equipment_quantity }} 台</strong>
       </div>
       <div>
@@ -234,7 +236,7 @@ onMounted(load)
           :params="{ task__project: id }"
           :revision="revision"
           @changed="load" /></template></ModuleTabs></el-tab-pane
-      ><el-tab-pane label="BOM" name="bom" lazy
+      ><el-tab-pane v-if="!trade" label="BOM" name="bom" lazy
         ><BOMDemand
           v-if="tab === 'bom'"
           :project-id="id"
@@ -259,7 +261,7 @@ onMounted(load)
           :revision="revision"
           @changed="load" /></el-tab-pane
       ><el-tab-pane v-if="project.requires_delivery !== false" label="交付与售后" name="deliveries" lazy
-        ><ModuleTabs :parent-tab="tab" v-if="tab === 'deliveries'" :tabs="deliveryTabs" :storage-key="`project-${id}-deliveries`"><template #deliveries><div v-if="canShip" class="tab-actions"><el-button type="primary" @click="act('发货')">登记发货</el-button><span class="muted">每批发货自动生成本批安装和验收任务；安装完成后在下方批次上登记验收。</span></div><ResourcePanel
+        ><ModuleTabs :parent-tab="tab" v-if="tab === 'deliveries'" :tabs="deliveryTabs" :storage-key="`project-${id}-deliveries`"><template #deliveries><div v-if="canShip" class="tab-actions"><el-button type="primary" @click="act('发货')">登记发货</el-button><span class="muted">{{ trade ? '可分批发货。从仓库发的，客户签收后在下方批次上登记验收；供应商直发的，登记时一并完成签收。' : '每批发货自动生成本批安装和验收任务；安装完成后在下方批次上登记验收。' }}</span></div><ResourcePanel
           resource="deliveries"
           title="交付批次"
           :params="{ project: id }"
@@ -293,7 +295,7 @@ onMounted(load)
           :project-id="id"
           :revision="revision"
           @changed="load" /></el-tab-pane></el-tabs
-    ><ActionDialog :command="command" @close="command = null" @saved="load"
+    ><ActionDialog :command="command" @replace="command = $event" @close="command = null" @saved="load"
   /></template
   ><!-- 首次读取项目前给出加载占位，不让整页空白。 --><el-skeleton v-else-if="!error" class="project-loading" :rows="8" animated aria-label="正在加载项目" />
 </template>

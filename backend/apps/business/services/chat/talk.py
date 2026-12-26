@@ -31,6 +31,7 @@ from ...task_milestones import AUTOMATIC
 from .. import ask_data, field_notes, hr
 from ..ai_documents import _plain
 from ..autopilot.base import child_key
+from ..batch_approval import APPROVERS
 from ..delivery_notes import NOTE_ROLES
 from ..paper_reading import _key, _object
 from ..task_supervision import supervised_tasks
@@ -40,7 +41,7 @@ from .items import CONFIRM, OPEN, offer
 
 KINDS = (
     'query', 'howto', 'record', 'done', 'leave', 'issue', 'return', 'report', 'ship', 'slip', 'due', 'stocktake', 'quote',
-    'card', 'open', 'remind', 'do', 'other',
+    'card', 'open', 'remind', 'do', 'why', 'undo', 'other',
 )  # fmt: skip
 # 这几样可以从前面几句话里接过来；数量、日期一定要这一句说的。
 CARRIED = ('project', 'task', 'item', 'place')
@@ -57,6 +58,8 @@ RULES = (
     'ship 说设备已经发货、要登记发货；slip 要某个项目给客户的送货单；due 供应商说了新的到货日期、要改采购交期；stocktake 要盘点仓库；quote 要给客户报价；'
     'card 要处理、批准或不同意某张等他办的单据；open 要打开或进入某个项目、页面；remind 要到时候提醒他做某件事；'
     'do 要在系统里新建、修改、作废、核销某张单据或资料，上面各类都不合适时用，例如改计划日期、下采购单、结项、登记费用、改客户资料；'
+    'why 问某个项目或某张单据为什么办不了、卡在哪一步、还差什么（问一般规定的用 howto）；'
+    'undo 发货、验收登记错了要撤销（只改发货日期的用 do）；'
     'other 以上都不是。拿不准写 other。\n'
     '2. excerpt 照抄这件事对应的完整原话，不要改写。\n'
     '3. task、project、item、count、start、end、length、place、reason 只能照抄原话里的词，没有就填空字符串。'
@@ -110,6 +113,10 @@ HELP = (
     (ALL_ROLES, '**到时提醒**：提醒我周五上午 10 点给客户回电话'),
     (ALL_ROLES, '**打开页面**：打开 A 项目'),
     (ALL_ROLES, '**查数据**：A 项目还缺哪些料'),
+    (ALL_ROLES, '**查卡在哪**：A 项目为什么发不了货，PO123 走到哪一步了'),
+    (MANAGERS, '**登错了撤销**：A 项目发货登错了，撤销'),
+    (MANAGERS, '**代采购签收**：把客户签收单拍给我，发货、到货和签收一起登记'),
+    (APPROVERS, '**一起批**：日常单据全部批准'),
     (ALL_ROLES, '**问操作**：审批到哪一步了，我按使用手册和公司技能告诉你'),
 )
 
@@ -141,11 +148,15 @@ def ask_again(text):
 
 def listen(user, words, before=()):
     """返回要回给本人的话；需要确认的另外建卡片。"""
-    from . import customers
+    from . import batch, customers, diagnose, fixes
 
     new = customers.SPOKEN.fullmatch(words.strip())
     if new:
         return customers.propose(user, new[1])
+    # 说得明白的不用经过 AI：查状态、撤销、一起批。
+    direct = batch.spoken(user, words) or fixes.spoken(user, words) or diagnose.spoken(user, words)
+    if direct:
+        return direct
     if not ai.status()['ready']:
         found = guide.excerpt(user, words) if guide.ASKING.search(words) else ''
         if found:
@@ -205,6 +216,16 @@ def listen(user, words, before=()):
             continue
         if row['kind'] == 'return':
             back.append(row)
+            continue
+        if row['kind'] == 'why':
+            replies.append(diagnose.safe(user, full, row['project']) or guide.answer(user, full))
+            continue
+        if row['kind'] == 'undo':
+            undone = fixes.request(user, full, row['project'])
+            if undone:
+                replies.append(undone)
+            else:
+                form = form or full
             continue
         if row['kind'] == 'howto':
             replies.append(guide.answer(user, row['excerpt'] or words))

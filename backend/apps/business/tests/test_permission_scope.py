@@ -417,6 +417,8 @@ PUBLIC = {
 # 窄岗位账号（只做人事行政、只做销售）读得到的无参数接口。新增接口对它们可读时须确认属于其职责后再更新。
 NARROW_ROLE_ROUTES = {
     'hr_admin': {
+        # 行政人事审批非项目报销，待批清单只列本人能批的。
+        'api/business/batch-approvals/',
         'api/business/partners/',
         # 可维护供应商档案，要能看到并撤回自己登记的收款账号改动。
         'api/business/partner-bank-changes/',

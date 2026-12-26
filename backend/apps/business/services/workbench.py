@@ -48,21 +48,58 @@ class Plain:
         self.data = list(rows)
 
 
+def approvable_purchases(user, purchases):
+    """等本人批准的采购，和其中本人申请、只能由管理员例外批准的；工作台与批量审批共用。"""
+    approvals = purchases.filter(
+        status='submitted', project__in=projects_for(user, Project.objects.all(), PURCHASE_APPROVERS)
+    )
+    # 已过一级审批、待终审的单子只给能终审的人：本项目经理岗位，且不是一级审批人本人（管理员可例外终审）。
+    final = Q(first_approved_by__isnull=False)
+    if has_role(user, MANAGERS):
+        approvals = approvals.exclude(
+            final & ~Q(project__in=projects_for(user, Project.objects.all(), MANAGERS, stock_pool=True))
+        )
+    else:
+        approvals = approvals.exclude(final)
+    if not has_role(user, boss_approval.DECIDERS):
+        # 超过总经理审批金额的，一级批过以后只留给总经理。
+        for_boss = [
+            row.pk
+            for row in approvals.filter(final)
+            if boss_approval.purchase_line(row, purchase_total(row)) is not None
+        ]
+        approvals = approvals.exclude(pk__in=for_boss)
+    if not has_role(user, ADMIN):
+        approvals = approvals.exclude(final & Q(first_approved_by=user))
+    # 后端禁止申请人（创建、最近提交或改过数量/单价的人）审批自己的采购；管理员可按例外批准，保留并标注。
+    mine = {pk for pk, applicants in applicants_by_purchase(approvals).items() if user.pk in applicants}
+    admin = has_role(user, ADMIN)
+    if not admin:
+        approvals = approvals.exclude(pk__in=mine)
+    return approvals, mine
+
+
 def handover_projects(user):
     """本人负责、已签约执行但还没排任务或没建 BOM 的项目：签约交接后项目经理第一件要做的事。"""
     tasks = Task.objects.filter(project=OuterRef('pk')).exclude(status='cancelled')
     projects = (
         Project.objects.filter(manager=user, status='active')
         .annotate(has_tasks=Exists(tasks), has_bom=Exists(BOMLine.objects.filter(project=OuterRef('pk'))))
-        .filter(Q(has_tasks=False) | Q(has_bom=False))
+        .annotate(has_purchase=Exists(PurchaseOrder.objects.filter(project=OuterRef('pk')).exclude(status='cancelled')))
+        .filter(
+            # 代采购项目没有 BOM 也不强制排任务，只提醒还没下采购的。
+            Q(project_type=Project.Type.TRADE, has_purchase=False)
+            | ~Q(project_type=Project.Type.TRADE) & (Q(has_tasks=False) | Q(has_bom=False))
+        )
         .order_by(F('due_date').asc(nulls_last=True), 'pk')
     )
     for project in projects:
         missing = [
             label
             for label, absent in (
-                ('任务计划', not project.has_tasks),
-                ('BOM', not project.has_bom),
+                ('采购', project.is_trade and not project.has_purchase),
+                ('任务计划', not project.is_trade and not project.has_tasks),
+                ('BOM', not project.is_trade and not project.has_bom),
                 ('预算', project.budget_materials is None),
             )
             if absent
@@ -489,32 +526,8 @@ def summary(request):
         return not selected_bucket or selected_bucket == name
 
     if has_role(user, PURCHASE_APPROVERS) and wanted('approvals'):
-        approvals = purchases.filter(
-            status='submitted', project__in=projects_for(user, Project.objects.all(), PURCHASE_APPROVERS)
-        )
-        # 已过一级审批、待终审的单子只给能终审的人：本项目经理岗位，且不是一级审批人本人（管理员可例外终审）。
-        final = Q(first_approved_by__isnull=False)
-        if has_role(user, MANAGERS):
-            approvals = approvals.exclude(
-                final & ~Q(project__in=projects_for(user, Project.objects.all(), MANAGERS, stock_pool=True))
-            )
-        else:
-            approvals = approvals.exclude(final)
-        if not has_role(user, boss_approval.DECIDERS):
-            # 超过总经理审批金额的，一级批过以后只留给总经理。
-            for_boss = [
-                row.pk
-                for row in approvals.filter(final)
-                if boss_approval.purchase_line(row, purchase_total(row)) is not None
-            ]
-            approvals = approvals.exclude(pk__in=for_boss)
-        if not has_role(user, ADMIN):
-            approvals = approvals.exclude(final & Q(first_approved_by=user))
-        # 后端禁止申请人（创建、最近提交或改过数量/单价的人）审批自己的采购；管理员可按例外批准，保留并标注。
-        mine = {pk for pk, applicants in applicants_by_purchase(approvals).items() if user.pk in applicants}
+        approvals, mine = approvable_purchases(user, purchases)
         admin = has_role(user, ADMIN)
-        if not admin:
-            approvals = approvals.exclude(pk__in=mine)
         # 整单反审和按次冲回的避嫌范围不同，均按服务端实际办理权限筛选，先筛再分页。
         candidates = pending_orders(purchases).filter(
             project__in=projects_for(user, Project.objects.all(), PURCHASE_APPROVERS)

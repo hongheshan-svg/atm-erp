@@ -21,7 +21,19 @@ from apps.core.permissions import (
     require_role,
 )
 
-from ..models import BOMLine, Entry, IssueSlip, Item, Project, PurchaseLine, PurchaseOrder, Stock, StockMove, Task
+from ..models import (
+    BOMLine,
+    Entry,
+    IssueSlip,
+    Item,
+    Project,
+    PurchaseLine,
+    PurchaseOrder,
+    PurchaseWarranty,
+    Stock,
+    StockMove,
+    Task,
+)
 from . import buy_kinds
 from .bom import (
     BOM_STATES,
@@ -53,6 +65,7 @@ from .common import (
     state,
     text,
 )
+from .open_items import material_issued, waiting_items
 from .procurement_rules import require_stock_review, reserved_release, rules, stock_roles
 
 
@@ -331,9 +344,13 @@ def bom_remaining_by_item(project, item_ids):
     return {item_id: total - used[item_id] for item_id, total in required.items()}
 
 
-def issue_task(project, data):
-    """领料关联的任务：须为本项目未完成任务；已验收或已结项项目只能凭售后任务领料（售后领料不占 BOM 剩余）。"""
+def issue_task(project, data, item_ids=()):
+    """领料关联的任务：须为本项目未完成任务；已验收或已结项项目只能凭售后任务领料（售后领料不占 BOM 剩余）。
+
+    带遗留发货时缺的料例外：验收后仍可照常领，不必为补发另开售后任务。"""
     task = lookup(Task, data['task'], 'task', project=project, status='open') if data.get('task') is not None else None
+    if project.status == 'warranty' and task is None and item_ids and waiting_items(project, item_ids):
+        return None
     if project.status in {'warranty', 'closed'} and (task is None or task.kind != 'service'):
         label = '已结项' if project.status == 'closed' else '已验收'
         raise ValidationError({'task': f'{label}项目领料必须关联未完成的售后任务。'})
@@ -376,10 +393,12 @@ def take_issue(
     over_bom_reason='',
     batch=None,
     date=None,
+    direct=False,
 ):
     """在已加锁的项目内按领料单出库一条：校验 BOM 剩余（售后任务或已说明原因的超 BOM 领料除外）、库存与共享到货，写库存流水和审计。
 
     batch 为多行领料共用的 IssueBatch；缺省（单行领料）时逐项查库。
+    direct 为供应商直发：货刚收进来就发走，不占用库房里的货，不做共享到货判断。代采购项目没有 BOM，不设领用上限。
     """
     task = slip.task
     service = task is not None and task.kind == 'service'
@@ -390,7 +409,7 @@ def take_issue(
         else (bom_remaining(project, source.item_id) if batch is None else batch.remaining[source.item_id])
     )
     over_bom_excess = ZERO
-    if not service and qty > remaining:
+    if not service and not project.is_trade and qty > remaining:
         if not allow_over_bom:
             raise Conflict(
                 f'{name}：领料超过 BOM 剩余需求，请先修订 BOM；如确属装配损耗补领、调试消耗或随设备备件，请勾选「允许超 BOM 领料」并填写原因。'
@@ -408,11 +427,15 @@ def take_issue(
         raise Conflict(f'{name}（{stock.location}）：可用库存不足，当前可用 {stock.quantity}，请刷新后重试。')
     value = take_value(stock, qty)
     action = f'领料（{name}）'
-    if batch is None:
+    if direct:
+        shared = []
+    elif batch is None:
         shared = shared_arrival(project, source.item_id, qty, confirm_shared, action)
     else:
         shared = batch.shared(source.item_id, qty, confirm_shared, action)
-    if batch is None:
+    if direct:
+        pass
+    elif batch is None:
         reserved_release(user, source.item_id, shared, project=project, quantity=qty)
     else:
         batch.reserved_release(user, source.item_id, shared, project, qty)
@@ -458,6 +481,8 @@ def take_issue(
     )
     if batch is not None:
         batch.took(source.item_id, qty, service)
+    if not service:
+        material_issued(user, project, source.item_id)
     return move
 
 
@@ -506,7 +531,7 @@ def issue(actor, key, data):
             raise Conflict('项目已结项，请先重新打开；过保收费售后领料请关联未完成的售后任务。')
         state(project, {'active', 'delivering', 'warranty', 'closed'})
         source = lookup(Stock, data.get('stock'), 'stock')
-        task = issue_task(project, data)
+        task = issue_task(project, data, [source.item_id])
         qty = number(data.get('quantity'), 'quantity', 3, positive=True)
         # 正常领料的说明选填，缺省记为动作名；退料、采购退货等纠错动作仍须写明原因。
         reason = text(data, 'reason', default='') or ('售后领料' if task and task.kind == 'service' else '项目领料')
@@ -619,7 +644,11 @@ def issue_batch(actor, key, data):
         )
         confirm_shared = confirmation(data)
         allow_over_bom, over_bom_reason = over_bom_options(data)
-        if data.get('task') is None and project.status == 'warranty':
+        chosen = Stock.objects.filter(
+            pk__in=[row['stock'] for row in rows(data) if str(row.get('stock', '')).isdecimal()]
+        )
+        items = list(chosen.values_list('item_id', flat=True)) if project.status == 'warranty' else []
+        if data.get('task') is None and project.status == 'warranty' and not (items and waiting_items(project, items)):
             # 按 BOM 领料没有任务栏，保持原来的 409；提示改用库存页勾选领料并选售后任务。
             raise Conflict(
                 '已验收项目领料必须关联未完成的售后任务：请在「现有库存」勾选物料批量领料，并选择该项目的售后任务。'
@@ -627,7 +656,7 @@ def issue_batch(actor, key, data):
         if data.get('task') is None and project.status == 'closed':
             raise Conflict('项目已结项，请先重新打开；过保收费售后领料请关联未完成的售后任务。')
         state(project, {'active', 'delivering', 'warranty', 'closed'})
-        task = issue_task(project, data)
+        task = issue_task(project, data, items)
         reason = text(data, 'reason', default='') or ('售后领料' if task and task.kind == 'service' else '项目领料')
         recipient = recipient_of(data)
         issued_on = move_date(data)
@@ -705,16 +734,16 @@ def return_material(actor, key, source_id, data):
         if qty + returned > -original.quantity:
             raise Conflict('退料数量超过原领料可退余量。')
         if original.task_id is None or original.task.kind != 'service':
-            from .execution import delivered_materials, shipped_quantity
+            from .execution import delivered_materials
 
-            if shipped_quantity(project):
+            if project.deliveries.exists():
                 required_total = (
                     BOMLine.objects.filter(project=project, item_id=original.stock.item_id).aggregate(
                         total=Sum('quantity')
                     )['total']
                     or ZERO
                 )
-                if required_total:
+                if required_total or project.is_trade:
                     required = delivered_materials(project).get(original.stock.item_id, ZERO)
                     if issued(project, original.stock.item_id) - qty < required:
                         raise Conflict('已交付设备对应的领料不能退回，请只退回未使用余料。')
@@ -797,15 +826,17 @@ def return_batch(actor, key, data):
                 )
 
         if non_service_by_item:
-            from .execution import delivered_materials, shipped_quantity
+            from .execution import delivered_materials
 
-            if shipped_quantity(project):
+            if project.deliveries.exists():
                 required_map = delivered_materials(project)
                 bom_items = set(
                     BOMLine.objects.filter(project=project, item_id__in=list(non_service_by_item))
                     .values_list('item_id', flat=True)
                     .distinct()
                 )
+                if project.is_trade:
+                    bom_items = set(non_service_by_item)
                 used_map = issued_by_item(project, list(bom_items))
                 for item_id in bom_items:
                     required = required_map.get(item_id, ZERO)
@@ -1096,4 +1127,79 @@ def return_purchase(actor, key, source_id, data):
 
     return project_action(
         actor, key, 'stock.return_purchase', source.project_id, {'source': source.pk, 'data': data}, WAREHOUSE, execute
+    )
+
+
+def undo_return_purchase(actor, key, move_id, data):
+    """采购退货登记错了：按原退货的数量、金额和供应商冲减原样加回，不改原流水。"""
+    source = lookup(StockMove, move_id, kind='purchase_return')
+
+    def execute(user, project):
+        from .supply import receiving_status
+
+        fields(data, {'reason'})
+        reason = text(data, 'reason', maximum=400)
+        state(project, {'active', 'delivering', 'warranty'})
+        move = get_object_or_404(StockMove.objects.select_related('source', 'stock'), pk=source.pk, project=project)
+        purchase = PurchaseOrder.objects.select_for_update().get(pk=move.purchase_line.purchase_id, project=project)
+        buy_kinds.require_purchase(user, purchase)
+        if move.undoes_id or StockMove.objects.filter(undoes=move).exists():
+            raise Conflict('这次退货已经撤销过了。')
+        if move.source.returns.filter(kind='receipt_reversal').exists():
+            raise Conflict('这批货的收货已经冲回，不能再撤销退货。')
+        if PurchaseWarranty.objects.filter(returned=move).exists():
+            raise Conflict('这次退货是按采购质保办理的，请在采购质保里处理。')
+        line = PurchaseLine.objects.select_for_update().get(pk=move.purchase_line_id, purchase=purchase)
+        entry = Entry.objects.select_for_update().get(purchase=purchase)
+        statement = (
+            entry.reconciliations.filter(kind='settlement', created_at__gt=move.created_at)
+            .exclude(status='void')
+            .first()
+        )
+        if statement:
+            raise Conflict(f'退货以后已有对账单 {statement.code}，请财务先作废对账单，再撤销退货。')
+        qty = -move.quantity
+        replaced = bool(move.remark)
+        if replaced:
+            waiting = line.quantity + line.replace_quantity - line.received_quantity - line.cancelled_quantity
+            if waiting - line.pending_quantity < qty or line.replace_quantity < qty:
+                raise Conflict('供应商补发的货已经收了，请先冲回那次收货，再撤销退货。')
+        stock = lock_stocks([move.stock.item_id], move.stock.location, user)[move.stock.item_id]
+        stock.quantity += qty
+        stock.value -= move.value
+        save(stock, user)
+        line.returned_quantity -= qty
+        if replaced:
+            line.replace_quantity -= qty
+        save(line, user)
+        entry.credit_amount -= move.supplier_credit
+        save(entry, user)
+        if replaced:
+            purchase.status = receiving_status(purchase.lines.all())
+            save(purchase, user)
+        undone = save(
+            StockMove(
+                stock=stock,
+                project=project,
+                purchase_line=line,
+                source=move.source,
+                undoes=move,
+                kind='purchase_return',
+                quantity=qty,
+                value=-move.value,
+                supplier_credit=-move.supplier_credit,
+                reason=f'撤销采购退货：{reason}',
+            ),
+            user,
+        )
+        return audit(user, 'stock.undo_return_purchase', undone, original=move.pk, reason=reason)
+
+    return project_action(
+        actor,
+        key,
+        'stock.undo_return_purchase',
+        source.project_id,
+        {'source': source.pk, 'data': data},
+        WAREHOUSE,
+        execute,
     )

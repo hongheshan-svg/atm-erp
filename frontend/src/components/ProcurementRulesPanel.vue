@@ -17,7 +17,7 @@ const dirty = computed(() => !!form.value && JSON.stringify(form.value) !== befo
 // 一个人就能改掉的重要事项，勾选后要总经理批准，批准后自动生效。
 const changes = [
   ['boss_people', '调薪、年假额度和调休调账', '人事或财务改谁的都要批，包括自己的。'],
-  ['boss_due_date', '应收到期日往后延', '包括合同延期顺延和更正发货日期。提前不用批。'],
+  ['boss_due_date', '应收到期日往后延', '包括合同延期顺延、更正发货日期，以及撤销发货或验收后重新起算。提前不用批。'],
   ['boss_price_agreement', '新增协议价', ''],
   ['boss_budget', '调高项目预算', '第一次设预算和调低不用批。'],
   ['boss_reversal', '冲销收付款、作废发票和流水', '包括收件目录的整份撤销。'],

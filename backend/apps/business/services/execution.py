@@ -35,8 +35,8 @@ from apps.core.permissions import (
     task_management_roles,
 )
 
-from ..models import BOMLine, Delivery, Entry, PurchaseOrder, StockMove, Task, TimeEntry
-from ..task_milestones import AUTOMATIC, DEFINITIONS, PHASES, PRE_SHIPMENT
+from ..models import BOMLine, Delivery, DeliveryPunchItem, Entry, PurchaseOrder, StockMove, Task, TimeEntry
+from ..task_milestones import AUTOMATIC, DEFINITIONS, PHASES, PRE_SHIPMENT, TRADE_NODES, TRADE_PHASES
 from . import buy_kinds
 from .bom import issued_by_item
 from .common import (
@@ -238,6 +238,15 @@ def proportional_plan(project, bom, shipped, qty, previous):
     return plan
 
 
+def default_plan(project, bom, shipped, qty, previous):
+    """不填配套清单时的本批计划；多单元项目分批发货必须填清单，返回 None。"""
+    if len({line.assembly_unit for line in project.bom_lines.all() if line.assembly_unit}) > 1:
+        if shipped + qty < project.equipment_quantity:
+            return None
+        return {line['item_id']: line['total'] - previous.get(line['item_id'], ZERO) for line in bom}
+    return proportional_plan(project, bom, shipped, qty, previous)
+
+
 def material_problem(line, previous, planned, final, issued):
     """一条 BOM 物料的累计配套是否成立；返回拒绝原因，None 表示成立。发货与推进检查共用。
 
@@ -263,6 +272,10 @@ def ship_checks(project):
     领料只能按「最少发 1 台」核算：同配置项目按比例、最后一台须覆盖剩余 BOM；多单元项目的本批清单
     在发货时才填写，此时只作提示。发货时服务端仍按实际填写内容逐项复核。
     """
+    if project.is_trade:
+        from .trade import ship_checks as trade_checks
+
+        return trade_checks(project)
     shipped = shipped_quantity(project)
     remaining = project.equipment_quantity - shipped
     next_batch = project.deliveries.count() + 1
@@ -400,7 +413,22 @@ def acceptance_checks(project):
             f'已验收 {total - len(pending)} / {total} 批',
             target={'tab': 'deliveries'},
         ),
+        punch_check(project, blocking=False),
     ]
+
+
+def punch_check(project, *, blocking=True):
+    """整改与遗留项：不影响客户验收，但没有关完不能结项。"""
+    left = DeliveryPunchItem.objects.filter(delivery__project=project, status='open').count()
+    return check(
+        'punch_items',
+        not left,
+        '整改与遗留项',
+        f'还有 {left} 项没有关闭' if left else '没有未关闭的整改或遗留项',
+        blocking=blocking,
+        target={'tab': 'deliveries'},
+        message=f'还有 {left} 项整改或遗留没有关闭，请在发货记录的「整改与遗留清单」处理后再结项。',
+    )
 
 
 def pending_sale_checks(project):
@@ -437,6 +465,7 @@ def close_checks(project, *, lock=False):
             target={'tab': 'deliveries'},
             message='项目尚未全部交付验收。',
         ),
+        punch_check(project),
         check(
             'purchases',
             not purchases,
@@ -464,7 +493,7 @@ def close_checks(project, *, lock=False):
     ]
 
     if not project.requires_delivery:
-        checks = [item for item in checks if item['key'] != 'deliveries']
+        checks = [item for item in checks if item['key'] not in {'deliveries', 'punch_items'}]
     return checks
 
 
@@ -482,6 +511,14 @@ def readiness(user, project):
         and shipped_quantity(project) < project.equipment_quantity
     ):
         result['ship'] = ship_checks(project)
+        if project.is_trade:
+            from .trade import goods
+
+            result['goods'] = goods(user, project)
+        else:
+            from .open_items import preview
+
+            result['open_items'] = preview(project, result['ship'])
         if project_allowed(user, project, MONEY_READERS):
             result['ship'].append(receivable_check(project))
         from .boss_approval import is_boss, shipment_state
@@ -580,10 +617,14 @@ def task_values(project, data):
         )
     if not project.requires_delivery and (kind in {'shipping', 'site'} or data.get('batch_no') not in (None, '')):
         raise ValidationError({'kind': '当前项目无需交付，请选择设计、采购、装配或调试阶段并留空交付批次。'})
+    if project.is_trade and (kind not in TRADE_PHASES or data.get('batch_no') not in (None, '')):
+        raise ValidationError({'kind': '代采购项目只安排采购、发货和客户签收任务，不设交付批次。'})
     milestone = text(data, 'milestone', default='', maximum=40)
     definition = DEFINITIONS.get(milestone)
     if milestone and (not definition or definition['kind'] != kind):
         raise ValidationError({'milestone': '里程碑节点与阶段不匹配，请重新选择。'})
+    if project.is_trade and milestone and milestone not in TRADE_NODES:
+        raise ValidationError({'milestone': '代采购项目没有这个节点，请选择采购到货、发货或客户签收节点。'})
     title = text(data, 'title', default='', maximum=150) or (definition['title'] if definition else '')
     if not title:
         raise ValidationError({'title': '自定义任务请填写任务名称，或选择里程碑节点。'})
@@ -727,6 +768,9 @@ def complete_task(actor, key, task_id, data):
         task.status, task.completed_at = 'done', timezone.now()
         save(task, user)
         result = audit(user, 'task.complete', task, reason=reason, completed_date=task.completed_date.isoformat())
+        from .open_items import task_done
+
+        task_done(user, task)
         if hours not in (None, ''):
             time_data = {'hours': hours, 'date': task.completed_date.isoformat(), 'reason': data.get('work', '')}
             # 超过一天上限的合计工时（画图、安装、调试常做很多天）按实际开始至完成日期平均拆分到每天。
@@ -1018,11 +1062,36 @@ def delivered_materials(project):
             result[line['item_id']] = result.get(line['item_id'], ZERO) + (
                 line['total'] * legacy_quantity / project.equipment_quantity
             ).quantize(Decimal('0.001'), rounding=ROUND_CEILING)
+    # 带遗留发货时缺、后来补领补发的，也算已交付。
+    supplied = DeliveryPunchItem.objects.filter(delivery__project=project, supplied_quantity__gt=0)
+    for row in supplied.values('item_id').annotate(total=Sum('supplied_quantity')):
+        result[row['item_id']] = result.get(row['item_id'], ZERO) + row['total']
     return result
+
+
+def receivable_note(user, project, result):
+    """只提示不拦截；金额只给能看项目金额的角色（与 readiness、项目序列化同一规则）。"""
+    if project_allowed(user, project, MONEY_READERS):
+        result['receivables'] = receivable_rows(project)
+    return result
+
+
+def finish_acceptance(user, project):
+    """全部发完且各批都已验收时，项目转为已验收。"""
+    shipped = shipped_quantity(project)
+    if shipped == project.equipment_quantity and not project.deliveries.filter(accepted_date__isnull=True).exists():
+        project.status = 'warranty'
+        save(project, user)
 
 
 def ship(actor, key, project_id, data):
     def execute(user, project):
+        if project.is_trade:
+            from .trade import ship as ship_goods
+
+            return ship_goods(user, project, data)
+        from . import open_items
+
         fields(
             data,
             {
@@ -1037,8 +1106,10 @@ def ship(actor, key, project_id, data):
                 'acceptance_due_date',
                 'serial_numbers',
                 'logistics_info',
+                'open_items',
             },
         )
+        arranged = open_items.plan(user, project, data['open_items']) if data.get('open_items') is not None else None
         if not project.requires_delivery:
             raise Conflict('当前项目不走发货流程。售前项目请先在销售单签约转正式。')
         state(project, {'active', 'delivering'})
@@ -1048,9 +1119,10 @@ def ship(actor, key, project_id, data):
             raise Conflict('本次交付数量超过项目设备剩余数量。')
         next_batch = project.deliveries.count() + 1
         final_batch = shipped + qty == project.equipment_quantity
-        for stage in STAGES:
-            completed_stage(project, stage, batch_no=next_batch, final=final_batch)
-        enforce([follow_up_check(project, batch_no=next_batch, final=final_batch)])
+        if arranged is None:
+            for stage in STAGES:
+                completed_stage(project, stage, batch_no=next_batch, final=final_batch)
+            enforce([follow_up_check(project, batch_no=next_batch, final=final_batch)])
         bom = bom_totals(project)
         if not bom:
             raise Conflict('请先登记设备 BOM 并完成领料。')
@@ -1069,16 +1141,27 @@ def ship(actor, key, project_id, data):
                     planned[item] = number(row.get('quantity'), 'quantity', 3, positive=True)
                 except ValidationError as exc:
                     raise ValidationError({'materials': {index: exc.detail}}) from exc
+        elif arranged is not None:
+            planned = default_plan(project, bom, shipped, qty, previous)
+            if planned is None:
+                raise Conflict('多单元项目请填写本批配套物料清单，明确本批实际用量。')
         else:
             if len({line.assembly_unit for line in project.bom_lines.all() if line.assembly_unit}) > 1:
                 raise Conflict('多单元项目请填写本批配套物料清单，明确本批实际用量。')
             planned = proportional_plan(project, bom, shipped, qty, previous)
         issued = issued_by_item(project, [line['item_id'] for line in bom])
-        for line in bom:
-            problem = material_problem(line, previous, planned, shipped + qty == project.equipment_quantity, issued)
-            if problem:
-                raise Conflict(problem)
+        leftovers = []
+        if arranged is None:
+            for line in bom:
+                problem = material_problem(line, previous, planned, final_batch, issued)
+                if problem:
+                    raise Conflict(problem)
+        else:
+            planned, short = open_items.split_materials(bom, previous, planned, final_batch, issued)
+            leftovers = open_items.open_tasks(project, batch_no=next_batch, final=final_batch) + short
         date = event_date(data)
+        if arranged is not None:
+            open_items.check_dates(arranged, date)
         if project.contract_date and date < project.contract_date:
             raise ValidationError({'date': '交付日期不能早于签约日期。'})
         # 可选的安装、验收期限写入随批次生成的任务，流程进度与工作台据此提示逾期；留空则不设期限。
@@ -1133,16 +1216,16 @@ def ship(actor, key, project_id, data):
         project.status = 'delivering'
         save(project, user)
         result = audit(user, 'delivery.ship', delivery, quantity=qty)
+        if leftovers:
+            open_items.register(user, delivery, leftovers, arranged)
+            result['open_items'] = len(leftovers)
         from .milestones import sync_milestones
 
         sync_milestones(user, project)
         from .finance import sync_triggers
 
         sync_triggers(user, project)
-        # 只提示不拦截；金额只给能看项目金额的角色（与 readiness、项目序列化同一规则）。
-        if project_allowed(user, project, MONEY_READERS):
-            result['receivables'] = receivable_rows(project)
-        return result
+        return receivable_note(user, project, result)
 
     return project_action(actor, key, 'delivery.ship', project_id, data, MANAGERS, execute)
 
@@ -1157,7 +1240,7 @@ def accept(actor, key, delivery_id, data):
         if delivery.accepted_date:
             raise Conflict('此交付批次已经验收。')
         installs = list(delivery.tasks.select_for_update().filter(kind='install'))
-        if not installs:
+        if not installs and not project.is_trade:
             raise Conflict('请先完成本批次的安装任务。')
         date = event_date(data)
         if date < delivery.shipped_date:
@@ -1182,10 +1265,7 @@ def accept(actor, key, delivery_id, data):
             task.status, task.completed_at = 'done', timezone.now()
             task.completed_date = date
             save(task, user)
-        shipped = shipped_quantity(project)
-        if shipped == project.equipment_quantity and not project.deliveries.filter(accepted_date__isnull=True).exists():
-            project.status = 'warranty'
-            save(project, user)
+        finish_acceptance(user, project)
         result = audit(user, 'delivery.accept', delivery, date=date.isoformat(), reason=reason)
         from .finance import sync_triggers
         from .milestones import sync_milestones

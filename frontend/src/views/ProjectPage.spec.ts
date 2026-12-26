@@ -236,3 +236,19 @@ it('项目经理在项目页看到本项目周报入口，其他岗位看不到'
   expect(lead.findComponent({ name: 'WeeklyReport' }).props()).toMatchObject({ scope: 'project', projectId: 7 })
   lead.unmount()
 })
+it('switches to the form a dialog offers, such as shipping with leftovers', async () => {
+  const wrapper = await render()
+  const dialog = () => wrapper.findComponent({ name: 'ActionDialog' })
+  const next = { title: '带遗留发货', path: '', fields: [] }
+  dialog().vm.$emit('replace', next)
+  await flushPromises()
+  expect(dialog().props('command')).toEqual(next)
+  wrapper.unmount()
+})
+it('hides BOM and machine counts for goods bought on behalf of a customer', async () => {
+  vi.mocked(read).mockResolvedValue({ ...project, project_type: 'trade' })
+  const wrapper = await render('/projects/7?tab=bom')
+  expect(wrapper.find('.project-brief').text()).not.toContain('台')
+  expect(wrapper.findAll('[role=tab]').map(tab => tab.text())).not.toContain('BOM')
+  wrapper.unmount()
+})

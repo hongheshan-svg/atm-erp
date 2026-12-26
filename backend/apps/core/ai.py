@@ -350,6 +350,7 @@ PURPOSES = {
     'supplier-quote': '识别供应商报价',
     'supplier-statement': '识别供应商对账单',
     'delivery-note': '识别送货单',
+    'signed-receipt': '识别客户签收单',
     'expense-ticket': '识别报销票据',
     'payment-voucher': '识别付款凭证',
     'sales-contract': '核对销售合同',

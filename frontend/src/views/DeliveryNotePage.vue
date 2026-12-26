@@ -85,10 +85,11 @@ function print() { window.print() }
       <div class="slip-table-wrap">
         <table aria-label="送货明细">
           <thead><tr><th>序号</th><th>货物名称</th><th>出厂序列号</th><th>数量</th><th>单位</th><th>备注</th></tr></thead>
-          <tbody><tr><td>1</td><td>{{ data.order_name }}</td><td class="note-lines">{{ data.serial_numbers || '—' }}</td><td class="slip-number">{{ data.quantity }}</td><td>台</td><td>{{ data.note || '' }}</td></tr></tbody>
+          <tbody v-if="data.is_trade"><tr v-for="(line, index) in materials" :key="index"><td>{{ index + 1 }}</td><td>{{ [line.item_name, line.specification].filter(Boolean).join(' ') }}</td><td class="note-lines">{{ index ? '' : data.serial_numbers || '—' }}</td><td class="slip-number">{{ quantityText(line.quantity) }}</td><td>{{ line.unit }}</td><td>{{ index ? '' : data.note || '' }}</td></tr></tbody>
+          <tbody v-else><tr><td>1</td><td>{{ data.order_name }}</td><td class="note-lines">{{ data.serial_numbers || '—' }}</td><td class="slip-number">{{ data.quantity }}</td><td>台</td><td>{{ data.note || '' }}</td></tr></tbody>
         </table>
       </div>
-      <template v-if="withMaterials && materials.length">
+      <template v-if="withMaterials && materials.length && !data.is_trade">
         <h2 class="section-title">随货物料清单</h2>
         <div class="slip-table-wrap">
           <table aria-label="随货物料清单">

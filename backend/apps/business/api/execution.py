@@ -23,7 +23,7 @@ from ..serializers import (
     TaskSerializer,
     TimeSerializer,
 )
-from ..services import corrections, deletions, delivery_ledger, execution, milestones, time_drafts
+from ..services import corrections, deletions, delivery_corrections, delivery_ledger, execution, milestones, time_drafts
 from ..services.common import identity
 from ..services.task_supervision import supervised_tasks
 from ..task_milestones import PHASES, ordered_tasks
@@ -249,9 +249,9 @@ class DeliveryView(ImportableMixin, ReadView):
     def get_permissions(self):
         if self.action == 'ledger':
             self.read_roles = delivery_ledger.LEDGER_READERS
-        elif self.action == 'ship_date':
+        elif self.action in {'ship_date', 'undo'}:
             self.read_roles = self.write_roles = MANAGERS
-        elif self.action in {'metadata', 'punch_items', 'punch_toggle'}:
+        elif self.action in {'metadata', 'punch_items', 'punch_toggle', 'punch_edit', 'punch_remove'}:
             self.write_roles = PRODUCTION_MANAGERS
         return super().get_permissions()
 
@@ -279,6 +279,34 @@ class DeliveryView(ImportableMixin, ReadView):
         if request.method == 'POST':
             return Response(delivery_ledger.correct_ship_date(request.user, key(request), delivery.pk, request.data))
         return Response(delivery_ledger.ship_date_check(delivery))
+
+    @action(detail=True, methods=['get'], url_path='corrections')
+    def corrections(self, request, pk=None):
+        """登记错了能怎么改：撤销验收、撤销发货、取消全部发完各自的拦截原因和影响。"""
+        return Response(delivery_corrections.preview(self.get_object()))
+
+    @action(detail=True, methods=['post'], url_path=r'undo-(?P<step>accept|ship|finish)')
+    def undo(self, request, pk=None, step=None):
+        action = {
+            'accept': delivery_corrections.undo_accept,
+            'ship': delivery_corrections.undo_ship,
+            'finish': delivery_corrections.undo_finish,
+        }[step]
+        return Response(action(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path=r'punch-items/(?P<item_id>[0-9]+)/edit')
+    def punch_edit(self, request, pk=None, item_id=None):
+        return Response(
+            delivery_corrections.edit_punch(request.user, key(request), self.get_object().pk, item_id, request.data)
+        )
+
+    @action(detail=True, methods=['post'], url_path=r'punch-items/(?P<item_id>[0-9]+)/remove')
+    def punch_remove(self, request, pk=None, item_id=None):
+        return Response(
+            delivery_corrections.edit_punch(
+                request.user, key(request), self.get_object().pk, item_id, request.data, remove=True
+            )
+        )
 
     @action(detail=True, methods=['get', 'post'], url_path='punch-items')
     def punch_items(self, request, pk=None):

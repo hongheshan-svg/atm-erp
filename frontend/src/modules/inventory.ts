@@ -308,6 +308,7 @@ export function actionNames(resource: string, r: Row): string[] {
     if (r.kind === 'issue' && !r.reversed) a.push('退料')
     // 采购反审已冲回的收货不能再退货（服务端同样拒绝）。
     if (r.kind === 'receipt' && !r.reversed) a.push('采购退货')
+    if (r.kind === 'purchase_return' && !r.reversed && !r.undoes) a.push('撤销采购退货')
   }
   if (resource === 'moves' && documentReverser() && r.kind === 'receipt' && r.purchase && !r.reversed) a.push('反审入库')
   return a
@@ -364,6 +365,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     批准挪用: 'release',
     退料: 'return-material',
     采购退货: 'return-purchase',
+    撤销采购退货: 'undo-return-purchase',
   }
   if (routes[name]) path += routes[name] + '/'
   if (name === '领料') {
@@ -406,6 +408,10 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     ]
   }
   if (name === '退料') fields = [positiveQuantity, moveDate('退料日期', '不能早于原领料日期。'), reason]
+  if (name === '撤销采购退货') return {
+    title: name, path, fields: [reason], submitLabel: '确认撤销退货',
+    notice: { type: 'info', text: `退回的 ${String(r.quantity).replace(/^-/, '')} ${r.unit || ''} 重新入库，供应商应付恢复；原退货流水保留。数量填错的，撤销后按正确数量重新登记退货。` },
+  }
   if (name === '采购退货') {
     fields = [
       positiveQuantity,

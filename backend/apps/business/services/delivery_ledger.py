@@ -1,4 +1,4 @@
-"""已交付设备台账：序列号、物流、FAT/SAT 整改清单与跨项目质保到期查询。"""
+"""已交付设备台账：序列号、物流、整改与遗留清单与跨项目质保到期查询。"""
 
 from datetime import timedelta
 
@@ -36,22 +36,27 @@ def update_metadata(actor, key, delivery_id, data):
     source = lookup(Delivery, delivery_id)
 
     def execute(user, project):
-        fields(data, {'serial_numbers', 'logistics_info', 'reason'})
+        fields(data, {'serial_numbers', 'logistics_info', 'note', 'signed_by', 'document', 'reason'})
         if project.status == 'cancelled':
             raise Conflict('项目已取消，不能修改交付资料。')
         delivery = get_object_or_404(Delivery.objects.select_for_update(), pk=source.pk, project=project)
-        before = {'serial_numbers': delivery.serial_numbers, 'logistics_info': delivery.logistics_info}
+        names = ('serial_numbers', 'logistics_info', 'note', 'signed_by', 'sign_document_id')
+        before = {name: getattr(delivery, name) for name in names}
         if 'serial_numbers' in data:
             delivery.serial_numbers = serial_text(data)
         if 'logistics_info' in data:
             delivery.logistics_info = text(data, 'logistics_info', default='', maximum=500)
+        if 'note' in data:
+            delivery.note = text(data, 'note', default='', maximum=500)
+        if {'signed_by', 'document'} & data.keys():
+            correct_signature(user, project, delivery, data)
         save(delivery, user)
         return audit(
             user,
             'delivery.metadata',
             delivery,
             before=before,
-            after={'serial_numbers': delivery.serial_numbers, 'logistics_info': delivery.logistics_info},
+            after={name: getattr(delivery, name) for name in names},
             reason=text(data, 'reason', default='') or '更新交付资料',
         )
 
@@ -64,6 +69,21 @@ def update_metadata(actor, key, delivery_id, data):
         PRODUCTION_MANAGERS,
         execute,
     )
+
+
+def correct_signature(user, project, delivery, data):
+    """供应商直发的签收人写错、签收单传错时更正；签收单只能换，不能去掉。"""
+    from .trade import _signed_document
+
+    if not project_allowed(user, project, MANAGERS):
+        raise PermissionDenied('签收人和签收单由项目经理更正。')
+    if not delivery.direct:
+        raise Conflict('只有供应商直发的批次登记了签收人和签收单。')
+    text(data, 'reason')
+    if 'signed_by' in data:
+        delivery.signed_by = text(data, 'signed_by', maximum=80)
+    if data.get('document') not in (None, '') and str(data['document']) != str(delivery.sign_document_id):
+        delivery.sign_document = _signed_document(project, data)
 
 
 SHIP_TRIGGERS = ('first_shipment', 'all_shipped')
@@ -226,28 +246,36 @@ def punch_rows(delivery):
             'owner_name': (item.owner.display_name or item.owner.username) if item.owner else '',
             'closed_at': item.closed_at,
             'note': item.note,
+            'due_date': item.due_date,
+            'overdue': bool(item.status == 'open' and item.due_date and item.due_date < timezone.localdate()),
+            'source': 'material' if item.item_id else 'task' if item.task_id else '',
             'created_at': item.created_at,
         }
         for item in delivery.punch_items.select_related('owner').order_by('stage', 'pk')
     ]
 
 
+def punch_owner(project, data):
+    if data.get('owner') in (None, ''):
+        return None
+    owner = User.objects.filter(pk=identity(data['owner'], 'owner'), is_active=True).first()
+    if owner is None or not project_allowed(owner, project):
+        raise ValidationError({'owner': '整改负责人必须是本项目在职成员。'})
+    return owner
+
+
 def add_punch(actor, key, delivery_id, data):
     source = lookup(Delivery, delivery_id)
 
     def execute(user, project):
-        fields(data, {'stage', 'title', 'owner', 'note'})
+        fields(data, {'stage', 'title', 'owner', 'note', 'due_date'})
         if project.status in {'closed', 'cancelled'}:
             raise Conflict('项目已结项或取消，不能新增整改项。')
         delivery = get_object_or_404(Delivery.objects.select_for_update(), pk=source.pk, project=project)
         stage = data.get('stage', 'fat')
         if stage not in DeliveryPunchItem.Stage.values:
             raise ValidationError({'stage': '请选择出厂预验收 (FAT) 或现场终验收 (SAT)。'})
-        owner = None
-        if data.get('owner') not in (None, ''):
-            owner = User.objects.filter(pk=identity(data['owner'], 'owner'), is_active=True).first()
-            if owner is None or not project_allowed(owner, project):
-                raise ValidationError({'owner': '整改负责人必须是本项目在职成员。'})
+        owner = punch_owner(project, data)
         item = save(
             DeliveryPunchItem(
                 delivery=delivery,
@@ -255,6 +283,7 @@ def add_punch(actor, key, delivery_id, data):
                 title=text(data, 'title', maximum=200),
                 owner=owner,
                 note=text(data, 'note', default='', maximum=500),
+                due_date=day(data, 'due_date', optional=True),
             ),
             user,
         )
@@ -282,7 +311,9 @@ def toggle_punch(actor, key, delivery_id, item_id, data):
         if item.status == 'open':
             item.status, item.closed_at = 'closed', timezone.now()
         else:
-            item.status, item.closed_at = 'open', None
+            if project.status == 'closed':
+                raise Conflict('项目已结项，请先重新打开项目。')
+            item.status, item.closed_at, item.supplied_quantity = 'open', None, ZERO
         if 'note' in data:
             item.note = text(data, 'note', default='', maximum=500)
         save(item, user)
@@ -384,6 +415,7 @@ def ledger(user, params):
                 'customer': delivery.project.customer_id,
                 'customer_name': delivery.project.customer.name,
                 'quantity': delivery.quantity,
+                'is_trade': delivery.project.is_trade,
                 'shipped_date': delivery.shipped_date,
                 'accepted_date': delivery.accepted_date,
                 'warranty_until': delivery.warranty_until,

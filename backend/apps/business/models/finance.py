@@ -451,7 +451,8 @@ class ExpenseClaim(StatusFlow, BaseModel):
         'submitted': {'approved', 'cancelled', 'rejected'},
         'approved': {'paid', 'rejected'},
         'rejected': {'cancelled', 'submitted'},
-        'paid': set(),
+        # 核付登记错了可以撤销，退回待核付。
+        'paid': {'approved'},
         'cancelled': set(),
     }
     """轻量员工费用报销单（差旅/现场零采/运费/售后维保/日常办公）：核付时自动落入项目费用 Entry 或公司费用 CompanyExpense。"""
@@ -536,7 +537,8 @@ class BossApproval(StatusFlow, LedgerModel):
     STATUS_FLOW_LABEL = '总经理审批'
     STATUS_FLOW = {
         'pending': {'approved', 'rejected', 'void'},
-        'approved': {'void'},
+        # 批错了、事情还没办的可以撤回，回到待审批。
+        'approved': {'void', 'pending'},
         'rejected': {'void'},
         'void': set(),
     }

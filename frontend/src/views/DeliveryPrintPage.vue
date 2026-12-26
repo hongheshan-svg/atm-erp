@@ -52,15 +52,16 @@ function print() { window.print() }
           <p v-if="data.company?.address || data.company?.phone" class="company-sub">{{ [data.company?.address, data.company?.phone].filter(Boolean).join(' · ') }}</p>
         </div>
       </header>
-      <h1>设备发货装箱 / 验收单</h1>
+      <h1>{{ data.delivery?.is_trade ? '货物发货 / 签收单' : '设备发货装箱 / 验收单' }}</h1>
       <dl class="slip-meta">
         <div><dt>交付单号</dt><dd>{{ data.delivery?.code }}</dd></div>
         <div><dt>发货日期</dt><dd>{{ data.delivery?.shipped_date }}</dd></div>
         <div class="slip-wide"><dt>项目</dt><dd>{{ data.project?.code }} · {{ data.project?.name }}</dd></div>
         <div class="slip-wide"><dt>客户</dt><dd>{{ data.customer?.name }}<template v-if="data.customer?.contact">（{{ data.customer.contact }} {{ data.customer.phone }}）</template></dd></div>
-        <div><dt>本批设备台数</dt><dd>{{ data.delivery?.quantity }} 台（项目共 {{ data.project?.equipment_quantity }} 台）</dd></div>
+        <div v-if="!data.delivery?.is_trade"><dt>本批设备台数</dt><dd>{{ data.delivery?.quantity }} 台（项目共 {{ data.project?.equipment_quantity }} 台）</dd></div>
         <div><dt>质保期限</dt><dd>{{ data.project?.warranty_months }} 个月<template v-if="data.delivery?.warranty_until">（至 {{ data.delivery.warranty_until }}）</template></dd></div>
-        <div><dt>安装人</dt><dd>{{ data.delivery?.installer_name || '—' }}</dd></div>
+        <div v-if="data.delivery?.is_trade"><dt>发货方式</dt><dd>{{ data.delivery.direct ? `供应商直发（签收人 ${data.delivery.signed_by}）` : '仓库发货' }}</dd></div>
+        <div v-else><dt>安装人</dt><dd>{{ data.delivery?.installer_name || '—' }}</dd></div>
         <div><dt>验收负责人</dt><dd>{{ data.delivery?.acceptor_name || '—' }}</dd></div>
         <div v-if="data.delivery?.serial_numbers" class="slip-wide"><dt>出厂序列号</dt><dd class="pre-text">{{ data.delivery.serial_numbers }}</dd></div>
         <div v-if="data.delivery?.logistics_info" class="slip-wide"><dt>物流 / 运输信息</dt><dd>{{ data.delivery.logistics_info }}</dd></div>
@@ -86,19 +87,20 @@ function print() { window.print() }
         </table>
       </div>
 
-      <h2 class="section-title">二、FAT / SAT 验收整改确认清单</h2>
-      <div class="slip-table-wrap">
+      <h2 v-if="!data.delivery?.is_trade || punchItems.length" class="section-title">二、验收整改与遗留确认清单</h2>
+      <div v-if="!data.delivery?.is_trade || punchItems.length" class="slip-table-wrap">
         <table>
-          <thead><tr><th>序号</th><th>阶段</th><th>整改检查项</th><th>当前状态</th><th>说明</th></tr></thead>
+          <thead><tr><th>序号</th><th>阶段</th><th>整改检查项</th><th>当前状态</th><th>完成期限</th><th>说明</th></tr></thead>
           <tbody>
             <tr v-for="(p, idx) in punchItems" :key="p.id">
               <td>{{ idx + 1 }}</td>
               <td>{{ p.stage_label }}</td>
               <td>{{ p.title }}</td>
               <td>{{ p.status === 'closed' ? '已整改关闭' : '待整改' }}</td>
-              <td>{{ p.note || '—' }}</td>
+              <td>{{ p.due_date || '—' }}</td>
+              <td>{{ p.source ? '—' : p.note || '—' }}</td>
             </tr>
-            <tr v-if="!punchItems.length"><td colspan="5">出厂预验收 (FAT) 与现场终验收 (SAT) 均无遗留整改项。</td></tr>
+            <tr v-if="!punchItems.length"><td colspan="6">出厂预验收 (FAT) 与现场终验收 (SAT) 均无遗留整改项。</td></tr>
           </tbody>
         </table>
       </div>

@@ -686,6 +686,23 @@ class P0CoreLoopsTests(BusinessFixtures, TestCase):
         self.assertEqual(Decimal(analysis['service_total']), Decimal('1500.00'))
         self.assertEqual(Decimal(analysis['delivery_total']), Decimal('1000.00'))
 
+        # 核付登错：撤销后费用不再计入成本，报销回到待核付，可退回修改或重新核付。
+        for claim_id in (c2['id'], c3['id']):
+            path = f'expense-claims/{claim_id}/'
+            self.post('manager', path + 'unpay/', {'reason': '日期错'}, status=403)
+            undone = self.post('finance', path + 'unpay/', {'reason': '日期错'})
+            self.assertEqual(
+                (undone['status'], undone['entry'], undone['company_expense'], undone['can_pay']),
+                ('approved', None, None, True),
+            )
+            self.post('finance', path + 'unpay/', {'reason': '再撤'}, status=409)
+        self.assertTrue(CompanyExpense.objects.get(pk=paid3['company_expense']).cancelled)
+        cost = self.get('finance', f'projects/{project.pk}/cost/')
+        self.assertLess(Decimal(cost['total']), Decimal('2500.00'))
+        self.post('finance', f'expense-claims/{c2["id"]}/pay/', {'pay_date': TODAY, 'method': 'bank'})
+        cost = self.get('finance', f'projects/{project.pk}/cost/')
+        self.assertEqual(Decimal(cost['total']), Decimal('2500.00'))
+
     def test_physical_kitting_schedule_mismatch_stale_stock_and_batch_return(self):
         _, project = self._create_signed_project('齐套与批量退料项目', '80000')
         item2 = Item.objects.create(code='IT-P0-2', name='标准导轨', part_type='standard', unit='根')

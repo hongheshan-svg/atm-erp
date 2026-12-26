@@ -298,6 +298,7 @@ def sign(actor, key, sale_id, data):
                 'members',
                 'contract_number',
                 'project_code',
+                'project_type',
                 'presale_project',
                 'expected_pending_project',
             },
@@ -323,6 +324,11 @@ def sign(actor, key, sale_id, data):
             raise Conflict('售前项目关联已变化，请刷新后核对。')
         if linked and (presale_id not in (None, linked.pk) or {'manager', 'members', 'project_code'} & data.keys()):
             raise Conflict('销售单已关联售前项目，请刷新后沿用原项目签约。')
+        kind = data.get('project_type', Project.Type.SALES)
+        if kind not in Project.DELIVERY_TYPES:
+            raise ValidationError({'project_type': '签约项目请选择销售项目或代采购项目。'})
+        if 'project_type' in data and (linked or presale_id or sale.project_id):
+            raise ValidationError({'project_type': '沿用原项目时不能在签约中选择类型，请在项目里更正。'})
         if linked or presale_id:
             if sale.project_id or {'manager', 'members', 'project_code'} & data.keys():
                 raise ValidationError(
@@ -347,6 +353,7 @@ def sign(actor, key, sale_id, data):
                 {
                     'code': text(data, 'project_code', default='', maximum=30),
                     'name': sale.name,
+                    'project_type': kind,
                     'customer': sale.customer_id,
                     'manager': data.get('manager', sale.manager_id),
                     'members': data.get('members', []),

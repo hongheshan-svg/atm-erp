@@ -94,7 +94,7 @@ void load()
         <template #default="{ row }"><router-link :to="`/projects/${row.project}`">{{ row.project_code }} · {{ row.project_name }}</router-link></template>
       </el-table-column>
       <el-table-column prop="customer_name" label="客户" min-width="140" />
-      <el-table-column prop="quantity" label="台数" width="66" />
+      <el-table-column label="台数" width="66"><template #default="{ row }">{{ row.is_trade ? '—' : row.quantity }}</template></el-table-column>
       <el-table-column label="设备序列号 / 物流" min-width="180">
         <template #default="{ row }">
           <div v-if="row.serial_numbers" class="sn-text">{{ row.serial_numbers }}</div>

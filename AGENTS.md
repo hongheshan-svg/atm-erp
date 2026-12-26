@@ -51,6 +51,7 @@
 ## Agent 与技能协作
 
 - ERP 业务验证使用 [仓库技能](skills/lean-erp-validation/SKILL.md)。Codex 可用 `$lean-erp-validation` 调用，[发现入口](.agents/skills/lean-erp-validation/SKILL.md) 仅指向仓库技能。其他客户端直接读仓库技能。按需参考[任务提示词示例](skills/lean-erp-validation/references/task-prompts.md)。
+- 给 AI 助手增加能力（会办新事、识别新文件、回答新问题、主动找人、自动办理规则）使用 [助手技能](skills/lean-erp-assistant/SKILL.md)，先选入口再写代码。
 - 旧架构技能不适用。全局同名技能仅作定位入口，业务规则只在仓库版维护。纯文案、静态样式和只读说明不触发业务验证技能。其他专用技能仅在任务确实需要时使用。更新技能时同步核对其 references，避免复制岗位文档和测试矩阵。
 - 用户明确要求先审阅方案时，停在审阅边界；已选定方案或已授权实现时，不重复请求同一确认。必要信息缺失时先完成不依赖它的工作，只询问仍然阻塞的事项。规则说明和测试结果如有差异应如实报告，不以修改说明代替修复行为。
 

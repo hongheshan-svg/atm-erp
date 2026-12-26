@@ -130,6 +130,7 @@ def detail(user, delivery_id):
         },
         'order_name': sale.name if sale else delivery.project.name,
         'equipment_quantity': delivery.project.equipment_quantity,
+        'is_trade': delivery.project.is_trade,
         'serial_numbers': delivery.serial_numbers,
         'logistics_info': delivery.logistics_info,
         'note': delivery.note,

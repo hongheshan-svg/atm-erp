@@ -637,7 +637,7 @@ async function action(row: Row, name: string) {
       await router.push(`/projects/deliveries/${row.id}/print`)
       return
     }
-    if (props.resource === 'deliveries' && name === 'FAT/SAT 整改清单') {
+    if (props.resource === 'deliveries' && name === '整改与遗留清单') {
       command.value = null
       punchRow.value = row
       return

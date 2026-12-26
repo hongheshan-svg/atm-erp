@@ -19,8 +19,9 @@ class Project(StatusFlow, BaseModel):
         'draft': {'active', 'cancelled', 'quoted'},
         'quoted': {'active', 'cancelled', 'draft'},
         'active': {'cancelled', 'delivering', 'draft', 'quoted', 'closed'},
-        'delivering': {'warranty'},
-        'warranty': {'closed'},
+        # 发货、验收登记错了可以撤销，退回上一步重新登记。
+        'delivering': {'warranty', 'active'},
+        'warranty': {'closed', 'delivering', 'active'},
         'closed': {'warranty', 'active'},
         'cancelled': {'active', 'draft', 'quoted'},
     }
@@ -39,10 +40,14 @@ class Project(StatusFlow, BaseModel):
 
     class Type(models.TextChoices):
         SALES = 'sales', '销售项目'
+        TRADE = 'trade', '代采购项目'
         RESEARCH = 'research', '内部研发'
         TRIAL = 'trial', '试制项目'
         SELF_USE = 'self_use', '自用项目'
         PRESALE = 'presale', '售前项目'
+
+    # 有客户合同、须发货签收的类型；其余类型内部结项。
+    DELIVERY_TYPES = (Type.SALES, Type.TRADE)
 
     # 签约前只在项目侧记下销售单，不授予销售详情访问权，也不参与已签合同和应收计算。
     pending_sale = models.OneToOneField(
@@ -53,7 +58,12 @@ class Project(StatusFlow, BaseModel):
 
     @property
     def requires_delivery(self):
-        return self.project_type == self.Type.SALES
+        return self.project_type in self.DELIVERY_TYPES
+
+    @property
+    def is_trade(self):
+        """代采购：只买来交给客户，不做设计、装配和调试，也没有 BOM。"""
+        return self.project_type == self.Type.TRADE
 
     @property
     def customer_name(self):
@@ -103,7 +113,7 @@ class Project(StatusFlow, BaseModel):
         db_table = 'lean_project'
         constraints = [
             models.CheckConstraint(
-                condition=Q(project_type='sales', customer__isnull=False)
+                condition=Q(project_type__in=['sales', 'trade'], customer__isnull=False)
                 | Q(
                     project_type__in=['research', 'trial', 'self_use', 'presale'],
                     is_stock_pool=False,
@@ -149,7 +159,16 @@ class Delivery(BaseModel):
     material_requirements = models.JSONField(null=True, blank=True)
     code = models.CharField(max_length=30, unique=True)
     project = models.ForeignKey(Project, models.PROTECT, related_name='deliveries')
-    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    # 设备项目为本批台数；代采购项目按货物发货，最后一批记合同数量，之前各批记 0，「全部发完」的判断因此通用。
+    quantity = models.PositiveIntegerField()
+    # 供应商直发客户：没有经过仓库，登记客户签收时同时完成采购收货和出库。
+    direct = models.BooleanField(default=False)
+    signed_by = models.CharField(max_length=80, blank=True, default='')
+    sign_document = models.OneToOneField(
+        'Document', models.PROTECT, null=True, blank=True, related_name='signed_delivery'
+    )
+    # 直发时生成的出库单和收货流水 {slip, receipts}，登记错了据此一起冲回。
+    direct_source = models.JSONField(null=True, blank=True)
     shipped_date = models.DateField()
     accepted_date = models.DateField(null=True, blank=True)
     warranty_until = models.DateField(null=True, blank=True)
@@ -164,7 +183,7 @@ class Delivery(BaseModel):
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_delivery'
-        constraints = [models.CheckConstraint(condition=Q(quantity__gt=0), name='lean_delivery_positive')]
+        constraints = [models.CheckConstraint(condition=Q(quantity__gte=0), name='lean_delivery_positive')]
 
 
 class DeliveryPunchItem(StatusFlow, BaseModel):
@@ -190,6 +209,14 @@ class DeliveryPunchItem(StatusFlow, BaseModel):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     closed_at = models.DateTimeField(null=True, blank=True)
     note = models.CharField(max_length=500, blank=True, default='')
+    due_date = models.DateField(null=True, blank=True)
+    # 带遗留发货时生成：来自未完成的任务或没发齐的物料；任务完成、补领到位后自动关闭。
+    task = models.ForeignKey('Task', models.PROTECT, null=True, blank=True, related_name='punch_items')
+    item = models.ForeignKey('Item', models.PROTECT, null=True, blank=True, related_name='+')
+    # 发货时缺的数量；累计领料达到 required_quantity 即补齐，补齐的数量记入 supplied_quantity，视同已随批次交付。
+    quantity = models.DecimalField(max_digits=14, decimal_places=3, null=True, blank=True)
+    required_quantity = models.DecimalField(max_digits=14, decimal_places=3, null=True, blank=True)
+    supplied_quantity = models.DecimalField(max_digits=14, decimal_places=3, default=0)
 
     class Meta(BaseModel.Meta):
         db_table = 'lean_delivery_punch_item'

@@ -248,6 +248,16 @@ function openReject(row: Row) {
   }
 }
 
+function openUnpay(row: Row) {
+  command.value = {
+    title: `撤销核付 · ${row.code}`,
+    path: `/business/expense-claims/${row.id}/unpay/`,
+    subject: `${row.applicant_name} · ${row.title} · ¥ ${money(row.amount)}`,
+    fields: [{ key: 'reason', label: '撤销原因（必填）', type: 'textarea', placeholder: '如：付款日期写错、金额有误' }],
+    notice: { type: 'info', text: '冲销这笔付款并取消当时生成的费用，报销回到待核付：可以重新核付，或退回申请人修改。系统只改记账，已经打出去的钱请另行处理。' },
+  }
+}
+
 function openCancel(row: Row) {
   command.value = {
     title: `撤销报销 · ${row.code}`,
@@ -408,6 +418,7 @@ void load()
             <el-button v-if="row.can_approve" size="small" type="primary" @click="openApprove(row)">审批通过</el-button>
             <el-button v-if="row.can_pay" size="small" type="success" @click="openPay(row)">核付入账</el-button>
             <el-button v-if="row.can_approve || row.can_pay" size="small" type="danger" text @click="openReject(row)">{{ row.status === 'approved' ? '退回修改' : '驳回' }}</el-button>
+            <el-button v-if="row.can_unpay" size="small" plain @click="openUnpay(row)">撤销核付</el-button>
             <el-button v-if="row.can_edit" size="small" plain @click="openEdit(row)">修改</el-button>
             <el-button v-if="row.can_submit" size="small" type="primary" plain @click="openSubmit(row)">提交</el-button>
             <el-button v-if="row.can_cancel" size="small" text @click="openCancel(row)">撤销</el-button>
@@ -430,6 +441,7 @@ void load()
           <el-button v-if="row.can_approve" size="small" type="primary" @click="openApprove(row)">审批通过</el-button>
           <el-button v-if="row.can_pay" size="small" type="success" @click="openPay(row)">核付入账</el-button>
           <el-button v-if="row.can_approve || row.can_pay" size="small" type="danger" plain @click="openReject(row)">{{ row.status === 'approved' ? '退回修改' : '驳回' }}</el-button>
+          <el-button v-if="row.can_unpay" size="small" plain @click="openUnpay(row)">撤销核付</el-button>
           <el-button v-if="row.can_edit" size="small" plain @click="openEdit(row)">修改</el-button>
           <el-button v-if="row.can_submit" size="small" type="primary" plain @click="openSubmit(row)">重新提交</el-button>
           <el-button v-if="row.can_cancel" size="small" plain @click="openCancel(row)">撤销</el-button>

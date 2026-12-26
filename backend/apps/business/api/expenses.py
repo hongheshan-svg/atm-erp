@@ -113,3 +113,11 @@ class ExpenseClaimPayView(PermissionMixin, APIView):
 
     def post(self, request, claim_id):
         return Response(expenses.pay_claim(request.user, key(request), claim_id, request.data))
+
+
+class ExpenseClaimUnpayView(PermissionMixin, APIView):
+    read_roles = FINANCE
+    write_roles = FINANCE
+
+    def post(self, request, claim_id):
+        return Response(expenses.unpay_claim(request.user, key(request), claim_id, request.data))

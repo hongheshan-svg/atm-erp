@@ -44,6 +44,36 @@ def _step(label, state, who='', at=None, note=''):
     return {'label': label, 'state': state, 'who': who, 'at': at, 'note': note}
 
 
+def purchase_steps(order, people):
+    """待批采购单走到哪一步、现在等谁。"""
+    from .supply import total
+
+    amount = total(order)
+    boss = boss_approval.purchase_line(order, amount) is not None
+    first = order.first_approved_by
+    steps = [_step('提交', 'done', _name(order.created_by), order.updated_at if first is None else None)]
+
+    def approver(person, order=order):
+        return person.pk != order.created_by_id and project_allowed(person, order.project, PURCHASE_APPROVERS)
+
+    if first:
+        steps.append(_step('经理审批', 'done', _name(first), order.first_approved_at))
+    else:
+        steps.append(_step('经理审批', 'now', people.names(approver)))
+    if boss:
+        steps.append(_step('总经理审批', 'now' if first else 'todo', people.boss()))
+    elif first:
+
+        def final(person, order=order):
+            return person.pk != order.first_approved_by_id and project_allowed(
+                person, order.project, boss_approval.MANAGERS
+            )
+
+        steps.append(_step('终审', 'now', people.names(final)))
+    steps.append(_step('下单', 'todo'))
+    return steps
+
+
 def _purchases(user, people):
     from .supply import total
 
@@ -55,29 +85,7 @@ def _purchases(user, people):
         .order_by('-pk')[:LIMIT]
     )
     for order in orders:
-        amount = total(order)
-        boss = boss_approval.purchase_line(order, amount) is not None
-        first = order.first_approved_by
-        steps = [_step('提交', 'done', _name(order.created_by), order.updated_at if first is None else None)]
-
-        def approver(person, order=order):
-            return person.pk != order.created_by_id and project_allowed(person, order.project, PURCHASE_APPROVERS)
-
-        if first:
-            steps.append(_step('经理审批', 'done', _name(first), order.first_approved_at))
-        else:
-            steps.append(_step('经理审批', 'now', people.names(approver)))
-        if boss:
-            steps.append(_step('总经理审批', 'now' if first else 'todo', people.boss()))
-        elif first:
-
-            def final(person, order=order):
-                return person.pk != order.first_approved_by_id and project_allowed(
-                    person, order.project, boss_approval.MANAGERS
-                )
-
-            steps.append(_step('终审', 'now', people.names(final)))
-        steps.append(_step('下单', 'todo'))
+        amount, steps = total(order), purchase_steps(order, people)
         yield {
             'key': f'purchase:{order.pk}',
             'kind': '采购',
