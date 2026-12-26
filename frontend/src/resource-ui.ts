@@ -30,7 +30,7 @@ export function filterQuery(config: ResourceFilter | undefined, value: string): 
 // 搜索条上的附加筛选/排序（可选）：person = 从用户目录选一人，check = 勾选，sort = 排序下拉，select = 带「全部」的下拉；值直接作为查询参数。
 export type ExtraFilter = { key: string; label: string; kind: 'person' | 'check' | 'sort' | 'select'; roles?: string[]; value?: string; options?: Record<string, string> }
 export const projectTypes: Record<string, string> = {
-  sales: '销售项目', research: '内部研发', trial: '试制项目', self_use: '自用项目', presale: '售前项目',
+  sales: '销售项目', trade: '代采购项目', research: '内部研发', trial: '试制项目', self_use: '自用项目', presale: '售前项目',
 }
 export const extraFilters: Record<string, ExtraFilter[]> = {
   projects: [

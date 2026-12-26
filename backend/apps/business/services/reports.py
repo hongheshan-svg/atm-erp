@@ -44,7 +44,7 @@ def company_overview(today=None):
     """老板经营驾驶舱：全公司级只读汇总（在手订单积压、商机报价、库存与呆滞资金、全口径人工成本、公司费用与近 6 个月现金收支趋势）。"""
     today = today or timezone.localdate()
     backlog_qs = Project.objects.filter(
-        status__in=['active', 'delivering'], is_stock_pool=False, project_type=Project.Type.SALES
+        status__in=['active', 'delivering'], is_stock_pool=False, project_type__in=Project.DELIVERY_TYPES
     ).select_related('sale')
     backlog_amount = ZERO
     backlog_count = 0

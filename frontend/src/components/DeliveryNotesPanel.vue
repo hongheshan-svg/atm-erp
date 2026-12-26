@@ -55,7 +55,7 @@ void load()
       <el-table-column prop="customer_name" label="客户" min-width="150" />
       <el-table-column label="合同 / 销售单" min-width="150"><template #default="{ row }">{{ row.contract_number || row.sale_code || '—' }}<small v-if="row.contract_number" class="record-secondary">{{ row.sale_code }}</small></template></el-table-column>
       <el-table-column label="项目" min-width="170"><template #default="{ row }">{{ row.project_code }}<small class="record-secondary">{{ row.project_name }}</small></template></el-table-column>
-      <el-table-column label="台数" width="70"><template #default="{ row }">{{ row.quantity }}</template></el-table-column>
+      <el-table-column label="台数" width="70"><template #default="{ row }">{{ row.quantity || '—' }}</template></el-table-column>
       <el-table-column prop="shipped_date" label="发货日期" width="115" />
       <el-table-column label="收货信息" min-width="190"><template #default="{ row }"><template v-if="row.confirmed">{{ row.receiver_name }}<small class="record-secondary">{{ row.receiver_address }}</small></template><span v-else class="muted">待核对</span></template></el-table-column>
     </BusinessTable>

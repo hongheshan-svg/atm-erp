@@ -116,8 +116,10 @@
   "can_correct_ship_date",
   "can_edit_metadata",
   "code",
+  "direct",
   "id",
   "installer_name",
+  "is_trade",
   "logistics_info",
   "material_requirements",
   "note",
@@ -127,6 +129,8 @@
   "quantity",
   "serial_numbers",
   "shipped_date",
+  "sign_document",
+  "signed_by",
   "stage",
   "updated_at",
   "warranty_until"
@@ -307,6 +311,7 @@
   "stock",
   "supplier_credit",
   "task",
+  "undoes",
   "unit",
   "value"
  ],

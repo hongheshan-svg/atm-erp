@@ -17,12 +17,12 @@ export const DOING: Record<string, { title: string; names: string[] }> = {
   sales: { title: '销售单', names: ['查看明细', '打印报价单', '编辑销售', '报价', '签约', '取消销售', '送货单', '交付与回款', '变更记录', '关联单据', '补充协议记录', '修改需求说明', '签订补充协议', '转交负责人', '更正合同', '调整工期', '工期调整记录', '撤销签约', '附件'] },
   projects: { title: '项目', names: ['编辑项目', '修改项目号', '关联待签销售单', '解除待签关联', '发货', '结项', '取消项目', '重新打开', '登记售后', '维护 BOM'] },
   tasks: { title: '任务', names: ['开始任务', '完成任务', '登记工时', '改计划日期', '重新分配', '编辑任务', '取消任务', '重开任务', '更正开始日期', '补录开始日期', '更正完成日期', '补录完成日期', '删除任务', '查看工时'] },
-  deliveries: { title: '发货记录', names: ['验收', '更正发货日期', '维护交付资料', '查看配套清单', '送货单', '打印发货/验收单', 'FAT/SAT 整改清单'] },
+  deliveries: { title: '发货记录', names: ['验收', '更正发货日期', '撤销验收', '撤销发货', '取消全部发完', '维护交付资料', '查看配套清单', '送货单', '打印发货/验收单', '整改与遗留清单'] },
   time: { title: '工时记录', names: ['更正工时'] },
   bom: { title: 'BOM 行', names: ['修改此行', '升版', '替换物料', '移除'] },
   purchases: { title: '采购单', names: ['查看明细', '修改采购', '提交采购', '批准采购', '退回修改', '收货', '作废采购', '申请修改', '处理修改申请', '查看修改申请', '更新到货计划', '变更单价', '补充说明', '变更原因', '取消未收余量', '整单取消未收余量', '隔离品合格入库', '隔离品退回供应商', '申请反审入库', '申请整单反审', '处理反审申请', '查看反审申请', '反审入库', '反审', '确认换版改单', '登记采购质保', '处理采购质保', '质保记录', '修改合同信息', '预览采购合同', '打印入库单', '下载图纸包', '关联单据', '处理记录', '附件'] },
   stocks: { title: '库存', names: ['领料', '盘点', '批准挪用'] },
-  moves: { title: '出入库流水', names: ['退料', '采购退货', '反审入库'] },
+  moves: { title: '出入库流水', names: ['退料', '采购退货', '撤销采购退货', '反审入库'] },
   'issue-slips': { title: '领料单', names: ['查看 / 打印', '反审领料单', '重新领料'] },
   entries: { title: '应收应付', names: ['登记收付款', '查看收付流水', '查看到期明细', '申请预付款核准', '生成对账单', '调整到期日', '退款', '取消费用'] },
   payments: { title: '收付款流水', names: ['查看凭证', '预览凭证', '下载凭证', '补录凭证', '冲销付款'] },
@@ -47,7 +47,7 @@ const PAGES: Record<string, (row: Row) => RouteLocationRaw> = {
   'deliveries:打印发货/验收单': row => `/projects/deliveries/${row.id}/print`,
 }
 // 要在列表里看的（附件、下载、工时明细、整改清单）：打开列表并定位到这条。
-const IN_LIST = new Set(['附件', '图纸附件', '下载图纸包', '查看工时', 'FAT/SAT 整改清单', '查看 / 打印', '预览附件', '下载', '预览凭证', '下载凭证'])
+const IN_LIST = new Set(['附件', '图纸附件', '下载图纸包', '查看工时', '整改与遗留清单', '查看 / 打印', '预览附件', '下载', '预览凭证', '下载凭证'])
 const HOMES: Record<string, string> = {
   tasks: 'projects', deliveries: 'projects', time: 'projects', stocks: 'inventory', moves: 'inventory', 'issue-slips': 'inventory', items: 'masterdata', partners: 'masterdata',
   entries: 'finance', payments: 'finance', reconciliations: 'finance', 'bank-accounts': 'finance', 'bank-records': 'finance', 'acceptance-bills': 'finance',

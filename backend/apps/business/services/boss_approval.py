@@ -731,6 +731,7 @@ def row(user, approval):
         'detail': approval.claim.detail if approval.claim_id else approval.company_expense.note if approval.company_expense_id else approval.detail,
         'can_decide': pending and may_decide(user, approval),
         'reason_required': pending and not is_boss(user),
+        'can_revoke': approval.status == Status.APPROVED and approval.kind != Kind.CHANGE and has_role(user, DECIDERS) and not finished(approval),
         'can_resubmit': approval.status == Status.REJECTED and approval.kind in ENTRY_KINDS and has_role(user, FINANCE) and _open(approval),
     }  # fmt: skip
 
@@ -874,6 +875,51 @@ def decide(actor, key, approval_id, name, data):
         actor=actor,
         key=key,
         operation=f'boss_approval.{name}',
+        payload={'id': pk, 'data': data},
+        authorize=lambda user: require_role(user, DECIDERS),
+        execute=execute,
+    )
+
+
+def revoke(actor, key, approval_id, data):
+    """批错了、还没付款、签约或发货的，撤回批准，回到待审批。"""
+    pk = identity(approval_id)
+
+    def execute(user):
+        fields(data, {'reason'})
+        found = get_object_or_404(BossApproval, pk=pk)
+        # 与批准、核付同一锁序，避免一边撤回一边付款。
+        if found.claim_id:
+            ExpenseClaim.objects.select_for_update().get(pk=found.claim_id)
+        if found.company_expense_id:
+            CompanyExpense.objects.select_for_update().get(pk=found.company_expense_id)
+        if found.project_id:
+            Project.objects.select_for_update().get(pk=found.project_id)
+        if found.sale_id:
+            SalesOrder.objects.select_for_update().get(pk=found.sale_id)
+        list(Entry.objects.select_for_update(of=('self',)).filter(approval_lines__approval=found).order_by('pk'))
+        approval = BossApproval.objects.select_for_update().get(pk=pk)
+        if approval.status != Status.APPROVED or approval.kind == Kind.CHANGE:
+            raise Conflict('只有已批准的付款、签约和发货放行可以撤回；重要改动已经生效，请直接改回来。')
+        if finished(approval):
+            raise Conflict('批准后的付款、签约或发货已经办了，请先冲销付款、撤销签约或撤销发货。')
+        reason = text(data, 'reason', maximum=400)
+        approval.status, approval.note = Status.PENDING, f'撤回批准：{reason}'
+        approval.decided_by = approval.decided_at = None
+        save(approval, user)
+        wecom.notify_on_commit(
+            {approval.created_by_id, *(() if approval.kind in NOT_MONEY else wecom.users_with_roles({'finance'}))}
+            - {user.pk, None},
+            f'{approval.get_kind_display()}已撤回批准：{approval.amount:,.2f} 元',
+            f'{approval.title}\n原因：{reason}\n重新批准前请不要办理。',
+            _link(approval),
+        )
+        return audit(user, 'boss_approval.revoke', approval, reason=reason)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='boss_approval.revoke',
         payload={'id': pk, 'data': data},
         authorize=lambda user: require_role(user, DECIDERS),
         execute=execute,

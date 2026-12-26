@@ -211,6 +211,7 @@ class MoveView(ImportableMixin, ReadView):
     ).annotate(
         day=Coalesce('received_date', TruncDate('created_at')),
         reversed=Exists(StockMove.objects.filter(source=OuterRef('pk'), kind='receipt_reversal'))
+        | Exists(StockMove.objects.filter(undoes=OuterRef('pk')))
         | (Q(kind='issue') & Exists(StockReversal.objects.filter(slip=OuterRef('slip')))),
     )
     serializer_class = MoveSerializer
@@ -234,6 +235,10 @@ class MoveView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'], url_path='return-purchase')
     def return_purchase(self, request, pk=None):
         return Response(inventory.return_purchase(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path='undo-return-purchase')
+    def undo_return_purchase(self, request, pk=None):
+        return Response(inventory.undo_return_purchase(request.user, key(request), self.get_object().pk, request.data))
 
 
 class IssueSlipFilter(filters.FilterSet):

@@ -36,10 +36,10 @@ async function send(path: string, body: Row, done: (result: Row) => string) {
   } catch (e) { error.value = message(e) }
   finally { busy.value = false; await load() }
 }
-function decide(row: Row, name: 'approve' | 'reject' | 'resubmit', done: string) {
+function decide(row: Row, name: 'approve' | 'reject' | 'resubmit' | 'revoke', done: string) {
   const reason = (notes.value[row.id] || '').trim()
   if (!reason && (name !== 'approve' || row.reason_required)) {
-    error.value = name === 'reject' ? '请写明不批准的原因。' : name === 'approve' ? '管理员代总经理审批，请写明原因。' : '请写明处理情况，再重新提交。'
+    error.value = name === 'reject' ? '请写明不批准的原因。' : name === 'revoke' ? '请写明撤回批准的原因。' : name === 'approve' ? '管理员代总经理审批，请写明原因。' : '请写明处理情况，再重新提交。'
     return
   }
   void send(`/business/boss-approvals/${row.id}/${name}/`, reason ? { reason } : {}, () => done)
@@ -84,9 +84,10 @@ const sweep = () => send('/business/boss-approvals/', {}, result => result.creat
       <p v-if="row.detail">{{ row.detail }}</p>
       <p v-if="row.decided_by">{{ row.decided_by }} {{ dateTimeText(row.decided_at) }}{{ row.note ? `：${row.note}` : '' }}</p>
       <p v-else-if="row.note">{{ row.note }}</p>
-      <template v-if="row.can_decide || row.can_resubmit">
-        <label>{{ row.can_resubmit ? '处理情况' : row.reason_required ? '代批或不批准的原因' : '说明（不批准时必填）' }}<input v-model="notes[row.id]" maxlength="500" :disabled="busy" /></label>
+      <template v-if="row.can_decide || row.can_resubmit || row.can_revoke">
+        <label>{{ row.can_revoke ? '批错了？写明原因可以撤回' : row.can_resubmit ? '处理情况' : row.reason_required ? '代批或不批准的原因' : '说明（不批准时必填）' }}<input v-model="notes[row.id]" maxlength="500" :disabled="busy" /></label>
         <div v-if="row.can_decide" class="toolbar"><el-button type="primary" :loading="busy" @click="decide(row, 'approve', row.kind === 'change' ? '已批准，已通知申请人。' : '已批准，已通知经办人。')">批准</el-button><el-button :disabled="busy" @click="decide(row, 'reject', '已回复不批准，已通知经办人。')">不批准</el-button></div>
+        <el-button v-else-if="row.can_revoke" :disabled="busy" @click="decide(row, 'revoke', '已撤回批准，回到待审批，已通知经办人。')">撤回批准</el-button>
         <el-button v-else :disabled="busy" @click="decide(row, 'resubmit', '已重新提交总经理审批。')">重新提交</el-button>
       </template>
     </article>

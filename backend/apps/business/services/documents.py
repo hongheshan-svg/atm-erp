@@ -308,8 +308,18 @@ def upload(
 
 def referenced(document):
     """附件一旦被资金、对账、发票或合同事实引用，就是这些记录的依据，不能再撤走。"""
-    from ..models import ContractAmendment, Invoice, Payment, PaymentEvidence, PurchaseContractVersion, Reconciliation
+    from ..models import (
+        ContractAmendment,
+        Delivery,
+        Invoice,
+        Payment,
+        PaymentEvidence,
+        PurchaseContractVersion,
+        Reconciliation,
+    )
 
+    if Delivery.all_objects.filter(sign_document=document).exists():
+        return '供应商直发签收'
     for model, label in (
         (Payment, '收付款流水'),
         (PaymentEvidence, '补录的收付凭证'),

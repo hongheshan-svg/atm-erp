@@ -5,7 +5,7 @@ from rest_framework.exceptions import ValidationError
 from apps.core.permissions import ALL_ROLES, MANAGERS, project_allowed, require_project
 
 from ..models import Project, Task
-from ..task_milestones import AUTOMATIC, DEFINITIONS, NODES, PHASES
+from ..task_milestones import AUTOMATIC, DEFINITIONS, NODES, PHASES, TRADE_NODES, TRADE_PHASES
 from .common import audit, fields, lookup, project_action, save, state
 from .execution import save_new_task, shipped_quantity, task_values
 from .task_supervision import default_discipline
@@ -54,11 +54,19 @@ def sync_milestones(user, project):
 
 
 def project_phases(project):
+    if project and project.is_trade:
+        return {kind: label for kind, label in PHASES if kind in TRADE_PHASES}
     return (
         dict(PHASES)
         if not project or project.requires_delivery
         else {kind: label for kind, label in PHASES if kind not in {'shipping', 'site'}}
     )
+
+
+def project_nodes(project):
+    phases = project_phases(project)
+    trade = bool(project and project.is_trade)
+    return [code for code, kind, *_ in NODES if kind in phases and (not trade or code in TRADE_NODES)]
 
 
 def template(actor, project_id=None):
@@ -76,8 +84,7 @@ def template(actor, project_id=None):
                 'discipline': default_discipline(DEFINITIONS[code]['kind'], code),
                 'system_managed': code in AUTOMATIC,
             }
-            for code, kind, *_ in NODES
-            if kind in phases
+            for code in project_nodes(project)
         ],
         'existing': existing,
         'assignee': project.manager_id if project else None,
@@ -166,6 +173,6 @@ def summary(actor, project_id):
         # 已落地的模板节点数：前端据此区分「首次生成」和「补充节点」，手工建的普通任务不算。
         'milestones': sum(bool(task.milestone) for task in tasks),
         # 尚未生成的模板节点数，口径与生成时的跳过规则一致（已取消的节点也算已存在）。
-        'missing': sum(code not in existing for code, kind, *_ in NODES if kind in phases),
+        'missing': sum(code not in existing for code in project_nodes(project)),
         'can_generate': project.status in {'active', 'delivering'} and project_allowed(actor, project, MANAGERS),
     }

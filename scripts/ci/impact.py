@@ -10,6 +10,7 @@ from scripts.ci.backend_test_matrix import MODULE_TESTS, TARGETS, module_targets
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_FILES = {
     'sales': (
+        'trade',
         'boss_approval',
         'boss_approvals',
         'change_approval',
@@ -33,6 +34,9 @@ MODULE_FILES = {
         'ProjectProgress',
     ),
     'projects': (
+        'trade',
+        'open_items',
+        'shipping-options',
         'weekly_report',
         'WeeklyReport',
         'projects',
@@ -100,6 +104,10 @@ MODULE_FILES = {
         'MaterialTrackingTable',
     ),
     'purchases': (
+        'trade',
+        'batch_approval',
+        'batch_approvals',
+        'BatchApprovals',
         'buy_kinds',
         'boss_approval',
         'boss_approvals',
@@ -175,6 +183,8 @@ MODULE_FILES = {
         'business-date',
     ),
     'inventory': (
+        'trade',
+        'open_items',
         'buy_kinds',
         'boss_approval',
         'boss_approvals',
@@ -199,6 +209,9 @@ MODULE_FILES = {
         'WarehouseLines',
     ),
     'finance': (
+        'batch_approval',
+        'batch_approvals',
+        'BatchApprovals',
         'buy_kinds',
         'boss_approval',
         'boss_approvals',

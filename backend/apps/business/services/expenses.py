@@ -255,6 +255,7 @@ def serialize_claim(claim, user=None):
         ),
         'can_approve': can_app,
         'can_pay': can_pay,
+        'can_unpay': bool(user and has_role(user, FINANCE) and claim.status == ExpenseClaim.Status.PAID),
         # 同一张发票在别的报销单里出现过：审批和核付前提示。
         'duplicate_tickets': [
             {'number': number, 'code': code}
@@ -679,6 +680,67 @@ def cancel_claim(actor, key, claim_id, data):
         operation='expenseclaim.cancel',
         payload={'id': cid, 'reason': reason},
         authorize=lambda user: require_role(user, ALL_ROLES),
+        execute=execute,
+    )
+
+
+def unpay_claim(actor, key, claim_id, data):
+    """核付登记错了：冲销付款、取消当时生成的费用，报销回到待核付，可重新核付或退回修改。"""
+    fields(data, {'reason'})
+    reason = text(data, 'reason', maximum=400)
+    cid = identity(claim_id, 'expense_claim')
+
+    def execute(user):
+        initial = get_object_or_404(ExpenseClaim.objects, pk=cid)
+        project = Project.objects.select_for_update().get(pk=initial.project_id) if initial.project_id else None
+        claim = get_object_or_404(ExpenseClaim.objects.select_for_update(of=('self',)), pk=cid)
+        if claim.status != ExpenseClaim.Status.PAID:
+            raise Conflict('只有已核付入账的报销可以撤销核付。')
+        note = f'撤销核付 {claim.code}：{reason}'
+        if claim.entry_id:
+            state(project, {'active', 'delivering', 'warranty'})
+            entry = Entry.objects.select_for_update().get(pk=claim.entry_id)
+            for payment in entry.payments.select_for_update(of=('self',)).filter(
+                reversal_of__isnull=True, reversal__isnull=True
+            ):
+                live = {'reversal_of__isnull': True, 'reversal__isnull': True}
+                if payment.bank_matches.filter(**live).exists() or payment.bill_matches.filter(**live).exists():
+                    raise Conflict('这笔报销付款已与银行流水或票据核对，请先取消匹配，再撤销核付。')
+                date = max(timezone.localdate(), payment.date)
+                save(Payment(entry=entry, amount=-payment.amount, date=date, reason=note, reversal_of=payment), user)
+            entry.cancelled, entry.credit_amount = True, entry.amount
+            save(entry, user)
+        if claim.company_expense_id:
+            expense = CompanyExpense.objects.select_for_update().get(pk=claim.company_expense_id)
+            if expense.bank_matches.filter(reversal_of__isnull=True, reversal__isnull=True).exists():
+                raise Conflict('这笔费用已与银行流水核销，请先取消匹配，再撤销核付。')
+            if not expense.cancelled:
+                expense.cancelled, expense.cancel_reason = True, note[:500]
+                save(expense, user)
+        before = {
+            'entry': claim.entry_id,
+            'company_expense': claim.company_expense_id,
+            'pay_date': str(claim.pay_date or ''),
+        }
+        claim.status = ExpenseClaim.Status.APPROVED
+        claim.entry = claim.company_expense = claim.paid_by = claim.paid_at = claim.pay_date = None
+        claim.finance_note = note[:500]
+        save(claim, user)
+        audit(user, 'expenseclaim.unpay', claim, code=claim.code, amount=str(claim.amount), reason=reason, **before)
+        from apps.core import wecom
+
+        if claim.applicant_id != user.pk:
+            wecom.notify_on_commit(
+                [claim.applicant_id], f'报销核付已撤销：{claim.code}', f'事由：{claim.title}\n原因：{reason}', '/hr?section=expenses'
+            )  # fmt: skip
+        return serialize_claim(claim, user)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='expenseclaim.unpay',
+        payload={'id': cid, 'reason': reason},
+        authorize=lambda user: require_role(user, FINANCE),
         execute=execute,
     )
 

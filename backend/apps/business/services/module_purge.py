@@ -619,8 +619,8 @@ def purge(actor, key, data):
                 record_delete('projects', '员工工时草稿', _delete_table(cursor, models.TimeDraft))
                 record_delete('projects', '工时记录', _delete_table(cursor, models.TimeEntry))
                 _delete_table(cursor, models.Task.co_assignees.through)
-                record_delete('projects', '项目任务', _delete_table(cursor, models.Task))
                 record_delete('projects', '交付验收整改清单', _delete_table(cursor, models.DeliveryPunchItem))
+                record_delete('projects', '项目任务', _delete_table(cursor, models.Task))
                 record_delete('projects', '交付记录', _delete_table(cursor, models.Delivery))
                 docs = _delete_documents(cursor, 'project_id')
                 deleted_documents += docs

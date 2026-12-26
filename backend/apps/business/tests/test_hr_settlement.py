@@ -430,6 +430,14 @@ class HRSettlementTests(BusinessFixtures, TestCase):
         self.assertEqual(export_resp.status_code, 200)
         self.assertGreater(len(export_resp.content), 200)
 
+        # 发放后发现算错：总经理撤回更正，工资条先收回，改完重新走复核和批准。
+        self.assertTrue(self.get('gm_payroll', 'hr-payroll/?month=2026-08')['permissions']['can_reject'])
+        self.post('finance', 'hr-payroll/reject/', {'month': '2026-08', 'reason': '个税错'}, status=403)
+        back = self.post('gm_payroll', 'hr-payroll/reject/', {'month': '2026-08', 'reason': '个税错'}, status=200)
+        self.assertEqual((back['period']['status'], back['period']['pay_date'] or None), ('draft', None))
+        self.assertEqual(self.get('member', 'hr/my-overview/?year=2026')['payslips'], [])
+        self.post('hr_admin', 'hr-payroll/submit/', {'month': '2026-08'}, status=200)
+
     def test_strict_rbac_isolation_across_roles(self):
         self._seed_locked_month('2026-08')
         # 普通非授权角色全部 403 拒绝访问全公司考勤、额度、薪资方案、工资表

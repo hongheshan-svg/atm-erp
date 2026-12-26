@@ -26,8 +26,8 @@ def project_type(value):
 
 def project_customer(kind, value):
     if value in (None, ''):
-        if kind == Project.Type.SALES:
-            raise ValidationError({'customer': '销售项目必须选择客户。'})
+        if kind in Project.DELIVERY_TYPES:
+            raise ValidationError({'customer': f'{Project.Type(kind).label}必须选择客户。'})
         return None
     return lookup(Partner, value, 'customer', is_active=True, kind__in=['customer', 'both'])
 

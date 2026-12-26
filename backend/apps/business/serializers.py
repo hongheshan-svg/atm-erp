@@ -766,6 +766,7 @@ class MoveSerializer(MoneyFilter, serializers.ModelSerializer):
             'slip_code',
             'recipient',
             'source',
+            'undoes',
             'kind',
             'quantity',
             'value',
@@ -1185,6 +1186,7 @@ class DeliverySerializer(serializers.ModelSerializer):
     stage = serializers.SerializerMethodField()
     installer_name = serializers.SerializerMethodField()
     acceptor_name = serializers.SerializerMethodField()
+    is_trade = serializers.BooleanField(source='project.is_trade', read_only=True)
     open_punch = serializers.SerializerMethodField()
     punch_count = serializers.SerializerMethodField()
 
@@ -1223,6 +1225,8 @@ class DeliverySerializer(serializers.ModelSerializer):
     def get_stage(self, obj):
         if obj.accepted_date:
             return 'accepted'
+        if obj.project.is_trade:
+            return 'awaiting_acceptance'
         installs = self.batch_tasks(obj, 'install')
         return 'awaiting_acceptance' if installs and all(task.status == 'done' for task in installs) else 'installing'
 
@@ -1253,6 +1257,10 @@ class DeliverySerializer(serializers.ModelSerializer):
             'logistics_info',
             'open_punch',
             'punch_count',
+            'direct',
+            'signed_by',
+            'sign_document',
+            'is_trade',
             'note',
             'updated_at',
         ]

@@ -322,8 +322,9 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
         ? [
             { ...select('project_mode', '执行项目安排', [
               { value: 'new', label: '新建销售项目' },
+              { value: 'trade', label: '新建代采购项目' },
               { value: 'presale', label: '售前项目转正式' },
-            ]), initial: 'new' },
+            ]), initial: 'new', hint: '只代买货物、不做设计装配的合同选代采购项目：不用建 BOM 和生产任务，采购到货后直接发货签收。' },
             remote('presale_project', '原售前项目', `${path}${row.id}/presale-projects/`, {
               visibleWhen: data => data.project_mode === 'presale',
               hint: '搜索项目编号或名称。只显示执行中且客户相同或未填的售前项目，销售经理须在原项目中。保留编号、负责人、成员、预算和业务记录，保留已有排期，按合同更新名称、客户、设备数量、质保及已填写的需求。',
@@ -377,7 +378,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
       }
       const { project_mode: mode, ...values } = data
       if (mode === 'presale' && !values.presale_project) throw new Error('请选择原售前项目。')
-      return { ...values, milestones: milestoneRows(values.milestones) }
+      return { ...values, ...(mode === 'trade' ? { project_type: 'trade' } : {}), milestones: milestoneRows(values.milestones) }
     },
     notice: { type: 'info', text: `${[row.customer_name, row.name].filter(Boolean).join(' · ')}${row.quote_amount ? ` · 报价 ${money(row.quote_amount)} 元` : ''}${row.equipment_quantity ? ` · 设备 ${row.equipment_quantity} 台` : ''}。按签署合同拆分预付款、发货款、验收款及质保尾款，节点合计须等于报价金额。约定「发货后 / 验收后 / 质保期满后 N 天」付款的节点选起算方式并填预计日期，发货、验收登记后自动算出到期日；${row.pending_project ? `签约将沿用已关联售前项目 ${row.pending_project_code}，保留项目编号、成员、已有排期、BOM、采购、库存和成本。若关联有误，请先联系项目经理解除关联` : '已有售前项目时请选择转正式，避免重复建项'}${row.estimate_total != null ? '，报价测算带入项目首版预算' : ''}。` },
   }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BatchApprovals from '../components/BatchApprovals.vue'
 import ApprovalProgress from '../components/ApprovalProgress.vue'
 import BusinessTable from '../components/BusinessTable.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
@@ -344,6 +345,7 @@ onBeforeUnmount(() => {
       <section v-if="metrics.length" class="work-overview" aria-label="待办概览"><div v-for="metric in metrics" :key="metric.label" class="work-metric" :class="metric.value ? `tone-${metric.tone}` : ''"><span>{{ metric.label }}</span><strong>{{ metric.value }}</strong><small>{{ metric.note }}</small></div></section>
       <el-alert v-if="work.approvals?.reversal_count" role="status" type="warning" show-icon :closable="false"
         :title="`待反审 ${work.approvals.reversal_count} 单 · 请到「采购 → 待反审」查看`" />
+      <BatchApprovals v-if="can(['admin', 'general_manager', 'manager', 'purchase_manager', 'finance', 'hr_admin'])" :revision="updated" @changed="load" />
       <AgentSuggestions />
       <AutoRecords />
       <MailInbox v-if="can(['admin', 'general_manager', 'sales_manager', 'purchase_manager', ...BUYER_ROLES])" />

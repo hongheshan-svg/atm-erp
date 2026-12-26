@@ -23,6 +23,7 @@ from .api.assistant import (
 )
 from .api.autopilot import AutoRecordView, AutoRuleView
 from .api.auxiliary import AuxiliaryPurchaseView
+from .api.batch_approvals import BatchApprovalView
 from .api.bills import AcceptanceBillView
 from .api.bom import BOMView, RevisionChangeView
 from .api.boss_approvals import ApprovalProgressView, BossApprovalView
@@ -40,6 +41,7 @@ from .api.expenses import (
     ExpenseClaimPayView,
     ExpenseClaimRejectView,
     ExpenseClaimSubmitView,
+    ExpenseClaimUnpayView,
     ExpenseClaimView,
     ExpenseProjectSuggestionView,
     ExpenseTicketView,
@@ -218,6 +220,7 @@ urlpatterns = [
     path('partner-bank-changes/', PartnerBankChangeView.as_view()),
     path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),
     path('approval-progress/', ApprovalProgressView.as_view()),
+    path('batch-approvals/', BatchApprovalView.as_view()),
     path('boss-approvals/', BossApprovalView.as_view()),
     path('boss-approvals/<int:pk>/<str:name>/', BossApprovalView.as_view()),
     path('auto-records/', AutoRecordView.as_view()),
@@ -271,6 +274,7 @@ urlpatterns = [
     path('expense-claims/<int:claim_id>/reject/', ExpenseClaimRejectView.as_view()),
     path('expense-claims/<int:claim_id>/cancel/', ExpenseClaimCancelView.as_view()),
     path('expense-claims/<int:claim_id>/pay/', ExpenseClaimPayView.as_view()),
+    path('expense-claims/<int:claim_id>/unpay/', ExpenseClaimUnpayView.as_view()),
     path('hr/my-overview/', HRMyOverviewView.as_view()),
     path('hr-quotas/', HRQuotaView.as_view()),
     path('hr-quotas/annual/', HRAnnualQuotaUpsertView.as_view()),

@@ -106,13 +106,16 @@ def slip_review(user, slip, moves):
 def delivered_problems(project, moves, left):
     """已交付设备用掉的领料不能冲回（与退料同一规则）。"""
     from .bom import issued_by_item
-    from .execution import delivered_materials, shipped_quantity
+    from .execution import delivered_materials
 
-    if not shipped_quantity(project):
+    required = delivered_materials(project)
+    if not required:
         return []
     items = {move.stock.item_id: move.stock.item for move, _ in moves}
     tracked = set(BOMLine.objects.filter(project=project, item_id__in=list(items)).values_list('item_id', flat=True))
-    required, used = delivered_materials(project), issued_by_item(project, sorted(tracked))
+    if project.is_trade:
+        tracked = set(items)
+    used = issued_by_item(project, sorted(tracked))
     return [
         f'{items[pk].code} {items[pk].name} 已随设备交付，不能整单冲回；请对未使用的余料办理「退料」。'
         for pk in sorted(tracked)
@@ -159,61 +162,66 @@ def raise_denied(user, mode, owner_id):
         raise PermissionDenied(denied)
 
 
+def slip_back(user, project, slip, data):
+    """在已加锁的项目内整张冲回领料单；撤销供应商直发时也用。"""
+    fields(data, {'mode', 'reason'})
+    reason = text(data, 'reason', maximum=400)
+    slip = IssueSlip.objects.select_related('task', 'project').get(pk=slip.pk, project=project)
+    if StockReversal.objects.filter(slip=slip).exists():
+        raise Conflict('这张领料单已经冲回，不能重复办理。')
+    moves = slip_moves(slip)
+    mode, _, problems = slip_review(user, slip, moves)
+    raise_denied(user, mode, slip.created_by_id)
+    if problems:
+        raise Conflict('不能冲回：' + '；'.join(problems))
+    require_mode(data, mode)
+    lock_items({move.stock.item_id for move, _ in moves})
+    stocks = Stock.objects.select_for_update().order_by('pk').in_bulk({move.stock_id for move, _ in moves})
+    label = StockReversal.Mode(mode).label
+    created = []
+    for move, returned in moves:
+        qty = -move.quantity - returned
+        if not qty:
+            continue
+        # 已退部分按累计比例计过成本，这里退回余下的全部成本，合计与原领料分毫不差。
+        value = -move.value - rounded(-move.value * returned / -move.quantity)
+        stock = stocks[move.stock_id]
+        stock.quantity += qty
+        stock.value += value
+        save(stock, user)
+        created.append(
+            save(
+                StockMove(
+                    stock=stock,
+                    project=project,
+                    task=move.task,
+                    source=move,
+                    kind='return',
+                    quantity=qty,
+                    value=value,
+                    reason=f'{label}领料单 {slip.code}：{reason}',
+                ),
+                user,
+            )
+        )
+    save(StockReversal(project=project, slip=slip, mode=mode, reason=reason), user)
+    result = audit(
+        user,
+        'stock.reverse_slip',
+        slip,
+        mode=mode,
+        reason=reason,
+        slip=slip.code,
+        moves=[{'move': m.source_id, 'return': m.pk, 'quantity': str(m.quantity)} for m in created],
+    )
+    return {**result, 'mode': mode, 'code': slip.code}
+
+
 def reverse_slip(actor, key, slip_id, data):
     source = lookup(IssueSlip, slip_id)
 
     def execute(user, project):
-        fields(data, {'mode', 'reason'})
-        reason = text(data, 'reason', maximum=400)
-        slip = IssueSlip.objects.select_related('task', 'project').get(pk=source.pk, project=project)
-        if StockReversal.objects.filter(slip=slip).exists():
-            raise Conflict('这张领料单已经冲回，不能重复办理。')
-        moves = slip_moves(slip)
-        mode, _, problems = slip_review(user, slip, moves)
-        raise_denied(user, mode, slip.created_by_id)
-        if problems:
-            raise Conflict('不能冲回：' + '；'.join(problems))
-        require_mode(data, mode)
-        lock_items({move.stock.item_id for move, _ in moves})
-        stocks = Stock.objects.select_for_update().order_by('pk').in_bulk({move.stock_id for move, _ in moves})
-        label = StockReversal.Mode(mode).label
-        created = []
-        for move, returned in moves:
-            qty = -move.quantity - returned
-            if not qty:
-                continue
-            # 已退部分按累计比例计过成本，这里退回余下的全部成本，合计与原领料分毫不差。
-            value = -move.value - rounded(-move.value * returned / -move.quantity)
-            stock = stocks[move.stock_id]
-            stock.quantity += qty
-            stock.value += value
-            save(stock, user)
-            created.append(
-                save(
-                    StockMove(
-                        stock=stock,
-                        project=project,
-                        task=move.task,
-                        source=move,
-                        kind='return',
-                        quantity=qty,
-                        value=value,
-                        reason=f'{label}领料单 {slip.code}：{reason}',
-                    ),
-                    user,
-                )
-            )
-        save(StockReversal(project=project, slip=slip, mode=mode, reason=reason), user)
-        result = audit(
-            user,
-            'stock.reverse_slip',
-            slip,
-            mode=mode,
-            reason=reason,
-            slip=slip.code,
-            moves=[{'move': m.source_id, 'return': m.pk, 'quantity': str(m.quantity)} for m in created],
-        )
-        return {**result, 'mode': mode, 'code': slip.code}
+        return slip_back(user, project, source, data)
 
     return project_action(
         actor, key, 'stock.reverse_slip', source.project_id, {'slip': source.pk, 'data': data}, ROLES, execute
@@ -281,7 +289,10 @@ def receipt_review(user, purchase, moves, all_moves=None):
     lines = {line.pk: line for line in purchase.lines.select_related('item')}
     returned = set(
         StockMove.objects.filter(
-            kind='purchase_return', source__purchase_line__in={move.purchase_line_id for move in moves}
+            kind='purchase_return',
+            source__purchase_line__in={move.purchase_line_id for move in moves},
+            undoes__isnull=True,
+            undone_by__isnull=True,
         ).values_list('source__purchase_line_id', flat=True)
     )
     warranted = set(PurchaseWarranty.objects.filter(receipt_id__in=ids).values_list('receipt_id', flat=True)) | set(
@@ -335,82 +346,94 @@ def check_receipts(user, purchase):
     return {'code': purchase.code, 'receipts': result}
 
 
+def receipts_back(user, purchase, data, validate=None):
+    """在已加锁的采购单内冲回所选收货；撤销供应商直发时也用。"""
+    from .supply import locked_lines, receiving_status
+
+    fields(data, {'receipts', 'reason', 'request_id'})
+    reason = text(data, 'reason', maximum=400)
+    chosen = data.get('receipts')
+    if not isinstance(chosen, list) or not 1 <= len(chosen) <= 1000:
+        raise ValidationError({'receipts': '请勾选要冲回的收货。'})
+    picked = {}
+    for row in chosen:
+        if not isinstance(row, dict) or set(row) != {'id', 'mode'} or row['mode'] not in StockReversal.Mode.values:
+            raise ValidationError({'receipts': '请刷新后重新勾选要冲回的收货。'})
+        picked[identity(row['id'], 'receipts')] = row['mode']
+    if len(picked) != len(chosen):
+        raise ValidationError({'receipts': '同一次收货不能重复勾选。'})
+    lines = locked_lines(purchase)
+    review = validate(reason, picked) if validate else {}
+    moves = [move for move in receipts(purchase) if move.pk in picked]
+    if len(moves) != len(picked):
+        raise Conflict('所选收货已被冲回或不属于本单，请刷新后重试。')
+    lock_items({move.stock.item_id for move in moves})
+    stocks = Stock.objects.select_for_update().order_by('pk').in_bulk({move.stock_id for move in moves})
+    modes, problems = receipt_review(user, purchase, moves)
+    for move in moves:
+        raise_denied(user, modes[move.pk][0], move.created_by_id)
+    if problems:
+        raise Conflict('不能冲回：' + '；'.join(problems))
+    from .inventory import take_value
+
+    rows = []
+    for move in moves:
+        mode = modes[move.pk][0]
+        require_mode({'mode': picked[move.pk]}, mode)
+        stock, line = stocks[move.stock_id], lines[move.purchase_line_id]
+        value = take_value(stock, move.quantity)
+        stock.quantity -= move.quantity
+        stock.value -= value
+        save(stock, user)
+        # 与收货相同的累计舍入口径：冲回后剩余收货的金额仍等于「累计数量 × 单价」，重新收货不差一分。
+        left = line.received_quantity - move.quantity
+        credit = rounded(line.received_quantity * line.unit_price) - rounded(left * line.unit_price)
+        line.received_quantity = left
+        save(line, user)
+        reversal = save(
+            StockMove(
+                stock=stock,
+                project=purchase.project,
+                purchase_line=line,
+                source=move,
+                kind=RECEIPT_REVERSAL,
+                quantity=-move.quantity,
+                value=-value,
+                supplier_credit=credit,
+                reason=f'{StockReversal.Mode(mode).label}收货：{reason}',
+            ),
+            user,
+        )
+        save(StockReversal(project=purchase.project, receipt=move, mode=mode, reason=reason), user)
+        rows.append(
+            {
+                'receipt': move.pk,
+                'reversal': reversal.pk,
+                'line': line.pk,
+                'mode': mode,
+                'quantity': str(move.quantity),
+            }
+        )
+    before = purchase.status
+    purchase.status = receiving_status(purchase.lines.all())
+    save(purchase, user)
+    result = audit(
+        user, 'purchase.reverse_receipts', purchase, reason=reason, previous_status=before, receipts=rows, **review
+    )
+    return {**result, 'count': len(rows)}
+
+
 def reverse_receipts(actor, key, purchase_id, data):
-    from .supply import locked_lines, purchase_action, receiving_status
+    from .supply import purchase_action
 
     def execute(user, purchase):
         from .purchase_reversals import validate_review
 
-        fields(data, {'receipts', 'reason', 'request_id'})
-        reason = text(data, 'reason', maximum=400)
-        chosen = data.get('receipts')
-        if not isinstance(chosen, list) or not 1 <= len(chosen) <= 1000:
-            raise ValidationError({'receipts': '请勾选要冲回的收货。'})
-        picked = {}
-        for row in chosen:
-            if not isinstance(row, dict) or set(row) != {'id', 'mode'} or row['mode'] not in StockReversal.Mode.values:
-                raise ValidationError({'receipts': '请刷新后重新勾选要冲回的收货。'})
-            picked[identity(row['id'], 'receipts')] = row['mode']
-        if len(picked) != len(chosen):
-            raise ValidationError({'receipts': '同一次收货不能重复勾选。'})
-        lines = locked_lines(purchase)
-        review = validate_review(user, purchase, data, reason, 'receipt', picked)
-        moves = [move for move in receipts(purchase) if move.pk in picked]
-        if len(moves) != len(picked):
-            raise Conflict('所选收货已被冲回或不属于本单，请刷新后重试。')
-        lock_items({move.stock.item_id for move in moves})
-        stocks = Stock.objects.select_for_update().order_by('pk').in_bulk({move.stock_id for move in moves})
-        modes, problems = receipt_review(user, purchase, moves)
-        for move in moves:
-            raise_denied(user, modes[move.pk][0], move.created_by_id)
-        if problems:
-            raise Conflict('不能冲回：' + '；'.join(problems))
-        from .inventory import take_value
-
-        rows = []
-        for move in moves:
-            mode = modes[move.pk][0]
-            require_mode({'mode': picked[move.pk]}, mode)
-            stock, line = stocks[move.stock_id], lines[move.purchase_line_id]
-            value = take_value(stock, move.quantity)
-            stock.quantity -= move.quantity
-            stock.value -= value
-            save(stock, user)
-            # 与收货相同的累计舍入口径：冲回后剩余收货的金额仍等于「累计数量 × 单价」，重新收货不差一分。
-            left = line.received_quantity - move.quantity
-            credit = rounded(line.received_quantity * line.unit_price) - rounded(left * line.unit_price)
-            line.received_quantity = left
-            save(line, user)
-            reversal = save(
-                StockMove(
-                    stock=stock,
-                    project=purchase.project,
-                    purchase_line=line,
-                    source=move,
-                    kind=RECEIPT_REVERSAL,
-                    quantity=-move.quantity,
-                    value=-value,
-                    supplier_credit=credit,
-                    reason=f'{StockReversal.Mode(mode).label}收货：{reason}',
-                ),
-                user,
-            )
-            save(StockReversal(project=purchase.project, receipt=move, mode=mode, reason=reason), user)
-            rows.append(
-                {
-                    'receipt': move.pk,
-                    'reversal': reversal.pk,
-                    'line': line.pk,
-                    'mode': mode,
-                    'quantity': str(move.quantity),
-                }
-            )
-        before = purchase.status
-        purchase.status = receiving_status(purchase.lines.all())
-        save(purchase, user)
-        result = audit(
-            user, 'purchase.reverse_receipts', purchase, reason=reason, previous_status=before, receipts=rows, **review
+        return receipts_back(
+            user,
+            purchase,
+            data,
+            lambda reason, picked: validate_review(user, purchase, data, reason, 'receipt', picked),
         )
-        return {**result, 'count': len(rows)}
 
     return purchase_action(actor, key, 'purchase.reverse_receipts', purchase_id, data, ROLES, execute)

@@ -33,6 +33,9 @@ NODES = (
 DEFINITIONS = {
     code: {'kind': kind, 'title': title, 'description': description} for code, kind, title, description in NODES
 }
+# 代采购项目只有采购、发货和客户签收，用到的节点也只有这些。
+TRADE_PHASES = ('purchase', 'shipping', 'site')
+TRADE_NODES = {'purchase_long_lead', 'purchase_other', 'shipping_dispatch', 'site_acceptance'}
 AUTOMATIC = {'shipping_dispatch', 'site_install', 'site_acceptance'}
 PRE_SHIPMENT = ('design', 'purchase', 'assembly', 'test', 'shipping')
 

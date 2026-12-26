@@ -180,17 +180,19 @@ function openApprovePay() {
         label: needsReason ? '管理员例外审批原因' : '批准备注（选填）',
         type: 'textarea',
         optional: !needsReason,
-        placeholder: needsReason ? '必填；管理员审批本人参与核算/复核的工资表须填原因' : '确认发放后工资表即永久锁定，员工可查看个人工资条',
+        placeholder: needsReason ? '必填；管理员审批本人参与核算/复核的工资表须填原因' : '确认发放后工资表锁定，员工可查看个人工资条',
       },
     ],
     prepare: data => ({ ...data, month: month.value, run_type: runType.value }),
-    notice: { type: 'warning', text: '批准发放后该月工资表永久锁定不可再修改，所有员工将立即在「我的假期与工资条」看到本人明细。' },
+    notice: { type: 'warning', text: '批准发放后该月工资表锁定，算错了须由总经理或管理员撤回更正，所有员工将立即在「我的假期与工资条」看到本人明细。' },
   }
 }
 
 function openReject() {
+  const paid = report.value?.status === 'paid'
   command.value = {
-    title: `退回 ${month.value} 工资表至人事草稿`,
+    title: `${paid ? '撤回更正' : '退回'} ${month.value} 工资表至人事草稿`,
+    ...(paid ? { notice: { type: 'warning' as const, text: '员工暂时看不到这期工资条，更正后要重新复核和批准。系统只改记录：钱已经打出去的，多发少发请另行收回或补发；已与银行流水核销的请财务先取消匹配。' } } : {}),
     path: '/business/hr-payroll/reject/',
     subject: '退回后可由人事修改绩效/补扣，必要时也可解锁考勤重核',
     fields: [{ key: 'reason', label: '退回原因', type: 'textarea', placeholder: '必填；说明退回修改项' }],
@@ -335,7 +337,7 @@ void loadPayroll()
         <el-button v-if="report?.permissions?.can_edit_finance" type="primary" plain @click="openTaxImport">批量导入个税</el-button>
         <el-button v-if="report?.permissions?.can_finance_confirm" type="success" @click="openFinanceConfirm">财务复核确认</el-button>
         <el-button v-if="report?.permissions?.can_approve_pay" type="success" @click="openApprovePay">批准并发放</el-button>
-        <el-button v-if="report?.permissions?.can_reject" type="danger" plain @click="openReject">退回草稿</el-button>
+        <el-button v-if="report?.permissions?.can_reject" type="danger" plain @click="openReject">{{ report?.status === 'paid' ? '撤回更正' : '退回草稿' }}</el-button>
         <el-button :loading="exporting" :disabled="!report?.rows?.length" plain @click="exportPayroll('xlsx', 'bank')">导出银行代发单</el-button>
         <el-button :loading="exporting" :disabled="!report?.rows?.length" @click="exportPayroll('xlsx')">导出工资表 Excel</el-button>
         <el-button :loading="exporting" :disabled="!report?.rows?.length" @click="exportPayroll('csv')">导出 CSV</el-button>

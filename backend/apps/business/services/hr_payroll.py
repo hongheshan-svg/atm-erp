@@ -931,6 +931,11 @@ def reject_payroll(actor, key, data):
         elif period.status == HRPayrollPeriod.Status.PENDING_APPROVAL:
             if not (has_role(user, ADMIN) or reports_allowed(user)):
                 raise PermissionDenied('仅管理员或授权总经理可驳回待发放工资表。')
+        elif period.status == HRPayrollPeriod.Status.PAID:
+            if not (has_role(user, ADMIN) or reports_allowed(user)):
+                raise PermissionDenied('仅管理员或授权总经理可撤回已发放的工资表。')
+            if period.bank_matches.filter(reversal_of__isnull=True, reversal__isnull=True).exists():
+                raise Conflict('这张工资表已与银行流水核销，请财务先取消匹配，再撤回更正。')
         else:
             raise Conflict('当前状态的工资表不可退回。')
         context['period'] = period
@@ -943,8 +948,19 @@ def reject_payroll(actor, key, data):
         period.rejected_by = user
         period.rejected_at = timezone.now()
         period.reject_reason = reason
+        if previous == HRPayrollPeriod.Status.PAID:
+            period.approved_by = period.approved_at = period.pay_date = None
         save(period, user)
         audit(user, 'hrpayroll.reject', period, month=month_str, run_type=run_type, from_status=previous, reason=reason)
+        if previous == HRPayrollPeriod.Status.PAID:
+            from apps.core import wecom
+
+            wecom.notify_on_commit(
+                list(HRPayrollItem.objects.filter(period=period).values_list('employee_id', flat=True)),
+                f'{month_str} {RUN_TYPE_LABELS[run_type]}正在更正',
+                '之前公布的工资条暂时收回，更正并重新批准后再查看。',
+                '/hr?section=my',
+            )
         return payroll_report(user, {'month': month_str, 'run_type': run_type})
 
     return perform(
@@ -1205,7 +1221,7 @@ def payroll_report(user, params):
             ),
             'can_reject': bool(
                 (status == HRPayrollPeriod.Status.FINANCE_REVIEW and is_fin)
-                or (status == HRPayrollPeriod.Status.PENDING_APPROVAL and is_approver)
+                or (status in {HRPayrollPeriod.Status.PENDING_APPROVAL, HRPayrollPeriod.Status.PAID} and is_approver)
             ),
         },
     }

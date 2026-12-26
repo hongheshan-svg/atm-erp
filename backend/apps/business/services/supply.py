@@ -331,6 +331,9 @@ def require_overrun_reason(overruns, reason):
 def bom_review(purchase):
     """审批时按最新 BOM 复核本单未关联 BOM 行的明细：超出本项目缺口或不在 BOM 内的逐条列出，附申请时填写的原因。"""
     notes, warnings, over, outside = {}, [], [], []
+    if purchase.project.is_trade:
+        # 代采购项目没有 BOM，按合同明细采购，不提示「不在本项目 BOM」。
+        return {'bom_warnings': [], 'bom_lines': {}, 'over_bom_reason': ''}
     for line in purchase.lines.select_related('item').order_by('pk'):
         open_quantity = line.quantity + line.replace_quantity - line.cancelled_quantity - line.received_quantity
         if line.bom_line_id or open_quantity <= ZERO:
@@ -864,208 +867,209 @@ def _require_cancel_permission(user, project):
         ) from exc
 
 
-def receive(actor, key, purchase_id, data, *, from_quarantine=False):
-    def execute(user, purchase):
-        allowed = {'location', 'new_location', 'lines', 'reason', 'received_date', 'backfill_reason'}
-        fields(data, allowed if from_quarantine else allowed | {'cancel_reason'})
-        received_date = day(data, 'received_date') if data.get('received_date') else timezone.localdate()
-        if received_date > timezone.localdate():
-            raise ValidationError({'received_date': '实际收货日期不能晚于今天。'})
-        state(purchase.project, {'active', 'delivering', 'warranty'})
-        state(purchase, {'approved', 'partial'})
-        # Also check quarantine-only arrivals, which do not create a StockMove yet.
-        check_dates(received_date)
-        backfill_reason = text(data, 'backfill_reason', default='')
-        if received_date < purchase.order_date and not backfill_reason:
-            raise ValidationError({'backfill_reason': '收货日期早于下单日期，请填写补录原因。'})
-        location = location_value(data)
-        # 正常到货的说明选填（可写送货单号），缺省记为动作名；补录、退货、取消等纠错动作仍须写明原因。
-        reason = text(data, 'reason', default='') or ('隔离品合格入库' if from_quarantine else '采购收货')
-        lines = {line.pk: line for line in purchase.lines.select_for_update().order_by('item_id', 'pk')}
-        selected, seen, remarks, concessions = {}, set(), {}, {}
-        # 「余量不再到货」：本次收货后取消该明细剩余未收数量，{明细ID: 请求中的行号}。
-        cancels = {}
-        row_fields = {'line', 'quantity', 'pending_quantity', 'remark'}
-        allowed_row = (
-            row_fields | {'concession_price', 'concession_reason'}
-            if from_quarantine
-            else row_fields | {'cancel_remainder'}
-        )
-        for index, row in enumerate(rows(data)):
-            fields(row, allowed_row)
-            try:
-                remark = text(row, 'remark', default='')
-            except ValidationError as exc:
-                raise ValidationError({'lines': {index: exc.detail}}) from exc
-            cancel = row.get('cancel_remainder', False)
-            if not isinstance(cancel, bool):
-                raise ValidationError({'lines': {index: {'cancel_remainder': '必须为布尔值。'}}})
-            line_id = identity(row.get('line'), 'line')
-            if line_id in seen or line_id not in lines:
-                raise ValidationError('收货明细重复或不属于此采购单。')
-            seen.add(line_id)
-            qty = number(row.get('quantity'), 'quantity', 3)
-            pending = number(row.get('pending_quantity', '0'), 'pending_quantity', 3)
-            line = lines[line_id]
-            if cancel:
-                cancels[line_id] = index
-            if not from_quarantine and qty == ZERO and pending == ZERO:
-                continue
-            if line.revision_pending:
-                raise Conflict(
-                    f'{line.item.code} {line.item.name} 是换版改单的新版明细，请采购先向供应商确认新图（或取消余量）后再收货。'
-                )
-            if from_quarantine:
-                if pending or qty <= ZERO or qty > line.pending_quantity:
-                    raise Conflict('处理数量超过待处理数量。')
-                raw_cp = row.get('concession_price')
-                if raw_cp not in (None, ''):
-                    try:
-                        c_price = purchase_price(raw_cp, 'concession_price')
-                        c_reason = text(row, 'concession_reason')
-                    except ValidationError as exc:
-                        raise ValidationError({'lines': {index: exc.detail}}) from exc
-                    if c_price >= line.unit_price:
-                        raise ValidationError(
-                            {'lines': {index: {'concession_price': '让步接收折价单价必须低于原采购单价。'}}}
-                        )
-                    concessions[line_id] = (c_price, c_reason)
-                elif row.get('concession_reason'):
-                    raise ValidationError(
-                        {'lines': {index: {'concession_price': '填写让步原因时请同时填写折价单价。'}}}
-                    )
-                line.pending_quantity -= qty
-            elif (
-                qty + pending <= ZERO
-                or qty + pending
-                > line.quantity
-                + line.replace_quantity
-                - line.received_quantity
-                - line.cancelled_quantity
-                - line.pending_quantity
-            ):
-                raise Conflict('收货数量超过未收余量，请刷新后重试。')
-            line.pending_quantity += pending
-            save(line, user)
-            selected[line_id] = qty
-            remarks[line_id] = remark
-        if not selected and not cancels:
-            raise ValidationError('请至少填写一条到货数量。')
-        if cancels:
-            cancel_reason = text(data, 'cancel_reason')
-        elif 'cancel_reason' in data:
-            raise ValidationError({'cancel_reason': '没有勾选「余量不再到货」的明细，无需填写取消原因。'})
+def receive_into(user, purchase, data, *, from_quarantine=False):
+    """在已加锁的项目和采购单内收货；仓库收货与供应商直发签收共用。"""
+    allowed = {'location', 'new_location', 'lines', 'reason', 'received_date', 'backfill_reason'}
+    fields(data, allowed if from_quarantine else allowed | {'cancel_reason'})
+    received_date = day(data, 'received_date') if data.get('received_date') else timezone.localdate()
+    if received_date > timezone.localdate():
+        raise ValidationError({'received_date': '实际收货日期不能晚于今天。'})
+    state(purchase.project, {'active', 'delivering', 'warranty'})
+    state(purchase, {'approved', 'partial'})
+    # Also check quarantine-only arrivals, which do not create a StockMove yet.
+    check_dates(received_date)
+    backfill_reason = text(data, 'backfill_reason', default='')
+    if received_date < purchase.order_date and not backfill_reason:
+        raise ValidationError({'backfill_reason': '收货日期早于下单日期，请填写补录原因。'})
+    location = location_value(data)
+    # 正常到货的说明选填（可写送货单号），缺省记为动作名；补录、退货、取消等纠错动作仍须写明原因。
+    reason = text(data, 'reason', default='') or ('隔离品合格入库' if from_quarantine else '采购收货')
+    lines = {line.pk: line for line in purchase.lines.select_for_update().order_by('item_id', 'pk')}
+    selected, seen, remarks, concessions = {}, set(), {}, {}
+    # 「余量不再到货」：本次收货后取消该明细剩余未收数量，{明细ID: 请求中的行号}。
+    cancels = {}
+    row_fields = {'line', 'quantity', 'pending_quantity', 'remark'}
+    allowed_row = (
+        row_fields | {'concession_price', 'concession_reason'} if from_quarantine else row_fields | {'cancel_remainder'}
+    )
+    for index, row in enumerate(rows(data)):
+        fields(row, allowed_row)
+        try:
+            remark = text(row, 'remark', default='')
+        except ValidationError as exc:
+            raise ValidationError({'lines': {index: exc.detail}}) from exc
+        cancel = row.get('cancel_remainder', False)
+        if not isinstance(cancel, bool):
+            raise ValidationError({'lines': {index: {'cancel_remainder': '必须为布尔值。'}}})
+        line_id = identity(row.get('line'), 'line')
+        if line_id in seen or line_id not in lines:
+            raise ValidationError('收货明细重复或不属于此采购单。')
+        seen.add(line_id)
+        qty = number(row.get('quantity'), 'quantity', 3)
+        pending = number(row.get('pending_quantity', '0'), 'pending_quantity', 3)
+        line = lines[line_id]
+        if cancel:
+            cancels[line_id] = index
+        if not from_quarantine and qty == ZERO and pending == ZERO:
+            continue
+        if line.revision_pending:
+            raise Conflict(
+                f'{line.item.code} {line.item.name} 是换版改单的新版明细，请采购先向供应商确认新图（或取消余量）后再收货。'
+            )
         if from_quarantine:
-            arrivals = quarantine_arrivals(purchase)
-            for line_id in selected:
-                arrived = arrivals.get(line_id)
-                if arrived and received_date < arrived:
+            if pending or qty <= ZERO or qty > line.pending_quantity:
+                raise Conflict('处理数量超过待处理数量。')
+            raw_cp = row.get('concession_price')
+            if raw_cp not in (None, ''):
+                try:
+                    c_price = purchase_price(raw_cp, 'concession_price')
+                    c_reason = text(row, 'concession_reason')
+                except ValidationError as exc:
+                    raise ValidationError({'lines': {index: exc.detail}}) from exc
+                if c_price >= line.unit_price:
                     raise ValidationError(
-                        {
-                            'received_date': f'合格入库日期不能早于{lines[line_id].item.name}的隔离到货日期 '
-                            f'{arrived.isoformat()}，请填写该日期当天或之后的检验合格日期。'
-                        }
+                        {'lines': {index: {'concession_price': '让步接收折价单价必须低于原采购单价。'}}}
                     )
-        from .revisions import receive_rework, rework_items
-
-        arriving = [lines[line_id] for line_id, qty in selected.items() if qty]
-        # 在库旧版返修的收货要同时出库旧版：旧版与新版物料按主键一次锁齐，再锁新版收货库位。
-        lock_items({line.item_id for line in arriving} | rework_items(arriving))
-        stocks = lock_stocks([line.item_id for line in arriving], location, user)
-        credit_delta = ZERO
-        concession_details = []
-        for line_id, qty in selected.items():
-            if not qty:
-                continue
-            line = lines[line_id]
-            before_received = line.received_quantity
-            full_value = rounded((before_received + qty) * line.unit_price) - rounded(before_received * line.unit_price)
-            # 退货换货补发收货：超出原合同有效量（quantity - cancelled_quantity）的部分属于补发，须回冲原退货应付贷项。
-            normal_cap = line.quantity - line.cancelled_quantity
-            rep_start = max(before_received, normal_cap)
-            rep_qty = max(ZERO, (before_received + qty) - rep_start)
-            if rep_qty > ZERO:
-                rep_restore = rounded((rep_start + rep_qty) * line.unit_price) - rounded(rep_start * line.unit_price)
-                credit_delta -= rep_restore
-            line_remark = remarks[line_id]
-            if line_id in concessions:
-                c_price, c_reason = concessions[line_id]
-                value = rounded(qty * c_price)
-                discount = max(ZERO, full_value - value)
-                credit_delta += discount
-                tag = f'让步接收（原价 ¥{price_text(line.unit_price)} 折价 ¥{price_text(c_price)}，扣款 ¥{discount:.2f}：{c_reason}）'
-                line_remark = f'{line_remark}；{tag}' if line_remark else tag
-                concession_details.append(
+                concessions[line_id] = (c_price, c_reason)
+            elif row.get('concession_reason'):
+                raise ValidationError({'lines': {index: {'concession_price': '填写让步原因时请同时填写折价单价。'}}})
+            line.pending_quantity -= qty
+        elif (
+            qty + pending <= ZERO
+            or qty + pending
+            > line.quantity
+            + line.replace_quantity
+            - line.received_quantity
+            - line.cancelled_quantity
+            - line.pending_quantity
+        ):
+            raise Conflict('收货数量超过未收余量，请刷新后重试。')
+        line.pending_quantity += pending
+        save(line, user)
+        selected[line_id] = qty
+        remarks[line_id] = remark
+    if not selected and not cancels:
+        raise ValidationError('请至少填写一条到货数量。')
+    if cancels:
+        cancel_reason = text(data, 'cancel_reason')
+    elif 'cancel_reason' in data:
+        raise ValidationError({'cancel_reason': '没有勾选「余量不再到货」的明细，无需填写取消原因。'})
+    if from_quarantine:
+        arrivals = quarantine_arrivals(purchase)
+        for line_id in selected:
+            arrived = arrivals.get(line_id)
+            if arrived and received_date < arrived:
+                raise ValidationError(
                     {
-                        'line': line_id,
-                        'item': line.item.name,
-                        'quantity': str(qty),
-                        'before_price': price_text(line.unit_price),
-                        'concession_price': price_text(c_price),
-                        'discount': f'{discount:.2f}',
-                        'reason': c_reason,
+                        'received_date': f'合格入库日期不能早于{lines[line_id].item.name}的隔离到货日期 '
+                        f'{arrived.isoformat()}，请填写该日期当天或之后的检验合格日期。'
                     }
                 )
-            else:
-                value = full_value
-            stock = stocks[line.item_id]
-            stock.quantity += qty
-            stock.value += value
-            save(stock, user)
-            save(
-                StockMove(
-                    stock=stock,
-                    project=purchase.project,
-                    purchase_line=line,
-                    kind='receipt',
-                    received_date=received_date,
-                    quantity=qty,
-                    value=value,
-                    reason=reason,
-                    remark=line_remark[:500],
-                ),
-                user,
+    from .revisions import receive_rework, rework_items
+
+    arriving = [lines[line_id] for line_id, qty in selected.items() if qty]
+    # 在库旧版返修的收货要同时出库旧版：旧版与新版物料按主键一次锁齐，再锁新版收货库位。
+    lock_items({line.item_id for line in arriving} | rework_items(arriving))
+    stocks = lock_stocks([line.item_id for line in arriving], location, user)
+    credit_delta = ZERO
+    concession_details = []
+    for line_id, qty in selected.items():
+        if not qty:
+            continue
+        line = lines[line_id]
+        before_received = line.received_quantity
+        full_value = rounded((before_received + qty) * line.unit_price) - rounded(before_received * line.unit_price)
+        # 退货换货补发收货：超出原合同有效量（quantity - cancelled_quantity）的部分属于补发，须回冲原退货应付贷项。
+        normal_cap = line.quantity - line.cancelled_quantity
+        rep_start = max(before_received, normal_cap)
+        rep_qty = max(ZERO, (before_received + qty) - rep_start)
+        if rep_qty > ZERO:
+            rep_restore = rounded((rep_start + rep_qty) * line.unit_price) - rounded(rep_start * line.unit_price)
+            credit_delta -= rep_restore
+        line_remark = remarks[line_id]
+        if line_id in concessions:
+            c_price, c_reason = concessions[line_id]
+            value = rounded(qty * c_price)
+            discount = max(ZERO, full_value - value)
+            credit_delta += discount
+            tag = f'让步接收（原价 ¥{price_text(line.unit_price)} 折价 ¥{price_text(c_price)}，扣款 ¥{discount:.2f}：{c_reason}）'
+            line_remark = f'{line_remark}；{tag}' if line_remark else tag
+            concession_details.append(
+                {
+                    'line': line_id,
+                    'item': line.item.name,
+                    'quantity': str(qty),
+                    'before_price': price_text(line.unit_price),
+                    'concession_price': price_text(c_price),
+                    'discount': f'{discount:.2f}',
+                    'reason': c_reason,
+                }
             )
-            line.received_quantity += qty
-            save(line, user)
-            receive_rework(user, purchase.project, line, qty, purchase)
-        if credit_delta != ZERO:
-            entry = Entry.objects.select_for_update().filter(purchase=purchase).first()
-            if entry:
-                entry.credit_amount = max(ZERO, min(entry.amount, entry.credit_amount + credit_delta))
-                save(entry, user)
-        purchase.status = receiving_status(purchase.lines.all())
-        save(purchase, user)
-        operation = 'purchase.quality_accept' if from_quarantine else 'purchase.receive'
-        result = {'id': purchase.pk}
-        if selected:
-            result = audit(
-                user,
-                operation,
-                purchase,
-                lines=data['lines'],
-                reason=f'{reason}；补录原因：{backfill_reason}' if backfill_reason else reason,
-                received_date=received_date.isoformat(),
-                backfill_reason=backfill_reason,
-                **(
-                    {'concessions': concession_details, 'credit': str(max(ZERO, credit_delta))}
-                    if concession_details
-                    else {}
-                ),
+        else:
+            value = full_value
+        stock = stocks[line.item_id]
+        stock.quantity += qty
+        stock.value += value
+        save(stock, user)
+        save(
+            StockMove(
+                stock=stock,
+                project=purchase.project,
+                purchase_line=line,
+                kind='receipt',
+                received_date=received_date,
+                quantity=qty,
+                value=value,
+                reason=reason,
+                remark=line_remark[:500],
+            ),
+            user,
+        )
+        line.received_quantity += qty
+        save(line, user)
+        receive_rework(user, purchase.project, line, qty, purchase)
+    if credit_delta != ZERO:
+        entry = Entry.objects.select_for_update().filter(purchase=purchase).first()
+        if entry:
+            entry.credit_amount = max(ZERO, min(entry.amount, entry.credit_amount + credit_delta))
+            save(entry, user)
+    purchase.status = receiving_status(purchase.lines.all())
+    save(purchase, user)
+    operation = 'purchase.quality_accept' if from_quarantine else 'purchase.receive'
+    result = {'id': purchase.pk}
+    if selected:
+        result = audit(
+            user,
+            operation,
+            purchase,
+            lines=data['lines'],
+            reason=f'{reason}；补录原因：{backfill_reason}' if backfill_reason else reason,
+            received_date=received_date.isoformat(),
+            backfill_reason=backfill_reason,
+            **(
+                {'concessions': concession_details, 'credit': str(max(ZERO, credit_delta))}
+                if concession_details
+                else {}
+            ),
+        )
+    if cancels:
+        # 与「取消未收余量」同一套规则：只取消本次收货后的剩余数量，隔离中的明细先处理，应付按累计舍入差冲减。
+        remainder = {}
+        for line_id, index in cancels.items():
+            line = lines[line_id]
+            remainder[line_id] = (
+                line.quantity + line.replace_quantity - line.received_quantity - line.cancelled_quantity
             )
-        if cancels:
-            # 与「取消未收余量」同一套规则：只取消本次收货后的剩余数量，隔离中的明细先处理，应付按累计舍入差冲减。
-            remainder = {}
-            for line_id, index in cancels.items():
-                line = lines[line_id]
-                remainder[line_id] = (
-                    line.quantity + line.replace_quantity - line.received_quantity - line.cancelled_quantity
-                )
-                if remainder[line_id] <= ZERO:
-                    raise ValidationError({'lines': {index: {'cancel_remainder': '本次已收足，没有余量可取消。'}}})
-            cancel_lines(user, purchase, list(lines.values()), remainder, cancel_reason)
-            result = {**result, 'cancelled': [{'line': pk, 'quantity': str(qty)} for pk, qty in remainder.items()]}
-        return result
+            if remainder[line_id] <= ZERO:
+                raise ValidationError({'lines': {index: {'cancel_remainder': '本次已收足，没有余量可取消。'}}})
+        cancel_lines(user, purchase, list(lines.values()), remainder, cancel_reason)
+        result = {**result, 'cancelled': [{'line': pk, 'quantity': str(qty)} for pk, qty in remainder.items()]}
+    return result
+
+
+def receive(actor, key, purchase_id, data, *, from_quarantine=False):
+    def execute(user, purchase):
+        return receive_into(user, purchase, data, from_quarantine=from_quarantine)
 
     return purchase_action(
         actor,

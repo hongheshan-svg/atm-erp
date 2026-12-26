@@ -203,6 +203,43 @@ class InventoryTests(BusinessFixtures, TestCase):
             {'quantity': '4', 'reason': '超过原可退余量'},
             status=409,
         )
+        # 退货登错：撤销后库存、应付、成本回到退货前，原流水保留，可按正确数量重新登记。
+        undo = f'moves/{return_id}/undo-return-purchase/'
+        self.post('warehouse', undo, {'reason': ''}, status=400)
+        self.post('purchaser', undo, {'reason': '登错'}, status=403)
+        undone_id = self.post('warehouse', undo, {'reason': '应退 1 件'})['id']
+        stock.refresh_from_db()
+        self.assertEqual((stock.quantity, stock.value), (Decimal('7'), Decimal('420')))
+        self.assertEqual(Entry.objects.get(purchase=purchase).credit_amount, Decimal('0'))
+        self.assertEqual(purchase.lines.get().returned_quantity, Decimal('0'))
+        cost = self.clients['finance'].get(f'/api/business/projects/{self.project.pk}/cost/').data
+        self.assertEqual((cost['purchase_return_variance'], cost['total']), ('0.00', '180.00'))
+        for pk in (return_id, undone_id):
+            self.post('warehouse', f'moves/{pk}/undo-return-purchase/', {'reason': '再撤'}, status=409)
+        self.post('warehouse', f'moves/{receipt.pk}/return-purchase/', {'quantity': '5', 'reason': '重新登记'})
+
+    def test_replacement_return_is_undone_only_before_the_replacement_arrives(self):
+        purchase = self.purchase(self.project)
+        line = purchase.lines.get()
+        arrive = lambda quantity: self.post(  # noqa: E731
+            'warehouse',
+            f'purchases/{purchase.pk}/receive/',
+            {'lines': [{'line': line.pk, 'quantity': quantity}], 'reason': '到货'},
+        )
+        arrive(str(line.quantity))
+        receipt = StockMove.objects.get(kind='receipt')
+        data = {'quantity': '1', 'reason': '换货', 'replace_expected': True}
+        back = f'moves/{receipt.pk}/return-purchase/'
+        first = self.post('warehouse', back, data)['id']
+        purchase.refresh_from_db()
+        self.assertEqual(purchase.status, 'partial')
+        self.post('warehouse', f'moves/{first}/undo-return-purchase/', {'reason': '没有退'})
+        purchase.refresh_from_db()
+        line.refresh_from_db()
+        self.assertEqual((purchase.status, line.replace_quantity), ('received', Decimal('0')))
+        second = self.post('warehouse', back, data)['id']
+        arrive('1')
+        self.post('warehouse', f'moves/{second}/undo-return-purchase/', {'reason': '登错'}, status=409)
 
     def test_issue_is_bounded_by_stock_and_bom(self):
         stock = self.open_stock(quantity='3')

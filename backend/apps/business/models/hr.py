@@ -314,7 +314,8 @@ class HRPayrollPeriod(StatusFlow, BaseModel):
         'draft': {'finance_review'},
         'finance_review': {'draft', 'pending_approval'},
         'pending_approval': {'draft', 'paid'},
-        'paid': set(),
+        # 发放后发现算错，总经理或管理员撤回更正。
+        'paid': {'draft'},
     }
 
     class RunType(models.TextChoices):

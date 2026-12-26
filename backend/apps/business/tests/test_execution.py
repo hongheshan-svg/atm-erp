@@ -1301,7 +1301,7 @@ class ProjectReadinessTests(ExecutionFixtures, TestCase):
         self.assertEqual(items['quantity']['detail'], '已发货 1 / 2 台，还可发 1 台')
         self.assertFalse(items['materials']['ok'])
         self.assertIn('最后一台', items['materials']['detail'])
-        self.assertEqual([item['key'] for item in result['accept']], ['install', 'acceptance'])
+        self.assertEqual([item['key'] for item in result['accept']], ['install', 'acceptance', 'punch_items'])
         self.assertFalse(self.items(result, 'accept')['install']['ok'])
         self.post('manager', f'projects/{project.pk}/ship/', {'quantity': 1, 'date': TODAY}, status=409)
         self.post(
@@ -1369,7 +1369,9 @@ class ProjectReadinessTests(ExecutionFixtures, TestCase):
         result = self.readiness(project)
         self.assertEqual((result['ship'], result['accept']), ([], []))
         items = self.items(result, 'close')
-        self.assertEqual(list(items), ['tasks', 'deliveries', 'purchases', 'entries', 'expense_claims', 'banking'])
+        self.assertEqual(
+            list(items), ['tasks', 'deliveries', 'punch_items', 'purchases', 'entries', 'expense_claims', 'banking']
+        )
         self.assertTrue(items['tasks']['ok'])
         self.assertTrue(items['deliveries']['ok'])
         self.assertFalse(items['entries']['ok'])

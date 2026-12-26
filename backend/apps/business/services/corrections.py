@@ -16,7 +16,7 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, Entry, Project, PurchaseLine, SalesOrder, Task
-from ..task_milestones import AUTOMATIC, PRE_SHIPMENT
+from ..task_milestones import AUTOMATIC, DEFINITIONS, PRE_SHIPMENT, TRADE_NODES
 from .bom import BOM_STATES, linked_incoming_by_line, open_purchases_by, total_shortfalls
 from .common import (
     ZERO,
@@ -164,14 +164,18 @@ def edit_project(actor, key, project_id, data):
         ):
             raise Conflict('签约或交付后不能直接修改客户、设备数量或质保约定。')
         if 'project_type' in data and project.project_type != data['project_type']:
+            # 签约后仍可在销售项目和代采购项目之间更正，合同、应收和采购都不受影响。
+            contract_kinds = {project.project_type, data['project_type']} <= set(Project.DELIVERY_TYPES)
             if (
                 project.status != 'active'
                 or project.is_stock_pool
-                or hasattr(project, 'sale')
+                or (hasattr(project, 'sale') and not contract_kinds)
                 or project.deliveries.exists()
             ):
-                raise Conflict('仅执行中、无销售单且未发货的普通项目可以调整类型。')
-            if project.project_type == Project.Type.PRESALE and data['project_type'] == Project.Type.SALES:
+                raise Conflict(
+                    '仅执行中、无销售单且未发货的普通项目可以调整类型；已签约的只能在销售项目和代采购项目之间更正。'
+                )
+            if project.project_type == Project.Type.PRESALE and data['project_type'] in Project.DELIVERY_TYPES:
                 raise Conflict('请从销售单签约转为正式项目。')
             project.project_type = project_type(data['project_type'])
             if (
@@ -179,6 +183,11 @@ def edit_project(actor, key, project_id, data):
                 and project.tasks.filter(status='open', kind__in=['shipping', 'site']).exists()
             ):
                 raise Conflict('请先完成或取消尚未结束的发货、现场阶段任务，再调整项目类型。')
+            if project.is_trade and (
+                project.tasks.filter(status='open', kind__in=['design', 'assembly', 'test']).exists()
+                or project.tasks.filter(status='open', milestone__in=set(DEFINITIONS) - TRADE_NODES).exists()
+            ):
+                raise Conflict('代采购项目没有设计、装配、调试和安装，请先完成或取消这些任务，再调整项目类型。')
         if 'customer' in data or (project.requires_delivery and not project.customer_id):
             project.customer = project_customer(project.project_type, data.get('customer'))
         old_manager_id = project.manager_id

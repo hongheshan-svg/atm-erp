@@ -9,13 +9,18 @@ import type { Catalog } from '../catalog'
 import { customer } from './shared'
 import { participants } from './shared'
 import { project } from './shared'
-const salesProject = (data: Row) => !data.project_type || data.project_type === 'sales'
+// 有客户合同、要发货签收的两类：设备项目和代采购项目；代采购没有台数，也不走设计、装配和调试。
+const salesProject = (data: Row) => !data.project_type || ['sales', 'trade'].includes(data.project_type)
+const equipmentProject = (data: Row) => salesProject(data) && data.project_type !== 'trade'
+// 签约后只在这两类之间更正，且须在首次发货前。
+const typeOptions = (record?: Row) => Object.entries(projectTypes)
+  .filter(([value]) => record?.has_sale ? ['sales', 'trade'].includes(value) : record?.project_type !== 'presale' || !['sales', 'trade'].includes(value))
+  .map(([value, label]) => ({ value, label }))
+const correctable = (record: Row) => record.status === 'active' && !record.is_stock_pool && (!record.has_sale || ['sales', 'trade'].includes(record.project_type))
 export const projectFields = (c: Catalog, record?: Row): Field[] => [
-  ...(!record || (record.status === 'active' && !record.has_sale && !record.is_stock_pool) ? [{
-    ...select('project_type', '项目类型', Object.entries(projectTypes)
-      .filter(([value]) => record?.project_type !== 'presale' || value !== 'sales')
-      .map(([value, label]) => ({ value, label }))),
-    initial: 'sales', hint: '销售项目须交付验收。其他类型可直接内部结项，售前项目签约时可转正式。',
+  ...(!record || correctable(record) ? [{
+    ...select('project_type', '项目类型', typeOptions(record)),
+    initial: 'sales', hint: record?.has_sale ? '选错类型可在首次发货前更正，合同、应收和采购不变。' : '自己设计、装配的设备选销售项目；只代买货物、不做设计装配的选代采购项目。其他类型可直接内部结项，售前项目签约时可转正式。',
   }] : []),
   { ...t('name', '项目名称'), visibleWhen: salesProject },
   { ...t('name', '项目名称'), visibleWhen: data => data.project_type === 'presale',
@@ -30,7 +35,7 @@ export const projectFields = (c: Catalog, record?: Row): Field[] => [
   t('requirements', '需求说明', true),
   { ...date('kickoff_date', '项目启动日期', true), hint: '按项目排期填写，可早于销售签约日期。' },
   { ...date('due_date', '计划交期', true), hint: '用于项目排期和逾期提醒。调整计划交期不会修改合同交期、任务或收款日期。' },
-  { ...qty, key: 'equipment_quantity', label: '设备数量', initial: 1, visibleWhen: salesProject },
+  { ...qty, key: 'equipment_quantity', label: '设备数量', initial: 1, visibleWhen: equipmentProject },
   { key: 'warranty_months', label: '质保月数', initial: 12, visibleWhen: salesProject },
 ]
 // 派工只能落在自己有生产管理权限、且仍在执行或交付中的项目上。
@@ -120,8 +125,8 @@ export const columns: Record<string, Column[]> = {
   ],
   deliveries: [
     C('code', '交付批次'),
-    { key: 'stage', label: '批次进度', format: row => deliveryStages[row.stage] || (row.accepted_date ? '已验收' : '待验收') },
-    C('quantity', '设备数量'),
+    { key: 'stage', label: '批次进度', format: row => row.is_trade ? (row.accepted_date ? '客户已签收' : '待客户签收') : deliveryStages[row.stage] || (row.accepted_date ? '已验收' : '待验收') },
+    { key: 'quantity', label: '设备数量', format: row => row.is_trade ? (row.direct ? '供应商直发' : '仓库发货') : String(row.quantity ?? '—') },
     C('shipped_date', '发货日'),
     C('installer_name', '安装人'),
     C('acceptor_name', '验收负责人'),
@@ -176,9 +181,15 @@ export async function createCommand(resource: string, projectId?: number): Promi
 export function actionNames(resource: string, r: Row): string[] {
   const a: string[] = []
   if (resource === 'deliveries') {
-    a.push('查看配套清单', ...(deliveryNoteUser() ? ['送货单'] : []), '打印发货/验收单', 'FAT/SAT 整改清单')
+    a.push('查看配套清单', ...(deliveryNoteUser() ? ['送货单'] : []), '打印发货/验收单', '整改与遗留清单')
     if (r.can_edit_metadata !== false && (manager() || production())) a.push('维护交付资料')
-    if (r.can_correct_ship_date && manager()) a.push('更正发货日期')
+    if (r.can_correct_ship_date && manager()) {
+      a.push('更正发货日期')
+      // 登记错了退回上一步重新登记；能不能撤由服务端逐条说明。
+      if (r.accepted_date && !r.direct) a.push('撤销验收')
+      else a.push('撤销发货')
+      if (r.is_trade && Number(r.quantity) > 0) a.push('取消全部发完')
+    }
   }
   if (resource === 'projects') {
     if (manager() && r.can_manage !== false) {
@@ -273,29 +284,102 @@ export function shipDateNote(result: Row): string {
   return rows.length ? `收款到期日已重算：${rows.map(row => `${row.title} ${row.before} → ${row.after}`).join('；')}。请告知财务。` : ''
 }
 // 发货、结项、取消项目前先读同一组推进检查：未满足项一次列全并给出跳转，不必提交后逐条试错；读取失败时仍以服务端校验为准。
-async function readinessGate(r: Row, key: 'ship' | 'close' | 'cancel', title: string): Promise<Partial<Command> & { release?: boolean }> {
+type Gate = Partial<Command> & { release?: boolean; goods?: Row; leftovers?: Row[] }
+async function readinessGate(r: Row, key: 'ship' | 'close' | 'cancel', title: string, withLeftovers = false): Promise<Gate> {
   let checks: Check[]
   let release = ''
+  let extra: Pick<Gate, 'goods' | 'leftovers'> = {}
   try {
     const result = await read(`/business/projects/${r.id}/readiness/`)
     checks = Array.isArray(result?.[key]) ? result[key] : []
-    if (key === 'ship') release = result?.release || ''
+    if (key === 'ship') {
+      release = result?.release || ''
+      extra = { goods: result?.goods, leftovers: Array.isArray(result?.open_items) ? result.open_items : [] }
+    }
   } catch { return {} }
   const missing = checks.filter(item => item.blocking !== false && !item.ok)
   // 先把缺项办齐，再为逾期款申请放行，免得批准了还发不了货。
-  if (!missing.length && release === 'pending') return { blocked: '客户有逾期款，已申请总经理放行，批准后再登记发货。' }
-  if (!missing.length && release === 'needed') return { release: true }
+  const ready = !missing.length || (withLeftovers && Boolean(extra.leftovers?.length))
+  if (ready && release === 'pending') return { blocked: '客户有逾期款，已申请总经理放行，批准后再登记发货。' }
+  if (ready && release === 'needed') return { release: true }
   const info = checks.filter(item => item.blocking === false)
   const links = [...new Map(missing.filter(item => item.target?.tab).map(item => {
     const path = readinessPath(r.id, item.target)
     return [path, { label: `查看${item.label}`, path }]
   })).values()]
   return {
-    ...(missing.length ? { blocked: `${title}前还差：${missing.map(item => `${item.label}（${item.detail}）`).join('；')}`, links } : {}),
+    ...extra,
+    ...(missing.length && !ready ? { blocked: `${title}前还差：${missing.map(item => `${item.label}（${item.detail}）`).join('；')}`, links } : {}),
     ...(info.length ? { notice: { type: info.some(item => !item.ok) ? 'warning' as const : 'info' as const, text: info.map(item => `${item.label}：${item.detail}`).join('；') + (info.some(item => !item.ok) ? release ? (release === 'approved' ? '。总经理已放行。' : '。发货前要总经理放行。') : '。仅作提示，不影响发货。' : '') } } : {}),
   }
 }
-export async function actionCommand(resource: string, r: Row, name: string): Promise<Command> {
+// 代采购发货：从仓库发已领出的货，或供应商直发时登记客户签收（系统同时完成收货和出库）。
+function tradeShipFields(c: Catalog, r: Row, goods: Row): { fields: Field[]; initial: Row; prepare: (data: Row) => Row } {
+  const direct = (data: Row) => data.mode === 'direct'
+  const stocked = (data: Row) => !direct(data)
+  const amount: Field = { ...qty, label: '本次数量', optional: true, numeric: { scale: 3, min: 0 } }
+  const mustSign = (goods.direct || []).some((line: Row) => line.document_required)
+  const fields: Field[] = [
+    { ...select('mode', '发货方式', [{ value: 'warehouse', label: '从我们仓库发' }, { value: 'direct', label: '供应商直接发给客户' }]),
+      hint: '直发选“供应商直接发给客户”：登记客户签收后，系统同时完成这批采购的收货和出库，不用仓库再办。' },
+    { ...date('date', '实际发货 / 签收日期'), hint: '直发填客户签收的日期。' },
+    { key: 'lines', label: '本次发出的货物（已领料出库）', type: 'rows', readonly: true, dense: true, visibleWhen: stocked, hint: '数量填 0 或留空表示这次不发。',
+      fields: [{ ...t('item_name', '货物'), readonly: true, displayOnly: true, width: '55%' }, amount] },
+    { key: 'purchase_lines', label: '客户已签收的采购货物', type: 'rows', readonly: true, dense: true, visibleWhen: direct, hint: '只填客户已经签收的数量，没有送到的留空。',
+      fields: [{ ...t('source', '采购单 / 供应商'), readonly: true, displayOnly: true, width: '28%' }, { ...t('item_name', '货物'), readonly: true, displayOnly: true, width: '28%' }, { ...t('left', '未到货数量'), readonly: true, displayOnly: true, width: '16%' }, { ...amount, label: '客户签收数量' }] },
+    { ...t('signed_by', '客户签收人姓名'), visibleWhen: direct },
+    { key: 'document', label: '客户签收单', type: 'select', upload: { context: { project: r.id }, category: 'delivery' }, options: [], optional: true, visibleWhen: direct,
+      hint: mustSign ? '你批准过其中的采购单，要上传客户签收单才能登记。登记后签收单不能删除。' : '有签收单请一并上传，登记后不能删除。' },
+    { key: 'backfill_reason', label: '补录原因', optional: true, visibleWhen: direct, hint: '签收日期早于采购下单日期时填写。' },
+    { ...personField(c, 'acceptor', '签收跟进人', r), visibleWhen: stocked },
+    { ...date('acceptance_due_date', '计划签收日期（最晚）', true), visibleWhen: stocked },
+    { ...select('final', '合同货物是否已全部发完', [{ value: 'yes', label: '已全部发完，这是最后一批' }, { value: 'no', label: '还有货没发' }]), hint: '全部发完并由客户签收后，项目进入“已验收”。' },
+    codeField('交付单号'),
+    { key: 'serial_numbers', label: '货物序列号（多个逐行填写）', type: 'textarea', optional: true },
+    t('logistics_info', '物流 / 承运与车牌单号', true),
+    t('note', '说明', true),
+  ]
+  const initial = {
+    mode: goods.warehouse?.length || !goods.direct?.length ? 'warehouse' : 'direct',
+    acceptor: r.manager,
+    lines: (goods.warehouse || []).map((line: Row) => ({ ...line })),
+    purchase_lines: (goods.direct || []).map((line: Row) => ({ ...line, left: line.quantity, quantity: '', source: `${line.purchase_code} ${line.supplier_name}` })),
+  }
+  const prepare = (data: Row) => {
+    const { lines, purchase_lines: purchases, ...rest } = data
+    const key = direct(data) ? 'line' : 'item'
+    const source: Row[] = direct(data) ? initial.purchase_lines : initial.lines
+    const chosen = ((direct(data) ? purchases : lines) || [])
+      .map((line: Row, index: number) => ({ [key]: source[index]?.[key], quantity: line.quantity }))
+      .filter((line: Row) => Number(line.quantity) > 0)
+    if (!chosen.length) throw new Error('请填写本次发出的数量。')
+    if (direct(data) && !data.document && chosen.some((line: Row) => source.find(row => row.line === line.line)?.document_required)) {
+      throw new Error('你批准过其中的采购单，请上传客户签收单，或由没有批准过这张采购的同事登记。')
+    }
+    return { ...rest, final: data.final === 'yes', [direct(data) ? 'purchase_lines' : 'lines']: chosen }
+  }
+  return { fields, initial, prepare }
+}
+// 带遗留发货：每一项都有负责人和期限，登记后进入「整改与遗留清单」。
+function leftoverFields(c: Catalog, scope: Row | null, rows: Row[]): Field[] {
+  return [
+    { ...reason, key: 'open_reason', label: '带遗留发货的原因', hint: '会通知总经理。例如客户急等上线，剩余问题到现场处理。' },
+    { ...personField(c, 'open_owner', '遗留项负责人', scope), hint: '下面没有单独指定的，都由这个人负责。' },
+    { ...date('open_due_date', '遗留项完成期限'), hint: '不能早于发货日期。' },
+    { key: 'open_lines', label: '带到现场的遗留项', type: 'rows', readonly: true, dense: true, hint: `共 ${rows.length} 项，按发 1 台核算；台数不同时，提交后按实际重算。缺的物料不算已交付，到货后照常领料，领够自动关闭。`,
+      fields: [{ ...t('title', '遗留项'), readonly: true, displayOnly: true, width: '50%' }, { ...personField(c, 'owner', '另行指定负责人', scope), optional: true }, date('due_date', '另行指定期限', true)] },
+  ]
+}
+function leftoverPayload(data: Row, rows: Row[]): Row {
+  const { open_reason: why, open_owner: owner, open_due_date: due, open_lines: lines, ...rest } = data
+  return { ...rest, open_items: { reason: why, owner, due_date: due, lines: (lines || []).flatMap((line: Row, index: number) =>
+    rows[index] && (line.owner || line.due_date) ? [{ key: rows[index].key, ...(line.owner ? { owner: line.owner } : {}), ...(line.due_date ? { due_date: line.due_date } : {}) }] : []) } }
+}
+export const shipNote = (result: Row) => [
+  result?.open_items ? `已登记 ${result.open_items} 项遗留，在“交付与售后”的整改与遗留清单里跟进；全部关闭后才能结项。` : '',
+  shipReceivableNote(result),
+].filter(Boolean).join('')
+export async function actionCommand(resource: string, r: Row, name: string, withLeftovers = false): Promise<Command> {
   if (resource === 'projects' && (name === '关联待签销售单' || name === '解除待签关联')) {
     const unlink = name === '解除待签关联'
     return {
@@ -365,6 +449,9 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     验收: 'accept',
     维护交付资料: 'metadata',
     更正发货日期: 'ship-date',
+    撤销验收: 'undo-accept',
+    撤销发货: 'undo-ship',
+    取消全部发完: 'undo-finish',
     更正工时: 'amend',
     编辑任务: 'edit',
   }
@@ -389,9 +476,9 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     ]
     initial = { code: r.code }
   }
-  let gate: Partial<Command> & { release?: boolean } = {}
+  let gate: Gate = {}
   const gates: Record<string, 'ship' | 'close' | 'cancel'> = { 发货: 'ship', 结项: 'close', 取消项目: 'cancel' }
-  if (gates[name]) gate = await readinessGate(r, gates[name], name)
+  if (gates[name]) gate = await readinessGate(r, gates[name], name, withLeftovers)
   // 客户有逾期款：先申请总经理放行，批准后再来登记发货。
   if (gate.release) return {
     title: '申请放行发货', subject: [r.code, r.name].filter(Boolean).join(' · '), path: '/business/boss-approvals/',
@@ -404,8 +491,19 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     fields = [{ ...reason, label: labels[r.project_type] || '结项说明', hint: '结项后仍可查看项目记录。需要继续执行时，请先重新打开项目。' }]
     if (r.project_type === 'presale' && !r.pending_sale_code) gate.notice = { type: 'warning', text: '已成交请到销售单签约并选择「售前项目转正式」。仅未成交或停止跟进时在此结项。' }
   }
-  if (name === '发货') {
+  let prepare: Command['prepare']
+  const { goods, leftovers = [], ...commandGate } = gate
+  gate = commandGate
+  if (name === '发货' && r.project_type === 'trade' && goods?.can_finish) return {
+    title: '登记全部发完', subject: [r.code, r.name].filter(Boolean).join(' · '), path, fields: [], ...gate,
+    notice: { type: 'info', text: '已登记的货都已发走，也没有等待到货的采购。确认后不能再登记发货；还要再发货的，请先下采购单。' },
+    prepare: () => ({ mode: 'finish' }),
+  }
+  if (name === '发货' && r.project_type === 'trade') {
+    ({ fields, initial, prepare } = tradeShipFields(c, r, goods || {}))
     gate = { ...gate, successNote: shipReceivableNote }
+  } else if (name === '发货') {
+    gate = { ...gate, successNote: shipNote }
     fields = [
       codeField('交付单号'),
       qty,
@@ -422,6 +520,13 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     // 安装人默认取本项目生产专业主管，未指定时回落项目经理。
     const producer = r.task_supervisors?.production
     initial = { quantity: '1', installer: producer && inScope(producer) ? producer : r.manager, acceptor: r.manager, materials: [] }
+    if (withLeftovers && leftovers.length) {
+      fields = [...leftoverFields(c, scope, leftovers), ...fields]
+      initial = { ...initial, open_owner: r.manager, open_lines: leftovers.map(row => ({ title: row.title, owner: '', due_date: '' })) }
+      prepare = data => leftoverPayload(data, leftovers)
+    } else if (gate.blocked && leftovers.length) {
+      gate.alternatives = [{ label: '带遗留发货', open: () => actionCommand(resource, r, name, true) }]
+    }
   }
   if (name === '登记售后') {
     const managesProject = manager() && r.can_manage !== false
@@ -470,15 +575,49 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   if (name === '验收') {
     fields = [date(), optionalNote('验收说明')]
     // 客户验收即说明安装已完成：未点完成的安装任务随验收一并完成，不再要求先去任务页逐个完成。
+    if (r.is_trade) fields = [date('date', '客户签收日期'), optionalNote('签收说明')]
     if (r.stage === 'installing') gate = { notice: { type: 'info', text: '本批安装任务尚未点完成，确认验收后将一并完成（完成日期取验收日期）。如需登记安装工时，可在任务页另行登记。' } }
   }
+  if (['撤销验收', '撤销发货', '取消全部发完'].includes(name)) {
+    const step = { 撤销验收: 'undo_accept', 撤销发货: 'undo_ship', 取消全部发完: 'undo_finish' }[name]!
+    const check = await read(`/business/deliveries/${r.id}/corrections/`)
+    const problems: string[] = check[step] || []
+    const effects = {
+      撤销验收: '这一批退回待验收，随验收自动完成的安装任务也退回未完成；之后按正确日期重新登记验收。',
+      撤销发货: r.direct
+        ? '这一批直发作废，登记时同时办的采购收货和出库一起冲回，采购单恢复为未到货；之后按正确内容重新登记。'
+        : '这一批发货作废，安装和验收任务、随发货登记的遗留项一并撤下；已领料的货仍在项目名下。之后按正确内容重新登记，交付单号会重新编。',
+      取消全部发完: '这一批保留，只取消“已全部发完”，项目可以继续发货。',
+    }[name]!
+    fields = [reason]
+    gate = {
+      submitLabel: `确认${name}`,
+      ...(problems.length ? { blocked: problems.join('；') + '。' } : {}),
+      notice: { type: 'warning', text: effects
+        + (name === '撤销发货' && check.manual_punch ? `另有 ${check.manual_punch} 条手工登记的整改项也会撤下，重新发货后请重新登记。` : '')
+        + (check.receivables?.length ? `${check.receivables.join('、')} 已按发货或验收起算：起算不再成立的会恢复为等待起算，到期日先不动，重新登记后按新日期计算。` : '')
+        + '会通知总经理。' },
+      prepare: data => ({ ...data, expected_updated_at: check.updated_at }),
+    }
+  }
   if (name === '维护交付资料') {
+    const signs = r.direct && manager() && r.can_accept !== false
     fields = [
       { key: 'serial_numbers', label: '出厂设备序列号（多台逐行填写）', type: 'textarea', optional: true },
       t('logistics_info', '物流 / 承运与车牌单号', true),
+      t('note', '发货说明', true),
+      ...(signs ? [
+        { ...t('signed_by', '客户签收人姓名'), hint: '改签收人或换签收单时，请在下面写明原因。' },
+        { key: 'document', label: '换一份客户签收单', type: 'select' as const, upload: { context: { project: r.project }, category: 'delivery' }, options: [], optional: true, hint: '传错时重新上传，留空则不变。换下来的可在附件里删除。' },
+      ] : []),
       optionalNote('更新说明'),
     ]
-    initial = { serial_numbers: r.serial_numbers || '', logistics_info: r.logistics_info || '' }
+    initial = { serial_numbers: r.serial_numbers || '', logistics_info: r.logistics_info || '', note: r.note || '', ...(signs ? { signed_by: r.signed_by } : {}) }
+    // 清空也要提交；签收信息没改就不提交，免得要求填写原因。
+    prepare = data => {
+      const { signed_by: signer, ...rest } = data
+      return { ...rest, serial_numbers: data.serial_numbers ?? '', logistics_info: data.logistics_info ?? '', note: data.note ?? '', ...(signs && signer !== r.signed_by ? { signed_by: signer } : {}) }
+    }
   }
   if (name === '更正发货日期') {
     const check = await read(path)
@@ -564,7 +703,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     fields = [executorField(c, scope), reason]
     initial = { assignees: taskAssignees(r).filter(inScope) }
   }
-  return { title: name, path, fields, initial, method, readonly, ...gate,
+  return { title: name, path, fields, initial, method, readonly, ...gate, ...(prepare ? { prepare } : {}),
     ...(['开始任务', '完成任务', '补录开始日期', '更正开始日期', '补录完成日期', '更正完成日期'].includes(name) ? { notice: { type: 'info' as const, text: name === '完成任务' ? '历时按自然日计算，包含开始和完成当天；同日完成为1天。填写本次工时才会登记工时和人工成本。' : '历时按自然日计算，包含开始和完成当天；同日完成为1天，未完成算至今天。仅统计任务进度，不自动生成工时或人工成本。' } } : {}),
     ...(['补录开始日期', '更正开始日期'].includes(name) ? { prepare: (data: Row) => ({ ...data, expected_started_date: r.started_date || null }) } : {}),
     ...(['补录完成日期', '更正完成日期'].includes(name) ? { prepare: (data: Row) => ({ ...data, expected_completed_date: r.completed_date || null }) } : {}),

@@ -33,6 +33,7 @@ TARGETS = {
         'apps.business.tests.test_document_reversal',
         'apps.business.tests.test_stock_backdating',
         'apps.business.tests.test_execution',
+        'apps.business.tests.test_shipping_options',
         'apps.business.tests.test_task_supervision',
         'apps.business.tests.test_milestones',
         'apps.business.tests.test_import_documents',
@@ -114,6 +115,7 @@ TARGETS = {
         'apps.business.tests.test_autopilot',
         'apps.business.tests.test_chat',
         'apps.business.tests.test_chat_more',
+        'apps.business.tests.test_chat_solving',
         'apps.business.tests.test_chat_closing',
         'apps.business.tests.test_chat_web',
         'apps.business.tests.test_autopilot_more',
@@ -135,6 +137,7 @@ TARGETS = {
 # concurrency 同时匹配 core 与 business 的并发用例。
 MODULE_TESTS = {
     'sales': (
+        'shipping_options',
         'boss_approval',
         'change_approval',
         'delivery_notes',
@@ -165,6 +168,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'projects': (
+        'shipping_options',
         'delivery_notes',
         'weekly_report',
         'agent_checks',
@@ -235,6 +239,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'purchases': (
+        'shipping_options',
         'purchase_kinds',
         'inbox_papers',
         'supplier_documents',
@@ -286,6 +291,7 @@ MODULE_TESTS = {
         'autopilot',
         'chat',
         'chat_more',
+        'chat_solving',
         'chat_closing',
         'chat_web',
         'autopilot_more',
@@ -298,6 +304,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'inventory': (
+        'shipping_options',
         'purchase_kinds',
         'boss_approval',
         'change_approval',
@@ -333,6 +340,7 @@ MODULE_TESTS = {
         'permission_scope',
     ),
     'finance': (
+        'shipping_options',
         'purchase_kinds',
         'agent_checks',
         'ask_data',
@@ -436,6 +444,7 @@ MODULE_TESTS = {
         'autopilot',
         'chat',
         'chat_more',
+        'chat_solving',
         'chat_closing',
         'chat_web',
         'autopilot_more',

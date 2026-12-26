@@ -25,6 +25,8 @@ class BossApprovalView(PermissionMixin, APIView):
             return Response(boss_approval.submit_missing(request.user, key(request), request.data))
         if name == 'resubmit':
             return Response(boss_approval.resubmit(request.user, key(request), pk, request.data))
+        if name == 'revoke':
+            return Response(boss_approval.revoke(request.user, key(request), pk, request.data))
         if name not in {'approve', 'reject'}:
             return Response({'detail': '不支持的操作。'}, status=404)
         return Response(boss_approval.decide(request.user, key(request), pk, name, request.data))
