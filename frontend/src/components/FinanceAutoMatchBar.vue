@@ -384,6 +384,13 @@ async function applySelectedAi() {
     </div>
 
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
+    <el-alert
+      v-if="aiBusy"
+      title="AI 正在分析未匹配记录并比对候选应收应付，通常需要 15～60 秒，请稍候…"
+      type="info"
+      :closable="false"
+      role="status"
+    />
     <el-alert v-if="resultNote" :title="resultNote" type="success" :closable="true" role="status" @close="resultNote = ''" />
 
     <div v-if="expanded && hasRuleDetails" class="auto-match-details">

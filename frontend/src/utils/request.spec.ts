@@ -22,8 +22,22 @@ beforeEach(() => {
 })
 afterEach(() => { request.defaults.adapter = adapter; vi.restoreAllMocks(); resetSession() })
 
-// 不带文件、但要等 AI 或岗位助手办完的入口。
-const AI_PATHS = ['/business/ask/', '/business/field-notes/', '/business/agents/check/', '/business/reports/weekly/', '/business/items/judge-similar/', '/business/purchases/read-reply/', '/business/sales/3/read-requirements/', '/business/items/3/read-title-block/']
+// 不带文件、但要等 AI、智能对账或岗位助手办完的入口。
+const AI_PATHS = [
+  '/business/ask/',
+  '/business/field-notes/',
+  '/business/agents/check/',
+  '/business/reports/weekly/',
+  '/business/smart-reconcile/ai-analyze/',
+  '/business/smart-reconcile/apply-ai/',
+  '/business/smart-reconcile/apply-combos/',
+  '/business/bank-records/auto-apply/',
+  '/business/acceptance-bills/auto-apply/',
+  '/business/items/judge-similar/',
+  '/business/purchases/read-reply/',
+  '/business/sales/3/read-requirements/',
+  '/business/items/3/read-title-block/',
+]
 
 describe('JWT 会话与刷新', () => {
   it('并发 401 只刷新一次，重试携带新令牌', async () => {
