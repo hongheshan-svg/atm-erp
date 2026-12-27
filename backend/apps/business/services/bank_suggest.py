@@ -575,6 +575,7 @@ def _pending_reconciliation(entries, left, basis, projects, sole):
             f' 等 {len(matched_drafts)} 张' if len(matched_drafts) > 4 else ''
         )
         proj = next(iter(projects.values())) if sole else None
+        prefix = f'归属 {_label(proj)} · ' if proj else ''
         return {
             'action': '',
             'project': proj.pk if proj else None,
@@ -582,7 +583,7 @@ def _pending_reconciliation(entries, left, basis, projects, sole):
             'target': None,
             'pending_reconciliation': True,
             'guidance_link': '/finance?section=reconciliations',
-            'label': f'待确认对账单：{codes}（{left:.2f}），请先确认对账单后再核销',
+            'label': f'{prefix}待确认对账单：{codes}（{left:.2f}），请先确认对账单后再核销',
             'basis': f'{basis}，金额与待确认付款对账单一致；确认对账单后即可自动核销',
             'exact': False,
             'sure': False,
@@ -609,6 +610,7 @@ def _pending_reconciliation(entries, left, basis, projects, sole):
         guidance_link = '/purchases?section=monthly' if any_monthly else '/finance?section=entries'
         step_hint = '请先在供应商月度对账确认后再核销' if any_monthly else '请先生成并确认付款对账单后再核销'
         proj = next(iter(projects.values())) if sole else None
+        prefix = f'归属 {_label(proj)} · ' if proj else ''
         return {
             'action': '',
             'project': proj.pk if proj else None,
@@ -616,7 +618,7 @@ def _pending_reconciliation(entries, left, basis, projects, sole):
             'target': None,
             'pending_reconciliation': True,
             'guidance_link': guidance_link,
-            'label': f'待先对账：{codes}（{left:.2f}），{step_hint}',
+            'label': f'{prefix}待先对账：{codes}（{left:.2f}），{step_hint}',
             'basis': f'{basis}，金额与未对账采购应付一致；付款须先完成对账单确认',
             'exact': False,
             'sure': False,
