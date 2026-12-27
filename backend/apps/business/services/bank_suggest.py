@@ -305,17 +305,17 @@ def suggest(bank, ctx=None, *, registered=True):
     incoming = bank.amount > 0
     memo = _memo(bank)
 
-    registered_rows = (
-        [
-            payment
-            for payment in bank_identity.unmatched(bank_identity.bank_payments(bank)).select_related(
+    unmatched_payments = (
+        list(
+            bank_identity.unmatched(bank_identity.bank_payments(bank)).select_related(
                 'entry__project', 'entry__purchase__supplier'
             )
-            if abs(payment.amount) == left
-        ]
+        )
         if registered
         else []
     )
+    has_unmatched_payment = bool(unmatched_payments)
+    registered_rows = [payment for payment in unmatched_payments if abs(payment.amount) == left]
     if len(registered_rows) == 1 and (not bank.project_id or registered_rows[0].entry.project_id == bank.project_id):
         payment = registered_rows[0]
         purchase = payment.entry.purchase
@@ -334,7 +334,7 @@ def suggest(bank, ctx=None, *, registered=True):
             },
         )
 
-    if registered and not bank.project_id:
+    if registered and not bank.project_id and not has_unmatched_payment:
         transfer = _internal_transfer(bank, left, ctx)
         if transfer:
             return transfer
@@ -360,9 +360,10 @@ def suggest(bank, ctx=None, *, registered=True):
             expense = _company_expense(bank, left, ctx, memo)
             if expense:
                 return expense
-        non_op = _non_operating(bank, left, memo)
-        if non_op:
-            return non_op
+        if not has_unmatched_payment:
+            non_op = _non_operating(bank, left, memo)
+            if non_op:
+                return non_op
     return None
 
 
@@ -569,8 +570,6 @@ def _internal_transfer(bank, left, ctx):
     """本公司不同银行账户间的内部资金互转：对方账号匹配另一启用账户（或户名为本公司），2 天内有唯一反向等额流水。"""
     if not bank.account or bank.project_id:
         return None
-    if bank_identity.unmatched(bank_identity.bank_payments(bank)).exists():
-        return None
     own_accounts, own_company = ctx.own_accounts()
     cp_digits = _digits((bank.source or {}).get('counterparty_account'))
     target_account = own_accounts.get(cp_digits) if cp_digits.isdigit() else ''
@@ -701,8 +700,6 @@ def _company_expense(bank, left, ctx, memo):
 def _non_operating(bank, left, memo):
     """非往来单位且摘要/户名明确为银行手续费或存款结息时，建议非经营往来核销。"""
     if bank.project_id:
-        return None
-    if bank_identity.unmatched(bank_identity.bank_payments(bank)).exists():
         return None
     haystack = f'{bank.counterparty} {memo}'
     if bank.amount < 0:
