@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, provide, ref } from 'vue'
+import { computed, getCurrentInstance, provide, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { BUYER_ROLES, user, can, logout } from '../session'
 import type { Command } from '../types'
 import ResourcePanel from '../components/ResourcePanel.vue'
@@ -23,10 +24,53 @@ import BackupPanel from '../components/BackupPanel.vue'
 import { download } from '../api'
 import { createCommand } from '../business'
 import { message } from '../utils/request'
+
+type AiSubSection = 'models' | 'agents' | 'skills'
+const AI_SUB_TABS: { key: AiSubSection; label: string; hint: string }[] = [
+  { key: 'models', label: '模型与识别', hint: '服务商、密钥、单据识别模型与月度额度' },
+  { key: 'agents', label: '岗位助手与自动规则', hint: '各岗位定时巡查与满足条件自动办理规则' },
+  { key: 'skills', label: '助手技能', hint: '对话查数与协同技能配置' },
+]
+
+const hasRouter = Boolean(getCurrentInstance()?.appContext.config.globalProperties.$router)
+const route = hasRouter ? useRoute() : null
+const router = hasRouter ? useRouter() : null
+const aiSection = ref<AiSubSection>('models')
+const redirectingLegacyAi = computed(() => {
+  const sec = String(route?.query.section || '')
+  return sec === 'agents' || sec === 'skills'
+})
+
+if (route && router) {
+  watch(
+    () => [route.query.section, route.query.sub],
+    ([section, sub]) => {
+      if (section === 'agents' || section === 'skills') {
+        aiSection.value = section
+        void router.replace({ query: { ...route.query, section: 'ai', sub: section } })
+        return
+      }
+      if (section === 'ai') {
+        aiSection.value = sub === 'agents' || sub === 'skills' ? sub : 'models'
+      }
+    },
+    { immediate: true },
+  )
+}
+
+function chooseAiSection(key: AiSubSection) {
+  aiSection.value = key
+  if (route && router) {
+    const query = { ...route.query, section: 'ai', ...(key === 'models' ? {} : { sub: key }) }
+    if (key === 'models') delete query.sub
+    void router.replace({ query })
+  }
+}
+
 const tabs = computed(() => [
   ...(can(['admin']) ? [
     { key: 'users', label: '用户管理' }, { key: 'company', label: '公司资料' },
-    { key: 'ai', label: 'AI 识别' }, { key: 'agents', label: '岗位助手' }, { key: 'skills', label: '助手技能' }, { key: 'codes', label: '编号规则' }, { key: 'audit', label: '操作审计' },
+    { key: 'ai', label: 'AI 与助手' }, { key: 'codes', label: '编号规则' }, { key: 'audit', label: '操作审计' },
     { key: 'initialization', label: '管理员初始化' }, { key: 'data-checks', label: '历史数据核查' },
     { key: 'backup', label: '数据备份' },
   ] : []),
@@ -78,7 +122,7 @@ function password() {
 </script>
 <template>
   <header class="page-heading"><div><h1>设置</h1><p class="muted">公司资料与人员配置，分模块维护。</p></div><div class="settings-actions"><router-link v-if="can(['admin'])" to="/setup">启用指南</router-link><div ref="toolbarTarget" class="module-toolbar-target" /></div></header>
-  <ModuleTabs :tabs="tabs" storage-key="settings">
+  <ModuleTabs v-if="!redirectingLegacyAi" :tabs="tabs" storage-key="settings">
     <template #account><section class="panel">
     <h2>我的账户</h2>
     <p>{{ user?.username }} · {{ user?.display_name }}</p>
@@ -88,9 +132,31 @@ function password() {
     <template #users><ResourcePanel v-if="can(['admin'])" resource="users" title="用户管理" /></template>
     <template #company><ResourcePanel v-if="can(['admin'])" resource="company" title="公司资料" /><CompanyLogoPanel v-if="can(['admin'])" /><WeComSettingsPanel v-if="can(['admin'])" /><WeComBotPanel v-if="can(['admin'])" /><MailSettingsPanel v-if="can(['admin'])" /></template>
     <template #rules><ProcurementRulesPanel /></template>
-    <template #ai><AISettingsPanel v-if="can(['admin'])" /></template>
-    <template #skills><AssistantSkills v-if="can(['admin'])" /></template>
-    <template #agents><div v-if="can(['admin'])" class="settings-page"><AgentSettings /><AutoRules /></div></template>
+    <template #ai>
+      <div v-if="can(['admin'])" class="settings-page ai-settings-hub" aria-label="AI 与助手">
+        <div class="ai-subtabs" role="tablist" aria-label="AI 与助手分类">
+          <button
+            v-for="item in AI_SUB_TABS"
+            :key="item.key"
+            type="button"
+            role="tab"
+            class="ai-subtab"
+            :class="{ 'is-active': aiSection === item.key }"
+            :aria-selected="aiSection === item.key"
+            @click="chooseAiSection(item.key)"
+          >
+            <span class="ai-subtab-title">{{ item.label }}</span>
+            <span class="ai-subtab-hint">{{ item.hint }}</span>
+          </button>
+        </div>
+        <AISettingsPanel v-if="aiSection === 'models'" />
+        <template v-else-if="aiSection === 'agents'">
+          <AgentSettings />
+          <AutoRules />
+        </template>
+        <AssistantSkills v-else />
+      </div>
+    </template>
     <template #codes><CodingRules v-if="can(['admin'])" /><ResourcePanel v-if="can(['admin'])" resource="codes" title="编号规则" /></template>
     <template #audit>
       <div v-if="can(['admin'])" class="toolbar" style="margin-bottom: 10px">
@@ -105,3 +171,46 @@ function password() {
   </ModuleTabs>
   <ActionDialog :command="command" @close="command = null" @saved="saved" />
 </template>
+<style scoped>
+.ai-subtabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.ai-subtab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border, #dcdfe6);
+  border-radius: 10px;
+  background: var(--surface, #fff);
+  color: var(--ink-1, #1f2937);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.ai-subtab:hover {
+  border-color: var(--brand, #2563eb);
+}
+.ai-subtab.is-active {
+  border-color: var(--brand, #2563eb);
+  background: var(--brand-wash-2, #eff6ff);
+}
+.ai-subtab-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.ai-subtab-hint {
+  font-size: 12px;
+  color: var(--ink-4, #6b7280);
+  line-height: 1.4;
+}
+@media (max-width: 720px) {
+  .ai-subtabs {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

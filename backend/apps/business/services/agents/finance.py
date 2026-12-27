@@ -17,8 +17,16 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.permissions import FINANCE, has_role, projects_for
 
-from ...models import BankMatch, BankRecord, Entry, InboxEntry, Project, PurchaseOrder, Reconciliation, StockMove
-from .. import bank_suggest, cashflow_forecast, monthly
+from ...models import (
+    AcceptanceBill,
+    BankRecord,
+    Entry,
+    Project,
+    PurchaseOrder,
+    Reconciliation,
+    StockMove,
+)
+from .. import bank_suggest, bill_suggest, bills, cashflow_forecast, monthly
 from ..banking import with_remaining
 from ..common import RECEIPT_CREDIT_KINDS, ZERO
 from ..payment_terms import due_amount, schedule, with_balances
@@ -156,18 +164,13 @@ def _payables(user, today, projects):
 
 
 def _by_hand():
-    """人处理过或有疑点的流水，助手不自动入账：解除过匹配、整份撤销、标为不用处理、识别时要人核对的。"""
-    return Q(pk__in=BankMatch.objects.filter(reversal_of__isnull=False, bank__isnull=False).values('bank')) | Q(
-        pk__in=InboxEntry.objects.filter(bank__isnull=False)
-        .filter(Q(state=InboxEntry.State.HELD) | ~Q(dismissed='') | Q(file__summary__review=True))
-        .values('bank')
-    )
+    return bank_suggest.by_hand()
 
 
 def _settled_bank():
-    """银行已经收付、系统里只对得上一笔款项的流水。"""
+    """银行已经收付、系统里只对得上一笔款项（或唯一内部互转/费用/非经营往来）的流水。"""
     context = bank_suggest.Context()
-    rows = []
+    rows, seen_transfers = [], set()
     for bank in (
         with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False))
         .filter(net_remaining__gt=0)
@@ -177,6 +180,14 @@ def _settled_bank():
         found = bank_suggest.suggest(bank, context)
         if not (found and found['action'] and found['sure']):
             continue
+        if found['action'] == 'internal_transfer':
+            pair = frozenset((bank.pk, found['target']))
+            if pair in seen_transfers:
+                continue
+            seen_transfers.add(pair)
+        payload = {'bank': bank.pk, 'action': found['action'], 'label': found['label']}
+        if found['action'] == 'internal_transfer':
+            payload['counterpart'] = found['target']
         rows.append(
             Suggestion(
                 kind='bank_history',
@@ -185,10 +196,38 @@ def _settled_bank():
                 reason=f'{found["label"]}。{found["basis"]}。',
                 facts=(('流水号', bank.reference), ('账户', bank.account)),
                 link='/finance?section=bank',
-                payload={'bank': bank.pk, 'action': found['action'], 'label': found['label']},
+                payload=payload,
             )
         )
     return sorted(rows, key=lambda row: row.payload['bank'])
+
+
+def _settled_bills():
+    """承兑汇票已经收付、系统里只有一种对法的票据。"""
+    context = bank_suggest.Context()
+    rows = []
+    for bill in (
+        bills.with_remaining(AcceptanceBill.objects.filter(void_reason=''))
+        .filter(net_remaining__gt=0)
+        .exclude(bill_suggest.by_hand())
+        .order_by('?')[:BANK_LIMIT]
+    ):
+        found = bill_suggest.suggest(bill, context)
+        if not (found and found['action'] and found['sure']):
+            continue
+        direction = '收票' if bill.direction == AcceptanceBill.Direction.IN else '付票'
+        rows.append(
+            Suggestion(
+                kind='bill_history',
+                key=f'bill:{bill.pk}',
+                title=f'{bill.trade_date} {bill.counterparty or "无对手方"} {direction} {_money(bill.amount)}',
+                reason=f'{found["label"]}。{found["basis"]}。',
+                facts=(('票据号', bill.bill_no), ('种类', bill.get_bill_type_display())),
+                link='/finance?section=bills',
+                payload={'bill': bill.pk, 'action': found['action'], 'label': found['label']},
+            )
+        )
+    return sorted(rows, key=lambda row: row.payload['bill'])
 
 
 def book(actor, key, payload):
@@ -199,7 +238,24 @@ def book(actor, key, payload):
     if not (found and found['sure'] and (found['action'], found['label']) == (payload['action'], payload['label'])):
         raise ValidationError('这笔流水的对应关系有变化，请到银行流水核对。')
     matches = bank_suggest.apply(actor, key, bank, found, f'财务助手入账：{found["basis"]}'[:500])
-    return {'detail': f'已入账：{found["label"]}。有误可在银行流水里解除匹配，助手不会再动这一笔。', 'matches': matches}
+    undo_hint = '撤销内部互转' if found['action'] == 'internal_transfer' else '解除匹配'
+    return {
+        'detail': f'已入账：{found["label"]}。有误可在银行流水里{undo_hint}，助手不会再动这一笔。',
+        'matches': matches,
+    }
+
+
+def book_bill(actor, key, payload):
+    """按此刻的数据重新核对承兑汇票，还是同一种对法才核销。"""
+    bill = AcceptanceBill.objects.get(pk=payload['bill'])
+    found = bill_suggest.suggest(bill)
+    if not (found and found['sure'] and (found['action'], found['label']) == (payload['action'], payload['label'])):
+        raise ValidationError('这张票据的对应关系有变化，请到承兑汇票核对。')
+    matches = bill_suggest.apply(actor, key, bill, found, f'财务助手核销：{found["basis"]}'[:500])
+    return {
+        'detail': f'已核销：{found["label"]}。有误可在承兑汇票里撤销票据核销，助手不会再动这一张。',
+        'matches': matches,
+    }
 
 
 def _unclaimed_bank(today, settled=()):
@@ -371,11 +427,16 @@ def collect(user, today, desk=None):
         return []
     projects = projects_for(user, Project.objects.all(), FINANCE)
     settled = _settled_bank()
+    settled_bills = _settled_bills()
+    settled_ids = [
+        bank_id for row in settled for bank_id in (row.payload['bank'], row.payload.get('counterpart')) if bank_id
+    ]
     return [
         *settled,
+        *settled_bills,
         *_overdue_receivables(user, today, projects),
         *_payables(user, today, projects),
-        *_unclaimed_bank(today, [row.payload['bank'] for row in settled]),
+        *_unclaimed_bank(today, settled_ids),
         *_missing_invoices(today, projects),
         *_differences(user, today, projects),
     ]
@@ -384,10 +445,11 @@ def collect(user, today, desk=None):
 AGENT = Agent(
     name='finance',
     label='财务助手',
-    about='直接办：银行已经收付、只有一种对法的流水登记入账。留给人：新的付款和催款、对不准的流水、缺发票、对账差异。',
+    about='直接办：银行流水与承兑汇票中只有一种对法的确定记录自动入账（含收付款认领/核销、内部互转、工资代发与代缴、公司费用、银行手续费与结息）。留给人：新的付款和催款、存在疑点或对不准的流水、缺发票、对账差异。',
     roles=('finance',),
     kinds={
         'bank_history': '流水入账',
+        'bill_history': '票据核销',
         'overdue_receivable': '逾期应收',
         'cash_gap': '资金缺口',
         'payable_due': '到期应付',
@@ -396,5 +458,5 @@ AGENT = Agent(
         'reconciliation_diff': '对账差异',
     },
     collect=collect,
-    apply={'bank_history': book},
+    apply={'bank_history': book, 'bill_history': book_bill},
 )

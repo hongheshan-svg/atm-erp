@@ -240,3 +240,73 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   await mPanel.getByRole('button', { name: '查询月度对账', exact: true }).click()
   await expect(mPanel).toContainText('对账金额已确认，发票已齐')
 })
+
+test('银行流水与承兑汇票支持一键自动匹配确定记录并保留人工核对边界', async ({ page }) => {
+  test.setTimeout(180000)
+  const stamp = String(Date.now()).slice(-7)
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  const token = await page.evaluate(() => localStorage.getItem('access_token'))
+  const apiPost = async (path: string, data: Record<string, unknown>, expected = 201) => {
+    const res = await page.request.post('/api/business/' + path, {
+      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': `auto-e2e-${stamp}-${Math.random()}` },
+      data,
+    })
+    expect(res.status(), await res.text()).toBe(expected)
+    return res.json()
+  }
+  const me = await (await page.request.get('/api/auth/me/', { headers: { Authorization: `Bearer ${token}` } })).json()
+  const customerName = `自动匹配客户${stamp}`
+  const customer = await apiPost('partners/', { name: customerName, kind: 'customer' })
+  const sale = await apiPost('sales/', { name: `自动匹配项目${stamp}`, customer: customer.id, manager: me.id })
+  await apiPost(`sales/${sale.id}/quote/`, { amount: '3950' }, 200)
+  const signed = await apiPost(`sales/${sale.id}/sign/`, {
+    date: businessDate(),
+    manager: me.id,
+    milestones: [
+      { title: '发货款', amount: '1200', due_date: businessDate(15) },
+      { title: '验收款', amount: '1800', due_date: businessDate(30) },
+      { title: '票据尾款', amount: '950', due_date: businessDate(45) },
+    ],
+  }, 200)
+  const entries = (await read(page, `entries/?project=${signed.project}&kind=receivable`)).results
+  const billEntry = entries.find((item: { title: string }) => item.title === '票据尾款')
+  expect(billEntry).toBeTruthy()
+
+  const bankMulti = await apiPost('bank-records/', {
+    date: businessDate(), account: `AUTO-${stamp}`, reference: `AM-MULTI-${stamp}`,
+    counterparty: customerName, amount: '3000.00', reason: '客户两笔合并回款',
+  })
+  const bankFee = await apiPost('bank-records/', {
+    date: businessDate(), account: `AUTO-${stamp}`, reference: `AM-FEE-${stamp}`,
+    counterparty: '中国工商银行', amount: '-12.00', reason: '网银转账手续费',
+  })
+  const bill = await apiPost('acceptance-bills/', {
+    bill_type: 'bank_acceptance', direction: 'in', bill_no: `53900000000000000000000${stamp}`,
+    amount: '950.00', trade_date: businessDate(), counterparty: customerName,
+  })
+
+  // 1) 银行流水页：识别确定流水 → 展开查看明细 → 一键自动匹配入账
+  await page.goto('/erp/finance?section=bank')
+  const bankBar = page.getByRole('region', { name: '流水自动匹配', exact: true })
+  await expect(bankBar).toBeVisible()
+  await bankBar.getByRole('button', { name: '查看明细', exact: true }).click()
+  await expect(bankBar).toContainText('银行手续费')
+  await expect(bankBar).toContainText('汇总认领')
+  const bankApply = page.waitForResponse(r => r.url().endsWith('/bank-records/auto-apply/') && r.request().method() === 'POST')
+  await bankBar.getByRole('button', { name: /^一键自动匹配确定流水/ }).click()
+  expect((await bankApply).status()).toBe(200)
+  await expect(bankBar).toContainText('已自动匹配')
+  expect((await read(page, `bank-records/${bankMulti.id}/`)).remaining_amount).toBe('0.00')
+  expect((await read(page, `bank-records/${bankFee.id}/`)).remaining_amount).toBe('0.00')
+
+  // 2) 承兑汇票页：一键自动匹配确定票据
+  await page.goto('/erp/finance?section=bills')
+  const billBar = page.getByRole('region', { name: '票据自动匹配', exact: true })
+  await expect(billBar).toBeVisible()
+  const billApply = page.waitForResponse(r => r.url().endsWith('/acceptance-bills/auto-apply/') && r.request().method() === 'POST')
+  await billBar.getByRole('button', { name: /^一键自动匹配确定票据/ }).click()
+  expect((await billApply).status()).toBe(200)
+  await expect(billBar).toContainText('已自动匹配')
+  expect((await read(page, `acceptance-bills/${bill.id}/`)).remaining_amount).toBe('0.00')
+  expect((await read(page, `entries/${billEntry.id}/`)).balance).toBe('0.00')
+})

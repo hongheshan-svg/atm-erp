@@ -1,31 +1,50 @@
 """银行流水自动对到项目：按对方户名、历史认领过的对方账号和金额，给出唯一的认领或核销建议。
 
-只做建议和「标项目」，不自动入账：要动钱的认领、匹配、核销由财务确认后走 banking 里原有的写入路径。
 规则：
 1. 已登记、尚未匹配银行的同一笔收付款（同账户、同流水号或日期）金额正好相等 → 建议「匹配已有收付款」；
-2. 收入：对方是客户，未结清应收中金额正好等于未认领余额的唯一一笔 → 建议「认领到账」；
-3. 支出：对方是供应商，已确认付款对账单中剩余额度正好相等的唯一一张，或合计正好相等的一组（见 _settlement）
+2. 内部账户互转：未指定项目、对方账号为本公司另一启用账户（或对方户名为本公司），且 2 天内存在唯一反向等额未匹配流水
+   → 建议「内部账户互转核销」；
+3. 支出：对方户名或摘要含社保、公积金、个税关键词（采购与付款管控里可改）或工资代发关键词，金额正好等于唯一一张
+   已发工资表对应部分待核销余额 → 建议「核销工资 / 代缴」；
+4. 收入：对方是客户，未结清应收中金额正好等于待认领余额的唯一一笔，或同一项目全部未结应收合计正好相等（>=2 笔）
+   → 建议「认领到账」或「汇总认领多笔应收」；
+5. 支出：对方是供应商，已确认付款对账单中剩余额度正好相等的唯一一张，或合计正好相等的一组（见 _settlement）
    → 建议「核销应付」；
-4. 支出：对方户名或摘要含社保、公积金、个税关键词（采购与付款管控里可改），金额正好等于唯一一张已发工资表
-   该部分（单位加个人）待核销合计 → 建议「核销代缴」；
-5. 只对上唯一一个进行中的项目时，只标项目，不给入账建议。
-第 2、3、5 条先看摘要：写有该单位的合同号、销售单号、采购单号或项目号时，只在对应单据的款项里找。
+6. 支出：未指定项目、匹配不到往来单位款项时，金额正好等于唯一一条未核销公司费用且收款方或标题吻合 → 建议「核销公司费用」；
+7. 未指定项目、非往来单位且摘要/户名明确为银行手续费或存款结息 → 建议「非经营往来核销」；
+8. 只对上唯一一个进行中的项目时，只标项目，不给入账建议。
+第 4、5、8 条先看摘要：写有该单位的合同号、销售单号、采购单号或项目号时，只在对应单据的款项里找。
 
-每条建议带 sure：只有这一种对法时为真。收件目录只自动处理 sure 的建议，doubt 写明为什么不确定；
-财务在银行流水页面逐条确认时不受此限制，doubt 会显示在依据里。
+每条建议带 sure：只有这一种对法且无风险疑点时为真。自动匹配（收件目录、财务助手、一键自动匹配）只执行 sure=True 的建议，
+doubt 写明为什么不确定；财务在银行流水页面逐条确认时不受此限制，doubt 会显示在依据里。
 """
 
 import hashlib
 import re
 from itertools import combinations
 
-from django.db.models import DecimalField, F, Sum, Value
+from django.db import transaction
+from django.db.models import DecimalField, F, Q, Sum, Value
 from django.db.models.functions import Coalesce
 from rest_framework.exceptions import APIException, ValidationError
 
-from ..models import BankMatch, BankRecord, Entry, HRPayrollPeriod, Partner, Project, Reconciliation
+from apps.core.models import Company
+
+from ..models import (
+    BankAccount,
+    BankMatch,
+    BankOffset,
+    BankRecord,
+    CompanyExpense,
+    Entry,
+    HRPayrollPeriod,
+    InboxEntry,
+    Partner,
+    Project,
+    Reconciliation,
+)
 from . import bank_identity
-from .banking import remaining
+from .banking import remaining, with_remaining
 from .common import audit, identity, text
 from .invoice_matching import mentions
 
@@ -33,6 +52,22 @@ OPEN_PROJECTS = {'active', 'delivering', 'warranty'}
 # 任意组合只在对账单不多时逐一试：12 张以内最多约四千种，再多既慢，也容易凑巧相等。
 COMBINE_LIMIT = 12
 SUFFIXES = ('股份有限公司', '有限责任公司', '有限公司', '分公司', '公司')
+SALARY_WORDS = ('工资', '薪资', '代发', '薪酬', '奖金')
+BANK_FEE_WORDS = (
+    '手续费',
+    '工本费',
+    '账户管理费',
+    '年费',
+    '回单箱',
+    '短信费',
+    '网银服务费',
+    '转账费',
+    '对公账户维护费',
+)
+BANK_FEE_EXCLUDES = ('贷款', '利息', '社保', '公积金', '税', '工资', '薪资', '备用金', '借款', '还款')
+INTEREST_WORDS = ('结息', '利息收入', '活期利息', '存款利息', '季度结息')
+INTEREST_EXCLUDES = ('贷款', '融资', '贴现', '借款', '还款', '备用金')
+AUTO_LIMIT = 200
 
 
 def normalize(name):
@@ -45,14 +80,41 @@ def normalize(name):
     return value
 
 
+def _memo(bank):
+    """去掉银行导入前缀，避免文件名里的词误触发摘要或关键词识别。"""
+    return re.sub(r'^银行导入：.*?第\d+行；', '', bank.reason or '')
+
+
+def _digits(value):
+    return re.sub(r'[\s-]', '', str(value or ''))
+
+
+def by_hand():
+    """人处理过或有疑点的流水不自动入账：解除过匹配/互转、整份撤销、标为不用处理、识别时要人核对的。"""
+    reversed_offsets = BankOffset.objects.filter(reversal_of__isnull=False)
+    return (
+        Q(pk__in=BankMatch.objects.filter(reversal_of__isnull=False, bank__isnull=False).values('bank'))
+        | Q(pk__in=reversed_offsets.values('source'))
+        | Q(pk__in=reversed_offsets.values('returned'))
+        | Q(
+            pk__in=InboxEntry.objects.filter(bank__isnull=False)
+            .filter(Q(state=InboxEntry.State.HELD) | ~Q(dismissed='') | Q(file__summary__review=True))
+            .values('bank')
+        )
+    )
+
+
 class Context:
-    """一次请求内共用的往来单位索引和「对方账号 → 往来单位」学习结果。"""
+    """一次请求内共用的往来单位索引、本公司账户与「对方账号 → 往来单位」学习结果。"""
 
     def __init__(self):
         self._names = None
         self._accounts = None
         self._entries = {}
         self._remittances = None
+        self._own_accounts = None
+        self._open_banks = None
+        self._company_expenses = None
 
     def entries(self, partner, incoming):
         # 同一请求或同一批导入里不入账，同一往来单位的未结款项只查一次；入账后须调用 forget()。
@@ -62,12 +124,53 @@ class Context:
         return self._entries[cache_key]
 
     def forget(self):
-        """入账改变了余额：丢掉缓存的未结款项和代缴余额，下一条按最新数据重新计算。"""
+        """入账改变了余额：丢掉缓存的未结款项、代缴、开放流水和公司费用余额，下一条按最新数据重新计算。"""
         self._entries = {}
         self._remittances = None
+        self._open_banks = None
+        self._company_expenses = None
+
+    def own_accounts(self):
+        """本公司启用银行账户（纯数字账号 → 账号）与规范化公司名称。"""
+        if self._own_accounts is None:
+            accounts = {}
+            for acc in BankAccount.objects.filter(is_active=True).values_list('account', flat=True):
+                digits = _digits(acc)
+                if digits:
+                    accounts[digits] = acc
+            profile = Company.objects.order_by('pk').values_list('name', flat=True).first() or ''
+            self._own_accounts = (accounts, normalize(profile))
+        return self._own_accounts
+
+    def open_banks(self):
+        """未指定项目且待匹配的银行流水（供内部账户互转配对）。"""
+        if self._open_banks is None:
+            self._open_banks = list(
+                with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False, project__isnull=True))
+                .filter(net_remaining__gt=0)
+                .order_by('date', 'pk')
+            )
+        return self._open_banks
+
+    def company_expenses(self):
+        """有效且尚有未核销余额的公司级运营费用：[(expense, unmatched)]。"""
+        if self._company_expenses is None:
+            rows = (
+                CompanyExpense.objects.filter(cancelled=False)
+                .annotate(
+                    matched=Coalesce(
+                        Sum('bank_matches__amount'),
+                        Value(0),
+                        output_field=DecimalField(max_digits=18, decimal_places=2),
+                    )
+                )
+                .order_by('-date', '-pk')
+            )
+            self._company_expenses = [(exp, exp.amount - exp.matched) for exp in rows if exp.amount - exp.matched > 0]
+        return self._company_expenses
 
     def remittances(self):
-        """已发工资表各代缴部分的待核销金额与识别关键词：[(part, label, words, {period: unmatched})]。"""
+        """已发工资表各部分（社保、公积金、个税代缴 + 实发工资代发）待核销金额与识别关键词。"""
         if self._remittances is None:
             from .banking import PAYROLL_PARTS, payroll_unmatched
             from .procurement_rules import rules
@@ -84,6 +187,14 @@ class Context:
                 )
                 for part in ('social_security', 'housing_fund', 'income_tax')
             ]
+            self._remittances.append(
+                (
+                    '',
+                    PAYROLL_PARTS[''][0],
+                    SALARY_WORDS,
+                    {period: left[period.pk][''][2] for period in periods if left[period.pk][''][2] > 0},
+                )
+            )
         return self._remittances
 
     def names(self):
@@ -192,8 +303,9 @@ def suggest(bank, ctx=None, *, registered=True):
         return None
     ctx = ctx or Context()
     incoming = bank.amount > 0
+    memo = _memo(bank)
 
-    registered = (
+    registered_rows = (
         [
             payment
             for payment in bank_identity.unmatched(bank_identity.bank_payments(bank)).select_related(
@@ -204,8 +316,8 @@ def suggest(bank, ctx=None, *, registered=True):
         if registered
         else []
     )
-    if len(registered) == 1 and (not bank.project_id or registered[0].entry.project_id == bank.project_id):
-        payment = registered[0]
+    if len(registered_rows) == 1 and (not bank.project_id or registered_rows[0].entry.project_id == bank.project_id):
+        payment = registered_rows[0]
         purchase = payment.entry.purchase
         return _checked_account(
             bank,
@@ -222,18 +334,36 @@ def suggest(bank, ctx=None, *, registered=True):
             },
         )
 
+    if registered and not bank.project_id:
+        transfer = _internal_transfer(bank, left, ctx)
+        if transfer:
+            return transfer
+
     if not incoming:
-        found = _remittance(bank, left, ctx)
+        found = _remittance(bank, left, ctx, memo)
         if found:
             return found
 
     partner, basis = ctx.partner(bank)
-    if partner is None:
-        return None
-    # 导入流水的说明以「银行导入：文件名第N行；」开头，文件名里的字样不能当成摘要里的单号。
-    memo = re.sub(r'^银行导入：.*?第\d+行；', '', bank.reason)
-    found = by_partner(ctx, partner, basis, incoming, left, bank.project_id, memo)
-    return _checked_account(bank, None if incoming else partner, found)
+    if partner is not None:
+        found = by_partner(ctx, partner, basis, incoming, left, bank.project_id, memo)
+        if found and found['action']:
+            return _checked_account(bank, None if incoming else partner, found)
+        if not incoming and not bank.project_id:
+            expense = _company_expense(bank, left, ctx, memo)
+            if expense:
+                return expense
+        return _checked_account(bank, None if incoming else partner, found)
+
+    if not bank.project_id:
+        if not incoming:
+            expense = _company_expense(bank, left, ctx, memo)
+            if expense:
+                return expense
+        non_op = _non_operating(bank, left, memo)
+        if non_op:
+            return non_op
+    return None
 
 
 def _checked_account(bank, supplier, found):
@@ -262,10 +392,19 @@ def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
     sole = len(projects) == 1
 
     if incoming:
-        exact = [entry for entry in entries if entry.amount - entry.credit_amount - entry.net_paid == left]
+        open_entries = [(entry, entry.amount - entry.credit_amount - entry.net_paid) for entry in entries]
+        open_entries = [(entry, bal) for entry, bal in open_entries if bal > 0]
+        exact = [(entry, bal) for entry, bal in open_entries if bal == left]
+        by_project = {}
+        for entry, bal in open_entries:
+            by_project.setdefault(entry.project_id, []).append((entry, bal))
+        proj_groups = [rows for rows in by_project.values() if len(rows) >= 2 and sum(bal for _, bal in rows) == left]
         if len(exact) == 1:
-            entry = exact[0]
-            return {
+            entry = exact[0][0]
+            ambiguous = bool(proj_groups) or any(
+                len(rows) >= 2 and _only_combination(rows, left) for rows in by_project.values()
+            )
+            found = {
                 'action': 'allocate',
                 'project': entry.project_id,
                 'project_label': _label(entry.project),
@@ -273,9 +412,40 @@ def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
                 'label': f'认领到 {_label(entry.project)}{_order(entry)} · {entry.title} · 待结 {left:.2f}',
                 'basis': f'{basis}，金额与待结金额一致',
                 'exact': True,
-                'sure': True,
+                'sure': not ambiguous,
                 'sole_project': sole,
             }
+            if ambiguous:
+                doubt = '金额同时等于同一项目多笔未结应收合计，请核实认领哪几笔'
+                found.update(doubt=doubt, basis=f'{found["basis"]}；注意：{doubt}')
+            return found
+        if not exact:
+            chosen, group_basis = None, ''
+            if len(proj_groups) == 1:
+                chosen, group_basis = proj_groups[0], '金额等于该项目全部未结应收合计'
+            elif not proj_groups:
+                combos = [
+                    combo for rows in by_project.values() if len(rows) >= 2 and (combo := _only_combination(rows, left))
+                ]
+                if len(combos) == 1:
+                    chosen, group_basis = combos[0], '金额等于该项目这几笔未结应收的唯一组合合计'
+            if chosen:
+                proj = chosen[0][0].project
+                titles = '、'.join(entry.title for entry, _ in chosen[:4]) + (
+                    f' 等 {len(chosen)} 笔' if len(chosen) > 4 else ''
+                )
+                return {
+                    'action': 'allocate_multi',
+                    'project': proj.pk,
+                    'project_label': _label(proj),
+                    'target': None,
+                    'items': [{'entry': entry.pk, 'amount': str(bal)} for entry, bal in chosen],
+                    'label': f'汇总认领到 {_label(proj)} 的 {len(chosen)} 笔应收（{left:.2f}）：{titles}',
+                    'basis': f'{basis}，{group_basis}',
+                    'exact': True,
+                    'sure': True,
+                    'sole_project': sole,
+                }
     else:
         found = _settlement(entries, left, basis, bool(named))
         if found:
@@ -300,7 +470,7 @@ def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
 def _settlement(entries, left, basis, named):
     """一笔付款对到已确认的付款对账单。月结给每张采购单各生成一张对账单，而付款常常一次付清几张。
 
-    先认单张；没有单张相等时认整组（摘要写明的几张单、某个月的全部、全部未付），再认任意组合。
+    先认单张；没有单张相等时认整组（摘要写明的几张单、同一原 PO 全部、某个月的全部、全部未付），再认任意组合。
     每一步都要求只有一种对法。单张相等的同时还有一整组也相等，说不清付的是哪个，给建议但不算确定。
     """
     open_statements = []
@@ -317,13 +487,17 @@ def _settlement(entries, left, basis, named):
         available = statement.approved_amount - _used(statement)
         if available > 0:
             open_statements.append((statement, available))
-    months = {}
+    months, by_po = {}, {}
     for row in open_statements:
         if row[0].settlement_month:
             months.setdefault(row[0].settlement_month, []).append(row)
+        po = getattr(row[0].entry.purchase, 'original_po', '') if row[0].entry.purchase_id else ''
+        if po:
+            by_po.setdefault(po, []).append(row)
     everything = '摘要写明的单据合计' if named else '全部未付对账单合计'
     groups = {}
     for title, rows in [
+        *((f'原 PO {po} 合计', rows) for po, rows in by_po.items()),
         *((f'{month} 月结合计', rows) for month, rows in months.items()),
         (everything, open_statements),
     ]:
@@ -391,16 +565,85 @@ def _only_combination(rows, left):
     return found
 
 
-def _remittance(bank, left, ctx):
-    """社保、公积金、个税代缴：关键词命中且金额正好等于唯一一张工资表该部分待核销合计。"""
-    text_ = f'{bank.counterparty} {bank.reason}'
+def _internal_transfer(bank, left, ctx):
+    """本公司不同银行账户间的内部资金互转：对方账号匹配另一启用账户（或户名为本公司），2 天内有唯一反向等额流水。"""
+    if not bank.account or bank.project_id:
+        return None
+    if bank_identity.unmatched(bank_identity.bank_payments(bank)).exists():
+        return None
+    own_accounts, own_company = ctx.own_accounts()
+    cp_digits = _digits((bank.source or {}).get('counterparty_account'))
+    target_account = own_accounts.get(cp_digits) if cp_digits.isdigit() else ''
+    by_name = bool(own_company and len(own_company) >= 4 and normalize(bank.counterparty) == own_company)
+    if not (target_account and target_account != bank.account) and not by_name:
+        return None
+
+    own_set = set(own_accounts.values())
+    candidates = []
+    for other in ctx.open_banks():
+        if other.pk == bank.pk or other.account == bank.account:
+            continue
+        if target_account and target_account != bank.account:
+            if other.account != target_account:
+                continue
+        elif own_set and other.account not in own_set and normalize(other.counterparty) != own_company:
+            continue
+        if other.amount * bank.amount >= 0:
+            continue
+        if other.net_remaining != left:
+            continue
+        if abs((other.date - bank.date).days) > 2:
+            continue
+        if bank_identity.unmatched(bank_identity.bank_payments(other)).exists():
+            continue
+        candidates.append(other)
+
+    if len(candidates) != 1:
+        return None
+    other = candidates[0]
+    basis = (
+        f'对方账号为本公司账户 {other.account}，且 {other.date} 存在唯一反向等额流水'
+        if (target_account and target_account != bank.account)
+        else f'对方户名为本公司，且另一账户 {other.account} 在 {other.date} 存在唯一反向等额流水'
+    )
+    return {
+        'action': 'internal_transfer',
+        'project': None,
+        'project_label': '',
+        'target': other.pk,
+        'label': f'内部账户互转核销：{other.date} {other.account} · {left:.2f}',
+        'basis': basis,
+        'exact': True,
+        'sure': True,
+    }
+
+
+def _remittance(bank, left, ctx, memo=''):
+    """社保、公积金、个税代缴及实发工资代发：关键词命中且金额正好等于唯一一张已发工资表对应部分待核销余额。"""
+    raw_text = f'{bank.counterparty} {bank.reason}'
+    clean_text = f'{bank.counterparty} {memo or _memo(bank)}'
     for part, label, words, periods in ctx.remittances():
-        hit = next((word for word in words if word in text_), '')
+        haystack = clean_text if part == '' else raw_text
+        hit = next((word for word in words if word in haystack), '')
         if not hit:
+            continue
+        if part == '' and ctx.partner(bank)[0] is not None:
             continue
         exact = [period for period, amount in periods.items() if amount == left]
         if len(exact) == 1:
             period = exact[0]
+            if part == '':
+                return {
+                    'action': 'payroll',
+                    'project': None,
+                    'project_label': '',
+                    'target': period.pk,
+                    'part': '',
+                    'label': f'核销 {period.month} 月度工资代发 · {left:.2f}',
+                    'basis': f'对方户名或摘要含「{hit}」，金额与 {period.month} 工资表实发工资待核销余额一致',
+                    'exact': True,
+                    'sure': True,
+                }
             return {
                 'action': 'payroll',
                 'project': None,
@@ -413,6 +656,88 @@ def _remittance(bank, left, ctx):
                 'sure': True,
             }
     return None
+
+
+def _company_expense(bank, left, ctx, memo):
+    """公司日常运营费用：支出未指定项目，金额正好等于唯一一条未核销公司费用且收款方或标题吻合。"""
+    if bank.amount >= 0 or bank.project_id:
+        return None
+    cp_norm = normalize(bank.counterparty)
+    matched = []
+    for exp, unmatched in ctx.company_expenses():
+        if unmatched != left:
+            continue
+        payee_norm = normalize(exp.payee)
+        payee_hit = bool(
+            payee_norm
+            and len(payee_norm) >= 2
+            and cp_norm
+            and (payee_norm == cp_norm or payee_norm in cp_norm or cp_norm in payee_norm)
+        )
+        title_text = (exp.title or '').strip()
+        title_hit = bool(len(title_text) >= 2 and title_text in memo)
+        if payee_hit or title_hit:
+            matched.append((exp, payee_hit))
+    if len(matched) != 1:
+        return None
+    exp, payee_hit = matched[0]
+    basis = (
+        f'收款方与公司费用「{exp.title}」一致且金额相等'
+        if payee_hit
+        else f'摘要与公司费用「{exp.title}」吻合且金额相等'
+    )
+    return {
+        'action': 'company_expense',
+        'project': None,
+        'project_label': '',
+        'target': exp.pk,
+        'label': f'核销公司费用：{exp.title} · {left:.2f}',
+        'basis': basis,
+        'exact': True,
+        'sure': True,
+    }
+
+
+def _non_operating(bank, left, memo):
+    """非往来单位且摘要/户名明确为银行手续费或存款结息时，建议非经营往来核销。"""
+    if bank.project_id:
+        return None
+    if bank_identity.unmatched(bank_identity.bank_payments(bank)).exists():
+        return None
+    haystack = f'{bank.counterparty} {memo}'
+    if bank.amount < 0:
+        if any(word in haystack for word in BANK_FEE_EXCLUDES):
+            return None
+        hit = next((word for word in BANK_FEE_WORDS if word in haystack), '')
+        if not hit:
+            return None
+        return {
+            'action': 'non_operating',
+            'project': None,
+            'project_label': '',
+            'target': None,
+            'kind': 'bank_fee',
+            'label': f'非经营往来核销：银行手续费 / 工本费 · {left:.2f}',
+            'basis': f'对方户名或摘要含「{hit}」且非往来单位款项',
+            'exact': True,
+            'sure': True,
+        }
+    if any(word in haystack for word in INTEREST_EXCLUDES):
+        return None
+    hit = next((word for word in INTEREST_WORDS if word in haystack), '')
+    if not hit:
+        return None
+    return {
+        'action': 'non_operating',
+        'project': None,
+        'project_label': '',
+        'target': None,
+        'kind': 'interest',
+        'label': f'非经营往来核销：银行结息 / 利息收入 · {left:.2f}',
+        'basis': f'对方户名或摘要含「{hit}」且非往来单位款项',
+        'exact': True,
+        'sure': True,
+    }
 
 
 def _used(statement):
@@ -433,22 +758,44 @@ def tag_project(user, bank, ctx=None):
 
 
 def apply(actor, key, bank, found, reason):
-    """按一条建议入账，走 banking 原有的认领、匹配、核销写入；返回产生的银行匹配编号，供整份撤销时逐条冲回。"""
+    """按一条建议入账，走 banking 原有的认领、匹配、核销写入；返回产生的记录编号（供撤销追踪）。"""
     from . import banking
 
     left = str(remaining(bank))
-    if found['action'] == 'match':
+    action = found['action']
+    if action == 'match':
         result = banking.match(actor, key, bank.pk, {'payment': found['target'], 'reason': reason})
-    elif found['action'] == 'payroll':
+        return [result['id']]
+    if action == 'internal_transfer':
+        data = {'counterpart': found['target'], 'amount': left, 'reason': reason}
+        result = banking.internal_transfer(actor, key, bank.pk, data)
+        return [result['id']]
+    if action == 'payroll':
         data = {'payroll_period': found['target'], 'part': found['part'], 'amount': left, 'reason': reason}
         result = banking.match_payroll(actor, key, bank.pk, data)
-    elif found['action'] == 'allocate':
+        return [result['id']]
+    if action == 'company_expense':
+        data = {'company_expense': found['target'], 'amount': left, 'reason': reason}
+        result = banking.match_company_expense(actor, key, bank.pk, data)
+        return [result['id']]
+    if action == 'non_operating':
+        data = {'kind': found['kind'], 'amount': left, 'reason': reason}
+        result = banking.match_non_operating(actor, key, bank.pk, data)
+        return [result['id']]
+    if action == 'allocate':
         data = {'entry': found['target'], 'amount': left, 'reason': reason}
         result = banking.match(actor, key, bank.pk, data, allocate=True)
-    else:
-        result = banking.batch_match(actor, key, bank.pk, {'items': found['items'], 'reason': reason})
-        return result['matches']
-    return [result['id']]
+        return [result['id']]
+    if action == 'allocate_multi':
+        created = []
+        with transaction.atomic():
+            for index, item in enumerate(found['items']):
+                data = {'entry': item['entry'], 'amount': item['amount'], 'reason': reason}
+                result = banking.match(actor, f'{key}:{index}', bank.pk, data, allocate=True)
+                created.append(result['id'])
+        return created
+    result = banking.batch_match(actor, key, bank.pk, {'items': found['items'], 'reason': reason})
+    return result['matches']
 
 
 def confirm(actor, key, data):
@@ -467,7 +814,10 @@ def confirm(actor, key, data):
         if bank is None:
             failed.append({'id': bank_id, 'reason': '银行流水不存在。'})
             continue
-        found = suggest(BankRecord.objects.get(pk=bank_id), ctx)
+        if remaining(bank) <= 0:
+            failed.append({'id': bank_id, 'reason': '该流水已没有待匹配余额。'})
+            continue
+        found = suggest(bank, ctx)
         if not found or not found['action']:
             failed.append({'id': bank_id, 'reason': '已没有可直接确认的建议，请刷新后人工处理。'})
             continue
@@ -480,6 +830,107 @@ def confirm(actor, key, data):
             detail = exc.detail
             failed.append({'id': bank_id, 'reason': message(detail)})
     return {'count': len(done), 'done': done, 'failed': failed}
+
+
+def auto_preview(project_id=None, limit=AUTO_LIMIT):
+    """预览当前可一键自动入账的确定流水（sure=True）与存在疑点需人工核对的流水。"""
+    base = with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False)).filter(net_remaining__gt=0)
+    if project_id:
+        base = base.filter(project_id=project_id)
+    excluded = by_hand()
+    manual_count = base.filter(excluded).count()
+    candidates = list(base.exclude(excluded).order_by('date', 'pk')[:limit])
+    ctx = Context()
+    ready, doubt, seen_transfers = [], [], set()
+    for bank in candidates:
+        found = suggest(bank, ctx)
+        if not found or not found['action']:
+            continue
+        if found['sure']:
+            if found['action'] == 'internal_transfer':
+                pair = frozenset((bank.pk, found['target']))
+                if pair in seen_transfers:
+                    continue
+                seen_transfers.add(pair)
+            ready.append(
+                {
+                    'id': bank.pk,
+                    'date': bank.date.isoformat(),
+                    'counterparty': bank.counterparty,
+                    'amount': str(bank.amount),
+                    'remaining': str(bank.net_remaining),
+                    'action': found['action'],
+                    'label': found['label'],
+                    'basis': found['basis'],
+                }
+            )
+        else:
+            doubt.append(
+                {
+                    'id': bank.pk,
+                    'date': bank.date.isoformat(),
+                    'counterparty': bank.counterparty,
+                    'amount': str(bank.amount),
+                    'label': found['label'],
+                    'reason': found.get('doubt') or found['basis'],
+                }
+            )
+    return {
+        'ready_count': len(ready),
+        'doubt_count': len(doubt),
+        'manual_count': manual_count,
+        'ready': ready[:50],
+        'doubt': doubt[:20],
+    }
+
+
+def auto_apply(actor, key, data):
+    """立即对当前确定流水（sure=True）自动入账，跳过人工撤销过和存在疑点的流水。"""
+    payload = data or {}
+    if not isinstance(payload, dict) or set(payload) - {'ids', 'project', 'reason'}:
+        raise ValidationError('请提交有效的自动匹配参数。')
+    reason = text(payload, 'reason', default='') or '自动匹配入账'
+    base = with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False)).filter(net_remaining__gt=0)
+    if payload.get('project'):
+        base = base.filter(project_id=identity(payload['project'], 'project'))
+    excluded = by_hand()
+    if payload.get('ids') is not None:
+        raw_ids = payload['ids']
+        if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= AUTO_LIMIT:
+            raise ValidationError({'ids': f'请选择 1 至 {AUTO_LIMIT} 条银行流水。'})
+        ids = list(dict.fromkeys(identity(value, 'bank') for value in raw_ids))
+        allowed = set(base.filter(pk__in=ids).exclude(excluded).values_list('pk', flat=True))
+        candidate_ids = [bank_id for bank_id in ids if bank_id in allowed]
+    else:
+        candidate_ids = list(base.exclude(excluded).order_by('date', 'pk').values_list('pk', flat=True)[:AUTO_LIMIT])
+
+    ctx = Context()
+    done, skipped, failed = [], [], []
+    for bank_id in candidate_ids:
+        bank = BankRecord.objects.filter(pk=bank_id).first()
+        if bank is None or bank.void_reason or bank.needs_review or remaining(bank) <= 0:
+            continue
+        found = suggest(bank, ctx)
+        if not found or not found['action']:
+            continue
+        if not found['sure']:
+            skipped.append(
+                {
+                    'id': bank_id,
+                    'counterparty': bank.counterparty,
+                    'label': found['label'],
+                    'reason': found.get('doubt') or '存在疑点，请人工核对',
+                }
+            )
+            continue
+        inner = hashlib.sha256(f'{key}:{bank_id}'.encode()).hexdigest()
+        try:
+            apply(actor, f'auto:{inner}', bank, found, f'{reason}：{found["basis"]}'[:500])
+            ctx.forget()
+            done.append({'id': bank_id, 'action': found['action'], 'label': found['label']})
+        except APIException as exc:
+            failed.append({'id': bank_id, 'reason': message(exc.detail)})
+    return {'count': len(done), 'done': done, 'skipped': skipped, 'failed': failed}
 
 
 def message(detail):

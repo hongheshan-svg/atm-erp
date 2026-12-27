@@ -605,18 +605,22 @@ def _try_bank(actor, entry, ctx, post):
     try:
         with transaction.atomic():
             matches = bank_suggest.apply(actor, f'inbox:{entry.pk}:{entry.round}', bank, found, reason)
-            # 记下哪些收付款是这次新登记的：撤销时一并冲销；匹配的是原来就登记过的，撤销时只解除匹配。
-            paid = (
-                dict(BankMatch.objects.filter(pk__in=matches).values_list('pk', 'payment_id'))
-                if found['action'] in {'allocate', 'batch'}
-                else {}
-            )
+            if found['action'] == 'internal_transfer':
+                tracked = [['transfer', offset_id] for offset_id in matches]
+            else:
+                # 记下哪些收付款是这次新登记的：撤销时一并冲销；匹配的是原来就登记过的，撤销时只解除匹配。
+                paid = (
+                    dict(BankMatch.objects.filter(pk__in=matches).values_list('pk', 'payment_id'))
+                    if found['action'] in {'allocate', 'allocate_multi', 'batch'}
+                    else {}
+                )
+                tracked = [[match, paid.get(match)] for match in matches]
             _record(
                 actor,
                 entry,
                 state=State.POSTED,
                 note=f'{found["label"]}（{found["basis"]}）',
-                matches=[[match, paid.get(match)] for match in matches],
+                matches=tracked,
             )
         ctx.forget()
     except APIException as exc:
@@ -1100,8 +1104,9 @@ def _undo(actor, entry, reason, void_records):
         if not entry.invoice.void_reason:
             invoices.void_invoice(actor, tag, entry.invoice_id, {'reason': reason})
     else:
-        booked = dict(entry.matches)
-        # 人工已经撤销过的匹配不再动，它对应的收付款可能已另作他用。
+        transfer_ids = [item[1] for item in entry.matches if item and item[0] == 'transfer']
+        booked = dict(item for item in entry.matches if item and item[0] != 'transfer')
+        # 人工已经撤销过的匹配/互转不再动，它对应的收付款可能已另作他用。
         live = list(
             BankMatch.objects.filter(pk__in=booked, reversal__isnull=True)
             .select_related('payment__entry')
@@ -1117,6 +1122,19 @@ def _undo(actor, entry, reason, void_records):
             if booked[match.pk]:
                 day = max(timezone.localdate(), match.payment.date).isoformat()
                 finance.reverse(actor, f'{tag}:{match.pk}:pay', booked[match.pk], {'date': day, 'reason': reason})
+        if transfer_ids:
+            from ..models import BankOffset
+
+            for offset in BankOffset.objects.filter(
+                pk__in=transfer_ids, kind=BankOffset.Kind.TRANSFER, reversal__isnull=True
+            ).order_by('pk'):
+                banking.internal_transfer(
+                    actor,
+                    f'{tag}:transfer:{offset.pk}',
+                    offset.source_id,
+                    {'offset': offset.pk, 'reason': reason},
+                    reverse=True,
+                )
         if void_records and not entry.bank.void_reason:
             banking.void(actor, f'{tag}:void', entry.bank_id, {'reason': reason})
     _record(actor, entry, state=State.HELD, matches=[], round=entry.round + 1, note=f'已撤销：{reason}')

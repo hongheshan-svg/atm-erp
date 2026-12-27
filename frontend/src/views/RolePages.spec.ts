@@ -199,3 +199,31 @@ it('BOM 切换分组时忽略过期结果，读取失败可重试', async () => 
   expect(wrapper.text()).not.toContain('装配线')
   wrapper.unmount()
 })
+it('设置页将 AI 识别、岗位助手与助手技能合并为单一「AI 与助手」页签并兼容旧链接跳转', async () => {
+  user.value = { id: 1, roles: ['admin'] }
+  vi.mocked(read).mockImplementation(async (path: string) => {
+    if (path === '/business/agents/settings/') return { agents: [] }
+    if (path === '/business/auto-rules/') return { rules: [], gaps: [] }
+    if (path === '/business/assistant/skills/') return { chapters: 0, built_in: [], company: [], terms: [], unanswered: [] }
+    if (path === '/core/ai/settings/') return { enabled: false, provider: '', base_url: '', model: '', documents: false, tested: null, providers: [], key_configured: false, document: null }
+    if (path === '/core/ai/usage/') return { month: '2026-12', priced: false, unpriced_calls: 0, limit: null, near: false, reached: false, total: { calls: 0, failed: 0, tokens_in: 0, tokens_out: 0, cost: '0.00' }, by_purpose: [], by_model: [], by_person: [] }
+    return { results: [], count: 0 }
+  })
+  const { wrapper, router } = await render(SettingsPage, '/settings?section=agents')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toMatchObject({ section: 'ai', sub: 'agents' })
+  const tabLabels = wrapper.findAll('[role="tab"]').map(node => node.text())
+  expect(tabLabels).toContain('AI 与助手')
+  expect(tabLabels).not.toContain('AI 识别')
+  expect(tabLabels).not.toContain('岗位助手')
+  expect(tabLabels).not.toContain('助手技能')
+  expect(wrapper.find('[aria-label="AI 与助手分类"] [aria-selected="true"]').text()).toContain('岗位助手与自动规则')
+  await wrapper.findAll('[aria-label="AI 与助手分类"] button').find(b => b.text().includes('助手技能'))!.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toMatchObject({ section: 'ai', sub: 'skills' })
+  await wrapper.findAll('[aria-label="AI 与助手分类"] button').find(b => b.text().includes('模型与识别'))!.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query.section).toBe('ai')
+  expect(router.currentRoute.value.query.sub).toBeUndefined()
+  wrapper.unmount()
+})

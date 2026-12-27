@@ -263,6 +263,7 @@ MODULE_FILES = {
         'bill_identity',
         'AcceptanceBillSummary',
         'BankBatchReviewBar',
+        'FinanceAutoMatchBar',
         'reconciliation',
         'settlement',
         'FinancePage',

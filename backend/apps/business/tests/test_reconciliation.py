@@ -1691,3 +1691,205 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
         stmt = Reconciliation.objects.get(pk=confirmed['reconciliations'][0])
         self.assertEqual(stmt.entry_id, po_pos.entry.pk)
         self.assertEqual(stmt.approved_amount, Decimal('500.00'))
+
+
+class BankAutoMatchTests(BusinessFixtures, TestCase):
+    def setUp(self):
+        self.enterContext(freeze_today(TODAY))
+        self.setup_business()
+        self.project = self.active_project()
+
+    def _bank(self, **kwargs):
+        defaults = {
+            'date': date.fromisoformat(TODAY),
+            'account': '622200010001',
+            'reference': f'REF-{uuid.uuid4().hex[:8]}',
+            'counterparty': self.customer.name,
+            'amount': Decimal('100.00'),
+            'reason': '往来款',
+            'created_by': self.users['finance'],
+            'updated_by': self.users['finance'],
+        }
+        defaults.update(kwargs)
+        return BankRecord.objects.create(**defaults)
+
+    def test_auto_apply_covers_transfer_salary_expense_non_operating_and_multi_receivable(self):
+        from apps.business.models import BankAccount, BankOffset, CompanyExpense, HRPayrollItem, HRPayrollPeriod
+
+        # 1) 内部账户互转（精确本公司对方账号 + 反向等额）
+        BankAccount.objects.create(
+            account='622200010001',
+            bank='ICBC',
+            alias='基本户',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        BankAccount.objects.create(
+            account='622200020002',
+            bank='CCB',
+            alias='一般户',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        t_out = self._bank(
+            account='622200010001',
+            counterparty='本公司一般户',
+            amount=Decimal('-8000.00'),
+            reason='内部调拨',
+            source={'counterparty_account': '622200020002'},
+        )
+        t_in = self._bank(
+            account='622200020002',
+            counterparty='本公司基本户',
+            amount=Decimal('8000.00'),
+            reason='内部调拨',
+            source={'counterparty_account': '622200010001'},
+        )
+
+        # 2) 已发工资表实发工资代发（part=''）
+        period = HRPayrollPeriod.objects.create(
+            month='2026-08',
+            status=HRPayrollPeriod.Status.PAID,
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        HRPayrollItem.objects.create(
+            period=period,
+            employee=self.users['member'],
+            net_pay=Decimal('12345.67'),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        b_salary = self._bank(counterparty='代发工资专户', amount=Decimal('-12345.67'), reason='2026-08月工资代发')
+
+        # 3) 公司日常运营费用
+        expense = CompanyExpense.objects.create(
+            category=CompanyExpense.Category.RENT,
+            title='8月厂房房租',
+            amount=Decimal('6600.00'),
+            date=date.fromisoformat(TODAY),
+            payee='苏州工业园物业公司',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        b_expense = self._bank(counterparty='苏州工业园物业有限公司', amount=Decimal('-6600.00'), reason='房租转账')
+
+        # 4) 银行手续费 & 结息（非经营往来）
+        b_fee = self._bank(counterparty='中国工商银行', amount=Decimal('-15.00'), reason='网银转账手续费')
+        b_interest = self._bank(counterparty='中国工商银行', amount=Decimal('42.50'), reason='季度活期结息')
+        # 贷款利息不应误判为结息
+        b_loan = self._bank(counterparty='中国工商银行', amount=Decimal('42.50'), reason='贷款贴息退回')
+
+        # 5) 客户同一项目两笔未结应收汇总回款（allocate_multi）
+        e1 = Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='发货款',
+            amount=Decimal('1500.00'),
+            due_date=date.fromisoformat(TODAY),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        e2 = Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='验收款',
+            amount=Decimal('2500.00'),
+            due_date=date.fromisoformat(TODAY),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        b_multi = self._bank(counterparty=self.customer.name, amount=Decimal('4000.00'), reason='合并回款')
+
+        # 非财务无权预览或执行一键自动匹配
+        self.assertEqual(self.clients['purchaser'].get('/api/business/bank-records/auto-apply/').status_code, 403)
+        self.post('purchaser', 'bank-records/auto-apply/', {}, status=403)
+
+        # GET 预览：内部互转成对去重，贷款贴息不命中
+        preview = self.get('finance', 'bank-records/auto-apply/')
+        self.assertEqual(preview['ready_count'], 6)
+        self.assertEqual(preview['doubt_count'], 0)
+        actions = {row['action'] for row in preview['ready']}
+        self.assertEqual(
+            actions, {'internal_transfer', 'payroll', 'company_expense', 'non_operating', 'allocate_multi'}
+        )
+
+        # POST 一键自动匹配
+        res = self.post('finance', 'bank-records/auto-apply/', {})
+        self.assertEqual(res['count'], 6)
+        self.assertEqual(res['failed'], [])
+        self.assertEqual(res['skipped'], [])
+
+        self.assertEqual(banking.remaining(t_out), Decimal('0.00'))
+        self.assertEqual(banking.remaining(t_in), Decimal('0.00'))
+        self.assertTrue(BankOffset.objects.filter(source=t_in, returned=t_out, kind=BankOffset.Kind.TRANSFER).exists())
+        self.assertTrue(BankMatch.objects.filter(bank=b_salary, payroll_period=period, payroll_part='').exists())
+        self.assertTrue(BankMatch.objects.filter(bank=b_expense, company_expense=expense).exists())
+        self.assertTrue(BankMatch.objects.filter(bank=b_fee, non_operating_kind='bank_fee').exists())
+        self.assertTrue(BankMatch.objects.filter(bank=b_interest, non_operating_kind='interest').exists())
+        self.assertEqual(banking.remaining(b_loan), Decimal('42.50'))
+        self.assertEqual(banking.remaining(b_multi), Decimal('0.00'))
+        self.assertEqual(Payment.objects.filter(entry=e1).count(), 1)
+        self.assertEqual(Payment.objects.filter(entry=e2).count(), 1)
+
+    def test_auto_apply_skips_wrong_supplier_account_and_previously_reversed_records(self):
+        self.supplier.bank_account = '622299990001'
+        self.supplier.save(update_fields=['bank_account'])
+        po = self.purchase(self.project, price='100', qty='3')
+        self.post(
+            'warehouse',
+            f'purchases/{po.pk}/receive/',
+            {'received_date': TODAY, 'lines': [{'line': po.lines.get().pk, 'quantity': '3'}]},
+        )
+        rec = self.post(
+            'finance',
+            'reconciliations/',
+            {
+                'entry': po.entry.pk,
+                'kind': 'settlement',
+                'counterparty_balance': '300.00',
+                'approved_amount': '300.00',
+                'basis': '结算',
+                'reason': '对账',
+            },
+            status=201,
+        )
+        self.post('finance', f'reconciliations/{rec["id"]}/confirm/', {'reason': '确认'})
+        # 实际付款账号与供应商档案不一致 → sure=False，必须跳过
+        b_wrong_acc = self._bank(
+            counterparty=self.supplier.name,
+            amount=Decimal('-300.00'),
+            reason='付供应商款',
+            source={'counterparty_account': '622288889999'},
+        )
+
+        # 曾经人工撤销过的流水 → by_hand() 跳过
+        e_ok = Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='首付款',
+            amount=Decimal('500.00'),
+            due_date=date.fromisoformat(TODAY),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        b_reverted = self._bank(counterparty=self.customer.name, amount=Decimal('500.00'), reason='客户回款')
+        alloc = self.post(
+            'finance',
+            f'bank-records/{b_reverted.pk}/allocate/',
+            {'entry': e_ok.pk, 'amount': '500.00', 'reason': '认领'},
+        )
+        self.post('finance', f'bank-records/{b_reverted.pk}/unmatch/', {'match': alloc['id'], 'reason': '认错撤销'})
+
+        preview = self.get('finance', 'bank-records/auto-apply/')
+        self.assertEqual(preview['ready_count'], 0)
+        self.assertEqual(preview['doubt_count'], 1)
+        self.assertEqual(preview['manual_count'], 1)
+        self.assertIn('尾号 9999', preview['doubt'][0]['reason'])
+
+        res = self.post('finance', 'bank-records/auto-apply/', {})
+        self.assertEqual(res['count'], 0)
+        self.assertEqual(len(res['skipped']), 1)
+        self.assertEqual(res['skipped'][0]['id'], b_wrong_acc.pk)
+        self.assertEqual(banking.remaining(b_wrong_acc), Decimal('300.00'))
+        self.assertEqual(banking.remaining(b_reverted), Decimal('500.00'))
