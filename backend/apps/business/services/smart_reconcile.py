@@ -37,9 +37,9 @@ from .common import ZERO, identity, text
 COMBO_MAX_INSTRUMENTS = 6
 COMBO_MAX_TARGETS = 8
 COMBO_MAX_DAYS = 30
-AI_DEFAULT_LIMIT = 20
+AI_DEFAULT_LIMIT = 15
 AI_MAX_LIMIT = 30
-AI_MAX_CANDIDATES = 80
+AI_MAX_CANDIDATES = 60
 AI_APPLY_MAX = 50
 INCOMING_NON_OP = {
     BankMatch.NonOperatingKind.INTEREST,
@@ -1041,10 +1041,13 @@ def ai_analyze(actor, data=None):
             }
             for it in items
         ],
-        '候选客户与供应商': [
+    }
+    if candidates['partners']:
+        prompt_payload['候选客户与供应商'] = [
             {'partner_id': p.pk, '名称': p.name, '类型': p.kind} for p in candidates['partners'].values()
-        ],
-        '候选未结销售应收_Entry': [
+        ]
+    if candidates['receivables']:
+        prompt_payload['候选未结销售应收_Entry'] = [
             {
                 'target_id': entry.pk,
                 '客户ID': entry.project.customer_id,
@@ -1057,8 +1060,9 @@ def ai_analyze(actor, data=None):
                 '待收余额': f'{bal:.2f}',
             }
             for entry, bal in candidates['receivables'].values()
-        ],
-        '候选已确认付款对账单_Reconciliation': [
+        ]
+    if candidates['reconciliations']:
+        prompt_payload['候选已确认付款对账单_Reconciliation'] = [
             {
                 'target_id': st.pk,
                 '对账单号': st.code,
@@ -1073,8 +1077,9 @@ def ai_analyze(actor, data=None):
                 '可核销余额': f'{avail:.2f}',
             }
             for st, avail in candidates['reconciliations'].values()
-        ],
-        '候选未对账采购应付_Entry': [
+        ]
+    if candidates['open_payables']:
+        prompt_payload['候选未对账采购应付_Entry'] = [
             {
                 'target_id': entry.pk,
                 '供应商ID': entry.purchase.supplier_id,
@@ -1086,8 +1091,9 @@ def ai_analyze(actor, data=None):
                 '待付余额': f'{bal:.2f}',
             }
             for entry, bal in candidates['open_payables'].values()
-        ],
-        '候选公司费用_CompanyExpense': [
+        ]
+    if candidates['expenses']:
+        prompt_payload['候选公司费用_CompanyExpense'] = [
             {
                 'target_id': exp.pk,
                 '标题': exp.title,
@@ -1096,8 +1102,7 @@ def ai_analyze(actor, data=None):
                 '待核销余额': f'{unmatched:.2f}',
             }
             for exp, unmatched in candidates['expenses'].values()
-        ],
-    }
+        ]
 
     content = json.dumps(prompt_payload, ensure_ascii=False)
     try:

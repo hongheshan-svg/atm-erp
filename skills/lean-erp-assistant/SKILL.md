@@ -34,5 +34,5 @@ description: 给 Lean ERP 的 AI 助手增加或修改能力时使用：让助�
 
 1. `talk.KINDS`、`RULES`、`HELP`、`chat/inbound.py` 导入登记、`chat/web.py` 快捷提问与技能的 `does` 一致；技能引用的手册章节、页面存在，手册每一节都有技能引用（`tests/test_chat_web.py` 核对）。
 2. 使用手册“在企业微信里办事”的表格和内置技能条数同步更新；改完运行 `python scripts/ci/help_pages.py` 同步 `backend/apps/business/help/`。
-3. 新的 AI 用途登记到 `apps/core/ai.py` 的 `PURPOSES`；新增业务/接口文件登记到 `scripts/ci/impact.py`；新测试文件登记到 `scripts/ci/backend_test_matrix.py`。
+3. 新的 AI 用途登记到 `apps/core/ai.py` 的 `PURPOSES`；前端新增会等待 AI 或批量写入的接口须登记到 `frontend/src/utils/request.ts` 的 `IMPORT_PATH`（放宽至 5 分钟超时，避免触发默认 25 秒超时）；新增业务/接口文件登记到 `scripts/ci/impact.py`；新测试文件登记到 `scripts/ci/backend_test_matrix.py`。
 4. 测试至少覆盖：办成并读回业务数据、别的岗位说同一句话、问句或对不上/超额幻觉时没有留下数据、卡片发出后单据或余额变过、没启用 AI。
