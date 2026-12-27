@@ -41,7 +41,7 @@ from .items import CONFIRM, OPEN, offer
 
 KINDS = (
     'query', 'howto', 'record', 'done', 'leave', 'issue', 'return', 'report', 'ship', 'slip', 'due', 'stocktake', 'quote',
-    'card', 'open', 'remind', 'do', 'why', 'undo', 'other',
+    'card', 'open', 'remind', 'do', 'why', 'undo', 'reconcile', 'other',
 )  # fmt: skip
 # 这几样可以从前面几句话里接过来；数量、日期一定要这一句说的。
 CARRIED = ('project', 'task', 'item', 'place')
@@ -60,6 +60,7 @@ RULES = (
     'do 要在系统里新建、修改、作废、核销某张单据或资料，上面各类都不合适时用，例如改计划日期、下采购单、结项、登记费用、改客户资料；'
     'why 问某个项目或某张单据为什么办不了、卡在哪一步、还差什么（问一般规定的用 howto）；'
     'undo 发货、验收登记错了要撤销（只改发货日期的用 do）；'
+    'reconcile 自动匹配或一键核销确定的银行流水、承兑汇票（问规则或怎么操作的用 howto，单条认领或撤销的用 do）；'
     'other 以上都不是。拿不准写 other。\n'
     '2. excerpt 照抄这件事对应的完整原话，不要改写。\n'
     '3. task、project、item、count、start、end、length、place、reason 只能照抄原话里的词，没有就填空字符串。'
@@ -117,6 +118,7 @@ HELP = (
     (MANAGERS, '**登错了撤销**：A 项目发货登错了，撤销'),
     (MANAGERS, '**代采购签收**：把客户签收单拍给我，发货、到货和签收一起登记'),
     (APPROVERS, '**一起批**：日常单据全部批准'),
+    (FINANCE, '**自动匹配流水 / 票据**：把确定的银行流水自动匹配了，或自动匹配承兑汇票'),
     (ALL_ROLES, '**问操作**：审批到哪一步了，我按使用手册和公司技能告诉你'),
 )
 
@@ -148,13 +150,18 @@ def ask_again(text):
 
 def listen(user, words, before=()):
     """返回要回给本人的话；需要确认的另外建卡片。"""
-    from . import batch, customers, diagnose, fixes
+    from . import batch, customers, diagnose, fixes, reconcile
 
     new = customers.SPOKEN.fullmatch(words.strip())
     if new:
         return customers.propose(user, new[1])
-    # 说得明白的不用经过 AI：查状态、撤销、一起批。
-    direct = batch.spoken(user, words) or fixes.spoken(user, words) or diagnose.spoken(user, words)
+    # 说得明白的不用经过 AI：查状态、撤销、一起批、一键自动匹配流水/票据。
+    direct = (
+        batch.spoken(user, words)
+        or fixes.spoken(user, words)
+        or reconcile.spoken(user, words)
+        or diagnose.spoken(user, words)
+    )
     if direct:
         return direct
     if not ai.status()['ready']:
@@ -226,6 +233,9 @@ def listen(user, words, before=()):
                 replies.append(undone)
             else:
                 form = form or full
+            continue
+        if row['kind'] == 'reconcile':
+            replies.append(reconcile.request(user, full))
             continue
         if row['kind'] == 'howto':
             replies.append(guide.answer(user, row['excerpt'] or words))

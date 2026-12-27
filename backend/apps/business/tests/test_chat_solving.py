@@ -257,3 +257,148 @@ class UndoAndBatchTests(Fixtures, TestCase):
         left = ChatItem.objects.get(kind='purchase', status='open', user=self.users['manager'])
         self.assertEqual(left.payload['id'], second.pk)
         self.assertIn('没有等你批', self.ask('member', '全部批准'))
+
+
+class ReconcileChatTests(Fixtures, TestCase):
+    def _bank(self, **kwargs):
+        from apps.business.models import BankRecord
+
+        defaults = {
+            'date': self.today(),
+            'account': '62220001',
+            'reference': f'CHAT-{BankRecord.objects.count() + 1}',
+            'counterparty': self.customer.name,
+            'amount': '100.00',
+            'reason': '货款',
+            'created_by': self.users['finance'],
+            'updated_by': self.users['finance'],
+        }
+        defaults.update(kwargs)
+        return BankRecord.objects.create(**defaults)
+
+    def test_auto_match_bank_and_bills_via_chat_without_ai(self):
+        from decimal import Decimal
+
+        from apps.business.models import AcceptanceBill, BankMatch, Payment
+        from apps.business.services import banking, bills
+
+        Company.objects.update(ai_settings={})
+        e1 = Entry.objects.create(
+            project=self.project, kind='receivable', title='一期款', amount=Decimal('1200.00'), due_date=self.today(10)
+        )
+        e2 = Entry.objects.create(
+            project=self.project, kind='receivable', title='二期款', amount=Decimal('1800.00'), due_date=self.today(20)
+        )
+        e_bill = Entry.objects.create(
+            project=self.project, kind='receivable', title='票据款', amount=Decimal('950.00'), due_date=self.today(30)
+        )
+        bank_multi = self._bank(amount=Decimal('3000.00'), reason='合并回款')
+        bank_fee = self._bank(counterparty='中国工商银行', amount=Decimal('-12.00'), reason='网银转账手续费')
+        bill = AcceptanceBill.objects.create(
+            bill_type=AcceptanceBill.BillType.BANK,
+            direction=AcceptanceBill.Direction.IN,
+            bill_no='539000000000000000000000009999',
+            amount=Decimal('950.00'),
+            trade_date=self.today(),
+            counterparty=self.customer.name,
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+
+        # 问句不当成办理指令，不出卡片
+        reply_q = self.ask('finance', '怎么自动匹配银行流水？')
+        self.assertIn('自动', reply_q)
+        self.assertFalse(ChatItem.objects.filter(kind='reconcile').exists())
+
+        # 非财务岗位被拒绝且不建卡片
+        denied = self.ask('purchaser', '把确定的银行流水自动匹配了')
+        self.assertIn('财务', denied)
+        self.assertFalse(ChatItem.objects.filter(kind='reconcile').exists())
+
+        # 财务直接说（不启用 AI 也能听懂）：发卡片前不入账
+        self.assertIn('核对', self.ask('finance', '把确定的银行流水自动匹配了'))
+        item = self.pending('finance', kind='reconcile')
+        self.assertIn('2 笔', item.title)
+        self.assertEqual(banking.remaining(bank_multi), Decimal('3000.00'))
+        self.assertEqual(banking.remaining(bank_fee), Decimal('12.00'))
+
+        # 点确认后真实入账并读回业务数据
+        self.press('finance', item)
+        self.assertIn('2 笔银行流水', f'{self.bot.updated[-1]}{self.bot.said[-1]}')
+        self.assertEqual(banking.remaining(bank_multi), Decimal('0.00'))
+        self.assertEqual(banking.remaining(bank_fee), Decimal('0.00'))
+        self.assertEqual(Payment.objects.filter(entry=e1).count(), 1)
+        self.assertEqual(Payment.objects.filter(entry=e2).count(), 1)
+        self.assertTrue(BankMatch.objects.filter(bank=bank_fee, non_operating_kind='bank_fee').exists())
+
+        # 承兑汇票自动匹配卡片
+        self.assertIn('核对', self.ask('finance', '自动匹配承兑汇票'))
+        bill_item = self.pending('finance', kind='reconcile')
+        self.assertIn('1 笔', bill_item.title)
+        self.press('finance', bill_item)
+        self.assertEqual(bills.remaining(bill), Decimal('0.00'))
+        self.assertEqual(Payment.objects.filter(entry=e_bill).count(), 1)
+
+    def test_doubtful_or_changed_records_are_never_posted_by_chat_card(self):
+        from decimal import Decimal
+
+        from apps.business.services import banking
+        from apps.business.services.chat import items
+
+        Company.objects.update(ai_settings={})
+        # 1) 仅有供应商账号不一致的疑点流水：不建卡片、不入账
+        self.supplier.bank_account = '622299990001'
+        self.supplier.save(update_fields=['bank_account'])
+        po = self.purchase(self.project, price='100', qty='2', over_bom_reason='备件')
+        self.post(
+            'warehouse',
+            f'purchases/{po.pk}/receive/',
+            {'lines': [{'line': po.lines.get().pk, 'quantity': '2'}]},
+        )
+        rec = self.post(
+            'finance',
+            'reconciliations/',
+            {
+                'entry': po.entry.pk,
+                'kind': 'settlement',
+                'counterparty_balance': '200.00',
+                'approved_amount': '200.00',
+                'basis': '结算',
+                'reason': '对账',
+            },
+            status=201,
+        )
+        self.post('finance', f'reconciliations/{rec["id"]}/confirm/', {'reason': '确认'})
+        wrong_bank = self._bank(
+            counterparty=self.supplier.name,
+            amount=Decimal('-200.00'),
+            reason='付供应商款',
+            source={'counterparty_account': '622288889999'},
+        )
+        reply = self.ask('finance', '自动匹配银行流水')
+        self.assertIn('存在疑点', reply)
+        self.assertFalse(ChatItem.objects.filter(kind='reconcile').exists())
+        self.assertEqual(banking.remaining(wrong_bank), Decimal('200.00'))
+
+        # 2) 卡片发出后其中一笔被手工处理：卡片不再入账且 tidy() 自动收起
+        e_ok = Entry.objects.create(
+            project=self.project, kind='receivable', title='单笔款', amount=Decimal('500.00'), due_date=self.today(10)
+        )
+        b_ok = self._bank(amount=Decimal('500.00'), reason='单笔回款')
+        b_fee = self._bank(counterparty='中国工商银行', amount=Decimal('-8.00'), reason='账户管理费')
+        self.ask('finance', '自动匹配银行流水')
+        card = self.pending('finance', kind='reconcile')
+        self.post(
+            'finance', f'bank-records/{b_ok.pk}/allocate/', {'entry': e_ok.pk, 'amount': '500.00', 'reason': '手工认领'}
+        )
+        self.press('finance', card)
+        self.assertIn('状态已经变化', f'{self.bot.updated[-1]}{self.bot.said[-1]}')
+        self.assertEqual(banking.remaining(b_fee), Decimal('8.00'))
+
+        # 重新出卡后若作废原流水，tidy() 自动关闭失效卡片
+        self.ask('finance', '自动匹配银行流水')
+        card2 = self.pending('finance', kind='reconcile')
+        self.post('finance', f'bank-records/{b_fee.pk}/void/', {'reason': '误录'})
+        items.tidy(self.users['finance'])
+        card2.refresh_from_db()
+        self.assertEqual(card2.status, ChatItem.Status.CLOSED)
