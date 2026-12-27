@@ -67,3 +67,170 @@ it('非财务角色不请求接口且不渲染自动匹配条', async () => {
   expect(wrapper.find('.auto-match-bar').exists()).toBe(false)
   wrapper.unmount()
 })
+
+it('支持联合结算一键核销、待对账指引展示与 AI 智能对账批量勾选确认', async () => {
+  vi.mocked(read)
+    .mockResolvedValueOnce({
+      ready_count: 0,
+      doubt_count: 0,
+      manual_count: 0,
+      pending_reconciliation_count: 1,
+      combo_ready_count: 1,
+      combo_doubt_count: 0,
+      unmatched_count: 3,
+      ai: { ready: true, name: 'DeepSeek' },
+      ready: [],
+      doubt: [],
+      pending_reconciliation: [
+        {
+          id: 21,
+          date: '2026-08-05',
+          counterparty: '丙供应商',
+          amount: '-800.00',
+          label: '待先对账：PO-001（800.00），请先生成并确认付款对账单后再核销',
+          guidance_link: '/finance?section=entries',
+        },
+      ],
+      combo_ready: [
+        {
+          key: 'combo:abc123',
+          partner_name: '甲客户',
+          total: '10000.00',
+          label: '联合结算（银行流水 2026-08-01 ¥4000.00 + 银行承兑 2026-08-02 ¥6000.00）→ 设备发货款',
+          basis: '银行流水与承兑汇票合计 ¥10000.00，与单笔精确相等',
+        },
+      ],
+      combo_doubt: [],
+    })
+    .mockResolvedValueOnce({
+      ready_count: 0,
+      doubt_count: 0,
+      manual_count: 0,
+      pending_reconciliation_count: 1,
+      combo_ready_count: 0,
+      combo_doubt_count: 0,
+      unmatched_count: 2,
+      ai: { ready: true, name: 'DeepSeek' },
+      ready: [],
+      doubt: [],
+      pending_reconciliation: [],
+      combo_ready: [],
+      combo_doubt: [],
+    })
+    .mockResolvedValueOnce({
+      ready_count: 0,
+      doubt_count: 0,
+      manual_count: 0,
+      pending_reconciliation_count: 0,
+      combo_ready_count: 0,
+      combo_doubt_count: 0,
+      unmatched_count: 0,
+      ai: { ready: true, name: 'DeepSeek' },
+      ready: [],
+      doubt: [],
+      pending_reconciliation: [],
+      combo_ready: [],
+      combo_doubt: [],
+    })
+
+  vi.mocked(write)
+    // 1) 一键核销联合结算
+    .mockResolvedValueOnce({ count: 1, done: [{ key: 'combo:abc123' }], failed: [] })
+    // 2) AI 智能对账分析
+    .mockResolvedValueOnce({
+      ai_ready: true,
+      provider_name: 'DeepSeek',
+      message: 'AI 已分析 2 条未匹配记录，生成 2 条校验通过的对账建议。',
+      suggestions: [
+        {
+          key: 'ai:bank:31',
+          source_kind: 'bank',
+          source_id: 31,
+          date: '2026-08-06',
+          counterparty: '电信公司',
+          amount: '-1200.00',
+          remaining: '1200.00',
+          direction: 'out',
+          action: 'company_expense',
+          target: 5,
+          amount_to_apply: '1200.00',
+          items: [],
+          confidence: 'high',
+          match_type: '公司费用识别',
+          label: '核销公司费用：宽带年费 · ¥1200.00',
+          reason: '摘要写明光纤年费',
+          warnings: [],
+          is_partial: false,
+          executable: true,
+          guidance_link: '',
+          default_checked: true,
+        },
+        {
+          key: 'ai:bank:32',
+          source_kind: 'bank',
+          source_id: 32,
+          date: '2026-08-07',
+          counterparty: '王总代付',
+          amount: '3000.00',
+          remaining: '3000.00',
+          direction: 'in',
+          action: 'allocate',
+          target: 9,
+          items: [{ entry: 9, amount: '3000.00' }],
+          confidence: 'high',
+          match_type: '代付识别',
+          label: '认领到应收 ¥3000.00：预付款',
+          reason: '摘要写明代付甲客户',
+          warnings: ['对方户名与客户名称不同，请确认代付关系'],
+          is_partial: false,
+          executable: true,
+          guidance_link: '',
+          default_checked: false,
+        },
+      ],
+    })
+    // 3) 批量确认勾选的 AI 建议
+    .mockResolvedValueOnce({ count: 2, done: [{ source_kind: 'bank', source_id: 31 }, { source_kind: 'bank', source_id: 32 }], failed: [] })
+
+  const wrapper = shallowMount(FinanceAutoMatchBar, {
+    props: { resource: 'bank-records', revision: 1 },
+    global: { stubs },
+  })
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('已识别 1 组银行流水与承兑汇票联合结算可直接核销')
+  await wrapper.findAll('button').find(b => b.text().startsWith('一键核销联合结算'))!.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenNthCalledWith(1, '/business/smart-reconcile/apply-combos/', {}, expect.any(String))
+  expect(wrapper.emitted('changed')).toHaveLength(1)
+
+  // 点击 AI 智能对账
+  await wrapper.findAll('button').find(b => b.text().startsWith('AI 智能对账'))!.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenNthCalledWith(2, '/business/smart-reconcile/ai-analyze/', { scope: 'bank' }, expect.any(String))
+
+  // 默认只勾选无风险提醒的高置信项（1 条）
+  expect(wrapper.text()).toContain('批量确认勾选的 AI 建议（1）')
+  expect(wrapper.text()).toContain('对方户名与客户名称不同')
+
+  // 手动全选可执行项（2 条）后批量确认
+  await wrapper.findAll('button').find(b => b.text() === '全选可执行项')!.trigger('click')
+  expect(wrapper.text()).toContain('批量确认勾选的 AI 建议（2）')
+  await wrapper.findAll('button').find(b => b.text().startsWith('批量确认勾选的 AI 建议'))!.trigger('click')
+  await flushPromises()
+
+  expect(write).toHaveBeenNthCalledWith(
+    3,
+    '/business/smart-reconcile/apply-ai/',
+    expect.objectContaining({
+      items: expect.arrayContaining([
+        expect.objectContaining({ source_kind: 'bank', source_id: 31, action: 'company_expense' }),
+        expect.objectContaining({ source_kind: 'bank', source_id: 32, action: 'allocate' }),
+      ]),
+    }),
+    expect.any(String),
+  )
+  expect(wrapper.emitted('changed')).toHaveLength(2)
+  expect(wrapper.text()).toContain('已确认并入账 2 条 AI 对账建议')
+  wrapper.unmount()
+})

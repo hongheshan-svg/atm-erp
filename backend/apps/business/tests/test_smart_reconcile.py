@@ -1,0 +1,446 @@
+import uuid
+from datetime import date, timedelta
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.test import TestCase
+
+from apps.business.models import (
+    AcceptanceBill,
+    BankMatch,
+    BankRecord,
+    BillMatch,
+    CompanyExpense,
+    Entry,
+    Payment,
+    Project,
+)
+from apps.business.services import bank_suggest, banking, bills
+from apps.core import ai
+
+from .test_commercial_chain import TODAY, BusinessFixtures
+
+
+class SmartReconcileTests(BusinessFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.project = self.active_project()
+
+    def _bank(self, **kwargs):
+        defaults = {
+            'date': date.fromisoformat(TODAY),
+            'account': '622200010001',
+            'reference': f'REF-{uuid.uuid4().hex[:12]}',
+            'counterparty': self.customer.name,
+            'amount': Decimal('1000.00'),
+            'reason': '测试流水',
+            'created_by': self.users['finance'],
+            'updated_by': self.users['finance'],
+        }
+        defaults.update(kwargs)
+        return BankRecord.objects.create(**defaults)
+
+    def _bill(self, **kwargs):
+        defaults = {
+            'bill_type': AcceptanceBill.BillType.BANK,
+            'direction': AcceptanceBill.Direction.IN,
+            'bill_no': f'539{uuid.uuid4().int % 10**27:027d}',
+            'amount': Decimal('1000.00'),
+            'trade_date': date.fromisoformat(TODAY),
+            'counterparty': self.customer.name,
+            'created_by': self.users['finance'],
+            'updated_by': self.users['finance'],
+        }
+        defaults.update(kwargs)
+        return AcceptanceBill.objects.create(**defaults)
+
+    def _receivable(self, project, title, amount):
+        return Entry.objects.create(
+            project=project,
+            kind='receivable',
+            title=title,
+            amount=Decimal(str(amount)),
+            due_date=date.fromisoformat(TODAY),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+
+    def _confirmed_payable(self, project, price='100', qty='5'):
+        po = self.purchase(project, price=price, qty=qty)
+        self.post(
+            'warehouse',
+            f'purchases/{po.pk}/receive/',
+            {'lines': [{'line': po.lines.get().pk, 'quantity': qty}], 'reason': '收货核对'},
+        )
+        total = f'{Decimal(price) * Decimal(qty):.2f}'
+        rec = self.post(
+            'finance',
+            'reconciliations/',
+            {
+                'entry': po.entry.pk,
+                'kind': 'settlement',
+                'counterparty_balance': total,
+                'approved_amount': total,
+                'basis': '结算',
+                'reason': '对账',
+            },
+            status=201,
+        )
+        self.post('finance', f'reconciliations/{rec["id"]}/confirm/', {'reason': '确认'})
+        return po, rec['id']
+
+    def test_layer1_cross_project_receivable_and_pending_reconciliation_guidance(self):
+        # 1) 同一客户跨两个项目的未结应收合计精确匹配（allocate_multi）
+        project2 = Project.objects.create(
+            code='P-CROSS-2',
+            name='二期自动化产线',
+            customer=self.customer,
+            manager=self.users['manager'],
+            status='active',
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        e1 = self._receivable(self.project, '一期尾款', '1200.00')
+        e2 = self._receivable(project2, '二期首付款', '1800.00')
+        b_cross = self._bank(counterparty=self.customer.name, amount=Decimal('3000.00'), reason='两项目合并打款')
+
+        # 2) 供应商采购应付尚未生成/确认对账单 → 只给待对账指引，绝不绕过「付款先对账」
+        po_unrec = self.purchase(self.project, price='200', qty='4')
+        self.post(
+            'warehouse',
+            f'purchases/{po_unrec.pk}/receive/',
+            {'lines': [{'line': po_unrec.lines.get().pk, 'quantity': '4'}], 'reason': '收货核对'},
+        )
+        b_pending_po = self._bank(counterparty=self.supplier.name, amount=Decimal('-800.00'), reason='货款')
+
+        # 3) 已有草稿对账单但尚未确认 → 给待确认对账单指引
+        po_draft = self.purchase(self.project, price='150', qty='2')
+        self.post(
+            'warehouse',
+            f'purchases/{po_draft.pk}/receive/',
+            {'lines': [{'line': po_draft.lines.get().pk, 'quantity': '2'}], 'reason': '收货核对'},
+        )
+        self.post(
+            'finance',
+            'reconciliations/',
+            {
+                'entry': po_draft.entry.pk,
+                'kind': 'settlement',
+                'counterparty_balance': '300.00',
+                'approved_amount': '300.00',
+                'basis': '结算',
+                'reason': '草稿对账',
+            },
+            status=201,
+        )
+        b_pending_draft = self._bank(counterparty=self.supplier.name, amount=Decimal('-300.00'), reason='货款2')
+
+        preview = self.get('finance', 'bank-records/auto-apply/')
+        self.assertEqual(preview['ready_count'], 1)
+        self.assertEqual(preview['ready'][0]['id'], b_cross.pk)
+        self.assertEqual(preview['ready'][0]['action'], 'allocate_multi')
+        self.assertEqual(preview['pending_reconciliation_count'], 2)
+        pending_ids = {row['id'] for row in preview['pending_reconciliation']}
+        self.assertEqual(pending_ids, {b_pending_po.pk, b_pending_draft.pk})
+
+        res = self.post('finance', 'bank-records/auto-apply/', {})
+        self.assertEqual(res['count'], 1)
+        self.assertEqual(banking.remaining(b_cross), Decimal('0.00'))
+        self.assertEqual(Payment.objects.filter(entry=e1).count(), 1)
+        self.assertEqual(Payment.objects.filter(entry=e2).count(), 1)
+        # 未确认对账单的两笔支出必须保持未核销
+        self.assertEqual(banking.remaining(b_pending_po), Decimal('800.00'))
+        self.assertEqual(banking.remaining(b_pending_draft), Decimal('300.00'))
+
+    def test_layer1_learned_counterparty_alias_from_confirmed_history(self):
+        # 首次人工认领一笔「代付方」户名流水后，规则层自动学习该代付户名映射，后续流水和承兑汇票免 AI 直接命中
+        e_old = self._receivable(self.project, '历史首付款', '500.00')
+        b_old = self._bank(counterparty='客户集团财务结算中心', amount=Decimal('500.00'), reason='代付首付款')
+        self.post(
+            'finance',
+            f'bank-records/{b_old.pk}/allocate/',
+            {'entry': e_old.pk, 'amount': '500.00', 'reason': '人工确认代付'},
+        )
+
+        e_next = self._receivable(self.project, '二期进度款', '750.00')
+        b_next = self._bank(counterparty='客户集团财务结算中心', amount=Decimal('750.00'), reason='代付进度款')
+        found = bank_suggest.suggest(b_next)
+        self.assertIsNotNone(found)
+        self.assertEqual(found['action'], 'allocate')
+        self.assertTrue(found['sure'])
+        self.assertEqual(found['target'], e_next.pk)
+        self.assertIn('曾认领/核销到', found['basis'])
+
+        # 承兑汇票也能共享该历史户名学习结果
+        e_bill = self._receivable(self.project, '三期票据款', '620.00')
+        bl_next = self._bill(counterparty='客户集团财务结算中心', amount=Decimal('620.00'))
+        bill_preview = self.get('finance', 'acceptance-bills/auto-apply/')
+        self.assertEqual(bill_preview['ready_count'], 1)
+        self.assertEqual(bill_preview['ready'][0]['id'], bl_next.pk)
+        self.post('finance', 'acceptance-bills/auto-apply/', {})
+        self.assertEqual(bills.remaining(bl_next), Decimal('0.00'))
+        self.assertEqual(Payment.objects.filter(entry=e_bill).count(), 1)
+
+    def test_layer1_joint_bank_and_bill_combo_for_receivable_and_payable(self):
+        # 1) 销售应收：应收 10800 = 银行转入 4800 + 银承收票 6000（避免与默认 10000 合同款重额）
+        e_sale = self._receivable(self.project, '设备发货款', '10800.00')
+        b_in = self._bank(counterparty=self.customer.name, amount=Decimal('4800.00'), reason='现金部分')
+        bl_in = self._bill(
+            direction=AcceptanceBill.Direction.IN,
+            counterparty=self.customer.name,
+            amount=Decimal('6000.00'),
+            trade_date=date.fromisoformat(TODAY) + timedelta(days=3),
+        )
+
+        # 2) 采购应付：两张已确认对账单 500 + 300 = 800；银行付出 350 + 银承付票 450
+        _, rec1 = self._confirmed_payable(self.project, price='100', qty='5')
+        _, rec2 = self._confirmed_payable(self.project, price='100', qty='3')
+        b_out = self._bank(counterparty=self.supplier.name, amount=Decimal('-350.00'), reason='付款现金部分')
+        bl_out = self._bill(
+            direction=AcceptanceBill.Direction.OUT,
+            counterparty=self.supplier.name,
+            amount=Decimal('450.00'),
+        )
+
+        # 非财务无权访问 smart-reconcile
+        self.assertEqual(self.clients['purchaser'].get('/api/business/smart-reconcile/overview/').status_code, 403)
+        self.post('purchaser', 'smart-reconcile/apply-combos/', {}, status=403)
+
+        ov = self.get('finance', 'smart-reconcile/overview/')
+        self.assertEqual(ov['combos']['ready_count'], 2)
+        self.assertEqual(ov['combos']['doubt_count'], 0)
+        directions = {c['direction'] for c in ov['combos']['ready']}
+        self.assertEqual(directions, {'in', 'out'})
+
+        # 银行流水预览也透出联合结算信息
+        bank_preview = self.get('finance', 'bank-records/auto-apply/')
+        self.assertEqual(bank_preview['combo_ready_count'], 2)
+
+        # 一键执行联合结算核销
+        applied = self.post('finance', 'smart-reconcile/apply-combos/', {})
+        self.assertEqual(applied['count'], 2)
+        self.assertEqual(applied['failed'], [])
+
+        self.assertEqual(banking.remaining(b_in), Decimal('0.00'))
+        self.assertEqual(bills.remaining(bl_in), Decimal('0.00'))
+        self.assertEqual(banking.remaining(b_out), Decimal('0.00'))
+        self.assertEqual(bills.remaining(bl_out), Decimal('0.00'))
+        self.assertEqual(
+            sum((p.amount for p in Payment.objects.filter(entry=e_sale)), Decimal('0.00')),
+            Decimal('10800.00'),
+        )
+        self.assertEqual(
+            sum((p.amount for p in Payment.objects.filter(reconciliation_id=rec1)), Decimal('0.00')),
+            Decimal('500.00'),
+        )
+        self.assertEqual(
+            sum((p.amount for p in Payment.objects.filter(reconciliation_id=rec2)), Decimal('0.00')),
+            Decimal('300.00'),
+        )
+
+    def test_layer2_and_layer3_ai_analyze_validation_apply_and_feedback_learning(self):
+        # 权限拦截
+        self.post('sales_manager', 'smart-reconcile/ai-analyze/', {}, status=403)
+        self.post('sales_manager', 'smart-reconcile/apply-ai/', {'items': []}, status=403)
+
+        # 未启用 AI 时平滑降级返回 ai_ready=False
+        with patch.object(
+            ai, 'status', return_value={'ready': False, 'documents': False, 'name': '', 'document_name': ''}
+        ):
+            res_off = self.post('finance', 'smart-reconcile/ai-analyze/', {})
+            self.assertFalse(res_off['ai_ready'])
+            self.assertEqual(res_off['suggestions'], [])
+
+        # 构造多类复杂实务场景：
+        # A) 个人/子公司代付 + 部分收款拆分（到账 3000 拆分冲抵两笔应收 2000 + 1000，原应收2为 1500）
+        e_r1 = self._receivable(self.project, '预付款', '2000.00')
+        e_r2 = self._receivable(self.project, '发货款', '1500.00')
+        b_alias = self._bank(
+            counterparty='王总个人代付', amount=Decimal('3000.00'), reason='代付客户预付款及部分发货款'
+        )
+
+        # B) 承兑汇票背书转手（对手方为第三方，出票人是客户）
+        e_r3 = self._receivable(self.project, '验收尾款', '4200.00')
+        bl_endorsed = self._bill(
+            direction=AcceptanceBill.Direction.IN,
+            counterparty='背书中间贸易商',
+            drawer=self.customer.name,
+            amount=Decimal('4200.00'),
+            note='客户验收尾款背书票',
+        )
+
+        # C) 采购应付已确认对账单，但银行实际付到与供应商档案尾号不同的账号 → 必须加风险提醒并降级默认不勾选
+        self.supplier.bank_account = '622299991111'
+        self.supplier.save(update_fields=['bank_account'])
+        _, rec_id = self._confirmed_payable(self.project, price='250', qty='2')
+        b_sup_wrong_acc = self._bank(
+            counterparty='供应商简称办事处',
+            amount=Decimal('-500.00'),
+            reason='货款结算',
+            source={'counterparty_account': '622288887777'},
+        )
+
+        # D) 采购应付尚未对账 → AI 给出 pending_reconciliation 指引（不可直接入账）
+        po_unrec = self.purchase(self.project, price='300', qty='3')
+        b_sup_unrec = self._bank(counterparty='供应商简称办事处2', amount=Decimal('-900.00'), reason='900元货款')
+
+        # E) 公司费用 + 幻觉/超额/错误方向测试项
+        exp = CompanyExpense.objects.create(
+            category=CompanyExpense.Category.OFFICE,
+            title='园区宽带年费',
+            amount=Decimal('1200.00'),
+            date=date.fromisoformat(TODAY),
+            payee='电信宽带专户',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        b_exp = self._bank(counterparty='中国电信苏州分公司', amount=Decimal('-1200.00'), reason='光纤宽带服务费')
+        b_bad = self._bank(counterparty='未知单位', amount=Decimal('999.00'), reason='超额幻觉测试')
+
+        mocked_ai_answer = [
+            {
+                'results': [
+                    {
+                        'item_key': f'bank:{b_alias.pk}',
+                        'kind': 'allocate',
+                        'partner_id': self.customer.pk,
+                        'allocations': [
+                            {'target_id': e_r1.pk, 'amount': '2000.00'},
+                            {'target_id': e_r2.pk, 'amount': '1000.00'},
+                        ],
+                        'non_operating_kind': '',
+                        'confidence': 'high',
+                        'match_type': '代付/部分收款拆分',
+                        'reason': '摘要写明代付客户预付款及部分发货款，冲抵2000与1000',
+                        'warnings': [],
+                    },
+                    {
+                        'item_key': f'bill:{bl_endorsed.pk}',
+                        'kind': 'allocate',
+                        'partner_id': self.customer.pk,
+                        'allocations': [{'target_id': e_r3.pk, 'amount': '4200.00'}],
+                        'non_operating_kind': '',
+                        'confidence': 'high',
+                        'match_type': '承兑背书识别',
+                        'reason': '出票人为客户且备注写明验收尾款，金额一致',
+                        'warnings': [],
+                    },
+                    {
+                        'item_key': f'bank:{b_sup_wrong_acc.pk}',
+                        'kind': 'batch',
+                        'partner_id': self.supplier.pk,
+                        'allocations': [{'target_id': rec_id, 'amount': '500.00'}],
+                        'non_operating_kind': '',
+                        'confidence': 'high',
+                        'match_type': '户名简称识别',
+                        'reason': '户名为供应商简称且金额与已确认对账单一致',
+                        'warnings': [],
+                    },
+                    {
+                        'item_key': f'bank:{b_sup_unrec.pk}',
+                        'kind': 'pending_reconciliation',
+                        'partner_id': self.supplier.pk,
+                        'allocations': [{'target_id': po_unrec.entry.pk, 'amount': '900.00'}],
+                        'non_operating_kind': '',
+                        'confidence': 'high',
+                        'match_type': '待先对账',
+                        'reason': '对应采购单尚未确认付款对账单',
+                        'warnings': [],
+                    },
+                    {
+                        'item_key': f'bank:{b_exp.pk}',
+                        'kind': 'company_expense',
+                        'partner_id': None,
+                        'allocations': [{'target_id': exp.pk, 'amount': '1200.00'}],
+                        'non_operating_kind': '',
+                        'confidence': 'high',
+                        'match_type': '公司费用识别',
+                        'reason': '电信光纤年费对应宽带年费 1200 元',
+                        'warnings': [],
+                    },
+                    # 幻觉/超额项：目标 ID 编造或超余额，第三层必须拦截丢弃！
+                    {
+                        'item_key': f'bank:{b_bad.pk}',
+                        'kind': 'allocate',
+                        'partner_id': self.customer.pk,
+                        'allocations': [{'target_id': e_r1.pk, 'amount': '5000.00'}],
+                        'non_operating_kind': '',
+                        'confidence': 'high',
+                        'match_type': '超额测试',
+                        'reason': '超额',
+                        'warnings': [],
+                    },
+                ]
+            }
+        ]
+
+        with (
+            patch.object(
+                ai, 'status', return_value={'ready': True, 'documents': False, 'name': '测试模型', 'document_name': ''}
+            ),
+            patch.object(ai, 'ask', return_value=mocked_ai_answer),
+        ):
+            analyzed = self.post('finance', 'smart-reconcile/ai-analyze/', {'scope': 'both'})
+
+        self.assertTrue(analyzed['ai_ready'])
+        by_key = {row['key']: row for row in analyzed['suggestions']}
+        # 幻觉/超额项必须被第三层完全过滤
+        self.assertNotIn(f'ai:bank:{b_bad.pk}', by_key)
+        self.assertEqual(len(by_key), 5)
+
+        # A) 代付户名与客户不同 → 自动注入风险提示，默认不勾选（由财务核实后勾选）
+        s_alias = by_key[f'ai:bank:{b_alias.pk}']
+        self.assertTrue(s_alias['executable'])
+        self.assertFalse(s_alias['default_checked'])
+        self.assertTrue(any('代付' in w for w in s_alias['warnings']))
+
+        # C) 供应商账号尾号不一致 → 降级为 medium 且默认不勾选，含尾号告警
+        s_sup = by_key[f'ai:bank:{b_sup_wrong_acc.pk}']
+        self.assertEqual(s_sup['confidence'], 'medium')
+        self.assertFalse(s_sup['default_checked'])
+        self.assertTrue(any('尾号 1111' in w for w in s_sup['warnings']))
+
+        # D) 待对账指引 → executable=False，不能直接确认入账
+        s_unrec = by_key[f'ai:bank:{b_sup_unrec.pk}']
+        self.assertFalse(s_unrec['executable'])
+        self.assertEqual(s_unrec['guidance_link'], '/finance?section=entries')
+
+        # E) 干净的高置信公司费用 → default_checked=True
+        s_exp = by_key[f'ai:bank:{b_exp.pk}']
+        self.assertTrue(s_exp['default_checked'])
+
+        # 财务勾选 A、B、C、E 批量确认入账
+        confirm_items = [
+            {
+                'source_kind': s['source_kind'],
+                'source_id': s['source_id'],
+                'action': s['action'],
+                'target': s['target'],
+                'kind': s.get('kind', ''),
+                'amount_to_apply': s.get('amount_to_apply', ''),
+                'items': s['items'],
+                'reason': s['reason'],
+            }
+            for s in (s_alias, by_key[f'ai:bill:{bl_endorsed.pk}'], s_sup, s_exp)
+        ]
+        applied = self.post('finance', 'smart-reconcile/apply-ai/', {'items': confirm_items})
+        self.assertEqual(applied['count'], 4)
+        self.assertEqual(applied['failed'], [])
+
+        self.assertEqual(banking.remaining(b_alias), Decimal('0.00'))
+        self.assertEqual(bills.remaining(bl_endorsed), Decimal('0.00'))
+        self.assertEqual(banking.remaining(b_sup_wrong_acc), Decimal('0.00'))
+        self.assertEqual(banking.remaining(b_exp), Decimal('0.00'))
+        self.assertTrue(BankMatch.objects.filter(bank=b_exp, company_expense=exp).exists())
+        self.assertTrue(BillMatch.objects.filter(bill=bl_endorsed).exists())
+        # 确认后应收 e_r2 应正好剩 500.00（1500 - 1000）
+        paid_r2 = sum((p.amount for p in Payment.objects.filter(entry=e_r2)), Decimal('0.00'))
+        self.assertEqual(paid_r2, Decimal('1000.00'))
+
+        # 闭环反哺学习：财务确认过「王总个人代付」后，下一笔 500 元尾款免 AI 直接命中规则层！
+        b_alias_again = self._bank(counterparty='王总个人代付', amount=Decimal('500.00'), reason='余款')
+        learned_found = bank_suggest.suggest(b_alias_again)
+        self.assertIsNotNone(learned_found)
+        self.assertTrue(learned_found['sure'])
+        self.assertEqual(learned_found['action'], 'allocate')
+        self.assertEqual(learned_found['target'], e_r2.pk)

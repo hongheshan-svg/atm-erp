@@ -402,3 +402,133 @@ class ReconcileChatTests(Fixtures, TestCase):
         items.tidy(self.users['finance'])
         card2.refresh_from_db()
         self.assertEqual(card2.status, ChatItem.Status.CLOSED)
+
+    def test_chat_joint_combo_and_ai_reconcile_skill_lifecycle(self):
+        from decimal import Decimal
+        from unittest.mock import patch
+
+        from apps.business.models import AcceptanceBill, BankMatch, CompanyExpense, Payment
+        from apps.business.services import banking, bills
+        from apps.core import ai
+
+        # 1) 联合结算（银行流水 + 承兑汇票）经小岗对话出卡片并确认核销
+        Company.objects.update(ai_settings={})
+        e_combo = Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='联合结算款',
+            amount=Decimal('5800.00'),
+            due_date=self.today(10),
+        )
+        b_combo = self._bank(amount=Decimal('2800.00'), reason='现金部分')
+        bl_combo = AcceptanceBill.objects.create(
+            bill_type=AcceptanceBill.BillType.BANK,
+            direction=AcceptanceBill.Direction.IN,
+            bill_no='539000000000000000000000008801',
+            amount=Decimal('3000.00'),
+            trade_date=self.today(),
+            counterparty=self.customer.name,
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        reply_combo = self.ask('finance', '自动匹配联合结算')
+        self.assertIn('核对', reply_combo)
+        combo_card = self.pending('finance', kind='reconcile')
+        self.assertIn('联合结算', combo_card.detail)
+        self.press('finance', combo_card)
+        self.assertEqual(banking.remaining(b_combo), Decimal('0.00'))
+        self.assertEqual(bills.remaining(bl_combo), Decimal('0.00'))
+        self.assertEqual(
+            sum((p.amount for p in Payment.objects.filter(entry=e_combo)), Decimal('0.00')), Decimal('5800.00')
+        )
+
+        # 2) AI 智能对账技能：未启用 AI、非财务、问句均安全拦下
+        self.assertIn('财务', self.ask('purchaser', '用 AI 智能对账'))
+        self.assertIn('自动', self.ask('finance', '怎么用 AI 智能对账？'))
+        self.assertIn('尚未启用 AI', self.ask('finance', '用 AI 智能对账'))
+        self.assertFalse(ChatItem.objects.filter(kind='ai_reconcile').exists())
+
+        # 3) 启用 AI 后：1 条高置信无风险（公司费用）+ 1 条含代付风险提醒（部分拆分）→ 双按钮卡片
+        e_r1 = Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='代付首款',
+            amount=Decimal('2000.00'),
+            due_date=self.today(10),
+        )
+        b_alias = self._bank(counterparty='李总个人代付', amount=Decimal('2000.00'), reason='代付客户首款')
+        exp = CompanyExpense.objects.create(
+            category=CompanyExpense.Category.OFFICE,
+            title='软件年服务费',
+            amount=Decimal('600.00'),
+            date=self.today(),
+            payee='云服务专户',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        b_exp = self._bank(counterparty='某云计算公司', amount=Decimal('-600.00'), reason='云主机服务费')
+
+        mocked_ai = [
+            {
+                'results': [
+                    {
+                        'item_key': f'bank:{b_exp.pk}',
+                        'kind': 'company_expense',
+                        'partner_id': None,
+                        'allocations': [{'target_id': exp.pk, 'amount': '600.00'}],
+                        'non_operating_kind': '',
+                        'confidence': 'high',
+                        'match_type': '公司费用识别',
+                        'reason': '云主机服务费对应软件年服务费 600 元',
+                        'warnings': [],
+                    },
+                    {
+                        'item_key': f'bank:{b_alias.pk}',
+                        'kind': 'allocate',
+                        'partner_id': self.customer.pk,
+                        'allocations': [{'target_id': e_r1.pk, 'amount': '2000.00'}],
+                        'non_operating_kind': '',
+                        'confidence': 'high',
+                        'match_type': '代付识别',
+                        'reason': '摘要写明代付客户首款',
+                        'warnings': [],
+                    },
+                ]
+            }
+        ]
+        with (
+            patch.object(
+                ai, 'status', return_value={'ready': True, 'documents': False, 'name': '测试模型', 'document_name': ''}
+            ),
+            patch.object(ai, 'ask', return_value=mocked_ai),
+        ):
+            ai_reply = self.ask('finance', '用 AI 智能对账')
+        self.assertIn('AI 智能对账建议', ai_reply)
+        ai_card = self.pending('finance', kind='ai_reconcile')
+        self.assertIn('仅确认 1 笔高置信无风险项', str(ai_card.buttons))
+        self.assertIn('确认全部 2 笔 AI 建议', str(ai_card.buttons))
+        self.assertEqual(banking.remaining(b_exp), Decimal('600.00'))
+        self.assertEqual(banking.remaining(b_alias), Decimal('2000.00'))
+
+        # 点「仅确认高置信无风险项」：只入账 b_exp，b_alias 留给人工复核
+        self.press('finance', ai_card, 'ok_clean')
+        self.assertEqual(banking.remaining(b_exp), Decimal('0.00'))
+        self.assertTrue(BankMatch.objects.filter(bank=b_exp, company_expense=exp).exists())
+        self.assertEqual(banking.remaining(b_alias), Decimal('2000.00'))
+
+        # 4) 再次发起后若流水余额在点击前已变化，卡片自动作废不重复入账
+        with (
+            patch.object(
+                ai, 'status', return_value={'ready': True, 'documents': False, 'name': '测试模型', 'document_name': ''}
+            ),
+            patch.object(ai, 'ask', return_value=[{'results': [mocked_ai[0]['results'][1]]}]),
+        ):
+            self.ask('finance', 'AI 匹配银行流水')
+        ai_card2 = self.pending('finance', kind='ai_reconcile')
+        self.post(
+            'finance',
+            f'bank-records/{b_alias.pk}/allocate/',
+            {'entry': e_r1.pk, 'amount': '2000.00', 'reason': '人工先认领'},
+        )
+        self.press('finance', ai_card2, 'ok')
+        self.assertIn('余额已经变化', f'{self.bot.updated[-1]}{self.bot.said[-1]}')

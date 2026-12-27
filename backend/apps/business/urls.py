@@ -130,6 +130,12 @@ from .api.reconciliation import (
     SupplierPaymentVoucherView,
     SupplierStatementCompareView,
 )
+from .api.smart_reconcile import (
+    SmartReconcileAIAnalyzeView,
+    SmartReconcileAIApplyView,
+    SmartReconcileComboApplyView,
+    SmartReconcileOverviewView,
+)
 from .api.task_notices import TaskNoticeView
 from .api.unit_templates import (
     QuoteCostRollupView,
@@ -263,6 +269,10 @@ urlpatterns = [
     path('invoices/<int:invoice_id>/attach/', InvoiceAttachView.as_view()),
     path('company-expenses/', CompanyExpenseView.as_view()),
     path('company-expenses/<int:expense_id>/cancel/', CompanyExpenseCancelView.as_view()),
+    path('smart-reconcile/overview/', SmartReconcileOverviewView.as_view()),
+    path('smart-reconcile/apply-combos/', SmartReconcileComboApplyView.as_view()),
+    path('smart-reconcile/ai-analyze/', SmartReconcileAIAnalyzeView.as_view()),
+    path('smart-reconcile/apply-ai/', SmartReconcileAIApplyView.as_view()),
     path('ask/', AskDataView.as_view()),
     path('field-notes/', FieldNoteView.as_view()),
     path('expense-claims/', ExpenseClaimView.as_view()),

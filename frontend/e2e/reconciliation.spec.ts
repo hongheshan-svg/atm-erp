@@ -310,3 +310,226 @@ test('银行流水与承兑汇票支持一键自动匹配确定记录并保留�
   expect((await read(page, `acceptance-bills/${bill.id}/`)).remaining_amount).toBe('0.00')
   expect((await read(page, `entries/${billEntry.id}/`)).balance).toBe('0.00')
 })
+
+test('三层智能对账：流水+承兑联合结算、待对账指引、AI 建议勾选确认与代付户名反哺学习', async ({ page }, info) => {
+  test.setTimeout(180000)
+  const stamp = String(Date.now()).slice(-7)
+  const today = businessDate()
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  const token = await page.evaluate(() => localStorage.getItem('access_token'))
+  const apiPost = async (path: string, data: Record<string, unknown>, expected = 201) => {
+    const res = await page.request.post('/api/business/' + path, {
+      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': `smart-e2e-${stamp}-${Math.random()}` },
+      data,
+    })
+    expect(res.status(), `${path} -> ${res.status()} ${await res.text()}`).toBe(expected)
+    return res.json()
+  }
+  const me = await (await page.request.get('/api/auth/me/', { headers: { Authorization: `Bearer ${token}` } })).json()
+
+  // 准备往来单位、物料、销售项目（3 笔应收）及两笔采购（1 笔已确认对账、1 笔未对账）
+  const customerName = `智能对账客户${stamp}`
+  const supplierName = `智能对账供方${stamp}`
+  const customer = await apiPost('partners/', { name: customerName, kind: 'customer' })
+  const supplier = await apiPost('partners/', { name: supplierName, kind: 'supplier' })
+  const item = await apiPost('items/', { name: `智能对账料${stamp}`, part_type: 'standard', product_category: '21', specification: 'S1', unit: '件' })
+
+  const sale = await apiPost('sales/', { name: `智能对账项目${stamp}`, customer: customer.id, manager: me.id })
+  await apiPost(`sales/${sale.id}/quote/`, { amount: '14300', reason: '报价' }, 200)
+  const signed = await apiPost(`sales/${sale.id}/sign/`, {
+    date: today,
+    manager: me.id,
+    milestones: [
+      { title: '联合结算发货款', amount: '10800', due_date: businessDate(15) },
+      { title: '代付首款', amount: '2000', due_date: businessDate(20) },
+      { title: '代付二期款', amount: '1500', due_date: businessDate(30) },
+    ],
+  }, 200)
+  const entries = (await read(page, `entries/?project=${signed.project}&kind=receivable`)).results
+  const comboEntry = entries.find((row: { title: string }) => row.title === '联合结算发货款')
+  const aliasEntry1 = entries.find((row: { title: string }) => row.title === '代付首款')
+  const aliasEntry2 = entries.find((row: { title: string }) => row.title === '代付二期款')
+  expect(comboEntry && aliasEntry1 && aliasEntry2).toBeTruthy()
+
+  // 采购单 1：收货并确认付款对账单 800 元（用于银行 350 + 付票 450 联合核销）
+  const po1 = await apiPost('purchases/', {
+    project: signed.project,
+    supplier: supplier.id,
+    due_date: businessDate(10),
+    lines: [{ item: item.id, quantity: '4', unit_price: '200' }],
+  })
+  await apiPost(`purchases/${po1.id}/submit/`, {}, 200)
+  await apiPost(`purchases/${po1.id}/approve/`, { reason: '批准' }, 200)
+  const po1Detail = await read(page, `purchases/${po1.id}/`)
+  await apiPost(`purchases/${po1.id}/receive/`, { received_date: today, lines: [{ line: po1Detail.lines[0].id, quantity: '4' }] }, 200)
+  const payableEntries = (await read(page, `entries/?project=${signed.project}&kind=payable`)).results
+  const po1Entry = payableEntries.find((row: { purchase: number | null }) => row.purchase === po1.id)
+  expect(po1Entry).toBeTruthy()
+  const rec1 = await apiPost('reconciliations/', {
+    entry: po1Entry.id,
+    kind: 'settlement',
+    counterparty_balance: '800.00',
+    approved_amount: '800.00',
+    basis: '结算',
+    reason: '确认对账',
+  })
+  await apiPost(`reconciliations/${rec1.id}/confirm/`, { reason: '财务确认' }, 200)
+
+  // 采购单 2：已收货 900 元但未建付款对账单（验证「待先确认付款对账单」指引，且绝不绕过自动入账）
+  const po2 = await apiPost('purchases/', {
+    project: signed.project,
+    supplier: supplier.id,
+    due_date: businessDate(10),
+    lines: [{ item: item.id, quantity: '3', unit_price: '300' }],
+  })
+  await apiPost(`purchases/${po2.id}/submit/`, {}, 200)
+  await apiPost(`purchases/${po2.id}/approve/`, { reason: '批准' }, 200)
+  const po2Detail = await read(page, `purchases/${po2.id}/`)
+  await apiPost(`purchases/${po2.id}/receive/`, { received_date: today, lines: [{ line: po2Detail.lines[0].id, quantity: '3' }] }, 200)
+
+  // 登记第一层测试资金记录：
+  // 1) 销售应收联合结算：银行 +4800 + 银承收票 6000 = 10800
+  const bSale = await apiPost('bank-records/', {
+    date: today, account: `SM-${stamp}`, reference: `SM-BS-${stamp}`,
+    counterparty: customerName, amount: '4800.00', reason: '发货款现金部分',
+  })
+  const blSale = await apiPost('acceptance-bills/', {
+    bill_type: 'bank_acceptance', direction: 'in', bill_no: `53910000000000000000000${stamp}`,
+    amount: '6000.00', trade_date: today, counterparty: customerName,
+  })
+  // 2) 采购应付联合结算：银行 -350 + 银承付票 450 = 800
+  const bPay = await apiPost('bank-records/', {
+    date: today, account: `SM-${stamp}`, reference: `SM-BP-${stamp}`,
+    counterparty: supplierName, amount: '-350.00', reason: '货款现金部分',
+  })
+  const blPay = await apiPost('acceptance-bills/', {
+    bill_type: 'bank_acceptance', direction: 'out', bill_no: `53920000000000000000000${stamp}`,
+    amount: '450.00', trade_date: today, counterparty: supplierName,
+  })
+  // 3) 未对账采购付款：-900（只能提示待先对账，不得入账）
+  const bPending = await apiPost('bank-records/', {
+    date: today, account: `SM-${stamp}`, reference: `SM-PEND-${stamp}`,
+    counterparty: supplierName, amount: '-900.00', reason: '未对账货款',
+  })
+  // 4) 代付户名 + 部分拆分回款：+3000（准备给第二/三层 AI 建议勾选确认，随后触发闭环反哺学习）
+  const aliasPayer = `王总代付${stamp}`
+  const bAlias = await apiPost('bank-records/', {
+    date: today, account: `SM-${stamp}`, reference: `SM-ALIAS-${stamp}`,
+    counterparty: aliasPayer, amount: '3000.00', reason: '代付首款及部分二期款',
+  })
+
+  // 在浏览器层确保 AI 入口按钮可见（真实读取后端预览统计，仅补足隔离环境未配外部 AI 密钥时的 ai.ready 标志）
+  await page.route('**/api/business/bank-records/auto-apply/**', async route => {
+    if (route.request().method() !== 'GET') return route.continue()
+    const response = await route.fetch()
+    const body = await response.json()
+    await route.fulfill({ response, json: { ...body, ai: { ready: true, name: 'E2E 智能模型' } } })
+  })
+  await page.route('**/api/business/smart-reconcile/ai-analyze/', async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ai_ready: true,
+        provider_name: 'E2E 智能模型',
+        message: 'AI 已分析 1 条未匹配记录，生成 1 条校验通过的对账建议。',
+        analyzed_count: 1,
+        unmatched_after_ai: 0,
+        suggestions: [
+          {
+            key: `ai:bank:${bAlias.id}`,
+            source_kind: 'bank',
+            source_id: bAlias.id,
+            date: today,
+            counterparty: aliasPayer,
+            amount: '3000.00',
+            remaining: '3000.00',
+            direction: 'in',
+            action: 'allocate',
+            target: null,
+            items: [
+              { entry: aliasEntry1.id, amount: '2000.00', label: `${aliasEntry1.title}` },
+              { entry: aliasEntry2.id, amount: '1000.00', label: `${aliasEntry2.title}` },
+            ],
+            confidence: 'high',
+            match_type: '代付/部分收款拆分',
+            label: `认领到应收 ¥3000.00：${aliasEntry1.title}、${aliasEntry2.title}`,
+            reason: `摘要写明代付首款及部分二期款，建议冲抵 ${aliasEntry1.title} 2000 元与 ${aliasEntry2.title} 1000 元`,
+            warnings: [`对方户名与客户名称「${customerName}」不同，请确认代付或简称关系`],
+            is_partial: false,
+            executable: true,
+            guidance_link: '',
+            default_checked: false,
+          },
+        ],
+      }),
+    })
+  })
+
+  // === 步骤 1：打开银行流水页，验证第一层联合结算与待对账指引 ===
+  await page.goto('/erp/finance?section=bank')
+  const bankBar = page.getByRole('region', { name: '流水自动匹配', exact: true })
+  await expect(bankBar).toBeVisible()
+  await bankBar.getByRole('button', { name: '查看明细', exact: true }).click()
+  await expect(bankBar).toContainText('银行流水 + 承兑汇票联合结算')
+  await expect(bankBar).toContainText(customerName)
+  await expect(bankBar).toContainText(supplierName)
+  await expect(bankBar).toContainText('待先确认付款对账单')
+  await expect(bankBar).toContainText(po2Detail.code)
+  await page.screenshot({ path: info.outputPath('smart-reconcile-combos-and-pending.png'), animations: 'disabled' })
+
+  const comboRes = page.waitForResponse(r => r.url().endsWith('/smart-reconcile/apply-combos/') && r.request().method() === 'POST')
+  await bankBar.getByRole('button', { name: /^一键核销联合结算/ }).click()
+  expect((await comboRes).status()).toBe(200)
+  await expect(bankBar).toContainText('联合结算核销')
+
+  // 复核真实数据库余额：联合结算 4 笔资金与应收/已确认对账单全部清零，未对账采购付款保持未核销
+  expect((await read(page, `bank-records/${bSale.id}/`)).remaining_amount).toBe('0.00')
+  expect((await read(page, `acceptance-bills/${blSale.id}/`)).remaining_amount).toBe('0.00')
+  expect((await read(page, `entries/${comboEntry.id}/`)).balance).toBe('0.00')
+  expect((await read(page, `bank-records/${bPay.id}/`)).remaining_amount).toBe('0.00')
+  expect((await read(page, `acceptance-bills/${blPay.id}/`)).remaining_amount).toBe('0.00')
+  expect((await read(page, `reconciliations/${rec1.id}/`)).remaining_amount).toBe('0.00')
+  expect((await read(page, `bank-records/${bPending.id}/`)).remaining_amount).toBe('900.00')
+
+  // === 步骤 2：点击「AI 智能对账」，验证风险项默认不勾选，手动勾选后走真实后端确认入账 ===
+  await bankBar.getByRole('button', { name: /^AI 智能对账/ }).click()
+  const aiPanel = bankBar.getByLabel('AI 智能对账建议')
+  await expect(aiPanel).toBeVisible()
+  await expect(aiPanel).toContainText(aliasPayer)
+  await expect(aiPanel).toContainText('请确认代付或简称关系')
+  const confirmAiBtn = aiPanel.getByRole('button', { name: /^批量确认勾选的 AI 建议/ })
+  await expect(confirmAiBtn).toBeDisabled()
+  await page.screenshot({ path: info.outputPath('smart-reconcile-ai-review.png'), animations: 'disabled' })
+
+  await aiPanel.getByRole('checkbox').first().check()
+  await expect(confirmAiBtn).toBeEnabled()
+  // apply-ai 走真实后端事务写入，不做拦截
+  const aiApplyRes = page.waitForResponse(r => r.url().endsWith('/smart-reconcile/apply-ai/') && r.request().method() === 'POST')
+  await confirmAiBtn.click()
+  expect((await aiApplyRes).status()).toBe(200)
+  await expect(bankBar).toContainText('已确认并入账 1 条 AI 对账建议')
+
+  expect((await read(page, `bank-records/${bAlias.id}/`)).remaining_amount).toBe('0.00')
+  expect((await read(page, `entries/${aliasEntry1.id}/`)).balance).toBe('0.00')
+  expect((await read(page, `entries/${aliasEntry2.id}/`)).balance).toBe('500.00')
+
+  // === 步骤 3：闭环反哺学习 —— 同一个代付户名再次打来 500 元尾款，取消全部路由拦截后免 AI 直接命中确定规则 ===
+  await page.unroute('**/api/business/bank-records/auto-apply/**')
+  await page.unroute('**/api/business/smart-reconcile/ai-analyze/')
+  const bAliasTail = await apiPost('bank-records/', {
+    date: today, account: `SM-${stamp}`, reference: `SM-TAIL-${stamp}`,
+    counterparty: aliasPayer, amount: '500.00', reason: '代付二期尾款',
+  })
+
+  await page.reload()
+  await expect(bankBar).toBeVisible()
+  await bankBar.getByRole('button', { name: '查看明细', exact: true }).click()
+  await expect(bankBar).toContainText(aliasPayer)
+  await expect(bankBar).toContainText('曾认领/核销到')
+  const tailApply = page.waitForResponse(r => r.url().endsWith('/bank-records/auto-apply/') && r.request().method() === 'POST')
+  await bankBar.getByRole('button', { name: /^一键自动匹配确定流水/ }).click()
+  expect((await tailApply).status()).toBe(200)
+  expect((await read(page, `bank-records/${bAliasTail.id}/`)).remaining_amount).toBe('0.00')
+  expect((await read(page, `entries/${aliasEntry2.id}/`)).balance).toBe('0.00')
+})
