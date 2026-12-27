@@ -72,3 +72,31 @@ test('设置页签按需加载，键盘切换并保留内容', async ({ page }, 
     await edit(original)
   }
 })
+
+test('设置页合并为单一 AI 与助手页签，支持内部分组切换并兼容旧链接跳转', async ({ page }) => {
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  await page.goto('/erp/settings?section=agents')
+  await expect(page).toHaveURL(/section=ai/)
+  await expect(page).toHaveURL(/sub=agents/)
+  await expect(page.getByRole('tab', { name: 'AI 与助手', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: 'AI 识别', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: '岗位助手', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: '助手技能', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '岗位助手', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '自动办理规则', exact: true })).toBeVisible()
+
+  const subtabs = page.getByRole('tablist', { name: 'AI 与助手分类', exact: true })
+  await subtabs.getByRole('tab', { name: /助手技能/ }).click()
+  await expect(page).toHaveURL(/sub=skills/)
+  await expect(page.getByRole('region', { name: '助手技能', exact: true })).toBeVisible()
+
+  await subtabs.getByRole('tab', { name: /模型与识别/ }).click()
+  await expect(page).not.toHaveURL(/sub=/)
+  await expect(page.getByRole('region', { name: 'AI 识别设置', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '服务商和模型', exact: true })).toBeVisible()
+
+  await page.goto('/erp/settings?section=skills')
+  await expect(page).toHaveURL(/section=ai/)
+  await expect(page).toHaveURL(/sub=skills/)
+  await expect(page.getByRole('region', { name: '助手技能', exact: true })).toBeVisible()
+})

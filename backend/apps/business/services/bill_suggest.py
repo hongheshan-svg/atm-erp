@@ -1,17 +1,23 @@
 """承兑汇票自动匹配：收票对到客户合同的应收，付票对到供应商采购单已确认的对账单，规则与银行流水一致。
 
-只给建议和标归属项目，不自动入账；确认时按最新数据重新计算，再走 bills 原有的认领、匹配、核销写入。
+支持财务逐条确认建议，也支持对确定票据（sure=True）一键自动匹配和财务助手自动入账；写入走 bills 原有路径。
 """
 
 import hashlib
 
+from django.db import transaction
 from django.db.models import Q
 from rest_framework.exceptions import APIException, ValidationError
 
 from ..models import AcceptanceBill, BankMatch, BillMatch, Payment, Project
 from . import banking, bills
-from .bank_suggest import OPEN_PROJECTS, Context, _label, by_partner, message
+from .bank_suggest import AUTO_LIMIT, OPEN_PROJECTS, Context, _label, by_partner, message
 from .common import audit, identity, text
+
+
+def by_hand():
+    """人工撤销过核销的票据不自动入账，留给财务复核。"""
+    return Q(pk__in=BillMatch.objects.filter(reversal_of__isnull=False, bill__isnull=False).values('bill'))
 
 
 def _registered(bill, left):
@@ -81,6 +87,29 @@ def with_suggestions(queryset):
     return queryset.filter(pk__in=[bill.pk for bill in open_rows if suggest(bill, ctx)])
 
 
+def apply(actor, key, bill, found, reason):
+    """按一条建议核销票据，走 bills 原有认领、匹配、批量核销写入。"""
+    left = str(bills.remaining(bill))
+    action = found['action']
+    if action == 'match':
+        result = bills.match(actor, key, bill.pk, {'payment': found['target'], 'reason': reason})
+        return [result['id']]
+    if action == 'allocate':
+        body = {'entry': found['target'], 'amount': left, 'reason': reason}
+        result = bills.match(actor, key, bill.pk, body, allocate=True)
+        return [result['id']]
+    if action == 'allocate_multi':
+        created = []
+        with transaction.atomic():
+            for index, item in enumerate(found['items']):
+                body = {'entry': item['entry'], 'amount': item['amount'], 'reason': reason}
+                result = bills.match(actor, f'{key}:{index}', bill.pk, body, allocate=True)
+                created.append(result['id'])
+        return created
+    result = bills.batch_match(actor, key, bill.pk, {'items': found['items'], 'reason': reason})
+    return result['matches']
+
+
 def confirm(actor, key, data):
     """逐条确认建议，各条互不影响。"""
     if not isinstance(data, dict) or set(data) - {'ids', 'reason'}:
@@ -98,16 +127,105 @@ def confirm(actor, key, data):
             failed.append({'id': bill_id, 'reason': '已没有可直接确认的建议，请刷新后人工处理。'})
             continue
         inner = 'bill-suggest:' + hashlib.sha256(f'{key}:{bill_id}'.encode()).hexdigest()
-        left = str(bills.remaining(bill))
         try:
-            if found['action'] == 'match':
-                bills.match(actor, inner, bill_id, {'payment': found['target'], 'reason': reason})
-            elif found['action'] == 'allocate':
-                body = {'entry': found['target'], 'amount': left, 'reason': reason}
-                bills.match(actor, inner, bill_id, body, allocate=True)
-            else:
-                bills.batch_match(actor, inner, bill_id, {'items': found['items'], 'reason': reason})
+            apply(actor, inner, bill, found, reason)
             done.append({'id': bill_id, 'label': found['label']})
         except APIException as exc:
             failed.append({'id': bill_id, 'reason': message(exc.detail)})
     return {'count': len(done), 'done': done, 'failed': failed}
+
+
+def auto_preview(project_id=None, limit=AUTO_LIMIT):
+    """预览当前可一键自动核销的确定票据（sure=True）与存在疑点的票据。"""
+    base = bills.with_remaining(AcceptanceBill.objects.filter(void_reason='')).filter(net_remaining__gt=0)
+    if project_id:
+        base = base.filter(project_id=project_id)
+    excluded = by_hand()
+    manual_count = base.filter(excluded).count()
+    candidates = list(base.exclude(excluded).order_by('trade_date', 'pk')[:limit])
+    ctx = Context()
+    ready, doubt = [], []
+    for bill in candidates:
+        found = suggest(bill, ctx)
+        if not found or not found['action']:
+            continue
+        if found['sure']:
+            ready.append(
+                {
+                    'id': bill.pk,
+                    'date': bill.trade_date.isoformat(),
+                    'counterparty': bill.counterparty,
+                    'amount': str(bill.amount),
+                    'remaining': str(bill.net_remaining),
+                    'action': found['action'],
+                    'label': found['label'],
+                    'basis': found['basis'],
+                }
+            )
+        else:
+            doubt.append(
+                {
+                    'id': bill.pk,
+                    'date': bill.trade_date.isoformat(),
+                    'counterparty': bill.counterparty,
+                    'amount': str(bill.amount),
+                    'label': found['label'],
+                    'reason': found.get('doubt') or found['basis'],
+                }
+            )
+    return {
+        'ready_count': len(ready),
+        'doubt_count': len(doubt),
+        'manual_count': manual_count,
+        'ready': ready[:50],
+        'doubt': doubt[:20],
+    }
+
+
+def auto_apply(actor, key, data):
+    """立即对当前确定票据（sure=True）自动核销，跳过人工撤销过和存在疑点的票据。"""
+    payload = data or {}
+    if not isinstance(payload, dict) or set(payload) - {'ids', 'project', 'reason'}:
+        raise ValidationError('请提交有效的自动匹配参数。')
+    reason = text(payload, 'reason', default='') or '自动匹配核销'
+    base = bills.with_remaining(AcceptanceBill.objects.filter(void_reason='')).filter(net_remaining__gt=0)
+    if payload.get('project'):
+        base = base.filter(project_id=identity(payload['project'], 'project'))
+    excluded = by_hand()
+    if payload.get('ids') is not None:
+        raw_ids = payload['ids']
+        if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= AUTO_LIMIT:
+            raise ValidationError({'ids': f'请选择 1 至 {AUTO_LIMIT} 张承兑汇票。'})
+        ids = list(dict.fromkeys(identity(value, 'bill') for value in raw_ids))
+        allowed = set(base.filter(pk__in=ids).exclude(excluded).values_list('pk', flat=True))
+        candidate_ids = [bill_id for bill_id in ids if bill_id in allowed]
+    else:
+        candidate_ids = list(
+            base.exclude(excluded).order_by('trade_date', 'pk').values_list('pk', flat=True)[:AUTO_LIMIT]
+        )
+
+    done, skipped, failed = [], [], []
+    for bill_id in candidate_ids:
+        bill = AcceptanceBill.objects.filter(pk=bill_id).first()
+        if bill is None or bill.void_reason or bills.remaining(bill) <= 0:
+            continue
+        found = suggest(bill)
+        if not found or not found['action']:
+            continue
+        if not found['sure']:
+            skipped.append(
+                {
+                    'id': bill_id,
+                    'counterparty': bill.counterparty,
+                    'label': found['label'],
+                    'reason': found.get('doubt') or '存在疑点，请人工核对',
+                }
+            )
+            continue
+        inner = 'bill-auto:' + hashlib.sha256(f'{key}:{bill_id}'.encode()).hexdigest()
+        try:
+            apply(actor, inner, bill, found, f'{reason}：{found["basis"]}'[:500])
+            done.append({'id': bill_id, 'action': found['action'], 'label': found['label']})
+        except APIException as exc:
+            failed.append({'id': bill_id, 'reason': message(exc.detail)})
+    return {'count': len(done), 'done': done, 'skipped': skipped, 'failed': failed}

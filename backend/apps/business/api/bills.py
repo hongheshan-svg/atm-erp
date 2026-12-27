@@ -138,6 +138,15 @@ class AcceptanceBillView(ReadView):
     def confirm_suggestions(self, request):
         return Response(bill_suggest.confirm(request.user, key(request), request.data))
 
+    @action(detail=False, methods=['get', 'post'], url_path='auto-apply')
+    def auto_apply(self, request):
+        """GET 预览可一键自动核销的确定承兑汇票；POST 立即对 sure=True 票据自动核销。"""
+        if request.method == 'GET':
+            project = request.query_params.get('project')
+            project_id = identity(project, 'project') if project else None
+            return Response(bill_suggest.auto_preview(project_id=project_id))
+        return Response(bill_suggest.auto_apply(request.user, key(request), request.data))
+
     @action(detail=False, methods=['get'])
     def summary(self, request):
         return Response(bills.pool_summary())

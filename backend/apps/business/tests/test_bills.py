@@ -1020,3 +1020,87 @@ class AcceptanceBillTests(BusinessFixtures, TestCase):
         kinds = {item['kind']: item['amount'] for item in all_items}
         self.assertEqual(kinds.get('bill_maturity_bank'), '60000.00')
         self.assertEqual(kinds.get('bill_maturity_commercial'), '50000.00')
+
+    def test_bill_auto_apply_and_allocate_multi(self):
+        project = self.active_project()
+        e1 = Entry.objects.create(
+            project=project,
+            kind='receivable',
+            title='一期票据款',
+            amount=Decimal('1200.00'),
+            due_date=date.fromisoformat(TODAY),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        e2 = Entry.objects.create(
+            project=project,
+            kind='receivable',
+            title='二期票据款',
+            amount=Decimal('1800.00'),
+            due_date=date.fromisoformat(TODAY),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        bill_multi = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'bank_acceptance',
+                'direction': 'in',
+                'bill_no': '539000000000000000000000000088',
+                'amount': '3000.00',
+                'trade_date': TODAY,
+                'counterparty': self.customer.name,
+            },
+            status=201,
+        )
+        # 人工撤销过核销的票据应被自动匹配跳过
+        e3 = Entry.objects.create(
+            project=project,
+            kind='receivable',
+            title='三期票据款',
+            amount=Decimal('900.00'),
+            due_date=date.fromisoformat(TODAY),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        bill_reverted = self.post(
+            'finance',
+            'acceptance-bills/',
+            {
+                'bill_type': 'commercial_acceptance',
+                'direction': 'in',
+                'bill_no': '539000000000000000000000000089',
+                'amount': '900.00',
+                'trade_date': TODAY,
+                'counterparty': self.customer.name,
+            },
+            status=201,
+        )
+        alloc = self.post(
+            'finance',
+            f'acceptance-bills/{bill_reverted["id"]}/allocate/',
+            {'entry': e3.pk, 'amount': '900.00', 'reason': '手工认领'},
+        )
+        self.post(
+            'finance',
+            f'acceptance-bills/{bill_reverted["id"]}/unmatch/',
+            {'match': alloc['id'], 'reason': '人工撤销'},
+        )
+
+        # 非财务岗位拒绝访问
+        self.assertEqual(self.clients['purchaser'].get('/api/business/acceptance-bills/auto-apply/').status_code, 403)
+        self.post('purchaser', 'acceptance-bills/auto-apply/', {}, status=403)
+
+        preview = self.clients['finance'].get('/api/business/acceptance-bills/auto-apply/')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data['ready_count'], 1)
+        self.assertEqual(preview.data['manual_count'], 1)
+        self.assertEqual(preview.data['ready'][0]['action'], 'allocate_multi')
+
+        res = self.post('finance', 'acceptance-bills/auto-apply/', {})
+        self.assertEqual(res['count'], 1)
+        self.assertEqual(res['done'][0]['id'], bill_multi['id'])
+        self.assertEqual(Payment.objects.filter(entry=e1).count(), 1)
+        self.assertEqual(Payment.objects.filter(entry=e2).count(), 1)
+        self.assertEqual(BillMatch.objects.filter(bill_id=bill_reverted['id'], reversal_of__isnull=True).count(), 1)

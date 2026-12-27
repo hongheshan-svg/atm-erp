@@ -53,7 +53,7 @@ class AutoTests(AgentFixtures, TestCase):
 
     def test_money_matters_are_never_automatic(self):
         reminders = {
-            'finance': set(registry.AGENTS['finance'].kinds) - {'bank_history'},
+            'finance': set(registry.AGENTS['finance'].kinds) - {'bank_history', 'bill_history'},
             'purchasing': {'shortage_manual', 'low_stock', 'returned_purchase', 'stale_draft'},
             'project': {'over_budget', 'stale_forecast'},
             'sales': {'pending_quote', 'stale_sale'},
@@ -112,6 +112,71 @@ class AutoTests(AgentFixtures, TestCase):
         self.post('finance', f'bank-records/{bank.pk}/unmatch/', {'match': match.pk, 'reason': '认错了'})
         self.run_auto('finance', 'finance', enable=False)
         self.assertEqual(BankMatch.objects.filter(bank=bank, reversal_of__isnull=True).count(), 1)
+
+    def test_bill_and_internal_transfer_auto_book_once_and_respect_undo(self):
+        from apps.business.models import AcceptanceBill, BankAccount, BankOffset, BillMatch
+
+        project = self.active_project()
+        entry = self.owed(project, '500')
+        bill = AcceptanceBill.objects.create(
+            bill_type=AcceptanceBill.BillType.BANK,
+            direction=AcceptanceBill.Direction.IN,
+            bill_no='539000000000000000000000000099',
+            amount='500.00',
+            trade_date=self.today(-5),
+            counterparty=self.customer.name,
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        BankAccount.objects.create(
+            account='622200010001',
+            bank='ICBC',
+            alias='基本户',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        BankAccount.objects.create(
+            account='622200020002',
+            bank='CCB',
+            alias='一般户',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        out_bank = BankRecord.objects.create(
+            date=self.today(-3),
+            account='622200010001',
+            reference='TR-OUT-1',
+            counterparty='本公司一般户',
+            amount='-1200.00',
+            reason='内部资金调拨',
+            source={'counterparty_account': '622200020002'},
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        BankRecord.objects.create(
+            date=self.today(-3),
+            account='622200020002',
+            reference='TR-IN-1',
+            counterparty='本公司基本户',
+            amount='1200.00',
+            reason='内部资金调拨',
+            source={'counterparty_account': '622200010001'},
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        self.run_auto('finance', 'finance')
+        self.assertEqual(Payment.objects.filter(entry=entry).count(), 1)
+        self.assertEqual(BillMatch.objects.filter(bill=bill, reversal_of__isnull=True).count(), 1)
+        offset = BankOffset.objects.get(kind=BankOffset.Kind.TRANSFER, reversal_of__isnull=True)
+        # 撤销票据核销与撤销内部互转后，财务助手不再重新入账。
+        bm = BillMatch.objects.get(bill=bill, reversal_of__isnull=True)
+        self.post('finance', f'acceptance-bills/{bill.pk}/unmatch/', {'match': bm.pk, 'reason': '人工复核'})
+        self.post(
+            'finance', f'bank-records/{out_bank.pk}/reverse-transfer/', {'offset': offset.pk, 'reason': '人工复核'}
+        )
+        self.run_auto('finance', 'finance', enable=False)
+        self.assertEqual(BillMatch.objects.filter(bill=bill, reversal_of__isnull=True).count(), 1)
+        self.assertEqual(BankOffset.objects.filter(kind=BankOffset.Kind.TRANSFER, reversal_of__isnull=True).count(), 1)
 
     def test_two_possible_receivables_are_left_to_a_person(self):
         project = self.active_project()

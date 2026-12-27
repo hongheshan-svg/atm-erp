@@ -440,6 +440,15 @@ class BankView(ReadView):
         """财务确认系统匹配建议（可多条）；每条按服务端重新计算的建议走原有认领、匹配、核销。"""
         return Response(bank_suggest.confirm(request.user, key(request), request.data))
 
+    @action(detail=False, methods=['get', 'post'], url_path='auto-apply')
+    def auto_apply(self, request):
+        """GET 预览可一键自动入账的确定流水；POST 立即对 sure=True 流水自动入账。"""
+        if request.method == 'GET':
+            project = request.query_params.get('project')
+            project_id = identity(project, 'project') if project else None
+            return Response(bank_suggest.auto_preview(project_id=project_id))
+        return Response(bank_suggest.auto_apply(request.user, key(request), request.data))
+
     def create(self, request):
         return Response(banking.create(request.user, key(request), request.data), status=201)
 
