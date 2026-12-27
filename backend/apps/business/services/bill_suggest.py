@@ -135,8 +135,8 @@ def confirm(actor, key, data):
     return {'count': len(done), 'done': done, 'failed': failed}
 
 
-def auto_preview(project_id=None, limit=AUTO_LIMIT):
-    """预览当前可一键自动核销的确定票据（sure=True）与存在疑点的票据。"""
+def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
+    """预览当前可一键自动核销的确定票据（sure=True）、存在疑点、待先对账指引及联合结算/AI 状态。"""
     base = bills.with_remaining(AcceptanceBill.objects.filter(void_reason='')).filter(net_remaining__gt=0)
     if project_id:
         base = base.filter(project_id=project_id)
@@ -144,12 +144,28 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT):
     manual_count = base.filter(excluded).count()
     candidates = list(base.exclude(excluded).order_by('trade_date', 'pk')[:limit])
     ctx = Context()
-    ready, doubt = [], []
+    ready, doubt, pending_rec = [], [], []
+    ready_ids = set()
     for bill in candidates:
         found = suggest(bill, ctx)
-        if not found or not found['action']:
+        if not found:
+            continue
+        if not found['action']:
+            if found.get('pending_reconciliation'):
+                pending_rec.append(
+                    {
+                        'id': bill.pk,
+                        'date': bill.trade_date.isoformat(),
+                        'counterparty': bill.counterparty,
+                        'amount': str(bill.amount),
+                        'label': found['label'],
+                        'basis': found['basis'],
+                        'guidance_link': found.get('guidance_link', '/finance?section=reconciliations'),
+                    }
+                )
             continue
         if found['sure']:
+            ready_ids.add(bill.pk)
             ready.append(
                 {
                     'id': bill.pk,
@@ -173,13 +189,33 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT):
                     'reason': found.get('doubt') or found['basis'],
                 }
             )
-    return {
+    unmatched_count = sum(1 for bill in candidates if bill.pk not in ready_ids)
+    result = {
         'ready_count': len(ready),
         'doubt_count': len(doubt),
         'manual_count': manual_count,
+        'pending_reconciliation_count': len(pending_rec),
+        'unmatched_count': unmatched_count,
         'ready': ready[:50],
         'doubt': doubt[:20],
+        'pending_reconciliation': pending_rec[:20],
     }
+    if include_extras:
+        from apps.core import ai
+
+        from . import smart_reconcile
+
+        combos = smart_reconcile.combo_candidates(project_id=project_id, limit=limit)
+        combo_bill_ids = {s['id'] for c in combos['ready'] for s in c['sources'] if s['kind'] == 'bill'}
+        result.update(
+            ai=ai.status(),
+            combo_ready_count=combos['ready_count'],
+            combo_doubt_count=combos['doubt_count'],
+            combo_ready=combos['ready'],
+            combo_doubt=combos['doubt'],
+            unmatched_count=max(0, unmatched_count - len(combo_bill_ids)),
+        )
+    return result
 
 
 def auto_apply(actor, key, data):

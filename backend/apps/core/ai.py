@@ -353,6 +353,7 @@ PURPOSES = {
     'signed-receipt': '识别客户签收单',
     'expense-ticket': '识别报销票据',
     'payment-voucher': '识别付款凭证',
+    'reconcile-match': '智能对账匹配',
     'sales-contract': '核对销售合同',
     'material-match': '判断相似物料',
     'title-block': '识别图纸标题栏',

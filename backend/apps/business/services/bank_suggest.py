@@ -35,6 +35,7 @@ from ..models import (
     BankMatch,
     BankOffset,
     BankRecord,
+    BillMatch,
     CompanyExpense,
     Entry,
     HRPayrollPeriod,
@@ -67,6 +68,7 @@ BANK_FEE_WORDS = (
 BANK_FEE_EXCLUDES = ('贷款', '利息', '社保', '公积金', '税', '工资', '薪资', '备用金', '借款', '还款')
 INTEREST_WORDS = ('结息', '利息收入', '活期利息', '存款利息', '季度结息')
 INTEREST_EXCLUDES = ('贷款', '融资', '贴现', '借款', '还款', '备用金')
+GENERIC_COUNTERPARTY_WORDS = ('银行', '税务', '社保', '公积金', '工资', '薪资', '代发', '待核实')
 AUTO_LIMIT = 200
 
 
@@ -110,6 +112,7 @@ class Context:
     def __init__(self):
         self._names = None
         self._accounts = None
+        self._learned_names = None
         self._entries = {}
         self._remittances = None
         self._own_accounts = None
@@ -228,6 +231,50 @@ class Context:
             self._accounts = {account: next(iter(ids)) for account, ids in seen.items() if len(ids) == 1}
         return self._accounts
 
+    def learned_names(self):
+        """历史已确认认领/核销过的非标户名或代付方 → 往来单位；同一户名对应过多个单位时不用。"""
+        if self._learned_names is None:
+            _, own_company = self.own_accounts()
+            seen = {}
+
+            def record(counterparty, kind, customer, supplier):
+                norm = normalize(counterparty)
+                if not norm or len(norm) < 2 or norm == own_company:
+                    return
+                if any(word in str(counterparty or '') for word in GENERIC_COUNTERPARTY_WORDS):
+                    return
+                incoming = kind == 'receivable'
+                partner = customer if incoming else supplier
+                if partner:
+                    seen.setdefault((norm, incoming), set()).add(partner)
+
+            bank_rows = (
+                BankMatch.objects.filter(payment__isnull=False, reversal_of__isnull=True, reversal__isnull=True)
+                .values_list(
+                    'bank__counterparty',
+                    'payment__entry__kind',
+                    'payment__entry__project__customer',
+                    'payment__entry__purchase__supplier',
+                )
+                .order_by('-pk')[:5000]
+            )
+            for row in bank_rows:
+                record(*row)
+            bill_rows = (
+                BillMatch.objects.filter(reversal_of__isnull=True, reversal__isnull=True)
+                .values_list(
+                    'bill__counterparty',
+                    'payment__entry__kind',
+                    'payment__entry__project__customer',
+                    'payment__entry__purchase__supplier',
+                )
+                .order_by('-pk')[:5000]
+            )
+            for row in bill_rows:
+                record(*row)
+            self._learned_names = {pair: next(iter(ids)) for pair, ids in seen.items() if len(ids) == 1}
+        return self._learned_names
+
     def partner(self, bank):
         account = str((bank.source or {}).get('counterparty_account') or '').strip()
         return self.partner_for(bank.counterparty, bank.amount > 0, account)
@@ -238,11 +285,17 @@ class Context:
             partner = Partner.objects.filter(pk=learned).first()
             if partner:
                 return partner, f'对方账号曾认领到「{partner.name}」'
-        found = self.names().get(normalize(counterparty)) or []
+        norm = normalize(counterparty)
+        found = self.names().get(norm) or []
         wanted = {'customer', 'both'} if incoming else {'supplier', 'both'}
         found = [partner for partner in found if partner.kind in wanted]
         if len(found) == 1:
             return found[0], f'对方户名对应{"客户" if incoming else "供应商"}「{found[0].name}」'
+        learned_partner_id = self.learned_names().get((norm, incoming)) if norm else None
+        if learned_partner_id:
+            partner = Partner.objects.filter(pk=learned_partner_id, is_active=True, kind__in=wanted).first()
+            if partner:
+                return partner, f'对方户名曾认领/核销到「{partner.name}」'
         return None, ''
 
 
@@ -400,10 +453,24 @@ def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
         for entry, bal in open_entries:
             by_project.setdefault(entry.project_id, []).append((entry, bal))
         proj_groups = [rows for rows in by_project.values() if len(rows) >= 2 and sum(bal for _, bal in rows) == left]
+        cross_all = (
+            not project_id
+            and len(by_project) >= 2
+            and len(open_entries) >= 2
+            and sum(bal for _, bal in open_entries) == left
+        )
+        cross_combo = (
+            _only_combination(open_entries, left)
+            if (not project_id and len(by_project) >= 2 and not cross_all)
+            else None
+        )
         if len(exact) == 1:
             entry = exact[0][0]
-            ambiguous = bool(proj_groups) or any(
-                len(rows) >= 2 and _only_combination(rows, left) for rows in by_project.values()
+            ambiguous = (
+                bool(proj_groups)
+                or any(len(rows) >= 2 and _only_combination(rows, left) for rows in by_project.values())
+                or cross_all
+                or bool(cross_combo)
             )
             found = {
                 'action': 'allocate',
@@ -417,7 +484,7 @@ def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
                 'sole_project': sole,
             }
             if ambiguous:
-                doubt = '金额同时等于同一项目多笔未结应收合计，请核实认领哪几笔'
+                doubt = '金额同时等于多笔未结应收合计，请核实认领哪几笔'
                 found.update(doubt=doubt, basis=f'{found["basis"]}；注意：{doubt}')
             return found
         if not exact:
@@ -430,18 +497,29 @@ def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
                 ]
                 if len(combos) == 1:
                     chosen, group_basis = combos[0], '金额等于该项目这几笔未结应收的唯一组合合计'
+                elif not combos and cross_all:
+                    chosen, group_basis = open_entries, '金额等于该客户跨项目全部未结应收合计'
+                elif not combos and cross_combo:
+                    chosen, group_basis = cross_combo, '金额等于该客户跨项目这几笔未结应收的唯一组合合计'
             if chosen:
-                proj = chosen[0][0].project
+                chosen_projects = {entry.project_id: entry.project for entry, _ in chosen}
                 titles = '、'.join(entry.title for entry, _ in chosen[:4]) + (
                     f' 等 {len(chosen)} 笔' if len(chosen) > 4 else ''
                 )
+                if len(chosen_projects) == 1:
+                    proj = next(iter(chosen_projects.values()))
+                    proj_id, proj_label = proj.pk, _label(proj)
+                    label = f'汇总认领到 {proj_label} 的 {len(chosen)} 笔应收（{left:.2f}）：{titles}'
+                else:
+                    proj_id, proj_label = None, '多个项目'
+                    label = f'跨项目汇总认领 {len(chosen)} 笔应收（{left:.2f}）：{titles}'
                 return {
                     'action': 'allocate_multi',
-                    'project': proj.pk,
-                    'project_label': _label(proj),
+                    'project': proj_id,
+                    'project_label': proj_label,
                     'target': None,
                     'items': [{'entry': entry.pk, 'amount': str(bal)} for entry, bal in chosen],
-                    'label': f'汇总认领到 {_label(proj)} 的 {len(chosen)} 笔应收（{left:.2f}）：{titles}',
+                    'label': label,
                     'basis': f'{basis}，{group_basis}',
                     'exact': True,
                     'sure': True,
@@ -451,6 +529,9 @@ def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
         found = _settlement(entries, left, basis, bool(named))
         if found:
             return {**found, 'exact': True, 'sole_project': sole}
+        pending = _pending_reconciliation(entries, left, basis, projects, sole)
+        if pending:
+            return pending
 
     if sole:
         project = next(iter(projects.values()))
@@ -461,6 +542,84 @@ def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
             'target': None,
             'label': f'归属 {_label(project)}（金额未对上具体款项，请人工认领）',
             'basis': basis,
+            'exact': False,
+            'sure': False,
+            'sole_project': sole,
+        }
+    return None
+
+
+def _pending_reconciliation(entries, left, basis, projects, sole):
+    """付款识别到供应商且金额对上待确认对账单或未对账采购应付时，给出待对账指引（不绕过「付款先对账」）。"""
+    if not entries:
+        return None
+    entry_ids = [entry.pk for entry in entries]
+    drafts = [
+        (statement, statement.approved_amount)
+        for statement in Reconciliation.objects.filter(
+            status='draft', kind__in=['settlement', 'prepayment'], entry_id__in=entry_ids
+        )
+        .select_related('entry__project', 'entry__purchase')
+        .order_by('pk')
+        if statement.approved_amount > 0
+    ]
+    matched_drafts = [row for row in drafts if row[1] == left]
+    if len(matched_drafts) != 1:
+        matched_drafts = (
+            drafts
+            if len(drafts) >= 2 and sum(amt for _, amt in drafts) == left
+            else (_only_combination(drafts, left) or [])
+        )
+    if matched_drafts:
+        codes = '、'.join(st.code for st, _ in matched_drafts[:4]) + (
+            f' 等 {len(matched_drafts)} 张' if len(matched_drafts) > 4 else ''
+        )
+        proj = next(iter(projects.values())) if sole else None
+        prefix = f'归属 {_label(proj)} · ' if proj else ''
+        return {
+            'action': '',
+            'project': proj.pk if proj else None,
+            'project_label': _label(proj) if proj else '多个项目',
+            'target': None,
+            'pending_reconciliation': True,
+            'guidance_link': '/finance?section=reconciliations',
+            'label': f'{prefix}待确认对账单：{codes}（{left:.2f}），请先确认对账单后再核销',
+            'basis': f'{basis}，金额与待确认付款对账单一致；确认对账单后即可自动核销',
+            'exact': False,
+            'sure': False,
+            'sole_project': sole,
+        }
+
+    open_payables = [
+        (entry, entry.amount - entry.credit_amount - entry.net_paid)
+        for entry in entries
+        if entry.purchase_id and (entry.amount - entry.credit_amount - entry.net_paid) > 0
+    ]
+    matched_entries = [row for row in open_payables if row[1] == left]
+    if len(matched_entries) != 1:
+        matched_entries = (
+            open_payables
+            if len(open_payables) >= 2 and sum(bal for _, bal in open_payables) == left
+            else (_only_combination(open_payables, left) or [])
+        )
+    if matched_entries:
+        codes = '、'.join(entry.purchase.code for entry, _ in matched_entries[:4]) + (
+            f' 等 {len(matched_entries)} 单' if len(matched_entries) > 4 else ''
+        )
+        any_monthly = any(getattr(entry.purchase, 'monthly_settled', False) for entry, _ in matched_entries)
+        guidance_link = '/purchases?section=monthly' if any_monthly else '/finance?section=entries'
+        step_hint = '请先在供应商月度对账确认后再核销' if any_monthly else '请先生成并确认付款对账单后再核销'
+        proj = next(iter(projects.values())) if sole else None
+        prefix = f'归属 {_label(proj)} · ' if proj else ''
+        return {
+            'action': '',
+            'project': proj.pk if proj else None,
+            'project_label': _label(proj) if proj else '多个项目',
+            'target': None,
+            'pending_reconciliation': True,
+            'guidance_link': guidance_link,
+            'label': f'{prefix}待先对账：{codes}（{left:.2f}），{step_hint}',
+            'basis': f'{basis}，金额与未对账采购应付一致；付款须先完成对账单确认',
             'exact': False,
             'sure': False,
             'sole_project': sole,
@@ -829,8 +988,8 @@ def confirm(actor, key, data):
     return {'count': len(done), 'done': done, 'failed': failed}
 
 
-def auto_preview(project_id=None, limit=AUTO_LIMIT):
-    """预览当前可一键自动入账的确定流水（sure=True）与存在疑点需人工核对的流水。"""
+def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
+    """预览当前可一键自动入账的确定流水（sure=True）、存在疑点、待先对账指引及联合结算/AI 状态。"""
     base = with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False)).filter(net_remaining__gt=0)
     if project_id:
         base = base.filter(project_id=project_id)
@@ -838,17 +997,35 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT):
     manual_count = base.filter(excluded).count()
     candidates = list(base.exclude(excluded).order_by('date', 'pk')[:limit])
     ctx = Context()
-    ready, doubt, seen_transfers = [], [], set()
+    ready, doubt, pending_rec, seen_transfers = [], [], [], set()
+    ready_ids = set()
     for bank in candidates:
         found = suggest(bank, ctx)
-        if not found or not found['action']:
+        if not found:
+            continue
+        if not found['action']:
+            if found.get('pending_reconciliation'):
+                pending_rec.append(
+                    {
+                        'id': bank.pk,
+                        'date': bank.date.isoformat(),
+                        'counterparty': bank.counterparty,
+                        'amount': str(bank.amount),
+                        'label': found['label'],
+                        'basis': found['basis'],
+                        'guidance_link': found.get('guidance_link', '/finance?section=reconciliations'),
+                    }
+                )
             continue
         if found['sure']:
             if found['action'] == 'internal_transfer':
                 pair = frozenset((bank.pk, found['target']))
                 if pair in seen_transfers:
+                    ready_ids.add(bank.pk)
                     continue
                 seen_transfers.add(pair)
+                ready_ids.add(found['target'])
+            ready_ids.add(bank.pk)
             ready.append(
                 {
                     'id': bank.pk,
@@ -872,13 +1049,33 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT):
                     'reason': found.get('doubt') or found['basis'],
                 }
             )
-    return {
+    unmatched_count = sum(1 for bank in candidates if bank.pk not in ready_ids)
+    result = {
         'ready_count': len(ready),
         'doubt_count': len(doubt),
         'manual_count': manual_count,
+        'pending_reconciliation_count': len(pending_rec),
+        'unmatched_count': unmatched_count,
         'ready': ready[:50],
         'doubt': doubt[:20],
+        'pending_reconciliation': pending_rec[:20],
     }
+    if include_extras:
+        from apps.core import ai
+
+        from . import smart_reconcile
+
+        combos = smart_reconcile.combo_candidates(project_id=project_id, limit=limit)
+        combo_bank_ids = {s['id'] for c in combos['ready'] for s in c['sources'] if s['kind'] == 'bank'}
+        result.update(
+            ai=ai.status(),
+            combo_ready_count=combos['ready_count'],
+            combo_doubt_count=combos['doubt_count'],
+            combo_ready=combos['ready'],
+            combo_doubt=combos['doubt'],
+            unmatched_count=max(0, unmatched_count - len(combo_bank_ids)),
+        )
+    return result
 
 
 def auto_apply(actor, key, data):
