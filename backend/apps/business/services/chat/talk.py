@@ -134,6 +134,10 @@ HELP = (
     ),
     (SALES, '**商机与合同交期**：新建销售 某某精机 视觉设备 2 台、SO2026001 交期改到 2027-01-15、我的销售单'),
     (ALL_ROLES, '**直接发文件**：PO2026001 图纸包、导出 A 项目 BOM 表、导出 某某供应商/客户 对账单'),
+    (
+        ALL_ROLES,
+        '**多轮补全与长尾办理**：新增/修改物料、改客户供应商联系人/账期、BOM 单行加料或改数量、任务改期换人、采购改价/补说明、提交反审或修改申请、重开项目；信息不全时自动追问，卡片未点前可直接说“数量改成 6 / 金额改成 35000”微调',
+    ),
     (ALL_ROLES, '**问操作**：审批到哪一步了，我按使用手册和公司技能告诉你'),
 )
 
@@ -165,12 +169,25 @@ def ask_again(text):
 
 def listen(user, words, before=()):
     """返回要回给本人的话；需要确认的另外建卡片。"""
-    from . import batch, customers, diagnose, files_ops, finance_ops, finder, fixes, hr_self, ops, reconcile, sales_ops
+    from . import (
+        batch,
+        customers,
+        diagnose,
+        files_ops,
+        finance_ops,
+        finder,
+        fixes,
+        hr_self,
+        longtail,
+        ops,
+        reconcile,
+        sales_ops,
+    )
 
     new = customers.SPOKEN.fullmatch(words.strip())
     if new:
         return customers.propose(user, new[1])
-    # 说得明白的不用经过 AI：批量批、撤销、自动/AI 对账、假期工资条与审批进度、查状态、文件直传、高频财务/销售/业务卡片、全单据直查。
+    # 说得明白的不用经过 AI：批量批、撤销、自动/AI 对账、假期工资条与审批进度、查状态、文件直传、财务/销售/高频与长尾业务卡片、全单据直查。
     direct = (
         batch.spoken(user, words)
         or fixes.spoken(user, words)
@@ -182,6 +199,7 @@ def listen(user, words, before=()):
         or finance_ops.spoken(user, words)
         or sales_ops.spoken(user, words)
         or ops.spoken(user, words)
+        or longtail.spoken(user, words)
         or finder.spoken(user, words)
     )
     if direct:
@@ -236,7 +254,11 @@ def listen(user, words, before=()):
             )
             continue
         if row['kind'] == 'do':
-            form = form or full
+            handled = longtail.from_do(user, full)
+            if handled:
+                replies.append(handled)
+            else:
+                form = form or full
             continue
         if row['kind'] == 'record':
             records.append(full)

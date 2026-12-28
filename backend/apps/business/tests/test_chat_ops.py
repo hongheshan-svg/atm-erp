@@ -18,6 +18,7 @@ from apps.business.models import (
     Delivery,
     Document,
     Entry,
+    Item,
     PartnerBankChange,
     Payment,
     PriceAgreement,
@@ -527,3 +528,117 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.bot.files.clear()
         self.assertIn('没有', self.say('member', f'导出 {self.customer.name} 对账单'))
         self.assertEqual(self.bot.files, [])
+
+    def test_phase3_multiturn_slots_card_revision_and_masterdata_bom(self):
+        # 1) 多轮槽位追问：新增物料缺规格 -> 追问 -> 回复规格 -> 确认建档；以及中途回复“取消”放弃。
+        ask_reply = self.say('manager', '新增物料 伺服电机')
+        self.assertIn('规格', ask_reply)
+        self.assertTrue(ChatItem.objects.filter(user=self.users['manager'], kind='slot', status='open').exists())
+        confirm_reply = self.say('manager', '400W-220V')
+        self.assertIn('确认', confirm_reply)
+        item_card = self.pending('manager', kind='newitem')
+        self.press('manager', item_card, 'ok')
+        created_item = Item.objects.get(name='伺服电机')
+        self.assertEqual(created_item.specification, '400W-220V')
+
+        self.say('manager', '新增物料 临时测试件')
+        cancel_reply = self.say('manager', '取消')
+        self.assertIn('先不办', cancel_reply)
+        self.assertFalse(Item.objects.filter(name='临时测试件').exists())
+
+        # 2) 修改物料安全库存 & 修改往来单位联系人/账期。
+        self.say('manager', f'把物料 {created_item.code} 的安全库存改成 15')
+        self.press('manager', self.pending('manager', kind='edititem'), 'ok')
+        created_item.refresh_from_db()
+        self.assertEqual(created_item.safety_stock, Decimal('15'))
+
+        self.say('purchaser', f'把 {self.supplier.name} 的联系人改成 赵工 13900139000')
+        self.press('purchaser', self.pending('purchaser', kind='editpartner'), 'ok')
+        self.supplier.refresh_from_db()
+        self.assertEqual((self.supplier.contact, self.supplier.phone), ('赵工', '13900139000'))
+
+        # 3) BOM 单行加料 + 确认前口语微调修正（“数量改成 6”自动作废旧卡、重出新卡）。
+        self.say('manager', f'给 {self.project.name} BOM 加 4 个 {self.item.name}')
+        old_bom_card = self.pending('manager', kind='bomrevise')
+        rev_reply = self.say('manager', '数量改成 6')
+        self.assertIn('6', rev_reply)
+        old_bom_card.refresh_from_db()
+        self.assertEqual(old_bom_card.status, ChatItem.Status.CLOSED)
+        new_bom_card = self.pending('manager', kind='bomrevise')
+        self.press('manager', new_bom_card, 'ok')
+        self.assertEqual(BOMLine.objects.get(project=self.project, item=self.item).quantity, Decimal('6'))
+
+    def test_phase3_tasks_po_amend_note_end_to_end_requests_and_reopen(self):
+        # 1) 任务改期（支持口语微调日期）与换执行人。
+        task = self.task('机械调试', role='member', days=5)
+        d1 = (self.today() + timedelta(days=10)).isoformat()
+        d2 = (self.today() + timedelta(days=12)).isoformat()
+        self.say('manager', f'把 机械调试 任务改到 {d1}')
+        self.say('manager', f'日期改成 {d2}')
+        self.press('manager', self.pending('manager', kind='taskresched'), 'ok')
+        task.refresh_from_db()
+        self.assertEqual(task.due_date.isoformat(), d2)
+
+        self.say('manager', f'把 机械调试 任务转给 {self.users["manager"].username}')
+        self.press('manager', self.pending('manager', kind='taskassign'), 'ok')
+        task.refresh_from_db()
+        self.assertEqual(task.assignee_id, self.users['manager'].pk)
+
+        # 2) 采购批准后降价改单 & 补充说明。
+        po, line = self._approved_po(qty='2', price='100')
+        self.say('purchaser', f'{po.code} 的 {self.item.name} 单价改成 85，供应商让利')
+        self.press('purchaser', self.pending('purchaser', kind='poamend'), 'ok')
+        line.refresh_from_db()
+        self.assertEqual(line.unit_price, Decimal('85'))
+
+        self.say('purchaser', f'给 {po.code} 补充说明：附带材质证明')
+        self.press('purchaser', self.pending('purchaser', kind='ponote'), 'ok')
+        po.refresh_from_db()
+        self.assertEqual(po.note, '附带材质证明')
+
+        # 3) 端到端企微闭环：采购提修改申请 -> 经理收第一期审批卡 -> 同意退回草稿。
+        po_sub = PurchaseOrder.objects.create(
+            code='POE2E01',
+            project=self.project,
+            supplier=self.supplier,
+            status='submitted',
+            due_date=self.today() + timedelta(days=5),
+            created_by=self.users['purchaser'],
+            updated_by=self.users['purchaser'],
+        )
+        PurchaseLine.objects.create(
+            purchase=po_sub,
+            item=self.item,
+            quantity=Decimal('2'),
+            unit_price=Decimal('50'),
+            created_by=self.users['purchaser'],
+            updated_by=self.users['purchaser'],
+        )
+        self.say('purchaser', f'{po_sub.code} 申请修改，数量填错')
+        self.press('purchaser', self.pending('purchaser', kind='reqchg'), 'ok')
+        approvals.ready(self.users['manager'], timezone.localtime())
+        self.press('manager', self.pending('manager', kind='pochange'), 'ok')
+        po_sub.refresh_from_db()
+        self.assertEqual(po_sub.status, 'draft')
+
+        # 4) 端到端企微闭环：仓库文字收货 -> 仓库提反审申请 -> 经理审批冲回。
+        supply.receive(
+            self.users['warehouse'],
+            str(uuid.uuid4()),
+            po.pk,
+            {'location': '主仓', 'new_location': True, 'lines': [{'line': line.pk, 'quantity': '2'}]},
+        )
+        self.say('warehouse', f'{po.code} 申请反审入库，收错数量')
+        self.press('warehouse', self.pending('warehouse', kind='reqrev'), 'ok')
+        approvals.ready(self.users['manager'], timezone.localtime())
+        self.press('manager', self.pending('manager', kind='poreversal'), 'ok')
+        line.refresh_from_db()
+        self.assertEqual(line.received_quantity, Decimal('0'))
+
+        # 5) 重新打开已结项项目。
+        self.project.status = 'closed'
+        self.project.save()
+        self.say('manager', f'重新打开 {self.project.name}，补登质保费用')
+        self.press('manager', self.pending('manager', kind='reopenproj'), 'ok')
+        self.project.refresh_from_db()
+        self.assertNotEqual(self.project.status, 'closed')

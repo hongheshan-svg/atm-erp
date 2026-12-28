@@ -31,6 +31,7 @@ from . import (
     finance_ops,
     hr_self,
     items,
+    longtail,
     materials,
     ops,
     outgoing,
@@ -39,6 +40,7 @@ from . import (
     reports,
     returns,
     sales_ops,
+    slots,
     talk,
     watch,
 )
@@ -50,11 +52,13 @@ assert (
     and files_ops
     and finance_ops
     and hr_self
+    and longtail
     and materials
     and ops
     and reconcile
     and returns
     and sales_ops
+    and slots
 )  # 导入时登记各种卡片
 logger = logging.getLogger(__name__)
 FOLLOW = timedelta(minutes=10)
@@ -301,7 +305,12 @@ def respond(user, message):
     if waiting:
         if short in {'取消', '算了'}:
             waiting.asking = ''
-            waiting.save(update_fields=['asking', 'updated_at'])
+            if waiting.kind == 'slot':
+                waiting.status = ChatItem.Status.CLOSED
+                waiting.result = '已取消。'
+                waiting.save(update_fields=['asking', 'status', 'result', 'updated_at'])
+            else:
+                waiting.save(update_fields=['asking', 'updated_at'])
             return '好的，先不办。'
         button = waiting.asking
         item, text, _ = items.press(user, waiting.pk, button, words=words)
