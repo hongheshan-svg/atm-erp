@@ -9,7 +9,7 @@ import { shrinkPhoto } from '../utils/photo'
 import { message, requestKey } from '../utils/request'
 
 // 财务确认月度对账后，在这里一次登记几种付款方式。只登记已经付出去的钱，不发起付款。
-const props = defineProps<{ supplier: number | string; month: string; name: string; kind?: string }>()
+const props = defineProps<{ supplier: number | string; month: string; name: string; kind?: string; purchases?: number[] }>()
 const emit = defineEmits<{ saved: [result: Row] }>()
 const PATH = '/business/reconciliations/supplier-monthly/payment/'
 const METHODS: Record<string, string> = { bank: '银行转账', bank_acceptance: '银行承兑', commercial_acceptance: '商业承兑', cash: '现金', other: '其他' }
@@ -30,8 +30,9 @@ async function load() {
 onMounted(load)
 read(`${PATH}read/`).then(status => { canRead.value = !!status?.ready && !!status.documents }).catch(() => {})
 
-const orders = computed(() => byDue(info.value?.orders || []))
-const available = computed(() => cents(info.value?.available))
+const inScope = (row: Row) => !props.purchases?.length || props.purchases.includes(row.purchase)
+const orders = computed(() => byDue((info.value?.orders || []).filter(inScope)))
+const available = computed(() => props.purchases?.length ? sum(orders.value.map(order => order.available)) : cents(info.value?.available))
 const total = computed(() => sum(lines.value.map(line => line.amount)))
 const planned = computed(() => sum(Object.values(amounts.value)))
 const isBill = (method: string) => ['bank_acceptance', 'commercial_acceptance'].includes(method)
@@ -106,7 +107,7 @@ function check(): string {
     if (line.method === 'bank' && !(line.account.trim() && line.reference.trim())) return `${where}：请填写付款账户和银行流水号，或选择已导入的银行流水。`
     if (isBill(line.method) && !line.reference.trim()) return `${where}：请填写票据号码，或选择已登记的票据。`
   }
-  if (total.value > available.value) return `合计超过还可以付的 ${money(info.value?.available)} 元。`
+  if (total.value > available.value) return `合计超过还可以付的 ${money(yuan(available.value))} 元。`
   for (const order of orders.value) {
     const value = String(amounts.value[order.reconciliation] ?? '').trim()
     if (value && !/^\d+(\.\d{1,2})?$/.test(value)) return `采购单 ${order.purchase_code}：金额格式不对。`
@@ -146,9 +147,10 @@ async function submit() {
 <template>
   <el-alert v-if="error" :title="`付款情况没有读到：${error}`" type="error" :closable="false" role="alert" />
   <section v-if="info && cents(info.approved) > 0n" class="supplier-payment" aria-label="本月付款情况">
-    <p><strong>付款情况</strong>：财务已确认 {{ money(info.approved) }} 元<template v-if="info.paid.length">，已付
+    <p><strong>整月付款情况</strong>：财务已确认 {{ money(info.approved) }} 元<template v-if="info.paid.length">，已付
       <template v-for="(row, index) in info.paid" :key="row.method">{{ index ? '、' : '' }}{{ row.label }} {{ money(row.amount) }}</template></template><template v-else>，还没有付款</template>，还可以付 <strong>{{ money(info.available) }}</strong> 元。</p>
-    <ul v-if="info.blocked.length" class="blocked"><li v-for="row in info.blocked" :key="row.reconciliation">{{ row.purchase_code }}（{{ money(row.available) }} 元）暂时不能付：{{ row.reason }}</li></ul>
+    <p v-if="purchases?.length">已选采购单可付 <strong>{{ money(yuan(available)) }}</strong> 元，登记付款仅分配至所选单据。</p>
+    <ul v-if="info.blocked.some(inScope)" class="blocked"><li v-for="row in info.blocked.filter(inScope)" :key="row.reconciliation">{{ row.purchase_code }}（{{ money(row.available) }} 元）暂时不能付：{{ row.reason }}</li></ul>
     <el-alert v-if="info.approval_notice" :title="info.approval_notice" type="warning" :closable="false" />
     <el-button v-if="orders.length" type="primary" @click="start">登记付款</el-button>
     <el-dialog v-model="open" :title="`登记付款 · ${name} · ${month}`" width="min(860px, 96vw)" :close-on-click-modal="false">

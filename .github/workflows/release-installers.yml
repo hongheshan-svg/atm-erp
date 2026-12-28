@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      omit_macos:
+        type: boolean
+        default: false
       ref:
         type: string
         default: ''
@@ -20,6 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        exclude: ${{ fromJSON(inputs.omit_macos && '[{"os":"macos-latest"}]' || '[]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -65,9 +69,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {platform: linux, arch: aarch64, runner: ubuntu-24.04-arm}
-          - {platform: macos, arch: x86_64, runner: macos-15-intel}
+        include: >-
+          ${{ fromJSON(inputs.omit_macos
+            && '[{"platform":"linux","arch":"aarch64","runner":"ubuntu-24.04-arm"}]'
+            || '[{"platform":"linux","arch":"aarch64","runner":"ubuntu-24.04-arm"},{"platform":"macos","arch":"x86_64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5

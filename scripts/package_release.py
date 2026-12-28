@@ -14,6 +14,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def release_platforms(tag):
+    """本次发行仅提供 Linux 和 Windows，其他版本默认仍为三平台。"""
+    return ('linux', 'windows') if tag == 'v1.8.120' else ('linux', 'macos', 'windows')
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
@@ -51,7 +56,7 @@ def build(tag, output, artifacts):
         shutil.rmtree(source / "frontend/node_modules")
         compose_template = (source / 'docker-compose.yml').read_text()
         for mode in ("native", "docker"):
-            for platform in ("macos", "linux", "windows"):
+            for platform in release_platforms(tag):
                 for folder in ('wheelhouse', 'images'):
                     shutil.rmtree(source / folder, ignore_errors=True)
                 name = f"atm-erp-{tag}-{platform}-{mode}"

@@ -143,7 +143,9 @@ class SupplierMonthlyView(PermissionMixin, APIView):
             report = monthly.summary(request.user, supplier, month, kind)
             return Response({**report, 'details': monthly.detail_rows(request.user, supplier, month, report['kind'])})
         report = monthly.summary(request.user, supplier, month, kind)
-        return Response({**report, 'statement': monthly.statement_of(report['supplier'], month, report['kind'])})
+        visible = {row['purchase'] for row in report['rows']}
+        state = monthly.statement_of(report['supplier'], month, report['kind'], visible=visible)
+        return Response({**report, 'statement': state})
 
     def post(self, request):
         from ..services import monthly

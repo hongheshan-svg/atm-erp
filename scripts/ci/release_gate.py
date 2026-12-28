@@ -12,6 +12,7 @@ from pathlib import Path
 
 from scripts.ci.impact import plan, version_only_paths
 from scripts.ci.reuse_native_wheels import INPUTS, reusable_asset
+from scripts.package_release import release_platforms
 
 # 预检一次要并发查询约 200 次运行的任务列表，GitHub 偶发 502/503/504 或断连会让整次发版失败（v1.8.42、v1.8.45
 # 都因此重跑）。只重试服务端与网络错误，按 2、4、8 秒退避；404、权限等 4xx 及其他错误仍直接失败。
@@ -142,7 +143,8 @@ def preflight(tag, repository, force=False):
         'validate': str(run is None).lower(),
         'reused_run': str(run or ''),
         'base': base,
-        'macos_wheels': reusable_wheels(base, commit, published),
+        'platforms': json.dumps(release_platforms(tag)),
+        'macos_wheels': reusable_wheels(base, commit, published) if 'macos' in release_platforms(tag) else '',
         'validation': 'release',
         'fingerprint': scope['fingerprint'],
         'changed_modules': ','.join(scope['modules']),

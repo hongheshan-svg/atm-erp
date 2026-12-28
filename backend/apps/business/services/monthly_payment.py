@@ -86,6 +86,7 @@ def options(user, supplier, month, kind=''):
         row = {
             'reconciliation': statement.pk,
             'code': statement.code,
+            'purchase': entry.purchase_id,
             'purchase_code': entry.purchase.code,
             'project': entry.project_id,
             'project_name': entry.project.name,

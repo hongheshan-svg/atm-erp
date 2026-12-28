@@ -35,6 +35,9 @@ on:
         default: false
   workflow_call:
     inputs:
+      omit_macos:
+        type: boolean
+        default: false
       ref:
         type: string
         default: ''
@@ -138,6 +141,7 @@ jobs:
     if: needs.plan.outputs.installers == 'true'
     uses: ./.github/workflows/release-installers.yml
     with:
+      omit_macos: ${{ inputs.suite == 'release' && inputs.omit_macos == true }}
       ref: ${{ inputs.ref || github.ref }}
   gate:
     name: CI gate

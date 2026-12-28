@@ -353,7 +353,7 @@ class WorkflowCostTests(unittest.TestCase):
         workflow = (WORKFLOWS / 'release-installers.yml').read_text()
         self.assertIn('os: [ubuntu-latest, macos-latest, windows-latest]', workflow)
         covered = {('linux', 'x86_64'), ('macos', 'arm64'), ('windows', 'amd64')}
-        covered |= set(re.findall(r'\{platform: (\w+), arch: (\w+), runner: [\w.-]+\}', workflow))
+        covered |= set(re.findall(r'"platform":"(\w+)","arch":"(\w+)","runner":"[\w.-]+"', workflow))
         self.assertEqual(covered, {(name, arch) for name, arches in WHEELS.items() for arch in arches})
 
     def test_release_images_read_the_warm_main_cache_and_do_not_export(self):

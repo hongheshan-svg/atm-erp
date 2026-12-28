@@ -31,6 +31,7 @@ jobs:
       commit: ${{ steps.check.outputs.commit }}
       validate: ${{ steps.check.outputs.validate }}
       base: ${{ steps.check.outputs.base }}
+      platforms: ${{ steps.check.outputs.platforms }}
       macos_wheels: ${{ steps.check.outputs.macos_wheels }}
     steps:
       - uses: actions/checkout@v5
@@ -57,6 +58,7 @@ jobs:
       suite: release
       base: ${{ needs.preflight.outputs.base }}
       browser_projects: both
+      omit_macos: ${{ !contains(fromJSON(needs.preflight.outputs.platforms), 'macos') }}
   images:
     needs: [preflight, validate]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && ((needs.preflight.outputs.validate == 'true' && needs.validate.result == 'success') || (needs.preflight.outputs.validate == 'false' && needs.validate.result == 'skipped')) }}
@@ -129,16 +131,13 @@ jobs:
     needs: preflight
     # macOS 运行器经常排不上队：依赖清单与打包脚本自上一正式版以来没有变化时，沿用上一版已在 macOS 上验证过的
     # wheel（核对来源与逐个校验值），不占用 macOS 运行器；有变化或上一版没有该安装包时照常构建并离线安装验证。
-    runs-on: ${{ matrix.platform == 'macos' && needs.preflight.outputs.macos_wheels != '' && 'ubuntu-latest' || matrix.runner }}
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && needs.preflight.outputs.macos_wheels == '' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 10
     env:
       REUSE: ${{ matrix.platform == 'macos' && needs.preflight.outputs.macos_wheels || '' }}
     strategy:
       matrix:
-        include:
-          - {platform: linux, runner: ubuntu-latest}
-          - {platform: macos, runner: macos-latest}
-          - {platform: windows, runner: windows-latest}
+        platform: ${{ fromJSON(needs.preflight.outputs.platforms) }}
     steps:
       - uses: actions/checkout@v5
         with: {ref: '${{ needs.preflight.outputs.commit }}'}

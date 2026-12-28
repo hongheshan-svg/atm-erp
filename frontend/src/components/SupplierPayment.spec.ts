@@ -13,8 +13,8 @@ const info = {
   banks: [{ id: 7, date: '2026-12-01', reference: 'B-7', account: '****0379', project: null, remaining: '300.00' }],
   bills: [{ id: 9, date: '2026-12-02', method: 'bank_acceptance', reference: 'N-9', project: null, remaining: '200.00' }],
 }
-const start = async () => {
-  const wrapper = mount(SupplierPayment, { props: { supplier: 3, month: '2026-12', name: '甲' }, global: { plugins: [ElementPlus], stubs: { ElDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot /><slot name="footer" /></div>' } } } })
+const start = async (purchases?: number[]) => {
+  const wrapper = mount(SupplierPayment, { props: { purchases, supplier: 3, month: '2026-12', name: '甲' }, global: { plugins: [ElementPlus], stubs: { ElDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot /><slot name="footer" /></div>' } } } })
   await flushPromises()
   await press(wrapper, '登记付款')
   return wrapper
@@ -23,6 +23,15 @@ type Panel = Awaited<ReturnType<typeof start>>
 const press = async (wrapper: Panel, text: string) => { await wrapper.findAll('button').find(b => b.text() === text)!.trigger('click'); await flushPromises() }
 
 beforeEach(() => { vi.resetAllMocks(); vi.mocked(read).mockResolvedValue(info); vi.mocked(write).mockResolvedValue({ paid_total: '500.00', methods: [], orders: 2 }) })
+
+it('勾选一张 PO 付款时不将金额分给其他到期更早的采购单', async () => {
+  vi.mocked(read).mockResolvedValue({ ...info, orders: info.orders.map(row => ({ ...row, purchase: 100 + row.reconciliation })) })
+  const wrapper = await start([101])
+  expect(wrapper.text()).toContain('已选采购单可付 200.00')
+  expect(wrapper.find('[aria-label="PO-1 本次付款"]').exists()).toBe(true)
+  expect(wrapper.find('[aria-label="PO-2 本次付款"]').exists()).toBe(false)
+  wrapper.unmount()
+})
 
 it('按收货批次的到期先后分配，不够时后到期的先留着', () => {
   expect(allocate(info.orders, 48000n)).toEqual({ 1: '180.00', 2: '300.00' })

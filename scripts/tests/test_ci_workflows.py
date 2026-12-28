@@ -498,7 +498,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         scope = self.release_plan('backend/apps/business/services/supply.py')
         self.assertEqual(scope['mode'], 'release')
         self.assertEqual(set(scope['backend_targets']), {t for group in TARGETS.values() for t in group})
-        units = {str(p.relative_to(ROOT / 'frontend')) for p in (ROOT / 'frontend/src').rglob('*.spec.ts')}
+        units = {p.relative_to(ROOT / 'frontend').as_posix() for p in (ROOT / 'frontend/src').rglob('*.spec.ts')}
         self.assertEqual(set(scope['frontend_tests']), units)
         self.assertTrue(scope['ops'])
         self.assertFalse(scope['ota'] or scope['installers'])
@@ -622,6 +622,15 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 patch.object(package_release.subprocess, 'run', side_effect=run),
             ):
                 package_release.build('v2.0.0', output, artifacts)
+                real_run(['git', 'tag', 'v1.8.120'], cwd=repo, check=True)
+                limited = temporary / 'limited'
+                package_release.build('v1.8.120', limited, artifacts)
+                assets = verify(limited, 'v1.8.120', commit)
+                self.assertEqual(len(assets), 5)
+                self.assertFalse(any('macos' in name for name in assets))
+                (limited / 'atm-erp-v1.8.120-macos-native.zip').touch()
+                with self.assertRaises(ValueError):
+                    verify(limited, 'v1.8.120', commit)
             self.assertEqual(len(verify(output, 'v2.0.0', commit)), 7)
             with zipfile.ZipFile(output / 'atm-erp-v2.0.0-linux-docker.zip') as archive:
                 manifest = json.loads(archive.read('atm-erp-v2.0.0-linux-docker/INSTALL-MANIFEST.json'))
@@ -794,7 +803,7 @@ class ReusedWheelTests(unittest.TestCase):
             self.assertEqual(extract(path, self.tag, 'commit', digest, output), {'arm64': 1, 'x86_64': 1})
             self.assertEqual((output / 'macos/arm64/a-1-py3-none-any.whl').read_bytes(), b'arm64')
             self.assertEqual(
-                {str(p.relative_to(output)) for p in output.rglob('*') if p.is_file()},
+                {p.relative_to(output).as_posix() for p in output.rglob('*') if p.is_file()},
                 {
                     f'macos/{arch}/{name}'
                     for arch in ('arm64', 'x86_64')

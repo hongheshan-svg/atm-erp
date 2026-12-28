@@ -27,6 +27,30 @@ const button = (wrapper: ReturnType<typeof mountPanel>, text: string) => wrapper
 beforeEach(() => { vi.resetAllMocks(); vi.mocked(read).mockResolvedValue(overview) })
 afterEach(() => { user.value = null; document.body.innerHTML = '' })
 
+it('明细勾选跨项目多张采购单，按分核对，切换报告清空选择', async () => {
+  user.value = { role: 'purchaser' }
+  const detail = { supplier: 1, kind: 'standard', kind_label: '标准件', month: '2026-12', through: '2026-12-16',
+    totals: amounts, statement: overview.rows[0], snapshot_hash: 'month-v1',
+    rows: ['15600.10', '698.20', '50000.00'].map((value, i) => ({
+      ...amounts, purchase: 40 + i, entry: 10 + i, project_name: '项目' + i, code: 'PO-' + i, received: value, closing: value,
+    })) }
+  vi.mocked(read).mockImplementation(async (path, params) => path === PATH ? (params as { supplier?: number }).supplier ? detail : overview : { name: '甲供应商' })
+  const w = mountPanel()
+  await flushPromises()
+  await button(w, '查看明细')[0]!.trigger('click')
+  await flushPromises()
+  for (const i of [0, 1]) await w.get('[aria-label="选择 PO-' + i + '"]').setValue(true)
+  expect(w.text()).toContain('已选 2 / 3 单')
+  await button(w, '对账所选 PO')[0]!.trigger('click')
+  const cmd = w.getComponent(ActionDialog).props('command') as Command
+  expect(cmd.notice?.text).toContain('16,298.30')
+  expect(cmd.prepare!({})).toMatchObject({ purchases: [40, 41], expected_snapshot: 'month-v1' })
+  await w.get('input[type=month]').setValue('2026-10')
+  expect(w.text()).not.toContain('已选 2')
+  expect(w.getComponent(ActionDialog).props('command')).toBeNull()
+  w.unmount()
+})
+
 it('不选供应商列出当月全部供应商，采购核对后完成对账', async () => {
   user.value = { id: 1, roles: ['purchaser'] }
   const wrapper = mountPanel()

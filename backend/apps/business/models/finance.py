@@ -138,6 +138,8 @@ class SupplierStatement(LedgerModel):
     closing = money()
     # 当月净付款中不是按本月对账单支付的部分：按本月对账单付款是对账的正常结果，不算对账后有变动。
     paid_outside = money()
+    # 分批对账按采购单保存收退货和外部付款快照。空字典沿用旧版整月核对。
+    order_checks = models.JSONField(default=dict, blank=True)
     # 对账确认、当时还没开票的金额，即供应商应开票金额；为空表示旧版本登记。
     uninvoiced = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     reason = models.CharField(max_length=500)

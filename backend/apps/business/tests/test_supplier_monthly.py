@@ -300,6 +300,51 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.assertEqual(self.get('finance', PATH, {'month': last_month})['rows'][0]['uninvoiced'], '200.00')
         self.assertEqual(self.row()['uninvoiced'], '300.00')
 
+    def test_partial_po_check_batches_gate_invoices_and_settlements(self):
+        a, b, c = self.received(), self.received(self.active_project(), '3'), self.received(self.active_project(), '1')
+        params = {'supplier': self.supplier.pk, 'month': self.month}
+        report = self.get('purchaser', PATH, params)
+        first = {**params, 'purchases': [a.pk, b.pk], 'expected_snapshot': report['snapshot_hash']}
+        self.post('finance', PATH + 'check/', first, status=403)
+        self.post('purchaser', PATH + 'check/', {**first, 'purchases': []}, status=400)
+        for bad in ([a.pk, a.pk], [a.pk, 999999]):
+            self.post('purchaser', PATH + 'check/', {**first, 'purchases': bad}, status=409)
+        self.assertEqual(self.post('purchaser', PATH + 'check/', first)['to_invoice'], '500.00')
+        self.post('purchaser', PATH + 'check/', first, status=409)
+        self.assertEqual(self.row()['status'], 'partial')
+        self.assertEqual(monthly.confirmed_uninvoiced(self.supplier.pk), [(self.month, {a.pk: 200, b.pk: 300})])
+        detail = self.get('finance', PATH, params)
+        self.assertEqual(detail['statement']['checked_purchases'], sorted([a.pk, b.pk]))
+        self.confirm(status=409)
+        self.post('finance', 'reconciliations/', self.single(c, settlement_month=self.month), status=409)
+        self.post('finance', PATH, {**first, 'counterparty_balance': '600'}, status=409)
+        self.post('finance', PATH, {**first, 'purchases': [a.pk, c.pk], 'counterparty_balance': '300'}, status=409)
+        self.assertFalse(Reconciliation.objects.exists())
+        result = self.post('finance', PATH, {**first, 'counterparty_balance': '500'})
+        self.assertEqual(len(result['reconciliations']), 2)
+        self.assertSetEqual(set(Reconciliation.objects.values_list('entry_id', flat=True)), {a.entry.pk, b.entry.pk})
+        second = {**first, 'purchases': [c.pk]}
+        self.assertEqual(self.post('purchaser', PATH + 'check/', second)['to_invoice'], '100.00')
+        self.assertEqual(self.row()['status'], 'confirmed')
+        self.post('finance', PATH, {**second, 'counterparty_balance': '100'})
+        self.assertEqual(Reconciliation.objects.count(), 3)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_changed_order_does_not_invalidate_unrelated_po(self):
+        a, b = self.received(), self.received(self.active_project())
+        params = {'supplier': self.supplier.pk, 'month': self.month}
+        detail = self.get('purchaser', PATH, params)
+        first = {**params, 'purchases': [a.pk, b.pk], 'expected_snapshot': detail['snapshot_hash']}
+        self.post('purchaser', PATH + 'check/', first)
+        self.receive(a, '1')
+        self.post('purchaser', PATH + 'check/', first, status=409)
+        report = self.get('finance', PATH, params)
+        self.assertEqual(report['statement']['status'], 'changed')
+        self.assertEqual(report['statement']['checked_purchases'], [b.pk])
+        self.assertEqual(monthly.confirmed_uninvoiced(self.supplier.pk), [(self.month, {b.pk: 200})])
+        self.post('purchaser', PATH + 'uncheck/', {**params, 'reason': '撤销本月核对'})
+        self.assertEqual(self.row()['status'], 'pending')
+
     def test_finance_confirms_only_after_purchasing_has_checked(self):
         purchase = self.received()
         self.confirm(status=409)

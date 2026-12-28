@@ -10,13 +10,12 @@ import zipfile
 from pathlib import Path
 
 from scripts.ci.release_gate import api, git
+from scripts.package_release import release_platforms
 
 
 def verify(folder, tag, commit):
     names = {
-        f'atm-erp-{tag}-{platform}-{mode}.zip'
-        for platform in ('linux', 'macos', 'windows')
-        for mode in ('docker', 'native')
+        f'atm-erp-{tag}-{platform}-{mode}.zip' for platform in release_platforms(tag) for mode in ('docker', 'native')
     }
     checksum = folder / f'atm-erp-{tag}-SHA256SUMS.txt'
     listed = {}
@@ -25,8 +24,8 @@ def verify(folder, tag, commit):
         if name in listed:
             raise ValueError('校验清单中存在重复条目')
         listed[name] = digest
-    if set(listed) != names:
-        raise ValueError('安装包数量必须正好为六个')
+    if set(listed) != names or {path.name for path in folder.glob('*.zip')} != names:
+        raise ValueError(f'必须包含本次发布指定的 {len(names)} 个安装包，且与校验清单一致')
     for name, digest in listed.items():
         path = folder / name
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
@@ -94,7 +93,7 @@ def main():
         raise ValueError('当前检出必须正好是该 tag 对应的提交')
     expected = verify(args.folder, args.tag, commit)
     if not args.upload:
-        print('六个安装包与 SHA256 清单校验通过')
+        print(f'{len(expected) - 1} 个安装包与 SHA256 清单校验通过')
         return
     repository = os.environ['GITHUB_REPOSITORY']
     releases = api(f'repos/{repository}/releases?per_page=100')

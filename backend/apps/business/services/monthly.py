@@ -225,7 +225,10 @@ def confirmed_uninvoiced(supplier):
     result, taken = [], {}
     for statement in reversed(statements):
         facts = purchase_facts(statement.month, supplier, statement.kind)
-        if statement_state(statement, supplier_totals(facts.values()).get(supplier))['status'] != 'confirmed':
+        if statement.order_checks:
+            valid = valid_orders(statement, facts)
+            facts = {pk: row for pk, row in facts.items() if pk in valid}
+        elif statement_state(statement, supplier_totals(facts.values()).get(supplier))['status'] != 'confirmed':
             continue
         shares = {}
         for pk, row in facts.items():
@@ -295,21 +298,47 @@ def live_statements(month):
     return SupplierStatement.objects.filter(month=month, void_reason='').select_related('created_by')
 
 
-def _state(statement, own, both):
-    """一类的对账状态；own 是这一类的合计，both 是两类合计（分类以前合在一起对的账按它核对）。"""
+def order_hash(row):
+    return fingerprint({k: format(row[k], '.2f') for k in ('opening', 'received', 'returned', 'paid_outside')})
+
+
+def valid_orders(statement, facts):
+    return {
+        pk
+        for pk, row in facts.items()
+        if any(row[k] for k in FACTS) and statement.order_checks.get(str(pk)) == order_hash(row)
+    }
+
+
+def _state(statement, own, both, facts, *, visible=None):
+    if statement and statement.order_checks:
+        valid = valid_orders(statement, facts)
+        status = 'confirmed' if own and len(valid) == own['orders'] else 'partial'
+        if len(valid) != len(statement.order_checks):
+            status = 'changed'
+        result = {
+            **statement_state(statement, own),
+            'status': status,
+            'status_label': '部分已对账' if status == 'partial' else STATEMENT_LABELS[status],
+        }
+        if visible is not None:
+            result['checked_purchases'] = sorted(valid & visible)
+        return result
+    # 分类前的整月登记须按两类合计核对。
     if statement is None or statement.kind:
         return statement_state(statement, own)
     # 合对的未开票金额包含另一类，不单独显示。
     return {**statement_state(statement, both), 'check_hash': check_hash(own), 'checked_uninvoiced': None}
 
 
-def statement_of(supplier, month, kind):
+def statement_of(supplier, month, kind, *, visible=None):
     """一家供应商一类采购的对账状态；按全部项目判断，不受查看人项目范围影响。"""
-    facts = purchase_facts(month, supplier).values()
-    own = supplier_totals(row for row in facts if row['kind'] == kind).get(supplier)
+    facts = purchase_facts(month, supplier)
+    own_rows = {pk: row for pk, row in facts.items() if row['kind'] == kind}
+    own = supplier_totals(own_rows.values()).get(supplier)
     # 倒序时按类别对的排在前面，分类以前合对的（类别为空）垫底。
     statement = live_statements(month).filter(supplier_id=supplier, kind__in=[kind, '']).order_by('-kind').first()
-    return _state(statement, own, supplier_totals(facts).get(supplier))
+    return _state(statement, own, supplier_totals(facts.values()).get(supplier), own_rows, visible=visible)
 
 
 def kinds_present(user, supplier, month):
@@ -332,9 +361,16 @@ def kind_for(user, supplier, month, value, *, strict=False):
     return (present or buy_kinds.kinds_of(user))[0]
 
 
-def require_checked(supplier, month, kind):
+def require_checked(supplier, month, kind, purchases=None):
     """月结付款依据以采购完成对账为前提；调用前须已锁定相关项目。"""
-    status = statement_of(supplier, month, kind)['status']
+    state = statement_of(supplier, month, kind, visible=purchases)
+    status = state['status']
+    if purchases and 'checked_purchases' in state:
+        if set(state['checked_purchases']) == purchases:
+            return
+        raise Conflict('所选采购单尚未对账或对账后有变动，请采购先核对这些 PO。')
+    if status == 'partial':
+        raise Conflict('本月仅部分对账，请勾选已对账的 PO 或等待采购完成其余对账。')
     if status == 'pending':
         raise Conflict(
             f'采购尚未完成该供应商 {month} {buy_kinds.LABELS[kind]}的对账，请采购核对收货、退货并点「对账」后再确认。'
@@ -347,7 +383,11 @@ def overview(user, month):
     """当月有往来或仍有余额的全部供应商；金额按查看人可读项目汇总，对账状态按全部项目判断。"""
     require_role(user, PURCHASE_MONEY_READERS)
     _, end = bounds(month)
-    purchases = list(purchase_facts(month).values())
+    facts = purchase_facts(month)
+    purchases = list(facts.values())
+    grouped = {}
+    for pk, row in facts.items():
+        grouped.setdefault((row['supplier'], row['kind']), {})[pk] = row
 
     def pair(facts):
         return facts['supplier'], facts['kind']
@@ -380,7 +420,12 @@ def overview(user, month):
             'orders': total['orders'],
             'active': total['activity'] > 0,
             **{key: format(total[key], '.2f') for key in (*FACTS, 'closing', *INVOICING)},
-            **_state(statements.get((pk, kind)) or statements.get((pk, '')), everything[pk, kind], both.get(pk)),
+            **_state(
+                statements.get((pk, kind)) or statements.get((pk, '')),
+                everything[pk, kind],
+                both.get(pk),
+                grouped[pk, kind],
+            ),
         }
         for (pk, kind), total in visible.items()
     ]
@@ -744,7 +789,19 @@ def lock_projects(supplier):
     list(Project.objects.filter(pk__in=project_ids).select_for_update().order_by('pk'))
 
 
-def mark(user, supplier, month, kind, totals, reason):
+def selected_orders(data, report):
+    if 'purchases' not in data:
+        return None
+    values = data['purchases']
+    if not isinstance(values, list) or not 1 <= len(values) <= 200:
+        raise ValidationError({'purchases': '请勾选 1 至 200 张采购单。'})
+    chosen = {identity(v, 'purchases') for v in values}
+    if len(chosen) != len(values) or not chosen.issubset(row['purchase'] for row in report['rows']):
+        raise Conflict('所选采购单重复或不在当前供应商、月份、采购类别及可见项目内，请刷新。')
+    return chosen
+
+
+def mark(user, supplier, month, kind, totals, reason, checks=None):
     """登记已对账；同月同类原有标记（含分类以前合对的）作废留痕，以本次核对的金额为准。"""
     SupplierStatement.objects.filter(supplier_id=supplier, month=month, kind__in=[kind, ''], void_reason='').update(
         void_reason='重新对账', updated_by=user, updated_at=timezone.now()
@@ -754,6 +811,7 @@ def mark(user, supplier, month, kind, totals, reason):
             supplier_id=supplier,
             month=month,
             kind=kind,
+            order_checks=checks or {},
             **{field: totals[field] for field in (*FACTS, 'closing', 'paid_outside', 'uninvoiced')},
             reason=reason,
         ),
@@ -768,24 +826,43 @@ def check(actor, key, data):
     """
 
     def execute(user):
-        fields(data, {'supplier', 'month', 'kind', 'expected_snapshot', 'reason'})
+        fields(data, {'supplier', 'month', 'kind', 'expected_snapshot', 'reason', 'purchases'})
         reason = text(data, 'reason', default='')
         supplier = identity(data.get('supplier'), 'supplier')
         month = text(data, 'month', maximum=7)
         lock_projects(supplier)
         kind = kind_for(user, supplier, month, data.get('kind'), strict=True)
-        totals = supplier_totals(purchase_facts(month, supplier, kind).values()).get(supplier)
+        facts = purchase_facts(month, supplier, kind)
+        chosen, checks = None, {}
+        if 'purchases' in data:
+            report = summary(user, supplier, month, kind)
+            if data.get('expected_snapshot') != report['snapshot_hash']:
+                raise Conflict('采购单明细或金额已变化，请刷新后重新勾选。')
+            chosen = selected_orders(data, report)
+            prior = live_statements(month).filter(supplier_id=supplier, kind__in=[kind, '']).order_by('-kind').first()
+            if prior and not prior.kind:
+                raise Conflict('旧版合并对账请先由采购经理撤销，再分批对账。')
+            valid = valid_orders(prior, facts) if prior and prior.order_checks else set()
+            if prior and not prior.order_checks and statement_of(supplier, month, kind)['status'] == 'confirmed':
+                raise Conflict('本月已经完成整月对账，请刷新。')
+            if valid & chosen:
+                raise Conflict('所选 PO 已有对账记录，请刷新后只勾选待对账的 PO。')
+            checks = {str(pk): order_hash(facts[pk]) for pk in chosen | valid}
+        totals = supplier_totals(facts.values()).get(supplier)
         if totals is None:
             raise Conflict('该供应商本月没有收退货、付款或期初余额可核对。')
-        if data.get('expected_snapshot') != check_hash(totals):
+        if chosen is None and data.get('expected_snapshot') != check_hash(totals):
             raise Conflict('收退货或付款已变化，请刷新后重新核对。')
         from .invoices import link_waiting
 
         reason = reason or '收货、退货与供应商账单核对无误'
-        statement = mark(user, supplier, month, kind, totals, reason)
+        if chosen:
+            cumulative = supplier_totals(facts[int(pk)] for pk in checks)[supplier]
+            totals = supplier_totals(facts[pk] for pk in chosen)[supplier]
+        statement = mark(user, supplier, month, kind, cumulative if chosen else totals, reason, checks)
         linked = link_waiting(user, supplier)
-        after = supplier_totals(purchase_facts(month, supplier, kind).values()) if linked else {}
-        left = after[supplier]['uninvoiced'] if linked else None
+        after = purchase_facts(month, supplier, kind) if linked else facts
+        left = sum((r['uninvoiced'] for pk, r in after.items() if chosen is None or pk in chosen), ZERO)
         done = audit(
             user,
             'supplier.monthly_check',
@@ -796,9 +873,10 @@ def check(actor, key, data):
             closing=str(totals['closing']),
             uninvoiced=str(totals['uninvoiced']),
             linked_invoices=linked,
+            purchases=sorted(chosen or []),
             reason=reason,
         )
-        return {**done, 'linked': linked, 'to_invoice': f'{totals["uninvoiced"] if left is None else left:.2f}'}
+        return {**done, 'linked': linked, 'to_invoice': f'{left:.2f}'}
 
     return perform(
         actor=actor,
@@ -862,7 +940,7 @@ def confirm(actor, key, data):
     from . import reconciliation
 
     def execute(user):
-        fields(data, {'supplier', 'month', 'kind', 'expected_snapshot', 'counterparty_balance', 'reason'})
+        fields(data, {'supplier', 'month', 'kind', 'expected_snapshot', 'counterparty_balance', 'reason', 'purchases'})
         reason = text(data, 'reason', default='') or '月结确认'
         supplier = identity(data.get('supplier'), 'supplier')
         lock_projects(supplier)
@@ -870,6 +948,14 @@ def confirm(actor, key, data):
         report = summary(user, data.get('supplier'), data.get('month'), kind)
         if data.get('expected_snapshot') != report['snapshot_hash']:
             raise Conflict('收退货或资金事实已变化，请重新查询月度对账。')
+        chosen = selected_orders(data, report)
+        if chosen:
+            rows = [row for row in report['rows'] if row['purchase'] in chosen]
+            report = {
+                **{key: report[key] for key in ('supplier', 'month', 'kind', 'kind_label', 'through', 'snapshot_hash')},
+                'rows': rows,
+                'totals': {key: str(sum(Decimal(row[key]) for row in rows)) for key in report['totals']},
+            }
         if reconciliation.signed_number(data.get('counterparty_balance'), 'counterparty_balance') != Decimal(
             report['totals']['closing']
         ):
@@ -877,7 +963,7 @@ def confirm(actor, key, data):
         created, no_invoice = [], False
         if not report['rows']:
             raise Conflict('该供应商本月没有收退货、付款或期初余额可核对。')
-        require_checked(supplier, report['month'], kind)
+        require_checked(supplier, report['month'], kind, chosen)
         has_advances = any(Decimal(row['closing']) < 0 for row in report['rows'])
         advance_count = sum(1 for row in report['rows'] if Decimal(row['closing']) < 0)
         for row in report['rows']:
