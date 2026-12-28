@@ -114,14 +114,14 @@ export async function reconciliationCommand(entry: Row, prepayment = false): Pro
       { key: 'basis', label: '合同编号及付款条款依据', optional: !prepayment },
       { key: 'document', label: '对账或合同附件', type: 'select', upload: { context: { project: entry.project }, category: 'receipt' }, optional: true, options: docs.map(d => ({ value: d.id, label: d.original_name })) }, optionalReason(undefined, '选填；不填按「发起对账」记录')],
     initial: { counterparty_balance: String(entry.balance), approved_amount: String(entry.balance).replace(/^-/, '') },
-    prepare: data => ({ ...data, entry: entry.id, kind }), notice: { type: 'info', text: prepayment ? '预付款必须填写合同依据，由项目经理或管理员核准。未收货部分不能通过普通对账付款。' : '保存原业务快照供核对。普通采购付款额度受已收货净额约束；差异须回到原业务纠正。生成后仍需财务确认。' } }
+    prepare: data => ({ ...data, entry: entry.id, kind }), notice: { type: 'info', text: prepayment ? '预付款必须填写合同依据，由项目经理或总经理核准。未收货部分不能通过普通对账付款。' : '保存原业务快照供核对。普通采购付款额度受已收货净额约束；差异须回到原业务纠正。生成后仍需财务确认。' } }
 }
 // 未被认领、匹配、退回占用的流水才能调整归属项目（与作废误录同一口径）。
 const untouched = (r: Row) => !r.void_reason && Number(r.remaining_amount) === Math.abs(Number(r.amount))
 export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'bank-accounts') return finance() ? ['编辑'] : []
   if (resource === 'reconciliations') return ['查看对账明细',
-    ...(r.status === 'draft' && r.valid && (r.kind === 'prepayment' ? can(['admin', 'general_manager', 'manager']) : finance()) ? ['确认对账'] : []),
+    ...(r.status === 'draft' && r.valid && (r.kind === 'prepayment' ? can(['general_manager', 'manager']) : can(['finance'])) ? ['确认对账'] : []),
     ...(r.status !== 'void' && finance() ? ['作废对账'] : [])]
   if (!finance()) return []
   return ['查看银行明细', ...(r.suggestion?.action ? ['确认匹配建议'] : []), ...(untouched(r) ? ['调整归属项目'] : []), ...(!r.void_reason ? [
@@ -158,14 +158,13 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     return command
   }
   if (name === '确认对账') {
-    // 服务端只对预付款核准做申请人分离：生成人本人确认时管理员须写例外原因，其他岗位直接拒绝。前端仅提前提示。
+    // 服务端对预付款核准做申请人分离：生成人本人不可确认，须由其他项目经理或总经理确认。前端仅提前提示。
     const own = r.kind === 'prepayment' && r.created_by != null && r.created_by === user.value?.id
-    const admin = can(['admin'])
     const check = '确认前请查看对账明细并核对对方余额、合同、收退货及原收付款。服务端将重新检查源数据和额度。'
     return { title: name, path: `/business/reconciliations/${r.id}/confirm/`,
-      fields: [own && admin ? { ...reason, label: '例外原因', placeholder: '说明为何由本人确认本人生成的预付款核准' } : optionalReason(undefined, '选填；不填按「确认对账」记录')],
-      ...(own && !admin ? { blocked: '本对账单由你生成，须由其他项目经理或管理员确认。' } : {}),
-      notice: own && admin ? { type: 'warning', text: `本对账单由你生成，本人确认须填写例外原因。${check}` } : { type: 'info', text: check } }
+      fields: [optionalReason(undefined, '选填；不填按「确认对账」记录')],
+      ...(own ? { blocked: '本对账单由你生成，须由其他项目经理或总经理确认。' } : {}),
+      notice: { type: 'info', text: check } }
   }
   if (name === '作废对账') return { title: name, path: `/business/reconciliations/${r.id}/void/`, fields: [reason], notice: { type: 'info', text: '保留原对账及已关联流水，未使用额度立即失效。' } }
   if (name === '查看对账明细') {
@@ -181,8 +180,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       ...(s.invoice_match && s.invoice_match.mode !== 'off' ? [['三单对照', `采购 ${s.invoice_match.ordered} / 收货 ${s.invoice_match.received} / 发票 ${s.invoice_match.invoiced} / 已付 ${s.invoice_match.paid}（${s.invoice_match.mode_label}）`], ...((s.invoice_match.warnings || []) as string[]).map(text => ['发票核对', text])] : []),
       ...(s.contract ? [['合同编号', s.contract.contract_number || ''], ['现行合同金额', s.contract.amount]] : []),
     ].map(([label, value]) => ({ label, value }))
-    // 预付款核准只有项目经理或管理员能确认；财务看不到「确认对账」时说明原因。
-    const confirmNote = d.kind === 'prepayment' && d.status === 'draft' && d.valid && !can(['admin', 'general_manager', 'manager']) ? '预付款对账须由项目经理或管理员确认' : ''
+    // 预付款核准只有项目经理或总经理能确认；财务看不到「确认对账」时说明原因。
+    const confirmNote = d.kind === 'prepayment' && d.status === 'draft' && d.valid && !can(['general_manager', 'manager']) ? '预付款对账须由项目经理或总经理确认' : ''
     return { title: name, path: '', readonly: true, initial: { confirm_note: confirmNote, facts, lines: s.lines || [], payments: s.payments, deliveries: s.deliveries || [] },
       fields: [
         ...(confirmNote ? [{ key: 'confirm_note', label: '确认要求', readonly: true, displayOnly: true }] : []),

@@ -19,8 +19,8 @@ from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.permissions import (
     BOM_WRITERS,
+    BUSINESS_PURCHASE_APPROVERS,
     GLOBAL_PROJECT_ROLES,
-    PURCHASE_APPROVERS,
     PURCHASERS,
     WAREHOUSE,
     has_role,
@@ -934,12 +934,10 @@ def review(actor, key, purchase_id, data):
             delta = rounded(retained * price) - rounded(retained * before)
             if price > before:
                 try:
-                    require_role(user, PURCHASE_APPROVERS)
-                    require_project(user, purchase.project, PURCHASE_APPROVERS)
+                    require_role(user, BUSINESS_PURCHASE_APPROVERS)
+                    require_project(user, purchase.project, BUSINESS_PURCHASE_APPROVERS)
                 except PermissionDenied as exc:
-                    raise PermissionDenied(
-                        '换版改单调高单价会增加已批准应付，请由采购经理、项目经理或管理员确认。'
-                    ) from exc
+                    raise PermissionDenied('换版改单调高单价会增加已批准应付，请由采购经理、项目经理或总经理确认。') from exc
                 self_approval = independent_approval(user, purchase_applicants(purchase), reason)
                 over_budget = False
                 budget_adjuster_approval = False

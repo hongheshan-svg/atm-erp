@@ -86,8 +86,9 @@ class BudgetTests(BusinessFixtures, TestCase):
         self.post('manager', f'purchases/{purchase.pk}/approve-over-budget/', {**payload, 'reason': ''}, status=400)
         key = str(uuid.uuid4())
         self.post('manager', f'purchases/{purchase.pk}/approve-over-budget/', payload, status=403)
-        self.post('admin', f'purchases/{purchase.pk}/approve-over-budget/', payload, key=key)
-        self.post('admin', f'purchases/{purchase.pk}/approve-over-budget/', payload, key=key)
+        self.post('admin', f'purchases/{purchase.pk}/approve-over-budget/', payload, status=403)
+        self.post('general_manager', f'purchases/{purchase.pk}/approve-over-budget/', payload, key=key)
+        self.post('general_manager', f'purchases/{purchase.pk}/approve-over-budget/', payload, key=key)
         self.assertEqual(Entry.objects.filter(purchase=purchase).count(), 1)
         self.assertEqual(Entry.objects.filter(purchase=first).count(), 1)
         self.assertEqual(self.report()['committed_total'], '200.00')
@@ -248,29 +249,30 @@ class BudgetTests(BusinessFixtures, TestCase):
         self.post('manager', f'purchases/{purchase.pk}/approve/')
         self.assertFalse(self.approval_log(purchase).detail['budget_adjuster_approval'])
 
-    def test_admin_budget_adjuster_needs_exception_reason_for_normal_approval(self):
+    def test_admin_cannot_approve_purchase_after_budget_adjustment(self):
         self.budget('100', '0', '0')
         purchase = self.purchase(self.project, approve=False)
         self.budget('1000', '0', '0', revision=1, role='admin')
         url = f'purchases/{purchase.pk}/approve/'
-        self.post('admin', url, status=400)
+        self.post('admin', url, status=403)
+        self.post('admin', url, {'reason': '客户已书面追加预算'}, status=403)
         self.assertFalse(Entry.objects.filter(purchase=purchase).exists())
-        self.post('admin', url, {'reason': '客户已书面追加预算'})
+        self.post('general_manager', url)
         log = self.approval_log(purchase)
-        self.assertTrue(log.detail['budget_adjuster_approval'])
+        self.assertFalse(log.detail['budget_adjuster_approval'])
         self.assertFalse(log.detail['self_approval'])
 
-    def test_admin_budget_adjuster_over_budget_approval_is_marked_in_audit(self):
+    def test_admin_cannot_approve_over_budget_purchase(self):
         self.budget('100', '0', '0', role='admin')
         purchase = self.purchase(self.project, approve=False)
         check = self.check(purchase)
         self.assertTrue(check['over_budget'])
         payload = {'reason': '客户书面同意承担超额', 'confirmed': True, 'expected_snapshot': check['snapshot']}
-        self.post('admin', f'purchases/{purchase.pk}/approve-over-budget/', payload)
-        # 管理员调整预算后自己批准超预算采购，与普通批准的同类例外一样在审计中标记。
+        self.post('admin', f'purchases/{purchase.pk}/approve-over-budget/', payload, status=403)
+        self.post('general_manager', f'purchases/{purchase.pk}/approve-over-budget/', payload)
         log = self.approval_log(purchase)
         self.assertTrue(log.detail['over_budget'])
-        self.assertTrue(log.detail['budget_adjuster_approval'])
+        self.assertFalse(log.detail['budget_adjuster_approval'])
         other = self.purchase(self.project, approve=False)
         payload['expected_snapshot'] = self.check(other)['snapshot']
         self.post('manager', f'purchases/{other.pk}/approve-over-budget/', payload)

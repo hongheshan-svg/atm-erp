@@ -971,3 +971,86 @@ class NodeTests(ChatFixtures, TestCase):
             self.press('manager', self.pending('manager', kind='done'), 'no')
             self.say('manager', '还差护罩')
         self.assertEqual(ChatItem.objects.filter(kind='done').count(), 1)
+
+    def test_project_lookup_supports_both_project_code_and_name_with_scope_and_money_guards(self):
+        Project.objects.filter(pk=self.project.pk).update(code='A2608-01', name='自动装配线')
+        self.project.refresh_from_db()
+        second = Project.objects.create(
+            code='A2608-02',
+            name='视觉检测线',
+            customer=self.customer,
+            manager=self.users['manager'],
+            status='closed',
+            project_type='research',
+        )
+        # 无论输完整项目编号、忽略横杠/大小写、部分编号还是项目名称，不用 AI 也能直接查到项目信息。
+        with patch('apps.core.ai.status', return_value={'ready': False, 'documents': False}):
+            for words in (
+                'A2608-01',
+                'a260801',
+                '查一下项目编号 A2608-01',
+                '2608-01 项目信息',
+                'A2608-01是什么项目',
+                '自动装配线',
+                '查一下自动装配线',
+                '查项目 装配线',
+            ):
+                reply = self.say('manager', words)
+                self.assertIn('A2608-01 自动装配线', reply, words)
+            # 已结项项目按编号和名称都能查到
+            self.assertIn('A2608-02 视觉检测线', self.say('manager', 'A2608-02'))
+            self.assertIn('A2608-02 视觉检测线', self.say('manager', '查项目 视觉检测线'))
+            # 共用编号前缀时列出匹配候选项
+            both = self.say('manager', '查项目 A2608')
+            self.assertIn('A2608-01', both)
+            self.assertIn('A2608-02', both)
+            # 仓管可见项目，但不暴露合同金额
+            wh = self.say('warehouse', 'A2608-01')
+            self.assertIn('A2608-01 自动装配线', wh)
+            self.assertNotIn('合同金额', wh)
+            # 非本项目成员不能通过编号或名称窥探项目信息
+            self.project.members.clear()
+            self.assertIn('没有找到', self.say('member', '查项目 A2608-01'))
+            self.assertNotIn('自动装配线', self.bot.said[-1])
+            self.assertIn('没有找到', self.say('member', '查项目 视觉检测线'))
+            self.assertNotIn(second.code, self.bot.said[-1])
+        self.assertEqual(self.ai.requests, [])
+        # 子领域问句（如任务/缺料）不被项目基本信息直查截走，仍交给 ask_data
+        plan = {
+            'answered': True,
+            'title': '项目任务',
+            'matched': 1,
+            'totals': [],
+            'columns': [{'label': '任务', 'kind': 't'}],
+            'rows': [['机械装配']],
+            'count': 1,
+            'conditions': [],
+            'notices': [],
+        }
+        with patch('apps.business.services.ask_data.ask', return_value=plan) as ask:
+            reply = self.say('manager', 'A2608-01 的任务', {'items': [said('query', excerpt='A2608-01 的任务')]})
+        ask.assert_called_once()
+        self.assertIn('机械装配', reply)
+
+    def test_wecom_desk_cards_keep_two_buttons_per_row_to_prevent_label_truncation(self):
+        from apps.business.services.chat import desk
+
+        for role in ('general_manager', 'warehouse', 'member'):
+            user = self.users[role]
+            self.assertIn(len(desk.home(user)['button_list']), (2, 4))
+            self.assertIn(len(desk.questions(user, '')['button_list']), (2, 4))
+            self.assertIn(len(desk.menu(user, '', 0)['button_list']), (2, 4))
+            self.assertIn(len(desk.menu(user, '', 1)['button_list']), (2, 4))
+            self.assertIn(len(desk.inbox(user, '')['button_list']), (2, 4))
+            self.assertIn(len(desk._tasks(user, '', 0)['button_list']), (2, 4))
+        with patch('apps.core.ai.status', return_value={'ready': False, 'documents': False}):
+            self.assertEqual(len(desk.home(self.users['general_manager'])['button_list']), 4)
+        for i in range(5):
+            task = self.task(f'装配 {i}')
+            items.offer(self.users['member'], 'mytask', f'k:{i}', task.title, '说明', payload={'task': task.pk})
+        for page in (0, 1, 2):
+            self.assertIn(len(desk.inbox(self.users['member'], '', page)['button_list']), (2, 4))
+            self.assertIn(len(desk._tasks(self.users['member'], '', page)['button_list']), (2, 4))
+        first = ChatItem.objects.filter(user=self.users['member']).first()
+        self.assertEqual(len(desk.detail(self.users['member'], '', first.pk, first.round, 0, 0)['button_list']), 4)
+        self.assertEqual(len(desk._hours(self.users['member'], '', Task.objects.first().pk, 0)['button_list']), 4)

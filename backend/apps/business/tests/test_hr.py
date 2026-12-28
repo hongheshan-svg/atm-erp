@@ -236,8 +236,8 @@ class HRAdminTests(BusinessFixtures, TestCase):
             status=400,
         )
 
-        # 管理员例外自批：不填原因拒 400，填原因允许并记录 self_approved=True
-        admin_own = self.post(
+        # 管理员不具备审批权限：不能被选为审批人，也不能审批任何申请
+        self.post(
             'admin',
             'hr-requests/',
             {
@@ -252,12 +252,29 @@ class HRAdminTests(BusinessFixtures, TestCase):
                 'reason': '商务洽谈',
                 'submit': True,
             },
+            status=400,
+        )
+        admin_own = self.post(
+            'admin',
+            'hr-requests/',
+            {
+                'category': 'business_trip',
+                'start_date': '2026-08-12',
+                'start_half': 'am',
+                'end_date': '2026-08-13',
+                'end_half': 'pm',
+                'destination': '深圳客户交流',
+                'transport': 'flight',
+                'approver': self.users['general_manager'].pk,
+                'reason': '商务洽谈',
+                'submit': True,
+            },
             status=201,
         )['id']
-        self.post('admin', f'hr-requests/{admin_own}/approve/', {}, status=400)
-        self.post('admin', f'hr-requests/{admin_own}/approve/', {'reason': '紧急出差例外自批'})
+        self.post('admin', f'hr-requests/{admin_own}/approve/', {'reason': '紧急出差例外自批'}, status=403)
+        self.post('general_manager', f'hr-requests/{admin_own}/approve/', {})
         log = AuditLog.objects.filter(operation='hrrequest.approve', resource=f'hrrequest:{admin_own}').latest('id')
-        self.assertTrue(log.detail.get('self_approved'))
+        self.assertFalse(log.detail.get('self_approved'))
 
     def test_business_trip_project_linkage_attachments_expense_and_monthly_proration(self):
         # 1) 跨月出差（7/30 上午 ～ 8/2 下午 = 4.0 天，7 月 2.0 天 + 8 月 2.0 天），关联执行项目
@@ -494,7 +511,8 @@ class SendBackForEditTests(BusinessFixtures, TestCase):
         edit = {'category': 'office', 'expense_date': TODAY, 'amount': '105.00', 'title': '打印纸'}
         # 待审核时不能直接修改。
         self.post('member', f'expense-claims/{cid}/edit/', edit, status=409)
-        self.post('admin', f'expense-claims/{cid}/approve/', {})
+        self.post('admin', f'expense-claims/{cid}/approve/', {}, status=403)
+        self.post('hr_admin', f'expense-claims/{cid}/approve/', {})
         listed = self.get('finance', 'expense-claims/')['results']
         self.assertTrue(next(row for row in listed if row['id'] == cid)['can_send_back'])
         self.post('finance', f'expense-claims/{cid}/reject/', {'reason': '金额多填了'})

@@ -114,12 +114,13 @@ class TieredApprovalTests(ControlFixtures, TestCase):
         small.refresh_from_db()
         self.assertEqual(small.status, 'approved')
 
-    def test_first_approver_cannot_finalize_without_admin_exception(self):
+    def test_first_approver_cannot_finalize_and_admin_cannot_approve(self):
         self.rules(second_approval_amount='300')
         purchase = self.draft()
         self.post('manager', f'purchases/{purchase.pk}/approve/')
         self.post('manager', f'purchases/{purchase.pk}/approve/', status=403)
-        self.post('admin', f'purchases/{purchase.pk}/approve/')
+        self.post('admin', f'purchases/{purchase.pk}/approve/', status=403)
+        self.post('general_manager', f'purchases/{purchase.pk}/approve/')
         purchase.refresh_from_db()
         self.assertEqual(purchase.status, 'approved')
 
@@ -142,10 +143,12 @@ class PaymentSeparationTests(ControlFixtures, TestCase):
 
     def test_purchase_approver_cannot_pay_large_purchase(self):
         self.rules(payment_separation_amount='400')
+        self.users['general_manager'].additional_roles = ['finance']
+        self.users['general_manager'].save(update_fields=['additional_roles'])
         purchase = self.draft()  # 5 × 100 = 500，达到 400
-        self.post('admin', f'purchases/{purchase.pk}/approve/')
+        self.post('general_manager', f'purchases/{purchase.pk}/approve/')
         entry = Entry.objects.get(purchase=purchase)
-        blocked = self.pay('admin', entry)
+        blocked = self.pay('general_manager', entry)
         self.assertEqual(blocked.status_code, 409, blocked.data)
         self.assertIn('审付分离金额', str(blocked.data))
         # 另一位财务不受此规则限制，继续走原有校验（采购付款须先对账）
@@ -154,14 +157,16 @@ class PaymentSeparationTests(ControlFixtures, TestCase):
         self.assertIn('必须先完成对账', str(other.data))
         # 留空即关闭：批准人本人也回到原有校验
         self.rules(payment_separation_amount='')
-        self.assertNotIn('审付分离金额', str(self.pay('admin', entry).data))
+        self.assertNotIn('审付分离金额', str(self.pay('general_manager', entry).data))
 
     def test_small_purchase_below_threshold_is_not_separated(self):
         self.rules(payment_separation_amount='600')
+        self.users['general_manager'].additional_roles = ['finance']
+        self.users['general_manager'].save(update_fields=['additional_roles'])
         purchase = self.draft()
-        self.post('admin', f'purchases/{purchase.pk}/approve/')
+        self.post('general_manager', f'purchases/{purchase.pk}/approve/')
         entry = Entry.objects.get(purchase=purchase)
-        self.assertNotIn('审付分离金额', str(self.pay('admin', entry).data))
+        self.assertNotIn('审付分离金额', str(self.pay('general_manager', entry).data))
 
     def test_claim_approver_cannot_pay_own_large_claim(self):
         self.rules(payment_separation_amount='500')

@@ -168,7 +168,7 @@ void load()
 .gantt-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
 .gantt-head h2 { margin: 0 0 4px; font-size: 17px; }
 .gantt-head p { margin: 0; font-size: 13px; }
-.gantt-select { min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 13px; }
+.gantt-select { width: auto; min-width: 110px; font-size: 13px; }
 .gantt-chart { margin-bottom: 12px; }
 .gantt-details summary { cursor: pointer; color: var(--brand-ink); font-size: 13px; margin: 4px 0 10px; }
 .gantt-board { display: flex; flex-direction: column; gap: 8px; overflow-x: auto; }

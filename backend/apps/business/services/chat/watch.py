@@ -9,7 +9,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from apps.core.models import AuditLog
-from apps.core.permissions import ADMIN, PURCHASE_APPROVERS, PURCHASERS, has_role
+from apps.core.permissions import BUSINESS_PURCHASE_APPROVERS, PURCHASERS, has_role
 
 from ...models import AutoRecord, ChatMessage, ExpenseClaim, HRRequest, PurchaseOrder, TimeDraft, TimeEntry
 from ...task_milestones import AUTOMATIC
@@ -78,7 +78,7 @@ def run_for(person):
 
 
 def _purchases(user, now):
-    if not has_role(user, PURCHASE_APPROVERS):
+    if not has_role(user, BUSINESS_PURCHASE_APPROVERS):
         return
     # 谁能批由工作台的待审批口径决定，避免两处各写一份。
     query = SimpleNamespace(user=user, query_params={'bucket': 'approvals', 'page_size': '20'})
@@ -89,8 +89,6 @@ def _purchases(user, now):
         total, facts = _order_facts(order)
         needs_boss = boss_approval.purchase_line(order, supply.total(order)) is not None
         if needs_boss and not boss_approval.is_boss(user):
-            if has_role(user, ADMIN):
-                continue  # 管理员代总经理批要写原因，到系统里办
             facts.append('这张单超过总经理审批金额：你批准后会转给总经理。')
         offer(
             user,

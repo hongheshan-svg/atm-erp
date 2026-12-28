@@ -15,12 +15,12 @@ from apps.core.api import Conflict
 from apps.core.models import AuditLog, CodeRule
 from apps.core.periods import check_dates
 from apps.core.permissions import (
-    MANAGERS,
+    BUSINESS_MANAGERS,
+    BUSINESS_PURCHASE_APPROVERS,
     PURCHASE_APPROVERS,
     PURCHASERS,
     SUPPLIER_CHECKERS,
     WAREHOUSE,
-    has_role,
     project_allowed,
     require_project,
     require_role,
@@ -707,7 +707,7 @@ def submit(actor, key, purchase_id, data, *, notify=True):
         purchase.status = 'submitted'
         purchase.first_approved_by, purchase.first_approved_at = None, None
         save(purchase, user)
-        approvers = wecom.users_with_roles(PURCHASE_APPROVERS, exclude_ids={user.pk}) if notify else []
+        approvers = wecom.users_with_roles(BUSINESS_PURCHASE_APPROVERS, exclude_ids={user.pk}) if notify else []
         wecom.notify_on_commit(
             approvers,
             f'待审批采购单：{purchase.code}',
@@ -744,10 +744,9 @@ def approve(actor, key, purchase_id, data, *, override=False):
             if not report['over_budget']:
                 raise Conflict('当前没有超预算，请使用普通批准。')
             adjusters = over_budget_adjusters(purchase)
-            if not has_role(user, {'admin'}) and user.pk in adjusters:
-                raise PermissionDenied('预算调整人不能批准本项目超预算采购，请由其他经理审批；管理员例外必须填写原因。')
-            # 走到这里的预算调整人只能是管理员例外（原因已必填），审计与普通批准的同类例外同样标记。
-            budget_adjuster_approval = user.pk in adjusters
+            if user.pk in adjusters:
+                raise PermissionDenied('预算调整人不能批准本项目超预算采购，请由其他经理审批。')
+            budget_adjuster_approval = False
         elif report['over_budget']:
             warnings = purchase_visibility(user, report, purchase.project)['warnings']
             raise Conflict('；'.join(warnings) + '。请重新打开审批，填写超预算批准原因。')
@@ -779,7 +778,7 @@ def approve(actor, key, purchase_id, data, *, override=False):
             # 第一位审批人只做一级审批，单据仍待批准，交总经理或经理终审。
             purchase.first_approved_by, purchase.first_approved_at = user, timezone.now()
             save(purchase, user)
-            finals = wecom.users_with_roles(MANAGERS if agreed else BOSS, exclude_ids={user.pk})
+            finals = wecom.users_with_roles(BUSINESS_MANAGERS if agreed else BOSS, exclude_ids={user.pk})
             line, label = (tier, '达到二级审批线') if agreed else (boss_line, '超过总经理审批金额')
             wecom.notify_on_commit(
                 finals,
@@ -845,7 +844,7 @@ def approve(actor, key, purchase_id, data, *, override=False):
         )
 
     operation = 'purchase.approve_over_budget' if override else 'purchase.approve'
-    return purchase_action(actor, key, operation, purchase_id, data, PURCHASE_APPROVERS, execute)
+    return purchase_action(actor, key, operation, purchase_id, data, BUSINESS_PURCHASE_APPROVERS, execute)
 
 
 def _cancel_requested(data):
@@ -1187,7 +1186,7 @@ def reject(actor, key, purchase_id, data):
             )
         return audit(user, 'purchase.reject', purchase, reason=reason, self_approval=self_approval)
 
-    return purchase_action(actor, key, 'purchase.reject', purchase_id, data, PURCHASE_APPROVERS, execute)
+    return purchase_action(actor, key, 'purchase.reject', purchase_id, data, BUSINESS_PURCHASE_APPROVERS, execute)
 
 
 def locked_lines(purchase):

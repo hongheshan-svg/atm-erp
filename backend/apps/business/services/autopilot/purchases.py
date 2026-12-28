@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from apps.core.models import AuditLog
 from apps.core.periods import mutation_lock
-from apps.core.permissions import ADMIN, PURCHASE_APPROVERS, project_allowed
+from apps.core.permissions import BUSINESS_PURCHASE_APPROVERS, project_allowed
 
 from ...models import AgentSuggestion, AutoRecord, Project, PurchaseLine, PurchaseOrder
 from .. import supply
@@ -73,10 +73,9 @@ def problem(setting, purchase, options, *, assistant):
     approver, amount = setting.actor, supply.total(purchase)
     if purchase.project.status not in {'active', 'delivering', 'warranty'}:
         return '项目当前状态不能采购'
-    # 管理员平时可以写明原因后自审，自动批准不给这个例外。
     if approver.pk in supply.purchase_applicants(purchase):
         return '批准人同时是这张单的申请人'
-    if not project_allowed(approver, purchase.project, PURCHASE_APPROVERS):
+    if not project_allowed(approver, purchase.project, BUSINESS_PURCHASE_APPROVERS):
         return '批准人不负责这个项目'
     if not purchase.supplier.is_active:
         return '供应商已停用'
@@ -208,7 +207,7 @@ RULE = Rule(
     brief='限额以内、价格不高于以往的采购单，自动批准',
     about='采购助手生成的草稿自动提交并批准，员工提交的自动批准。要同时满足：单价不高于这家的协议价或上次采购价、数量不超 BOM 缺口、不超项目预算、不是第一次合作的供应商、在下面的限额以内。批准后由采购助手把订单发给供应商。',
     actor_label='以谁的名义批准',
-    roles=frozenset(PURCHASE_APPROVERS | ADMIN),
+    roles=frozenset(BUSINESS_PURCHASE_APPROVERS),
     run=run,
     options={
         'order_limit': Option('单张限额（元）', 'amount', '2000.00'),

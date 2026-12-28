@@ -4,7 +4,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
-from apps.core.permissions import ALL_ROLES, HR_APPROVERS
+from apps.core.permissions import ALL_ROLES, BUSINESS_HR_APPROVERS
 
 from ..models import HRRequest
 from ..services import hr
@@ -170,7 +170,7 @@ class HRRequestView(ReadView):
 
     def get_permissions(self):
         if self.action in {'approve', 'reject'}:
-            self.write_roles = HR_APPROVERS
+            self.write_roles = BUSINESS_HR_APPROVERS
         else:
             self.write_roles = ALL_ROLES
         return super().get_permissions()

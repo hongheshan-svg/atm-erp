@@ -74,7 +74,7 @@ onBeforeUnmount(() => { generation++; release(); window.removeEventListener('erp
 .document-preview { min-width: 0; }
 .preview-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
 .preview-toolbar label { display: flex; gap: 6px; align-items: center; max-width: 100%; white-space: nowrap; }
-.preview-toolbar input, .preview-toolbar select { min-width: 0; max-width: 240px; padding: 8px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--paper, #fff); color: inherit; }
+.preview-toolbar input, .preview-toolbar select { width: auto; min-width: 0; max-width: 240px; }
 .preview-notice { color: var(--mute); font-size: 12px; line-height: 1.6; }
 .preview-scroll { position: relative; overflow: auto; max-height: 58vh; border: 1px solid var(--field-line); border-radius: 6px; }
 table { border-collapse: separate; border-spacing: 0; min-width: 100%; font-size: 13px; }

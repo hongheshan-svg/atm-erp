@@ -8,21 +8,23 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.permissions import (
-    ADMIN,
+    BUSINESS_FINANCE,
+    BUSINESS_HR_ADMINS,
+    BUSINESS_HR_APPROVERS,
+    BUSINESS_MANAGERS,
+    BUSINESS_PURCHASE_APPROVERS,
     FINANCE,
     HR_ADMINS,
-    HR_APPROVERS,
     MANAGERS,
     MONEY_READERS,
     OPERATION_ROLES,
     PRODUCTION_MANAGERS,
     PRODUCTION_TASK_KINDS,
-    PURCHASE_APPROVERS,
     PURCHASERS,
     WAREHOUSE,
+    business_reports_allowed,
     has_role,
     projects_for,
-    reports_allowed,
     require_role,
     sales_for,
 )
@@ -49,15 +51,15 @@ class Plain:
 
 
 def approvable_purchases(user, purchases):
-    """等本人批准的采购，和其中本人申请、只能由管理员例外批准的；工作台与批量审批共用。"""
+    """等本人批准的采购；工作台与批量审批共用，不含纯管理员。"""
     approvals = purchases.filter(
-        status='submitted', project__in=projects_for(user, Project.objects.all(), PURCHASE_APPROVERS)
+        status='submitted', project__in=projects_for(user, Project.objects.all(), BUSINESS_PURCHASE_APPROVERS)
     )
-    # 已过一级审批、待终审的单子只给能终审的人：本项目经理岗位，且不是一级审批人本人（管理员可例外终审）。
+    # 已过一级审批、待终审的单子只给能终审的人：本项目经理岗位，且不是一级审批人本人。
     final = Q(first_approved_by__isnull=False)
-    if has_role(user, MANAGERS):
+    if has_role(user, BUSINESS_MANAGERS):
         approvals = approvals.exclude(
-            final & ~Q(project__in=projects_for(user, Project.objects.all(), MANAGERS, stock_pool=True))
+            final & ~Q(project__in=projects_for(user, Project.objects.all(), BUSINESS_MANAGERS, stock_pool=True))
         )
     else:
         approvals = approvals.exclude(final)
@@ -69,13 +71,10 @@ def approvable_purchases(user, purchases):
             if boss_approval.purchase_line(row, purchase_total(row)) is not None
         ]
         approvals = approvals.exclude(pk__in=for_boss)
-    if not has_role(user, ADMIN):
-        approvals = approvals.exclude(final & Q(first_approved_by=user))
-    # 后端禁止申请人（创建、最近提交或改过数量/单价的人）审批自己的采购；管理员可按例外批准，保留并标注。
+    approvals = approvals.exclude(final & Q(first_approved_by=user))
+    # 后端禁止申请人（创建、最近提交或改过数量/单价的人）审批自己的采购。
     mine = {pk for pk, applicants in applicants_by_purchase(approvals).items() if user.pk in applicants}
-    admin = has_role(user, ADMIN)
-    if not admin:
-        approvals = approvals.exclude(pk__in=mine)
+    approvals = approvals.exclude(pk__in=mine)
     return approvals, mine
 
 
@@ -385,7 +384,7 @@ def summary(request):
             codes = dict(receivables.filter(pk__in=page).values_list('pk', 'project__sale__code'))
             for row in result['sale_receivables']['results']:
                 row['sale_code'] = codes.get(row['id'])
-    if has_role(user, HR_APPROVERS) and (not selected_bucket or selected_bucket == 'hr_approvals'):
+    if has_role(user, BUSINESS_HR_APPROVERS) and (not selected_bucket or selected_bucket == 'hr_approvals'):
         from ..api.hr import HRRequestSerializer
         from ..models import HRRequest
         from . import hr
@@ -425,17 +424,17 @@ def summary(request):
         ]
         if att_rows or has_role(user, {'hr_admin'}):
             result['hr_attendance_pending'] = bucket(att_rows, Plain, 'hr_attendance_pending')
-    if (has_role(user, HR_ADMINS | FINANCE) or reports_allowed(user)) and (
+    if (has_role(user, BUSINESS_HR_ADMINS | BUSINESS_FINANCE) or business_reports_allowed(user)) and (
         not selected_bucket or selected_bucket == 'hr_payroll_tasks'
     ):
         from ..models import HRPayrollPeriod
 
         statuses = set()
-        if has_role(user, HR_ADMINS):
+        if has_role(user, BUSINESS_HR_ADMINS):
             statuses.add(HRPayrollPeriod.Status.DRAFT)
-        if has_role(user, FINANCE):
+        if has_role(user, BUSINESS_FINANCE):
             statuses.add(HRPayrollPeriod.Status.FINANCE_REVIEW)
-        if has_role(user, ADMIN) or reports_allowed(user):
+        if business_reports_allowed(user):
             statuses.add(HRPayrollPeriod.Status.PENDING_APPROVAL)
         pay_periods = list(
             HRPayrollPeriod.objects.filter(status__in=statuses)
@@ -525,12 +524,11 @@ def summary(request):
         """只请求某一分类时，其他分类不再做额外查询（bucket 本来也会返回 None）。"""
         return not selected_bucket or selected_bucket == name
 
-    if has_role(user, PURCHASE_APPROVERS) and wanted('approvals'):
-        approvals, mine = approvable_purchases(user, purchases)
-        admin = has_role(user, ADMIN)
+    if has_role(user, BUSINESS_PURCHASE_APPROVERS) and wanted('approvals'):
+        approvals, _ = approvable_purchases(user, purchases)
         # 整单反审和按次冲回的避嫌范围不同，均按服务端实际办理权限筛选，先筛再分页。
         candidates = pending_orders(purchases).filter(
-            project__in=projects_for(user, Project.objects.all(), PURCHASE_APPROVERS)
+            project__in=projects_for(user, Project.objects.all(), BUSINESS_PURCHASE_APPROVERS)
         )
         requests = pending_by_order(
             candidates.select_related('project').prefetch_related(None).prefetch_related('project__members'), user
@@ -543,9 +541,6 @@ def summary(request):
             )
         result['approvals'] = bucket(approvals, PurchaseSerializer, 'approvals')
         result['approvals']['reversal_count'] = len(reviewable)
-        if admin and result['approvals'] is not None:
-            for row in result['approvals']['results']:
-                row['self_requested'] = row['id'] in mine
     if has_role(user, WAREHOUSE):
         result['receipts'] = bucket(
             purchases.filter(status__in=['approved', 'partial']), PurchaseSerializer, 'receipts'
@@ -634,25 +629,25 @@ def summary(request):
 
         # 各分类自带项目范围：预付款核准按经理范围（含补库采购的公共备库），对账确认按本人项目范围。
         pending = with_snapshot_sources(Reconciliation.objects.filter(status='draft')).order_by('id')
-        if has_role(user, MANAGERS) and wanted('prepayments'):
+        if has_role(user, BUSINESS_MANAGERS) and wanted('prepayments'):
             prepayments = pending.filter(
                 kind='prepayment',
-                entry__project__in=projects_for(user, Project.objects.all(), MANAGERS, stock_pool=True),
-            )
-            # 与采购审批同一口径：不能核准本人申请；管理员可按例外核准，保留并标注。
-            admin = has_role(user, ADMIN)
-            if not admin:
-                prepayments = prepayments.exclude(created_by=user)
+                entry__project__in=projects_for(user, Project.objects.all(), BUSINESS_MANAGERS, stock_pool=True),
+            ).exclude(created_by=user)
             if prepayments.exists():
                 result['prepayments'] = bucket(prepayments, ReconciliationSerializer, 'prepayments')
-                if admin and result['prepayments'] is not None:
-                    mine = set(prepayments.filter(created_by=user).values_list('pk', flat=True))
-                    for row in result['prepayments']['results']:
-                        row['self_requested'] = row['id'] in mine
-        if has_role(user, FINANCE):
+        if has_role(user, BUSINESS_FINANCE):
             statements = pending.exclude(kind='prepayment').filter(entry__project__in=projects)
             if wanted('reconciliations') and statements.exists():
                 result['reconciliations'] = bucket(statements, ReconciliationSerializer, 'reconciliations')
+            from . import partner_bank_changes
+
+            if wanted('partner_bank_changes'):
+                # 自己登记的不能自己确认，不算本人的待办。
+                changes = [row for row in partner_bank_changes.listed(user, {}) if row['can_decide']]
+                if changes:
+                    result['partner_bank_changes'] = bucket(changes, Plain, 'partner_bank_changes')
+        if has_role(user, FINANCE):
             banks = (
                 bank_list(with_remaining(BankRecord.objects.filter(void_reason='')))
                 .filter(net_remaining__gt=0)
@@ -673,13 +668,6 @@ def summary(request):
             )
             if wanted('acceptance_bills') and open_bills.exists():
                 result['acceptance_bills'] = bucket(open_bills, AcceptanceBillSerializer, 'acceptance_bills')
-            from . import partner_bank_changes
-
-            if wanted('partner_bank_changes'):
-                # 自己登记的不能自己确认，不算本人的待办。
-                changes = [row for row in partner_bank_changes.listed(user, {}) if row['can_decide']]
-                if changes:
-                    result['partner_bank_changes'] = bucket(changes, Plain, 'partner_bank_changes')
     from . import inbox
 
     if wanted('inbox_files') and has_role(user, inbox.ROLES):

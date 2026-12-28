@@ -14,11 +14,11 @@ from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
 from apps.core.permissions import (
-    ADMIN,
     ALL_ROLES,
+    BUSINESS_HR_ADMINS,
+    BUSINESS_HR_APPROVERS,
     FINANCE,
     HR_ADMINS,
-    HR_APPROVERS,
     HR_SUMMARY_READERS,
     OPERATION_ROLES,
     PRODUCTION_MANAGERS,
@@ -130,27 +130,23 @@ def visible_requests(user, queryset):
 
 
 def pending_approvals_for(user, queryset=None):
-    """当前用户待审批的人力行政申请。"""
+    """当前用户待审批的人力行政申请（纯系统管理员不参与业务审批）。"""
     base = HRRequest.objects.all() if queryset is None else queryset
-    if not has_role(user, HR_APPROVERS):
+    if not has_role(user, BUSINESS_HR_APPROVERS):
         return base.none()
     pending = base.filter(status=HRRequest.Status.PENDING)
-    if has_role(user, ADMIN):
-        return pending
-    if has_role(user, HR_ADMINS):
+    if has_role(user, BUSINESS_HR_ADMINS):
         return pending.exclude(applicant=user)
     return pending.filter(approver=user).exclude(applicant=user)
 
 
 def eligible_approvers(user):
     require_role(user, ALL_ROLES)
-    predicate = Q(is_superuser=True)
-    for role_code in HR_APPROVERS:
+    predicate = Q(pk__in=[])
+    for role_code in BUSINESS_HR_APPROVERS:
         predicate |= Q(role=role_code) | Q(additional_roles__contains=[role_code])
     candidates = list(User.objects.filter(is_active=True).filter(predicate).distinct().order_by('id'))
-    others = [u for u in candidates if u.pk != user.pk]
-    # 若公司内还有其他审批人，默认排除本人防误选；仅管理员在无其他审批人时允许例外自选。
-    selected = others if others or not has_role(user, ADMIN) else candidates
+    selected = [u for u in candidates if u.pk != user.pk]
     return [
         {
             'id': u.pk,
@@ -164,11 +160,11 @@ def eligible_approvers(user):
 
 
 def can_approve_request(user, obj):
-    if obj.status != HRRequest.Status.PENDING or not has_role(user, HR_APPROVERS):
+    if obj.status != HRRequest.Status.PENDING or not has_role(user, BUSINESS_HR_APPROVERS):
         return False
-    if obj.approver_id != user.pk and not has_role(user, HR_ADMINS):
+    if obj.approver_id != user.pk and not has_role(user, BUSINESS_HR_ADMINS):
         return False
-    if obj.applicant_id == user.pk and not has_role(user, ADMIN):
+    if obj.applicant_id == user.pk:
         return False
     return True
 
@@ -256,9 +252,9 @@ def _resolve_approver(actor, raw_approver, *, required):
     approver = get_object_or_404(User.objects, pk=identity(raw_approver, 'approver'))
     if not approver.is_active:
         raise ValidationError({'approver': '所选审批人账号已停用，请选择其他审批人。'})
-    if not has_role(approver, HR_APPROVERS):
+    if not has_role(approver, BUSINESS_HR_APPROVERS):
         raise ValidationError({'approver': '所选人员没有人力行政审批权限，请选择经理或人事行政。'})
-    if approver.pk == actor.pk and not has_role(actor, ADMIN):
+    if approver.pk == actor.pk:
         raise ValidationError({'approver': '不能指定本人为审批人，请选择主管经理或人事行政。'})
     return approver
 
@@ -563,27 +559,22 @@ def decide_request(actor, key, request_id, data, *, approve):
     context = {}
 
     def authorize(user):
-        require_role(user, HR_APPROVERS)
+        require_role(user, BUSINESS_HR_APPROVERS)
         obj = get_object_or_404(HRRequest.objects.select_for_update(), pk=rid)
         User.objects.select_for_update().get(pk=obj.applicant_id)
         user.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
-        require_role(user, HR_APPROVERS)
+        require_role(user, BUSINESS_HR_APPROVERS)
         state(obj, {HRRequest.Status.PENDING})
-        if obj.approver_id != user.pk and not has_role(user, HR_ADMINS):
-            raise PermissionDenied('该申请已指定其他审批人，仅指定审批人、人事行政或管理员可处理。')
-        if obj.applicant_id == user.pk and not has_role(user, ADMIN):
+        if obj.approver_id != user.pk and not has_role(user, BUSINESS_HR_ADMINS):
+            raise PermissionDenied('该申请已指定其他审批人，仅指定审批人或人事行政可处理。')
+        if obj.applicant_id == user.pk:
             raise PermissionDenied('申请人不能审批自己的申请，请交由其他审批人或人事行政处理。')
         context['obj'] = obj
 
     def execute(user):
         obj = context['obj']
-        self_approved = obj.applicant_id == user.pk
+        self_approved = False
         if not approve:
-            note = text(data, 'reason', maximum=500)
-        elif self_approved:
-            raw = data.get('reason')
-            if not isinstance(raw, str) or not raw.strip():
-                raise ValidationError({'reason': '管理员审批本人申请必须填写例外原因。'})
             note = text(data, 'reason', maximum=500)
         else:
             note = text(data, 'reason', default='同意', maximum=500) or '同意'

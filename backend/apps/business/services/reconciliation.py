@@ -9,7 +9,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
-from apps.core.permissions import FINANCE, MANAGERS, require_role
+from apps.core.permissions import BUSINESS_FINANCE, BUSINESS_MANAGERS, FINANCE, require_role
 
 from ..models import Document, Entry, Reconciliation
 from .approval import independent_approval
@@ -320,7 +320,7 @@ def action(actor, key, statement_id, data, *, void=False, checked=False):
             require_role(user, FINANCE)
             statement.status, statement.void_reason = 'void', reason
         else:
-            require_role(user, MANAGERS if statement.kind == 'prepayment' else FINANCE)
+            require_role(user, BUSINESS_MANAGERS if statement.kind == 'prepayment' else BUSINESS_FINANCE)
             if statement.kind == 'prepayment':
                 self_approval = independent_approval(user, {statement.created_by_id}, reason)
             if statement.kind == 'settlement' and statement.entry.purchase_id and not checked:
@@ -355,7 +355,7 @@ def action(actor, key, statement_id, data, *, void=False, checked=False):
         'reconciliation.void' if void else 'reconciliation.confirm',
         initial.entry.project_id,
         {'id': initial.pk, 'data': data},
-        MANAGERS if initial.kind == 'prepayment' and not void else FINANCE,
+        BUSINESS_MANAGERS if initial.kind == 'prepayment' and not void else (FINANCE if void else BUSINESS_FINANCE),
         execute,
         # 补库采购的预付款核准属于采购业务：经理可在公共备库项目办理，不借此维护备库项目或读取其成本。
         stock_pool=True if initial.kind == 'prepayment' and not void else None,

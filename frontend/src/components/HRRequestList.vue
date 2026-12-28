@@ -48,7 +48,7 @@ const sectionHint = computed(() => {
     return '支持请假、出差、外出与加班申请；可先存草稿再提交，或直接提交审批。已批准申请支持提前返岗销假与整单取消，可上传证明与车票附件。'
   }
   if (props.scope === 'to_approve') {
-    return '列出指定由您审批（及人事行政/管理员全局可审）的待处理申请；申请人不可自批，管理员例外审批须填写原因。'
+    return '列出指定由您审批（及人事行政全局可审）的待处理申请；申请人不可自批。'
   }
   return '按岗位范围查看人力行政申请记录，支持按类型、状态、月份筛选与导出；出差关联项目后，财务可在已批准记录中快捷登记差旅费用。'
 })
@@ -322,7 +322,6 @@ function openWithdraw(row: Row) {
 }
 
 function openApprove(row: Row) {
-  const selfReq = Boolean(row.self_requested)
   command.value = {
     title: `批准申请 · ${row.code}`,
     path: `/business/hr-requests/${row.id}/approve/`,
@@ -330,15 +329,12 @@ function openApprove(row: Row) {
     fields: [
       {
         key: 'reason',
-        label: selfReq ? '管理员自批例外原因' : '审批意见',
+        label: '审批意见',
         type: 'textarea',
-        optional: !selfReq,
-        placeholder: selfReq ? '请填写管理员本人例外审批原因（必填）' : '选填；不填默认记录「同意」',
+        optional: true,
+        placeholder: '选填；不填默认记录「同意」',
       },
     ],
-    notice: selfReq
-      ? { type: 'warning', text: '这是您本人提交的申请，仅管理员可按例外批准，必须填写原因并记入审计日志。' }
-      : undefined,
   }
 }
 

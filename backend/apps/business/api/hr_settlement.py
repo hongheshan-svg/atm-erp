@@ -5,8 +5,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import (
-    ADMIN,
     ALL_ROLES,
+    BUSINESS_FINANCE,
+    BUSINESS_MANAGERS,
     FINANCE,
     HR_ADMINS,
     HR_SUMMARY_READERS,
@@ -205,21 +206,21 @@ class HRPayrollSubmitView(PermissionMixin, APIView):
 
 
 class HRPayrollFinanceConfirmView(PermissionMixin, APIView):
-    read_roles = write_roles = FINANCE
+    read_roles = write_roles = BUSINESS_FINANCE
 
     def post(self, request):
         return Response(hr_payroll.finance_confirm_payroll(request.user, key(request), request.data))
 
 
 class HRPayrollApprovePayView(PermissionMixin, APIView):
-    read_roles = write_roles = ADMIN | MANAGERS
+    read_roles = write_roles = BUSINESS_MANAGERS
 
     def post(self, request):
         return Response(hr_payroll.approve_and_pay_payroll(request.user, key(request), request.data))
 
 
 class HRPayrollRejectView(PermissionMixin, APIView):
-    read_roles = write_roles = FINANCE | MANAGERS
+    read_roles = write_roles = BUSINESS_FINANCE | BUSINESS_MANAGERS
 
     def post(self, request):
         return Response(hr_payroll.reject_payroll(request.user, key(request), request.data))

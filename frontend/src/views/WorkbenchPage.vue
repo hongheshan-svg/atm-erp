@@ -209,9 +209,9 @@ function amount(key: string, row: Row) {
   if (key === 'kitting_projects') return `齐套 ${row.kitting_pct}%（${row.ready_lines}/${row.total_lines} 行）${Number(row.mismatch_lines) > 0 ? ` · 交期冲突 ${row.mismatch_lines} 行` : ''}${Number(row.quarantine_lines) > 0 ? ` · 待检 ${row.quarantine_lines} 行` : ''}`
   if (key === 'hr_attendance_pending') return `共 ${row.record_count} 人 · 待核销 ${row.pending_count} 条`
   if (key === 'hr_payroll_tasks') return `共 ${row.employee_count} 人`
-  if (key === 'hr_approvals') return [row.category === 'overtime' ? `${row.effective_hours} 小时` : `${row.effective_days} 天`, `${row.start_date} 至 ${row.effective_end_date}`, row.destination || '', row.self_requested ? '本人申请，需填写例外原因' : ''].filter(Boolean).join(' · ')
+  if (key === 'hr_approvals') return [row.category === 'overtime' ? `${row.effective_hours} 小时` : `${row.effective_days} 天`, `${row.start_date} 至 ${row.effective_end_date}`, row.destination || ''].filter(Boolean).join(' · ')
   if (key === 'approvals' && row.reversal_request) return `${row.reversal_request.requested_by}申请${row.reversal_request.kind === 'order' ? '整单反审' : '冲回入库'}：${row.reversal_request.reason}`
-  if (key === 'approvals' && row.change_request) return row.self_requested ? '本人修改申请，需填写例外原因' : '先处理修改申请，再继续采购审批'
+  if (key === 'approvals' && row.change_request) return '先处理修改申请，再继续采购审批'
   if (key === 'bank_records') return `${Number(row.amount) >= 0 ? '收入' : '支出'} · 待匹配 ${money(String(row.remaining_amount).replace(/^-/, ''), { currency: true })}`
   if (key === 'acceptance_bills') return `${row.bill_type_label || '承兑'} · ${row.direction === 'in' ? '收票' : '付票'} · 待核销 ${money(row.remaining_amount, { currency: true })}`
   if (['settlements', 'sale_receivables'].includes(key) && row.balance != null) {
@@ -221,7 +221,6 @@ function amount(key: string, row: Row) {
     if (row.due_amount != null && Number(row.due_amount) > 0) return `${row.kind === 'receivable' ? '到期待收' : '到期待付'} ${abs(row.due_amount)} · 余额 ${abs(row.balance)}`
     return `${row.kind === 'receivable' ? '待收' : '待付'}余额 ${abs(row.balance)}`
   }
-  if (['approvals', 'prepayments'].includes(key) && row.self_requested) return '本人申请，需填写例外原因'
   if (key === 'handover_projects' && row.missing?.length) return `缺${row.missing.join('、')}`
   if (key === 'shortage_projects') return `缺料 ${row.shortage_lines} 行`
   if (key === 'drafts' && row.returned_note) return row.returned_note
@@ -345,7 +344,7 @@ onBeforeUnmount(() => {
       <section v-if="metrics.length" class="work-overview" aria-label="待办概览"><div v-for="metric in metrics" :key="metric.label" class="work-metric" :class="metric.value ? `tone-${metric.tone}` : ''"><span>{{ metric.label }}</span><strong>{{ metric.value }}</strong><small>{{ metric.note }}</small></div></section>
       <el-alert v-if="work.approvals?.reversal_count" role="status" type="warning" show-icon :closable="false"
         :title="`待反审 ${work.approvals.reversal_count} 单 · 请到「采购 → 待反审」查看`" />
-      <BatchApprovals v-if="can(['admin', 'general_manager', 'manager', 'purchase_manager', 'finance', 'hr_admin'])" :revision="updated" @changed="load" />
+      <BatchApprovals v-if="can(['general_manager', 'manager', 'purchase_manager', 'finance', 'hr_admin'])" :revision="updated" @changed="load" />
       <AgentSuggestions />
       <AutoRecords />
       <MailInbox v-if="can(['admin', 'general_manager', 'sales_manager', 'purchase_manager', ...BUYER_ROLES])" />

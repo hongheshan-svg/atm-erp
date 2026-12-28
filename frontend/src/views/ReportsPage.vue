@@ -168,10 +168,10 @@ watch(pageSize, () => load())
 .report-health summary { color: #935112; cursor: pointer; }
 .report-health ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 8px 20px; padding-left: 20px; }
 .report-detail { padding: 12px 24px; line-height: 1.8; }
-.report-filters { padding: 16px 20px; margin-bottom: 12px; }
-.report-filters form { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
-.report-filters label { display: grid; flex: 1; gap: 8px; min-width: 180px; color: var(--muted); font-size: 13px; }
-.report-filters input, .report-filters select { padding: 10px 12px; border: 1px solid var(--field-line); border-radius: 8px; background: white; color: var(--ink-2); }
+.report-filters { padding: 14px 18px; margin-bottom: 12px; }
+.report-filters form { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: end; }
+.report-filters label { display: grid; flex: 0 1 200px; gap: 6px; min-width: 150px; color: var(--muted); font-size: 13px; }
+.report-filters label:first-child { flex: 1 1 240px; max-width: 340px; }
 .report-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 12px 0; padding: 12px; background: white; border: 1px solid var(--surface-border); border-radius: 8px; }
 .report-metric { display: grid; gap: 6px; margin: 0; padding: 14px 16px; }
 .report-metric strong { color: var(--brand); font-size: 27px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

@@ -1,4 +1,4 @@
-"""供应商收款账号改动：登记后由另一位财务或管理员打档案里的电话核实，确认了才写进档案。
+"""供应商收款账号改动：登记后由另一位财务打档案里的电话核实，确认了才写进档案。
 
 冒充供应商发“账号变更通知”是最常见的付款诈骗，所以改的人和确认的人必须不同，也不能只凭通知上的号码核实。
 """
@@ -13,7 +13,7 @@ from rest_framework.exceptions import PermissionDenied
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import AuditLog
-from apps.core.permissions import FINANCE, SUPPLIER_WRITERS, has_role, require_role
+from apps.core.permissions import BUSINESS_FINANCE, FINANCE, SUPPLIER_WRITERS, has_role, require_role
 from apps.core.wecom import notify_on_commit, users_with_roles
 
 from ..models import Partner, PartnerBankChange
@@ -68,7 +68,7 @@ def register(change, actor):
     save(change, actor)
     audit(actor, 'partner_bank_change.request', change, partner=change.partner_id)
     notify_on_commit(
-        users_with_roles(FINANCE, exclude_ids=[actor.pk]),
+        users_with_roles(BUSINESS_FINANCE, exclude_ids=[actor.pk]),
         '供应商收款账号改动待核实',
         f'{change.partner.name} 的收款账号有改动，请打档案里的电话核实后确认；确认前仍用原账号。',
         '/masterdata?section=partners',
@@ -98,7 +98,7 @@ def _name(user):
 def rows(user, changes):
     changes = list(changes)
     recent = _phone_changed(changes)
-    decides = has_role(user, FINANCE)
+    decides = has_role(user, BUSINESS_FINANCE)
     return [
         {
             'id': change.pk,
@@ -142,7 +142,7 @@ def decide(actor, key, change_id, name, data):
     context = {}
 
     def authorize(user):
-        require_role(user, READERS if name == 'cancel' else FINANCE)
+        require_role(user, READERS if name == 'cancel' else BUSINESS_FINANCE)
         found = PartnerBankChange.objects.get(pk=identity(change_id))
         # 与保存往来单位同一锁序：先锁往来单位，再锁改动。
         context['partner'] = Partner.objects.select_for_update().get(pk=found.partner_id)
@@ -151,7 +151,7 @@ def decide(actor, key, change_id, name, data):
         if name == 'cancel' and not own:
             raise PermissionDenied('只能由登记人撤回；财务可以驳回。')
         if name != 'cancel' and own:
-            raise PermissionDenied('收款账号改动要由另一位财务或管理员核实，不能自己确认。')
+            raise PermissionDenied('收款账号改动要由另一位财务核实，不能自己确认。')
 
     def execute(user):
         fields(data, {'note'})

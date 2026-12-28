@@ -71,7 +71,7 @@ onBeforeUnmount(() => { generation++; drawing++; rendering?.cancel(); void task?
 <style scoped>
 .pdf-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
 .pdf-toolbar label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.pdf-toolbar select { padding: 6px; border: 1px solid var(--field-line); border-radius: 5px; max-width: 120px; }
+.pdf-toolbar select { width: auto; max-width: 132px; padding-left: 8px; }
 .pdf-paper { width: 100%; min-height: 80px; max-height: 60vh; overflow: auto; background: #eef0f4; border-radius: 6px; padding: 10px; box-sizing: border-box; }
 .pdf-paper :deep(canvas) { display: block; margin: 0 auto; background: white; }
 .pdf-text { max-height: 25vh; overflow: auto; white-space: pre-wrap; }

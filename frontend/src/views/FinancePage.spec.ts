@@ -99,7 +99,10 @@ it('凭证导出汇总全公司款项：只给财务、管理员和获授权的�
     return keys
   }
   expect(await keysFor({ roles: ['finance'] })).toContain('vouchers')
+  expect(await keysFor({ roles: ['finance'] })).toContain('approvals')
   expect(await keysFor({ roles: ['admin'] })).toContain('vouchers')
+  expect(await keysFor({ roles: ['admin'] })).not.toContain('approvals')
+  expect(await keysFor({ roles: ['general_manager'] })).toContain('approvals')
   expect(await keysFor({ roles: ['manager'], management_reports: true })).toContain('vouchers')
   expect(await keysFor({ roles: ['manager'], management_reports: false })).not.toContain('vouchers')
 })

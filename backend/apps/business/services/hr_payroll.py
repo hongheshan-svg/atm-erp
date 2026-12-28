@@ -15,11 +15,12 @@ from apps.accounts.models import User
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.permissions import (
-    ADMIN,
     ALL_ROLES,
+    BUSINESS_FINANCE,
     FINANCE,
     HR_ADMINS,
     HR_SUMMARY_READERS,
+    business_reports_allowed,
     has_role,
     reports_allowed,
     require_role,
@@ -805,17 +806,16 @@ def finance_confirm_payroll(actor, key, data):
     context = {}
 
     def authorize(user):
-        require_role(user, FINANCE)
+        require_role(user, BUSINESS_FINANCE)
         period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if not period:
             raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}不存在。'})
         if period.status != HRPayrollPeriod.Status.FINANCE_REVIEW:
             raise Conflict('当前工资表不处于「待财务复核」状态。')
-        self_confirm = period.submitted_by_id == user.pk
-        if self_confirm and not has_role(user, ADMIN):
-            raise PermissionDenied('提交核算人与财务复核人不能为同一人，请由其他财务人员或管理员复核。')
+        if period.submitted_by_id == user.pk:
+            raise PermissionDenied('提交核算人与财务复核人不能为同一人，请由其他财务人员复核。')
         context['period'] = period
-        context['self_confirm'] = self_confirm
+        context['self_confirm'] = False
 
     def execute(user):
         period = context['period']
@@ -857,18 +857,17 @@ def approve_and_pay_payroll(actor, key, data):
     context = {}
 
     def authorize(user):
-        if not (has_role(user, ADMIN) or reports_allowed(user)):
-            raise PermissionDenied('仅管理员或已授权经营报表的总经理可批准发放月度工资。')
+        if not business_reports_allowed(user):
+            raise PermissionDenied('仅总经理或已授权经营报表的项目经理可批准发放月度工资，纯系统管理员不具备审批权限。')
         period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if not period:
             raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}不存在。'})
         if period.status != HRPayrollPeriod.Status.PENDING_APPROVAL:
             raise Conflict('仅财务复核确认后的工资表可以批准发放。')
-        self_approve = period.submitted_by_id == user.pk or period.finance_confirmed_by_id == user.pk
-        if self_approve and not has_role(user, ADMIN):
-            raise PermissionDenied('审批人不能与核算提交人或财务复核人为同一人，请由其他授权人或管理员审批。')
+        if period.submitted_by_id == user.pk or period.finance_confirmed_by_id == user.pk:
+            raise PermissionDenied('审批人不能与核算提交人或财务复核人为同一人，请由其他授权人审批。')
         context['period'] = period
-        context['self_approve'] = self_approve
+        context['self_approve'] = False
 
     def execute(user):
         period = context['period']
@@ -927,13 +926,13 @@ def reject_payroll(actor, key, data):
         if not period:
             raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}不存在。'})
         if period.status == HRPayrollPeriod.Status.FINANCE_REVIEW:
-            require_role(user, FINANCE)
+            require_role(user, BUSINESS_FINANCE)
         elif period.status == HRPayrollPeriod.Status.PENDING_APPROVAL:
-            if not (has_role(user, ADMIN) or reports_allowed(user)):
-                raise PermissionDenied('仅管理员或授权总经理可驳回待发放工资表。')
+            if not business_reports_allowed(user):
+                raise PermissionDenied('仅总经理或授权经理可驳回待发放工资表。')
         elif period.status == HRPayrollPeriod.Status.PAID:
-            if not (has_role(user, ADMIN) or reports_allowed(user)):
-                raise PermissionDenied('仅管理员或授权总经理可撤回已发放的工资表。')
+            if not business_reports_allowed(user):
+                raise PermissionDenied('仅总经理或授权经理可撤回已发放的工资表。')
             if period.bank_matches.filter(reversal_of__isnull=True, reversal__isnull=True).exists():
                 raise Conflict('这张工资表已与银行流水核销，请财务先取消匹配，再撤回更正。')
         else:
@@ -1121,9 +1120,9 @@ def payroll_report(user, params):
     }
 
     is_hr = has_role(user, HR_ADMINS)
-    is_fin = has_role(user, FINANCE)
-    is_approver = has_role(user, ADMIN) or reports_allowed(user)
-    is_admin = has_role(user, ADMIN)
+    is_fin = has_role(user, BUSINESS_FINANCE)
+    is_approver = business_reports_allowed(user)
+    is_admin = False
     att_locked = bool(att_period and att_period.status == HRAttendancePeriod.Status.LOCKED)
 
     status = period.status if period else 'uncreated'
@@ -1131,13 +1130,14 @@ def payroll_report(user, params):
         period
         and status == HRPayrollPeriod.Status.FINANCE_REVIEW
         and is_fin
-        and (period.submitted_by_id != user.pk or is_admin)
+        and period.submitted_by_id != user.pk
     )
     can_approve_pay = bool(
         period
         and status == HRPayrollPeriod.Status.PENDING_APPROVAL
         and is_approver
-        and ((period.submitted_by_id != user.pk and period.finance_confirmed_by_id != user.pk) or is_admin)
+        and period.submitted_by_id != user.pk
+        and period.finance_confirmed_by_id != user.pk
     )
 
     period_info = (

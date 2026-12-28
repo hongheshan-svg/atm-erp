@@ -29,7 +29,15 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core.api import Conflict
 from apps.core.models import AuditLog, Company
-from apps.core.permissions import ADMIN, MANAGERS, MONEY_READERS, PURCHASE_APPROVERS, PURCHASERS, has_role, require_role
+from apps.core.permissions import (
+    ADMIN,
+    BUSINESS_MANAGERS,
+    BUSINESS_PURCHASE_APPROVERS,
+    MONEY_READERS,
+    PURCHASERS,
+    has_role,
+    require_role,
+)
 
 from ..models import Invoice, InvoiceAllocation, Item, PriceAgreement, ReservationRelease, Stock
 from .common import ZERO, audit, fields, number, price_text, project_action, save, text
@@ -258,7 +266,7 @@ def stock_review_line(value):
 def require_stock_review(user, value, action):
     """大额的库存增减由经理办理，仓库一个人改不了。"""
     line = stock_review_line(value)
-    if line is not None and not has_role(user, MANAGERS):
+    if line is not None and not has_role(user, BUSINESS_MANAGERS):
         # 仓库看不到成本，提示里不写涉及多少钱。
         raise PermissionDenied(f'{action}涉及的库存金额超过设定的 {line:,.2f} 元，须由经理或总经理办理。')
 
@@ -276,16 +284,12 @@ def second_approval_line(amount):
 
 
 def check_second_approver(user, purchase, reason):
-    """终审：须为经理或管理员，且不能与一级审批人相同（管理员例外须写原因）。返回是否为管理员例外。"""
-    if not has_role(user, MANAGERS):
+    """终审：须为项目经理或总经理，且不能与一级审批人相同。"""
+    if not has_role(user, BUSINESS_MANAGERS):
         raise PermissionDenied('本单已过一级审批，金额达到二级审批线，须由经理终审。')
     if user.pk != purchase.first_approved_by_id:
         return False
-    if not has_role(user, ADMIN):
-        raise PermissionDenied('一级审批人不能再做终审，请交由其他经理审批。')
-    if not reason.strip():
-        raise ValidationError({'reason': '管理员同时做一级审批和终审，必须填写例外原因。'})
-    return True
+    raise PermissionDenied('一级审批人不能再做终审，请交由其他经理审批。')
 
 
 # ---- 付款发票校验 ----
@@ -347,7 +351,7 @@ def reserved_release(user, item_id, shared, *, lead_days=None, days=None, projec
         lead = Item.objects.filter(pk=item_id).values_list('lead_days', flat=True).first() or 0
     else:
         lead = lead_days.get(item_id, 0)
-    if lead < days or has_role(user, PURCHASE_APPROVERS):
+    if lead < days or has_role(user, BUSINESS_PURCHASE_APPROVERS):
         return
     if project is not None and quantity is not None and consume_release(user, item_id, project, quantity):
         return
@@ -399,7 +403,7 @@ def grant_release(actor, key, stock_id, data):
             user, 'stock.release', release, item=item.pk, project=project.pk, quantity=str(quantity), reason=reason
         )
 
-    return project_action(actor, key, 'stock.release', data.get('project'), data, PURCHASE_APPROVERS, execute)
+    return project_action(actor, key, 'stock.release', data.get('project'), data, BUSINESS_PURCHASE_APPROVERS, execute)
 
 
 # ---- 协议价 ----

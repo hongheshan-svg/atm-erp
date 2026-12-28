@@ -214,7 +214,6 @@ function projectSource(row: Row) {
 const duplicateText = (row: Row) => `发票可能重复报销：${row.duplicate_tickets.map((item: Row) => `${item.number} 已在报销单 ${item.code} 里出现`).join('；')}。请核对原票。`
 
 function openApprove(row: Row) {
-  const selfReq = Boolean(row.self_requested)
   command.value = {
     title: `审核通过报销 · ${row.code}`,
     path: `/business/expense-claims/${row.id}/approve/`,
@@ -222,16 +221,14 @@ function openApprove(row: Row) {
     fields: [
       {
         key: 'reason',
-        label: selfReq ? '管理员例外自审原因（必填）' : '审核意见（选填）',
+        label: '审核意见（选填）',
         type: 'textarea',
-        optional: !selfReq,
-        placeholder: selfReq ? '管理员自审本人报销单须填写例外原因' : '核对票据与事由无误',
+        optional: true,
+        placeholder: '核对票据与事由无误',
       },
     ],
     notice: row.duplicate_tickets?.length
       ? { type: 'warning', text: duplicateText(row) }
-      : selfReq
-      ? { type: 'warning', text: '该报销单由您本人提交，非管理员禁止自审；管理员例外审批须记录原因。' }
       : { type: 'info', text: '审核通过后流转至财务办理核付与成本入账。' },
   }
 }
@@ -346,7 +343,7 @@ void load()
         <h2>{{ mode === 'mine' ? '我的费用报销' : '员工报销审核与核付' }} <span class="record-count">{{ count }}</span></h2>
         <p class="muted">
           <template v-if="mode === 'mine'">现场出差、零星采购或日常报销随手提交并上传发票/票据照片；项目报销由项目经理、公司报销由人事或财务审核通过后，由财务打款入账。</template>
-          <template v-else>项目报销由本项目经理或管理员审核、公司报销由财务/人事审核；财务点击「核付入账」自动落入项目成本或公司费用（合计 ¥ {{ money(totalAmount) }}）。</template>
+          <template v-else>项目报销由本项目经理审核、公司报销由财务/人事审核；财务点击「核付入账」自动落入项目成本或公司费用（合计 ¥ {{ money(totalAmount) }}）。</template>
         </p>
       </div>
       <div class="toolbar">
@@ -461,8 +458,7 @@ void load()
 .claim-head h2 { margin: 0 0 4px; }
 .claim-head p { margin: 0; font-size: 13px; }
 .claim-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.claim-filters select, .claim-search { height: 36px; padding: 0 10px; border: 1px solid var(--field-line); border-radius: var(--r-field); background: #fff; font-size: 13px; }
-.claim-search { flex: 1 1 200px; min-width: 180px; }
+.claim-search { flex: 1 1 220px; min-width: 180px; max-width: 360px; }
 .claim-badge { display: inline-flex; padding: 2px 8px; border-radius: 5px; font-size: 12px; font-weight: 500; white-space: nowrap; }
 .tone-ok { background: var(--ok-wash); color: var(--ok); }
 .tone-primary { background: var(--brand-wash); color: var(--brand); }

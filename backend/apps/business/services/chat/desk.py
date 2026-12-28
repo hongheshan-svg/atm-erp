@@ -14,7 +14,10 @@ from .. import ask_data
 from ..autopilot.base import child_key
 from . import actions, items, talk, watch
 
-PAGE = 3
+# 企业微信模板卡片固定宽度：3/5/6 个按钮会按每行 3 个排版，4 字按钮会被截成“我的...”。
+# 导航卡片统一控制为 2 或 4 个按钮（每行 2 个），确保每个按钮文字完整可见。
+PAGE = 2
+HELP_PAGE = 3
 
 
 def button(text, key, style=2):
@@ -65,12 +68,15 @@ QUESTIONS = {
 
 
 def home(user, task='', *, hint=''):
-    buttons = [button('我的待办', 'refresh', 1), button('我的任务', 'tasks_0'), button('我的角色', 'role')]
-    if ai.status()['ready']:
-        buttons.append(button('AI 查数据', 'ask', 1))
-    buttons.append(button('岗位帮助', 'help_0'))
+    # 固定 4 个按钮（2×2 排版）；当前角色已写在正文中，也可在「岗位帮助」或发送“我的角色”查看。
+    third = button('AI 查数据', 'ask', 1) if ai.status()['ready'] else button('我的角色', 'role')
+    buttons = [button('我的待办', 'refresh', 1), button('我的任务', 'tasks_0'), third, button('岗位帮助', 'help_0')]
     return _card(
-        user, task, 'ERP 助手', hint or identity(user) + '\n点卡片选择操作，也可以发文字、语音、照片或表格。', buttons
+        user,
+        task,
+        'ERP 助手',
+        hint or identity(user) + '\n点卡片选择操作，也可直接发项目编号/名称、语音、照片或表格。',
+        buttons,
     )
 
 
@@ -79,8 +85,22 @@ def questions(user, task):
     if ai.status()['ready']:
         allowed = ask_data._available(user)
         buttons = [button(label, 'query_' + key, 1) for key, (label, _) in QUESTIONS.items() if key in allowed]
-    text = '按你的 ERP 数据范围查询，也可直接说出项目号、日期和问题。' if buttons else '当前没有可用的 AI 快捷查询。'
-    return _card(user, task, 'AI 查数据', text, [*buttons, button('返回首页', 'home')])
+    if not buttons:
+        layout = [button('我的待办', 'refresh'), button('返回首页', 'home')]
+    elif len(buttons) == 1:
+        layout = [*buttons, button('返回首页', 'home')]
+    elif len(buttons) == 2:
+        layout = [*buttons, button('我的待办', 'refresh'), button('返回首页', 'home')]
+    elif len(buttons) == 3:
+        layout = [*buttons, button('返回首页', 'home')]
+    else:
+        layout = buttons[:4]
+    text = (
+        '按你的 ERP 数据范围查询，也可直接发项目编号或名称；回复“首页”返回。'
+        if buttons
+        else '当前没有可用的 AI 快捷查询。'
+    )
+    return _card(user, task, 'AI 查数据', text, layout)
 
 
 def query(user, task, key):
@@ -103,12 +123,17 @@ def _tasks(user, task, page):
         lines.append(f'{index}. {row.project.code} · {row.title[:26]} · {row.due_date or "未定"}')
         if has_role(user, OPERATION_ROLES):
             buttons.append(button(f'第{index}项报工时', f'hours_{row.pk}_{page}', 1))
+    buttons.extend(_pages('tasks_', page, last))
+    if len(buttons) in {0, 2}:
+        buttons.append(button('我的待办', 'refresh'))
+    if len(buttons) < 4:
+        buttons.append(button('返回首页', 'home'))
     return _card(
         user,
         task,
         f'我的任务 · {count} 项 · {page + 1}/{last + 1}',
         '\n'.join(lines) or '没有待执行任务。',
-        [*buttons, *_pages('tasks_', page, last), button('返回首页', 'home')],
+        buttons,
     )
 
 
@@ -124,8 +149,8 @@ def _hours(user, task, pk, source, hours=None):
             user,
             task,
             '今天用了几小时？',
-            facts + '\n其他时长可发语音或文字。',
-            [*buttons, button('返回任务', f'tasks_{source}')],
+            facts + '\n其他时长可直接发语音或文字，发“我的任务”返回。',
+            buttons,
             f'/projects/{row.project_id}',
         )
     key = child_key('desk-time', task, pk, today)
@@ -146,21 +171,18 @@ def _hours(user, task, pk, source, hours=None):
 
 def menu(user, task='', page=0):
     lines = [text.replace('**', '') for roles, text in talk.HELP if has_role(user, roles)]
-    last = max(0, (len(lines) - 1) // PAGE)
+    last = max(0, (len(lines) - 1) // HELP_PAGE)
     page = min(page, last)
-    detail = '\n'.join('• ' + line for line in lines[page * PAGE : (page + 1) * PAGE])
-    return _card(
-        user,
-        task,
-        f'ERP 助手 · 岗位帮助 {page + 1}/{last + 1}',
-        detail,
-        [
-            button('我的待办', 'refresh', 1),
-            button('我的角色', 'role'),
-            button('常用操作', 'home'),
-            *_pages('help_', page, last),
-        ],
-    )
+    detail_text = '\n'.join('• ' + line for line in lines[page * HELP_PAGE : (page + 1) * HELP_PAGE])
+    pages = _pages('help_', page, last)
+    buttons = [button('我的待办', 'refresh', 1), button('我的角色', 'role')]
+    if len(pages) == 2:
+        buttons.extend(pages)
+    elif len(pages) == 1:
+        buttons.extend([button('常用操作', 'home'), *pages])
+    else:
+        buttons.extend([button('常用操作', 'home'), button('我的任务', 'tasks_0')])
+    return _card(user, task, f'ERP 助手 · 岗位帮助 {page + 1}/{last + 1}', detail_text, buttons)
 
 
 def inbox(user, task='', page=0, *, refresh=False, notice=''):
@@ -180,12 +202,15 @@ def inbox(user, task='', page=0, *, refresh=False, notice=''):
         lines.append(f'{i}. {row.title[:40]}' + ('…' if len(row.title) > 40 else ''))
         buttons.append(button(f'查看第{i}项', f'view_{row.pk}_{row.round}_0_{page}', 1))
     buttons.extend(_pages('page_', page, last))
-    buttons.append(button('刷新待办', 'refresh'))
-    if len(buttons) < 6:
+    if len(buttons) < 4:
+        buttons.append(button('刷新待办', 'refresh'))
+    if len(buttons) == 1 or len(buttons) == 3:
         buttons.append(button('岗位帮助', 'help_0'))
+    elif len(buttons) == 2 and count:
+        buttons.extend([button('常用操作', 'home'), button('岗位帮助', 'help_0')])
     heading = f'我的待办 · {count} 件 · {page + 1}/{last + 1}'
-    detail = '\n'.join(lines) or '现在没有等你处理的事。'
-    return _card(user, task, heading, (notice[:50] + '\n' if notice else '') + detail, buttons)
+    detail_text = '\n'.join(lines) or '现在没有等你处理的事。'
+    return _card(user, task, heading, (notice[:50] + '\n' if notice else '') + detail_text, buttons)
 
 
 def detail(user, task, pk, version, page, source):
@@ -202,10 +227,12 @@ def detail(user, task, pk, version, page, source):
         buttons = [button(text[:10], f'act_{pk}_{version}_{name}', style) for name, text, style in row.buttons[:6]]
     if len(buttons) < 6:
         buttons.append(button('返回待办', f'page_{source}'))
-    if page < last:
+    if page < last and len(buttons) < 6:
         buttons.append(button('继续查看', f'view_{pk}_{version}_{page + 1}_{source}', 1))
     if page and len(buttons) < 6:
         buttons.append(button('上一页', f'view_{pk}_{version}_{page - 1}_{source}'))
+    if len(buttons) == 3:
+        buttons.append(button('返回首页', 'home'))
     title = row.title[:50] + (f' {page + 1}/{last + 1}' if last else '')
     return _card(
         user, task, title, body[page * items.SHORT : (page + 1) * items.SHORT] or '请核对后操作。', buttons, row.link

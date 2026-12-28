@@ -306,7 +306,7 @@ async function confirm() {
 .bank-account-box { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; margin-bottom: 12px; border: 1px solid #d9e2ec; border-radius: 8px; background: #f8fafc; }
 .bank-account-box.bank-account-required { border-color: #e6a23c; background: #fdf6ec; }
 .bank-account-label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
-.bank-account-input { min-width: 260px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; }
+.bank-account-input { width: min(320px, 100%); min-width: 220px; padding: 6px 10px; border: 1px solid var(--field-line); border-radius: var(--r-ctl); font-size: 13px; }
 .bank-account-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 /* 手机端：导入、批量删除等对话框内的操作按钮达到 40px 触控区。 */
 @media (max-width: 600px) {

@@ -88,7 +88,8 @@ class PartnerBankChangeTests(BusinessFixtures, TestCase):
         Partner.objects.filter(pk=self.partner.pk).update(bank_account='', bank_name='')
         change = self.edit(bank_account='555')['bank_change']
         self.assertEqual(self.account(), '')
-        self.decide('admin', change, 'reject', note='先不填')
+        self.decide('admin', change, 'reject', status=403, note='管理员无权驳回')
+        self.decide('finance', change, 'reject', note='先不填')
         # 先改成客户、改好账号再改回来，同样要核实。
         self.edit('admin', kind='customer')
         self.assertNotIn('bank_change', self.edit('admin', bank_account='666'))

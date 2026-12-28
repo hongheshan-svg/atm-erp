@@ -458,7 +458,8 @@ class P0CoreLoopsTests(BusinessFixtures, TestCase):
 
         self.post('hr_admin', 'hr-payroll/submit/', {'month': month})
         self.post('finance', 'hr-payroll/finance-confirm/', {'month': month})
-        self.post('admin', 'hr-payroll/approve-pay/', {'month': month})
+        self.post('admin', 'hr-payroll/approve-pay/', {'month': month}, status=403)
+        self.post('general_manager', 'hr-payroll/approve-pay/', {'month': month})
         period = HRPayrollPeriod.objects.get(month=month)
 
         bank_pay = self.post(

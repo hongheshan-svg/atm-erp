@@ -9,7 +9,6 @@ from apps.core.permissions import (
     MANAGERS,
     MONEY_READERS,
     PRODUCTION_MANAGERS,
-    PURCHASE_APPROVERS,
     PURCHASERS,
     can_manage_task,
     can_read_stock_value,
@@ -539,8 +538,6 @@ class PurchaseSerializer(serializers.ModelSerializer):
         if not self.get_change_request(obj) or not self.get_can_approve(obj):
             return False
         user = self.context['request'].user
-        if has_role(user, {'admin'}):
-            return True
         if not hasattr(self, '_change_applicants'):
             page = self.parent.instance if isinstance(self.parent, serializers.ListSerializer) else [obj]
             self._change_applicants = applicants_by_purchase(page)
@@ -551,17 +548,19 @@ class PurchaseSerializer(serializers.ModelSerializer):
         return project_allowed(self.context['request'].user, obj.project, MANAGERS, stock_pool=True)
 
     def get_can_approve(self, obj):
+        from apps.core.permissions import BUSINESS_MANAGERS, BUSINESS_PURCHASE_APPROVERS
+
         user = self.context['request'].user
         if obj.first_approved_by_id:
-            # 已过一级审批、待终审：只有经理或管理员，且一级审批人本人只有管理员可例外终审。
+            # 已过一级审批、待终审：仅限项目经理或总经理，且不能与一级审批人为同一人。
             from .services import boss_approval, supply
 
             if not has_role(user, boss_approval.DECIDERS) and boss_approval.purchase_line(obj, supply.total(obj)):
                 return False
-            return project_allowed(user, obj.project, MANAGERS, stock_pool=True) and (
-                user.pk != obj.first_approved_by_id or has_role(user, {'admin'})
+            return project_allowed(user, obj.project, BUSINESS_MANAGERS, stock_pool=True) and (
+                user.pk != obj.first_approved_by_id
             )
-        return project_allowed(user, obj.project, PURCHASE_APPROVERS)
+        return project_allowed(user, obj.project, BUSINESS_PURCHASE_APPROVERS)
 
     def get_can_edit_purchase(self, obj):
         return project_allowed(self.context['request'].user, obj.project, PURCHASERS)

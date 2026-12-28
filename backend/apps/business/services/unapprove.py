@@ -13,12 +13,13 @@
 from collections import defaultdict
 from decimal import Decimal
 
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.core.api import Conflict
-from apps.core.permissions import ADMIN, PURCHASE_APPROVERS, has_role, require_project
+from apps.core.permissions import BUSINESS_PURCHASE_APPROVERS, require_project
 
-from ..models import Entry, Project, PurchaseWarranty, Stock, StockMove
+from ..models import Entry, Invoice, Project, PurchaseWarranty, Stock, StockMove
 from .approval import independent_approval
 from .bom import claimed_by_others
 from .common import RECEIPT_REVERSAL, ZERO, audit, fields, live_receipts, lock_items, save, state, text
@@ -56,6 +57,8 @@ def problems(purchase, lines, moves, stocks, entry):
             result.append(f'本单有供应商退款 {-net} 元，请财务先冲销退款记录，再反审。')
         if entry.invoice_allocations.filter(invoice__void_reason='').exists():
             result.append('本单已有跨项目合并收票，请先核对并作废该发票。')
+        if Invoice.objects.filter(Q(purchase=purchase) | Q(entry=entry), void_reason='').exists():
+            result.append('本单已有未作废的进项发票，请财务先作废或解除发票关联，再反审。')
         statements = list(entry.reconciliations.exclude(status='void').order_by('pk').values_list('code', flat=True))
         if statements:
             result.append(f'本单已有对账单 {"、".join(statements)}，请财务先作废对账单，再反审。')
@@ -73,8 +76,8 @@ def problems(purchase, lines, moves, stocks, entry):
         returned[source] -= qty
     if returned:
         result.append('本单已有采购退货（已冲减应付），不能反审；单价或数量有误请与供应商按退货、补单处理。')
-    if PurchaseWarranty.objects.filter(receipt_id__in=ids).exists():
-        result.append('本单已登记采购质保，不能反审。')
+    if PurchaseWarranty.objects.filter(Q(receipt_id__in=ids) | Q(replacement_id__in=ids)).exists():
+        result.append('本单已登记或关联采购质保，不能反审。')
     return result + stock_problems(purchase.project, moves, stocks, returned)
 
 
@@ -138,7 +141,7 @@ def summary(purchase, moves, entry):
 
 def check(user, purchase):
     """反审前预览：能否反审、要先处理什么、会冲回哪些收货。只读，提交时在锁内重新校验。"""
-    require_project(user, purchase.project, PURCHASE_APPROVERS)
+    require_project(user, purchase.project, BUSINESS_PURCHASE_APPROVERS)
     lines = list(purchase.lines.all())
     moves = receipts(purchase)
     stocks = {
@@ -152,7 +155,7 @@ def check(user, purchase):
         blocked.append('只有待收货、部分收货、已收货的采购单可以反审；请刷新采购单。')
     else:
         blocked += problems(purchase, lines, moves, stocks, entry)
-    if user.pk in purchase_applicants(purchase) and not has_role(user, ADMIN):
+    if user.pk in purchase_applicants(purchase):
         blocked.append('你是本单申请人，不能反审自己的采购单（与批准同一规则）；请交由其他审批人处理。')
     return {'can_unapprove': not blocked, 'problems': blocked, **summary(purchase, moves, entry)}
 
@@ -237,4 +240,4 @@ def unapprove(actor, key, purchase_id, data):
             **review,
         )
 
-    return purchase_action(actor, key, 'purchase.unapprove', purchase_id, data, PURCHASE_APPROVERS, execute)
+    return purchase_action(actor, key, 'purchase.unapprove', purchase_id, data, BUSINESS_PURCHASE_APPROVERS, execute)

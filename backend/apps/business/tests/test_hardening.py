@@ -313,7 +313,8 @@ class HardeningTests(BusinessFixtures, TestCase):
         self.post('manager', f'purchases/{purchase.pk}/reject/', {'reason': '重新复核'})
         self.post('manager', f'purchases/{purchase.pk}/submit/')
         self.post('manager', f'purchases/{purchase.pk}/approve/', status=403)
-        self.post('admin', f'purchases/{purchase.pk}/approve/')
+        self.post('admin', f'purchases/{purchase.pk}/approve/', status=403)
+        self.post('general_manager', f'purchases/{purchase.pk}/approve/')
 
     def test_manager_purchaser_own_project_preserves_approval_and_posting_separation(self):
         project = self.active_project()
@@ -341,7 +342,8 @@ class HardeningTests(BusinessFixtures, TestCase):
         self.assertFalse(Entry.objects.filter(purchase=purchase).exists())
         purchase.refresh_from_db()
         self.assertEqual(purchase.status, 'submitted')
-        self.post('admin', f'purchases/{purchase.pk}/approve/')
+        self.post('admin', f'purchases/{purchase.pk}/approve/', status=403)
+        self.post('general_manager', f'purchases/{purchase.pk}/approve/')
         purchase.refresh_from_db()
         self.assertEqual(purchase.status, 'approved')
         self.assertEqual(purchase.entry.amount, 20)
@@ -421,14 +423,13 @@ class HardeningTests(BusinessFixtures, TestCase):
         project.members.add(user)
         self.post('finance', f'purchases/{purchase.pk}/approve/')
 
-    def test_admin_self_approval_requires_reason_and_audit(self):
+    def test_admin_cannot_approve_or_reject_purchase(self):
         project = self.active_project()
         purchase = self.purchase(project, approve=False)
-        self.post('admin', f'purchases/{purchase.pk}/reject/', {'reason': '更正'})
-        self.post('admin', f'purchases/{purchase.pk}/submit/')
-        self.post('admin', f'purchases/{purchase.pk}/approve/', status=400)
-        self.post('admin', f'purchases/{purchase.pk}/approve/', {'reason': '负责人出差，管理员承担例外审批责任'})
-        self.assertTrue(AuditLog.objects.get(operation='purchase.approve').detail['self_approval'])
+        self.post('admin', f'purchases/{purchase.pk}/reject/', {'reason': '更正'}, status=403)
+        self.post('admin', f'purchases/{purchase.pk}/approve/', {'reason': '无审批权限'}, status=403)
+        purchase.refresh_from_db()
+        self.assertEqual(purchase.status, 'submitted')
 
     def test_period_rejects_backdated_receipt_then_audited_reopening(self):
         project = self.active_project()

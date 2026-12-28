@@ -6,7 +6,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
 from apps.core.models import AuditLog
-from apps.core.permissions import ADMIN, PURCHASE_APPROVERS, WAREHOUSE, has_role, project_allowed, require_project
+from apps.core.permissions import BUSINESS_PURCHASE_APPROVERS, WAREHOUSE, project_allowed, require_project
 
 from .approval import independent_approval
 from .common import audit, fields, identity, save, state, text
@@ -38,7 +38,7 @@ def pending_by_order(orders, user):
     result = {}
     for log in logs:
         order = resources[log.resource]
-        approver = project_allowed(user, order.project, PURCHASE_APPROVERS)
+        approver = project_allowed(user, order.project, BUSINESS_PURCHASE_APPROVERS)
         independent = user.pk != log.actor_id and user.pk not in applicants.get(order.pk, set())
         result[order.pk] = {
             'id': log.pk,
@@ -47,7 +47,7 @@ def pending_by_order(orders, user):
             'requested_by': log.actor.display_name or log.actor.username,
             'requested_at': log.created_at.isoformat(),
             'reason': log.detail['reason'],
-            'can_review': approver and (independent or has_role(user, ADMIN)),
+            'can_review': approver and independent,
         }
     return result
 
@@ -85,7 +85,7 @@ def validate_review(user, purchase, data, reason, kind, picked=None):
         raise Conflict('反审申请已变化，请刷新并从「处理反审申请」办理。')
     if kind != 'reject' and (kind != pending.detail['kind'] or set(picked or []) != set(pending.detail['receipts'])):
         raise Conflict('办理范围与反审申请不一致，请重新核对。')
-    require_project(user, purchase.project, PURCHASE_APPROVERS)
+    require_project(user, purchase.project, BUSINESS_PURCHASE_APPROVERS)
     applicants = {pending.actor_id}
     if pending.detail['kind'] == 'order':
         applicants.update(purchase_applicants(purchase))
@@ -102,4 +102,4 @@ def reject_reversal(actor, key, purchase_id, data):
         save(purchase, user)
         return audit(user, REJECT, purchase, reason=reason, **details)
 
-    return purchase_action(actor, key, REJECT, purchase_id, data, PURCHASE_APPROVERS, execute)
+    return purchase_action(actor, key, REJECT, purchase_id, data, BUSINESS_PURCHASE_APPROVERS, execute)

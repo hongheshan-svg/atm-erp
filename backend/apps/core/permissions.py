@@ -6,6 +6,22 @@ ADMIN = {'admin'}
 # 总经理（general_manager）拥有经理的全部业务权限且不限项目；项目经理（manager）只管负责或参与的项目。
 GENERAL_MANAGERS = {'admin', 'general_manager'}
 MANAGERS = GENERAL_MANAGERS | {'manager'}
+# 业务审批专用集合（不含纯系统管理员 admin）：审批查看与审批操作只归业务岗位，管理员不参与业务审批。
+BUSINESS_GENERAL_MANAGERS = {'general_manager'}
+BUSINESS_MANAGERS = {'general_manager', 'manager'}
+BUSINESS_PURCHASE_APPROVERS = BUSINESS_MANAGERS | {'purchase_manager'}
+BUSINESS_FINANCE = {'finance'}
+BUSINESS_HR_ADMINS = {'hr_admin'}
+BUSINESS_HR_APPROVERS = {
+    'hr_admin',
+    'manager',
+    'general_manager',
+    'production_manager',
+    'sales_manager',
+    'purchase_manager',
+}
+BUSINESS_CLAIM_APPROVERS = BUSINESS_MANAGERS | BUSINESS_FINANCE | BUSINESS_HR_ADMINS
+BUSINESS_STOCKTAKE_APPROVERS = {'warehouse'} | BUSINESS_MANAGERS
 PRODUCTION_MANAGERS = MANAGERS | {'production_manager'}
 PRODUCTION_TASK_KINDS = ('assembly', 'test', 'install', 'service')
 ENGINEERS = {'mechanical_engineer', 'electrical_engineer'}
@@ -116,6 +132,11 @@ def require_role(user, allowed):
 def reports_allowed(user):
     """经营报表：管理员和总经理默认可看；项目经理由管理员显式开启 management_reports（兼容拆分总经理前的授权）。"""
     return has_role(user, GENERAL_MANAGERS) or (has_role(user, MANAGERS) and user.management_reports)
+
+
+def business_reports_allowed(user):
+    """业务终审口径（如薪资发放批准）：仅总经理或获报表授权的项目经理，不含纯系统管理员。"""
+    return has_role(user, BUSINESS_GENERAL_MANAGERS) or (has_role(user, {'manager'}) and user.management_reports)
 
 
 def require_reports(user):

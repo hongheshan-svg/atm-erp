@@ -10,9 +10,9 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.permissions import (
-    ADMIN,
+    BUSINESS_MANAGERS,
+    BUSINESS_STOCKTAKE_APPROVERS,
     ENGINEERS,
-    MANAGERS,
     PRODUCTION_MANAGERS,
     PURCHASE_READERS,
     WAREHOUSE,
@@ -40,7 +40,7 @@ from .inventory import take_value
 from .procurement_rules import require_stock_review, stock_reviewing
 
 STOCKTAKE_READERS = PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS
-STOCKTAKE_APPROVERS = WAREHOUSE | MANAGERS
+STOCKTAKE_APPROVERS = BUSINESS_STOCKTAKE_APPROVERS
 
 
 def transfer(actor, key, data):
@@ -287,7 +287,7 @@ def approve_stocktake(actor, key, batch_id, data):
             s.pk: s
             for s in Stock.objects.select_for_update().filter(pk__in=[line.stock_id for line in lines]).order_by('pk')
         }
-        if stock_reviewing() and batch.created_by_id == user.pk and not has_role(user, ADMIN):
+        if stock_reviewing() and batch.created_by_id == user.pk:
             raise PermissionDenied('盘点人不能审核自己的盘点单，请由其他仓管或经理审核。')
         adjusted, changed = 0, ZERO
         for line in lines:
@@ -304,8 +304,8 @@ def approve_stocktake(actor, key, batch_id, data):
             if delta_qty == ZERO:
                 continue
             if stock.quantity == ZERO and qty > ZERO:
-                if not has_role(user, ADMIN):
-                    raise PermissionDenied('盘点包含零库存盘盈，需由管理员填写单位成本后过账。')
+                if not has_role(user, BUSINESS_MANAGERS):
+                    raise PermissionDenied('盘点包含零库存盘盈，需由经理或总经理填写单位成本后过账。')
                 raw_cost = unit_costs.get(str(line.pk))
                 if raw_cost in (None, ''):
                     raise ValidationError({'unit_costs': f'请为零库存盘盈物料 {stock.item.code} 提供单位成本。'})

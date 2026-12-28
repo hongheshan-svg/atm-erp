@@ -168,3 +168,28 @@ class AskTests(RecognitionFixtures, TestCase):
         for item in (self.item, other):
             Stock.objects.create(item=item, location='主仓', quantity=1, value=1)
         self.assertIn('2 种单位', self.ask(plan('stocks', measures=[measure('quantity')]))['notices'][0])
+
+    def test_project_code_and_name_queries_work_across_datasets_and_cross_match(self):
+        from apps.business.models import Task
+
+        type(self.project).objects.filter(pk=self.project.pk).update(code='A2608-01', name='精密涂装线')
+        self.project.refresh_from_db()
+        Task.objects.create(project=self.project, title='电气接线', kind='assembly', assignee=self.users['member'])
+        # 按项目编号查 projects（含去掉横杠/小写）
+        by_code = self.ask(plan('projects', columns=['code', 'name'], filters=[where('code', 'contains', 'a260801')]))
+        self.assertEqual(by_code['rows'], [['A2608-01', '精密涂装线']])
+        # AI 误把项目编号填进 name 字段时也能命中
+        swapped = self.ask(plan('projects', columns=['code', 'name'], filters=[where('name', 'contains', 'A2608-01')]))
+        self.assertEqual(swapped['rows'], [['A2608-01', '精密涂装线']])
+        # AI 误把项目名称填进 code 字段时也能命中
+        swapped_back = self.ask(plan('projects', columns=['code', 'name'], filters=[where('code', 'contains', '涂装线')]))
+        self.assertEqual(swapped_back['rows'], [['A2608-01', '精密涂装线']])
+        # 任务、应收等关联数据集也支持按 project_code 与 project_name 双向查询
+        task_by_code = self.ask(
+            plan('tasks', columns=['project_code', 'title'], filters=[where('project_code', 'contains', 'A2608-01')])
+        )
+        self.assertIn(['A2608-01', '电气接线'], task_by_code['rows'])
+        task_swapped = self.ask(
+            plan('tasks', columns=['project_code', 'title'], filters=[where('project_name', 'contains', 'A2608-01')])
+        )
+        self.assertIn(['A2608-01', '电气接线'], task_swapped['rows'])

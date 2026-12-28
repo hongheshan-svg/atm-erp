@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { bomEditor, buyKind, canImportResource, logout, materialEditor, money, partnerEditor, productionProject, purchaseApprover, purchasing, REMEMBER_LOGIN, REMEMBERED_USERNAME, reports, roleChoices, roleLabels, taskManager, timeAmender, user } from './session'
+import { bomEditor, buyKind, canImportResource, hrApprover, logout, materialEditor, money, partnerEditor, productionProject, purchaseApprover, purchasing, REMEMBER_LOGIN, REMEMBERED_USERNAME, reports, roleChoices, roleLabels, taskManager, timeAmender, user } from './session'
 import { resetSession } from './utils/request'
 import { navigation } from './navigation'
 import { actionNames, createLabel } from './business'
@@ -55,6 +55,16 @@ describe('固定岗位与权限并集', () => {
     expect(itemKind({ part_type: '', product_category: '12' })).toBe('custom')
     expect(itemKind({ part_type: '', product_category: '', drawing_number: 'A' })).toBe('custom')
     expect(itemKind({})).toBe('standard')
+  })
+
+  it('纯管理员不具备业务审批权限，显式兼任业务审批岗位时按兼岗放行', () => {
+    user.value = { id: 1, roles: ['admin'] }
+    expect(purchaseApprover({ can_manage: true, can_approve: true })).toBe(false)
+    expect(hrApprover()).toBe(false)
+    expect(actionNames('purchases', { status: 'submitted', can_manage: true, can_approve: true })).not.toContain('批准采购')
+    user.value = { id: 1, roles: ['admin', 'manager'] }
+    expect(purchaseApprover({ can_manage: true, can_approve: true })).toBe(true)
+    expect(hrApprover()).toBe(true)
   })
 
   it('采购经理全局采购审批依服务端行权限，不取得其他经营管理权限', () => {

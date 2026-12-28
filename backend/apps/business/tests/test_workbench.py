@@ -146,9 +146,7 @@ class WorkbenchTests(BusinessFixtures, TestCase):
         )
         return purchase
 
-    def test_approvals_exclude_own_requests_but_admin_sees_flagged_exception(self):
-        from apps.core.models import AuditLog
-
+    def test_approvals_exclude_own_requests_and_admin_sees_no_approvals(self):
         mine = self.own_submitted_purchase(self.users['manager'])
         by_purchaser = self.own_submitted_purchase(self.users['purchaser'])
         # 创建人是别人，但最近一次提交人是经理：经理同样不能审批。
@@ -158,15 +156,10 @@ class WorkbenchTests(BusinessFixtures, TestCase):
         self.assertEqual(ids, {by_purchaser.pk})
         self.assertEqual(approvals['count'], 1)
         self.post('manager', f'purchases/{by_purchaser.pk}/approve/')
-        rows = {row['id']: row for row in self.workbench('admin')['approvals']['results']}
+        self.assertNotIn('approvals', self.workbench('admin'))
+        rows = {row['id']: row for row in self.workbench('general_manager')['approvals']['results']}
         self.assertEqual(set(rows), {mine.pk, resubmitted.pk})
         self.assertTrue(all(row['self_requested'] is False for row in rows.values()))
-        AuditLog.objects.create(
-            actor=self.users['admin'], operation='purchase.submit', resource=f'purchaseorder:{mine.pk}', detail={}
-        )
-        rows = {row['id']: row for row in self.workbench('admin')['approvals']['results']}
-        self.assertTrue(rows[mine.pk]['self_requested'])
-        self.assertFalse(rows[resubmitted.pk]['self_requested'])
 
     def test_prepayments_exclude_own_applications(self):
         from apps.business.models import Reconciliation
@@ -188,10 +181,11 @@ class WorkbenchTests(BusinessFixtures, TestCase):
         self.assertEqual(self.workbench('manager')['prepayments']['count'], 1)
         Reconciliation.objects.filter(pk=statement).update(created_by=self.users['manager'])
         self.assertNotIn('prepayments', self.workbench('manager'))
-        # 管理员本人申请的预付款仍留在核准桶里，标注需填写例外原因。
-        self.assertEqual([row['self_requested'] for row in self.workbench('admin')['prepayments']['results']], [False])
-        Reconciliation.objects.filter(pk=statement).update(created_by=self.users['admin'])
-        self.assertEqual([row['self_requested'] for row in self.workbench('admin')['prepayments']['results']], [True])
+        # 纯管理员不参与预付款核准，工作台不显示预付款待办；总经理可见非本人申请的预付款。
+        self.assertNotIn('prepayments', self.workbench('admin'))
+        self.assertEqual(
+            [row['id'] for row in self.workbench('general_manager')['prepayments']['results']], [statement]
+        )
 
     def test_shortage_projects_read_all_projects_at_once(self):
         """缺料项目按全部可见项目一次分组读取（与逐个项目分摊同一口径），只看单个分类时不跑其他分类的查询。"""

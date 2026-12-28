@@ -148,8 +148,7 @@ void load()
 .stale-head h2 { margin: 0 0 4px; }
 .stale-head p { margin: 0; font-size: 13px; }
 .stale-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.stale-filters select, .stale-search { height: 36px; padding: 0 10px; border: 1px solid var(--field-line); border-radius: var(--r-field); background: #fff; font-size: 13px; }
-.stale-search { flex: 1 1 200px; min-width: 180px; }
+.stale-search { flex: 1 1 220px; min-width: 180px; max-width: 360px; }
 .stale-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .stale-days { color: var(--warn); font-weight: 600; font-variant-numeric: tabular-nums; }
 .stale-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }

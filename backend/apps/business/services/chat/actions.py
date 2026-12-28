@@ -10,9 +10,8 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
 from apps.core.permissions import (
-    ADMIN,
+    BUSINESS_PURCHASE_APPROVERS,
     OPERATION_ROLES,
-    PURCHASE_APPROVERS,
     PURCHASERS,
     has_role,
     project_allowed,
@@ -263,22 +262,15 @@ def _hours(user, item, button, words, key):
 
 
 def _pending_purchase(user, item):
-    from .. import boss_approval, buy_kinds, workbench
+    from .. import buy_kinds, workbench
 
     rows = buy_kinds.scope(user, PurchaseOrder.objects.filter(pk=item.payload['id'], updated_at=item.payload['at']))
     if item.kind == 'draft':
         return has_role(user, PURCHASERS) and rows.filter(status='draft', created_by=user).exists()
-    if not has_role(user, PURCHASE_APPROVERS):
+    if not has_role(user, BUSINESS_PURCHASE_APPROVERS):
         return False
     approvals, mine = workbench.approvable_purchases(user, rows)
-    order = approvals.exclude(pk__in=mine).first()
-    if not order:
-        return False
-    return not (
-        has_role(user, ADMIN)
-        and not boss_approval.is_boss(user)
-        and boss_approval.purchase_line(order, supply.total(order)) is not None
-    )
+    return approvals.exclude(pk__in=mine).exists()
 
 
 def _pending_claim(user, item):

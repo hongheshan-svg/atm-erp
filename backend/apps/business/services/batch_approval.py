@@ -15,7 +15,13 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.actions import require_key
 from apps.core.models import ActionReceipt
-from apps.core.permissions import ADMIN, FINANCE, MANAGERS, PURCHASE_APPROVERS, has_role, projects_for
+from apps.core.permissions import (
+    BUSINESS_FINANCE,
+    BUSINESS_MANAGERS,
+    BUSINESS_PURCHASE_APPROVERS,
+    has_role,
+    projects_for,
+)
 
 from ..models import BossApproval, ExpenseClaim, Project, PurchaseOrder, Reconciliation
 from . import boss_approval, buy_kinds, expenses, reconciliation, supply
@@ -24,8 +30,8 @@ from .common import fields, identity
 from .procurement_rules import agreement_overruns, second_approval_line
 
 LIMIT = 100
-FINANCE_PAGE = {*MANAGERS, *FINANCE}
-APPROVERS = {*MANAGERS, *PURCHASE_APPROVERS, *expenses.CLAIM_APPROVERS, *boss_approval.DECIDERS}
+FINANCE_PAGE = {*BUSINESS_MANAGERS, *BUSINESS_FINANCE}
+APPROVERS = {*BUSINESS_MANAGERS, *BUSINESS_PURCHASE_APPROVERS, *expenses.CLAIM_APPROVERS, *boss_approval.DECIDERS}
 TYPES = {'purchase': '采购', 'expense': '报销', 'prepayment': '预付款核准', 'boss': '总经理审批'}
 
 
@@ -60,10 +66,11 @@ def _purchases(user):
     from .budgets import purchase_check, purchase_visibility
     from .workbench import approvable_purchases
 
-    if not has_role(user, PURCHASE_APPROVERS):
+    if not has_role(user, BUSINESS_PURCHASE_APPROVERS):
         return []
     scope = buy_kinds.scope(
-        user, PurchaseOrder.objects.filter(project__in=projects_for(user, Project.objects.all()))
+        user,
+        PurchaseOrder.objects.filter(project__in=projects_for(user, Project.objects.all(), BUSINESS_PURCHASE_APPROVERS)),
     ).select_related('project', 'supplier', 'created_by')
     approvals, mine = approvable_purchases(user, scope)
     pending_change = supply.pending_requests(approvals)
@@ -75,14 +82,12 @@ def _purchases(user):
         blocked = (
             '采购员已申请修改，请先处理申请'
             if purchase.pk in pending_change
-            else '这是你自己申请的，要写明例外原因'
+            else '这是你自己申请的，不能自批'
             if purchase.pk in mine
             else '超预算，要写明批准原因'
             if report['over_budget']
             else '有明细高于协议价，要写明原因'
             if agreement_overruns(purchase)
-            else '管理员代总经理审批，要写明原因'
-            if boss_line is not None and has_role(user, ADMIN) and not boss_approval.is_boss(user)
             else ''
         )
         note = ''
@@ -142,15 +147,17 @@ def _expenses(user):
 
 
 def _prepayments(user):
-    if not has_role(user, MANAGERS):
+    if not has_role(user, BUSINESS_MANAGERS):
         return []
-    rows = Reconciliation.objects.filter(
-        status='draft',
-        kind='prepayment',
-        entry__project__in=projects_for(user, Project.objects.all(), MANAGERS, stock_pool=True),
-    ).select_related('entry__project', 'entry__purchase__supplier', 'created_by')
-    if not has_role(user, ADMIN):
-        rows = rows.exclude(created_by=user)
+    rows = (
+        Reconciliation.objects.filter(
+            status='draft',
+            kind='prepayment',
+            entry__project__in=projects_for(user, Project.objects.all(), BUSINESS_MANAGERS, stock_pool=True),
+        )
+        .exclude(created_by=user)
+        .select_related('entry__project', 'entry__purchase__supplier', 'created_by')
+    )
     return [
         _row(
             'prepayment',
@@ -168,7 +175,7 @@ def _prepayments(user):
             applicant=_person(row.created_by),
             version=_version(row.approved_amount, row.updated_at),
             link=f'/finance?section=reconciliations&project=all&resource=reconciliations&focus={row.pk}',
-            blocked='这是你自己申请的，要写明例外原因' if row.created_by_id == user.pk else '',
+            blocked='',
         )
         for row in rows.order_by('pk')[:LIMIT]
     ]

@@ -276,7 +276,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       initial: { requested_by: pending?.requested_by, requested_at: dateTimeText(pending?.requested_at, ''), request_reason: pending?.reason },
       prepare: data => ({ request_id: pending?.id, decision: data.decision, reason: data.reason }),
       submitLabel: '确认处理申请',
-      notice: { type: 'info', text: '审批人同意后，采购员在本单「操作 → 修改采购」中更换供应商，再重新提交审批。驳回修改申请后，原单继续待审批。处理记录会保留；管理员处理本人申请须在意见中说明例外原因。' },
+      notice: { type: 'info', text: '审批人同意后，采购员在本单「操作 → 修改采购」中更换供应商，再重新提交审批。驳回修改申请后，原单继续待审批。处理记录会保留。' },
     }
   }
   if (name === '申请反审入库' || name === '申请整单反审') return requestReversalCommand(r.id, name === '申请整单反审')
@@ -346,11 +346,11 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       // 已归档过签署合同的，确认后合同内容就变了：提醒拿新图和价格与供应商签补充协议，再归档新版本。
       successNote: (result: Row) => result.contract_version ? `本单已归档合同第 ${result.contract_version} 版，按新图改单后请与供应商确认新图和价格，签回后在「预览采购合同」归档新版本。` : '',
       blocked: lines.length ? undefined : '本单没有待确认的换版明细，请刷新采购单。',
-      notice: { type: 'info', text: '工程师已把这批物料换成新版：旧版未到货的余量已取消，同单新增了新版明细。请向供应商确认能否按新图供货：维持原价或降价可直接确认；调高单价会增加已批准应付，须由采购经理、项目经理或管理员独立确认并复核预算；不能做就取消余量。确认前仓库不能收这一行。' },
+      notice: { type: 'info', text: '工程师已把这批物料换成新版：旧版未到货的余量已取消，同单新增了新版明细。请向供应商确认能否按新图供货：维持原价或降价可直接确认；调高单价会增加已批准应付，须由采购经理或项目经理独立确认并复核预算；不能做就取消余量。确认前仓库不能收这一行。' },
       fields: [
         { key: 'line', label: '换版明细', type: 'select', options },
         { key: 'decision', label: '处理', type: 'select', options: [{ value: 'confirm', label: '按新图改单（供应商确认）' }, { value: 'cancel', label: '取消余量（供应商不接受改图）' }] },
-        { ...price, label: '新版含税单价（元）', visibleWhen: (data: Row) => data.decision === 'confirm', hint: approver ? '默认沿用原单价；调高单价会增加已批准应付并触发独立审批与预算复核。' : '默认沿用原单价；维持原价或降价可直接确认，调高单价须由采购经理、项目经理或管理员确认。' },
+        { ...price, label: '新版含税单价（元）', visibleWhen: (data: Row) => data.decision === 'confirm', hint: approver ? '默认沿用原单价；调高单价会增加已批准应付并触发独立审批与预算复核。' : '默认沿用原单价；维持原价或降价可直接确认，调高单价须由采购经理或项目经理确认。' },
         { key: 'confirm_over_budget', label: '确认承担超预算调价（仅超预算时需勾选）', type: 'boolean', initial: false, optional: true, visibleWhen: (data: Row) => approver && priceRaised(data) },
         { ...reason, label: '说明', hint: '如供应商确认的邮件或报价单号。' },
       ],
@@ -422,7 +422,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
         type: 'info',
         text: [
           '供应商调价、单价填错时，未收货的明细可直接改单价，应付金额同步调整，不用反审和重新收货。',
-          form.can_increase ? '调高单价会增加采购金额，保存时复核项目预算，超预算请改走反审后按超预算审批。' : '调高单价须由采购经理、项目经理或管理员办理；采购员可直接调低单价。',
+          form.can_increase ? '调高单价会增加采购金额，保存时复核项目预算，超预算请改走反审后按超预算审批。' : '调高单价须由采购经理或项目经理办理；采购员可直接调低单价。',
           `当前应付 ¥${formatMoney(form.payable)}${facts.length ? `，${facts.join('，')}；变更后应付不能低于 ¥${formatMoney(form.minimum)}` : ''}。`,
           locked.length ? `不能改价的明细：${locked.join('、')}。` : '',
         ].filter(Boolean).join(''),
@@ -561,7 +561,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       title: r.first_approved_by_name ? '采购终审' : name, path: `/business/purchases/${r.id}/approve/`,
       fields: [...content.fields, overAgreement
         ? { ...reason, label: '高于协议价的原因', type: 'textarea', hint: '有明细单价高于该供应商有效协议价，须写明原因。' }
-        : { ...reason, optional: true, hint: '申请人不可自行审批；管理员例外处理本人申请时必填。' }],
+        : { ...reason, optional: true, hint: '申请人不可自行审批。' }],
       initial: content.initial,
       prepare: data => (data.reason ? { reason: data.reason } : {}),
       notice: { type: check.configured && !bomWarnings.length && !tierText && !overAgreement ? 'info' : 'warning', text: `${tierText}${check.configured ? `预算检查通过。${summary}` : `项目未设置预算，本次批准不进行预算拦截。${summary}`}${bomText}` },
@@ -694,7 +694,7 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   const notice: Command['notice'] = name === '作废采购'
     ? { type: 'warning', text: `将作废本单全部采购明细，请填写作废原因。${r.status === 'submitted' ? '待审批单作废后审批人无需再处理。' : ''}` }
     : name === '提交采购'
-      ? { type: 'info', text: `${[r.supplier_name, r.project_code || r.project_name].filter(Boolean).join(' · ')} · ${(r.lines || []).length} 行明细 · 含税合计 ${purchaseTotal(r.lines || [])} 元。提交后由项目经理、采购经理或管理员审批，申请人不能审批本人提交的采购。` }
+      ? { type: 'info', text: `${[r.supplier_name, r.project_code || r.project_name].filter(Boolean).join(' · ')} · ${(r.lines || []).length} 行明细 · 含税合计 ${purchaseTotal(r.lines || [])} 元。提交后由项目经理、采购经理或总经理审批，申请人不能审批本人提交的采购。` }
       : name === '收货' && r.lines?.some(revisionPending)
         ? { type: 'warning', text: '本单有 BOM 换版转来的新版明细，待采购向供应商确认新图后才能收货，暂不在本次收货列表中。' }
         : undefined

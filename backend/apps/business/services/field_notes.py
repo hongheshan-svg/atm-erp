@@ -193,6 +193,15 @@ def _visible_projects(user):
     return list(queryset.select_related('customer', 'manager').prefetch_related('members').order_by('-pk'))
 
 
+def all_projects(user):
+    """本人可见的全部项目（含售前/已结项/已取消，不含备库）；无项目权限返回空。"""
+    try:
+        queryset = projects_for(user, Project.objects.filter(is_stock_pool=False))
+    except PermissionDenied:
+        return []
+    return list(queryset.select_related('customer', 'manager', 'sale').order_by('-pk'))
+
+
 def seen_projects(user):
     """同上；没有项目权限的岗位（人事、部分销售）返回空，不当成出错。"""
     try:
@@ -206,19 +215,38 @@ def _match_project(phrase, projects):
     text = _key(phrase)
     if not text:
         return None, [], '没有说是哪个项目，请选择'
-    coded = [p for p in projects if re.search(rf'{re.escape(_key(p.code))}(?!\d)', text)]
+    short = re.sub(
+        r'(项目编号|项目号|项目名称|项目名|项目信息|项目详情|项目情况|项目资料|项目概况|项目进度|'
+        r'项目|编号|名称|信息|详情|情况|资料|概况|进度|那边|那个|这个|现场|工地|的)',
+        '',
+        text,
+    )
+    exact_code = [p for p in projects if (code := _key(p.code)) and code in {text, short}]
+    if len(exact_code) == 1:
+        return exact_code[0], [exact_code[0].pk], ''
+    coded = [
+        p
+        for p in projects
+        if (code := _key(p.code)) and re.search(rf'(?<![A-Z0-9]){re.escape(code)}(?![A-Z0-9])', text)
+    ]
     if len(coded) == 1:
         return coded[0], [coded[0].pk], ''
-    short = re.sub(r'(项目|那边|那个|这个|现场|工地|的)', '', text)
     exact = [p for p in projects if _key(p.name) in {text, short}]
     if len(exact) == 1:
         return exact[0], [exact[0].pk], ''
-    partial = exact or [
-        p
-        for p in projects
-        if len(short) >= 2
-        and any(name and (short in name or name in short) for name in (_key(p.name), _key(p.customer_name)))
-    ]
+    partial = (
+        exact
+        or coded
+        or [
+            p
+            for p in projects
+            if len(short) >= 2
+            and (
+                ((code := _key(p.code)) and short in code)
+                or any(name and (short in name or name in short) for name in (_key(p.name), _key(p.customer_name)))
+            )
+        ]
+    )
     if len(partial) == 1:
         return partial[0], [partial[0].pk], f'项目是按“{phrase}”对上的，请核对'
     from .chat import terms

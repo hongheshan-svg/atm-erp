@@ -456,7 +456,8 @@ async function copyConsolidatedSheet() {
 .consolidate-head h3 { margin: 0; font-size: 15px; }
 .consolidate-head h3 small { font-weight: 400; font-size: 12px; }
 .consolidate-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.consolidate-filters input[type='text'], .consolidate-filters input:not([type]) { flex: 1 1 200px; }
+.consolidate-filters input[type='text'], .consolidate-filters input:not([type]) { flex: 1 1 200px; max-width: 320px; }
+.consolidate-filters select { width: auto; min-width: 120px; }
 .consolidate-empty { padding: 24px 0; text-align: center; }
 .consolidate-list { display: grid; gap: 10px; }
 .consolidate-item { padding: 10px 12px; border: 1px solid var(--surface-border); border-radius: 8px; background: var(--surface); display: grid; gap: 6px; }
@@ -488,7 +489,7 @@ async function copyConsolidatedSheet() {
 .c-draft-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .c-draft-lines li { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .c-line-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.c-qty-input { width: 78px; min-height: 30px; padding: 4px 6px; text-align: right; font-variant-numeric: tabular-nums; }
+.c-qty-input { width: 78px; flex: none; min-height: 30px; padding: 4px 6px; text-align: right; font-variant-numeric: tabular-nums; }
 .c-draft-footer { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--surface-border); }
 .c-grand-total { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; }
 .c-grand-total output { font-size: 20px; font-weight: 650; color: var(--brand-ink); font-variant-numeric: tabular-nums; }

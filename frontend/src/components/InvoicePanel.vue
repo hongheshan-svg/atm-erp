@@ -367,8 +367,7 @@ void load()
 .inv-kpi strong { font-size: 20px; font-variant-numeric: tabular-nums; color: var(--brand-ink); }
 .inv-kpi.is-risk strong { color: var(--risk); }
 .inv-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.inv-filters select, .inv-filters input[type='month'], .inv-search { height: 36px; padding: 0 10px; border: 1px solid var(--field-line); border-radius: var(--r-field); background: #fff; font-size: 13px; }
-.inv-search { flex: 1 1 200px; min-width: 180px; }
+.inv-search { flex: 1 1 220px; min-width: 180px; max-width: 360px; }
 .inv-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .inv-tag { display: inline-flex; padding: 2px 8px; border-radius: 5px; font-size: 12px; font-weight: 500; }
 .tag-out { background: var(--brand-wash); color: var(--brand); }

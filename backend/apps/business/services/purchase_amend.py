@@ -14,7 +14,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core.api import Conflict
-from apps.core.permissions import PURCHASE_APPROVERS, PURCHASERS, has_role, require_project, require_role
+from apps.core.permissions import BUSINESS_PURCHASE_APPROVERS, PURCHASERS, has_role, require_project, require_role
 
 from ..models import Entry, PurchaseOrder
 from . import buy_kinds
@@ -90,7 +90,7 @@ def form(actor, purchase_id):
         'purchase': purchase.pk,
         'code': purchase.code,
         'expected_updated_at': purchase.updated_at.isoformat(),
-        'can_increase': has_role(actor, PURCHASE_APPROVERS),
+        'can_increase': has_role(actor, BUSINESS_PURCHASE_APPROVERS),
         'payable': str(entry.amount - entry.credit_amount) if entry else '0',
         'paid': str(facts['paid']),
         'invoiced': str(facts['invoiced']),
@@ -147,7 +147,7 @@ def amend(actor, key, purchase_id, data):
         increase = any(price > line.unit_price for line, price in changes)
         self_approval = False
         if increase:
-            if not has_role(user, PURCHASE_APPROVERS):
+            if not has_role(user, BUSINESS_PURCHASE_APPROVERS):
                 raise PermissionDenied('调高单价会增加采购金额，须由采购审批人办理；也可以反审后修改并重新提交审批。')
             self_approval = independent_approval(user, purchase_applicants(purchase), reason)
         entry = Entry.objects.select_for_update().filter(purchase=purchase).first()

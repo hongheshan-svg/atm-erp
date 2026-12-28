@@ -27,12 +27,12 @@ it('总经理直接批准；不批准要写原因', async () => {
   expect(wrapper.emitted('changed')).toHaveLength(1)
 })
 
-it('管理员代批要写原因，补批写明钱已付出', async () => {
+it('需要填写审批原因时拦截提交，补批写明钱已付出', async () => {
   const { wrapper, press } = await render([{ ...row, reason_required: true, paid: true }])
   expect(wrapper.text()).toContain('现在是补批')
   await press('批准')
   expect(write).not.toHaveBeenCalled()
-  expect(wrapper.text()).toContain('请写明原因')
+  expect(wrapper.text()).toContain('请写明审批原因')
 })
 
 it('财务可以补提和重新提交，不能批', async () => {

@@ -22,7 +22,7 @@ from apps.core import wecom
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import AuditLog
-from apps.core.permissions import ADMIN, FINANCE, MANAGERS, has_role, require_project, require_role
+from apps.core.permissions import BUSINESS_FINANCE, BUSINESS_MANAGERS, has_role, require_project, require_role
 
 from ..models import (
     BossApproval,
@@ -39,8 +39,10 @@ from .common import ZERO, audit, fields, identity, number, rounded, save, text
 from .procurement_rules import CHANGE_SWITCHES, rules
 
 BOSS = frozenset({'general_manager'})
-DECIDERS = BOSS | ADMIN
-READERS = DECIDERS | FINANCE
+DECIDERS = BOSS
+READERS = BOSS | BUSINESS_FINANCE
+MANAGERS = BUSINESS_MANAGERS
+FINANCE = BUSINESS_FINANCE
 Status, Kind = BossApproval.Status, BossApproval.Kind
 LINK = '/finance?section=approvals'
 SWITCHES = (
@@ -48,7 +50,7 @@ SWITCHES = (
     *CHANGE_SWITCHES,
 )  # fmt: skip
 APPROVED_OPERATIONS = ('purchase.approve', 'purchase.approve_first', 'purchase.amend', 'purchase.revision_confirm')
-PROXY_REASON = '管理员代总经理审批，必须写明原因。'
+PROXY_REASON = '该事项须由总经理本人审批，管理员不具备代批权限。'
 
 
 def is_boss(user):
@@ -83,8 +85,8 @@ def tell_boss(title, description):
 
 
 def _tell(title, description, link, *, exclude=(), in_chat=False):
-    """通知总经理；没有总经理账号的公司通知管理员。"""
-    users = wecom.users_with_roles(BOSS, exclude_ids=exclude) or wecom.users_with_roles(ADMIN, exclude_ids=exclude)
+    """通知总经理。"""
+    users = wecom.users_with_roles(BOSS, exclude_ids=exclude)
     wecom.notify_on_commit(users, title, description, link, in_chat=in_chat)
 
 
@@ -154,14 +156,8 @@ def purchase_reason(purchase, amount, line):
 
 
 def stand_in(user, reason):
-    """能否替总经理点头：总经理本人可以，管理员写明原因可以，其他人不行。"""
-    if is_boss(user):
-        return True
-    if not has_role(user, ADMIN):
-        return False
-    if not reason.strip():
-        raise ValidationError({'reason': PROXY_REASON})
-    return True
+    """仅总经理本人可以代表总经理批准，管理员不再具备代批权限。"""
+    return is_boss(user)
 
 
 def require_for_increase(user, purchase, amount, reason):
@@ -743,11 +739,7 @@ NOT_MONEY = DEALS | {Kind.CHANGE}
 
 
 def may_decide(user, approval):
-    if approval.kind != Kind.CHANGE or is_boss(user):
-        return has_role(user, DECIDERS)
-    from .change_approval import can_stand_in
-
-    return can_stand_in(user, approval)
+    return is_boss(user)
 
 
 def _open(approval):
@@ -781,11 +773,9 @@ def listed(user, params):
 
 
 def waiting(user):
-    """等本人批的付款；管理员只在没有总经理账号时算作待办。"""
+    """等总经理本人审批的事项；纯管理员不再看到或代批审批队列。"""
     if not is_boss(user):
-        people = get_user_model().objects.filter(is_active=True)
-        if not has_role(user, ADMIN) or any(is_boss(person) for person in people):
-            return []
+        return []
     return [
         row(user, approval) for approval in _rows(BossApproval.objects.filter(status=Status.PENDING).order_by('pk'))
     ]

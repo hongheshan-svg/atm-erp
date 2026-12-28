@@ -471,11 +471,13 @@ def contract_entries(project, *, lock=False):
 
 
 def entry_facts(entry):
-    """节点上已经发生的事实：净收款、未作废发票、未作废对账单金额；更正后的节点金额不能低于其中最大值。"""
+    """节点上已经发生的事实：净收款、未作废发票（含合并收票分摊）、未作废对账单金额；更正后的节点金额不能低于其中最大值。"""
     paid = finance.paid(entry)
-    invoiced = (
-        Invoice.objects.filter(entry=entry, voided_at__isnull=True).aggregate(total=Sum('amount'))['total'] or ZERO
+    direct = Invoice.objects.filter(entry=entry, void_reason='').aggregate(total=Sum('amount'))['total'] or ZERO
+    allocated = (
+        entry.invoice_allocations.filter(invoice__void_reason='').aggregate(total=Sum('amount'))['total'] or ZERO
     )
+    invoiced = direct + allocated
     reconciled = entry.reconciliations.exclude(status='void').aggregate(total=Sum('approved_amount'))['total'] or ZERO
     return {'paid': paid, 'invoiced': invoiced, 'reconciled': reconciled}
 

@@ -128,6 +128,5 @@ void load()
 .el-filters { gap: 10px; margin-bottom: 12px; align-items: center; }
 .el-picker { display: flex; align-items: center; gap: 8px; }
 .el-picker :deep(.remote-select) { width: min(240px, 70vw); }
-.el-filters select { padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-ctl); font: inherit; background: #fff; }
 .sn-text { white-space: pre-line; font-family: var(--font-mono, monospace); font-size: 12px; }
 </style>

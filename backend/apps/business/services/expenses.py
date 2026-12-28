@@ -12,6 +12,10 @@ from apps.core.models import CodeRule
 from apps.core.permissions import (
     ADMIN,
     ALL_ROLES,
+    BUSINESS_CLAIM_APPROVERS,
+    BUSINESS_FINANCE,
+    BUSINESS_HR_ADMINS,
+    BUSINESS_MANAGERS,
     FINANCE,
     HR_ADMINS,
     MANAGERS,
@@ -30,7 +34,7 @@ from .common import ZERO, audit, day, fields, identity, lookup, number, rounded,
 CLAIM_CATEGORY_LABELS = dict(ExpenseClaim.Category.choices)
 CLAIM_STATUS_LABELS = dict(ExpenseClaim.Status.choices)
 COMPANY_CAT_LABELS = dict(CompanyExpense.Category.choices)
-CLAIM_APPROVERS = ADMIN | MANAGERS | FINANCE | HR_ADMINS
+CLAIM_APPROVERS = BUSINESS_CLAIM_APPROVERS
 
 
 # ---------------------------------------------------------------------------
@@ -202,14 +206,12 @@ def visible_claims(user, queryset=None):
 def can_approve_claim(user, claim):
     if claim.status != ExpenseClaim.Status.SUBMITTED:
         return False
-    if has_role(user, ADMIN):
-        return True
     if claim.applicant_id == user.pk:
         return False
     if claim.project_id:
-        return project_allowed(user, claim.project, MANAGERS)
-    # 公司类报销（不挂项目）：人事行政审批、财务审核，见岗位职责；管理员已在上面放行。
-    return has_role(user, FINANCE | HR_ADMINS)
+        return project_allowed(user, claim.project, BUSINESS_MANAGERS)
+    # 公司类报销（不挂项目）：人事行政审批、财务审核，见岗位职责。
+    return has_role(user, BUSINESS_FINANCE | BUSINESS_HR_ADMINS)
 
 
 def serialize_claim(claim, user=None):
@@ -246,8 +248,10 @@ def serialize_claim(claim, user=None):
         'document_count': claim.documents.count(),
         'can_submit': bool(user and claim.applicant_id == user.pk and claim.status in {'draft', 'rejected'}),
         'can_edit': bool(user and claim.applicant_id == user.pk and claim.status in {'draft', 'rejected'}),
-        # 已审核待核付的报销填错时，财务（含管理员）可退回申请人修改，改完重新提交审核。
-        'can_send_back': bool(user and has_role(user, FINANCE) and claim.status == ExpenseClaim.Status.APPROVED),
+        # 已审核待核付的报销填错时，财务可退回申请人修改，改完重新提交审核。
+        'can_send_back': bool(
+            user and has_role(user, BUSINESS_FINANCE) and claim.status == ExpenseClaim.Status.APPROVED
+        ),
         'can_cancel': bool(
             user
             and (claim.applicant_id == user.pk or has_role(user, ADMIN))
@@ -281,7 +285,7 @@ def list_claims(user, params):
     if scope == 'mine':
         qs = qs.filter(applicant=user)
     elif scope == 'pending':
-        if has_role(user, FINANCE):
+        if has_role(user, BUSINESS_FINANCE):
             qs = qs.filter(status__in=[ExpenseClaim.Status.SUBMITTED, ExpenseClaim.Status.APPROVED])
         else:
             qs = qs.filter(status=ExpenseClaim.Status.SUBMITTED)
@@ -304,11 +308,12 @@ def list_claims(user, params):
             | Q(project__name__icontains=search)
         )
     rows = list(qs)
-    if scope == 'pending' and not has_role(user, ADMIN):
+    if scope == 'pending':
         rows = [
             r
             for r in rows
-            if can_approve_claim(user, r) or (has_role(user, FINANCE) and r.status == ExpenseClaim.Status.APPROVED)
+            if can_approve_claim(user, r)
+            or (has_role(user, BUSINESS_FINANCE) and r.status == ExpenseClaim.Status.APPROVED)
         ]
     try:
         page = max(1, int(params.get('page', 1)))
@@ -551,7 +556,9 @@ def submit_claim(actor, key, claim_id, data):
         from apps.core import wecom
 
         targets = (
-            [claim.project.manager_id] if claim.project_id else wecom.users_with_roles(ADMIN, exclude_ids={user.pk})
+            [claim.project.manager_id]
+            if claim.project_id
+            else wecom.users_with_roles(BUSINESS_HR_ADMINS | BUSINESS_FINANCE, exclude_ids={user.pk})
         )
         wecom.notify_on_commit(
             [uid for uid in targets if uid and uid != user.pk],
@@ -588,10 +595,8 @@ def approve_claim(actor, key, claim_id, data):
             raise PermissionDenied(
                 '申请人不能自审本人报销单，请由项目经理或授权审批人审核。'
                 if self_approve
-                else '无权审核此报销单（项目报销由本项目经理或管理员审核，公司类报销由人事行政、财务或管理员审核）。'
+                else '无权审核此报销单（项目报销由本项目经理审核，公司类报销由人事行政或财务审核）。'
             )
-        if self_approve and not note:
-            raise ValidationError({'reason': '管理员自审本人报销单时必须填写例外原因。'})
         claim.status = ExpenseClaim.Status.APPROVED
         claim.approver = user
         claim.approved_at = timezone.now()
@@ -607,7 +612,7 @@ def approve_claim(actor, key, claim_id, data):
             return serialize_claim(claim, user)
 
         wecom.notify_on_commit(
-            wecom.users_with_roles(FINANCE, exclude_ids={user.pk}),
+            wecom.users_with_roles(BUSINESS_FINANCE, exclude_ids={user.pk}),
             f'报销已审核待核付：{claim.code}',
             f'申请人：{claim.applicant.display_name or claim.applicant.username}\n事由：{claim.title}\n金额：¥{claim.amount:.2f}',
             '/hr?section=expenses',
@@ -634,10 +639,10 @@ def reject_claim(actor, key, claim_id, data):
             ExpenseClaim.objects.select_for_update(of=('self',)).select_related('project'), pk=cid
         )
         if claim.status == ExpenseClaim.Status.SUBMITTED:
-            if not can_approve_claim(user, claim) and not has_role(user, FINANCE):
+            if not can_approve_claim(user, claim) and not has_role(user, BUSINESS_FINANCE):
                 raise PermissionDenied('无权驳回此报销单。')
         elif claim.status == ExpenseClaim.Status.APPROVED:
-            require_role(user, FINANCE)
+            require_role(user, BUSINESS_FINANCE)
         else:
             raise Conflict('当前状态的报销单不可驳回。')
         claim.status = ExpenseClaim.Status.REJECTED

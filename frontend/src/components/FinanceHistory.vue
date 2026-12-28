@@ -167,6 +167,9 @@ async function confirm() {
 <style scoped>
 .history { min-width: 0; line-height: 1.65; overflow-wrap: anywhere; }
 .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
+.tools select { width: auto; min-width: 130px; }
+.tools label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.tools input[type='date'] { width: 152px; }
 .tools input:not([type=date]) { width: min(100%, 300px); }
 details { padding: 12px; border: 1px solid var(--el-border-color); border-radius: 8px; }
 summary { color: var(--el-color-primary); cursor: pointer; }

@@ -23,11 +23,14 @@ from apps.core.permissions import ALL_ROLES, reports_allowed, require_role
 from ..models import ExpenseClaim, Invoice, Project
 from .ai_documents import _plain
 from .common import rounded
+from .paper_reading import _key
 from .tabular import LABELS
 
 MAX_ROWS = 10000
 MAX_SHOWN = 200
 TEXT, NUMBER, MONEY, DATE, ENUM, BOOL = 'text', 'n', 'm', 'd', 'e', 'b'
+CODE_FIELDS = {'code', 'project_code', 'original_po', 'purchase_code', 'item_code', 'sale_code'}
+PROJECT_PAIRS = {'code': 'name', 'name': 'code', 'project_code': 'project_name', 'project_name': 'project_code'}
 OPS = {
     'eq': '等于', 'ne': '不等于', 'contains': '包含', 'gt': '大于', 'gte': '不小于', 'lt': '小于', 'lte': '不大于',
     'empty': '为空', 'not_empty': '不为空',
@@ -54,19 +57,19 @@ class Dataset:
 DATASETS = {
     'project_costs': Dataset(
         '项目成本与毛利', '每个项目一行：合同额、实际成本、毛利、应收应付、是否超预算或逾期',
-        'code name manager=负责人 status:e due_date:d contract_amount:m budget:m actual_cost:m committed_cost:m '
+        'code=项目编号 name=项目名称 manager=负责人 status:e due_date:d contract_amount:m budget:m actual_cost:m committed_cost:m '
         'gross_profit:m gross_margin_pct:n projected_margin_pct:n receivable:m payable:m overdue_receivable:m '
         'overdue_payable:m over_budget:b overdue:b',
     ),
     'projects': Dataset(
         '项目', '每个项目一行：客户、负责人、状态、交期、任务完成情况',
-        'code name customer_name manager_name status:e project_type:e kickoff_date:d due_date:d contract_amount:m '
+        'code=项目编号 name=项目名称 customer_name manager_name status:e project_type:e kickoff_date:d due_date:d contract_amount:m '
         'contract_date:d equipment_quantity:n warranty_months:n task_total:n task_done:n task_overdue:n created_at:d',
         'projects',
     ),
     'sales': Dataset(
         '销售单', '每张销售单一行：客户、报价、合同额、签约日期',
-        'code name customer_name manager_name project_code status:e due_date:d equipment_quantity:n quote_amount:m '
+        'code name customer_name manager_name project_code project_name status:e due_date:d equipment_quantity:n quote_amount:m '
         'contract_amount:m contract_date:d contract_number created_at:d',
         'sales',
     ),
@@ -96,7 +99,7 @@ DATASETS = {
     ),
     'entries': Dataset(
         '应收应付与费用', '每笔应收、应付、费用一行：原金额、已收付、余额、到期日；查欠款、逾期时用',
-        'kind:e title=款项 project_name partner_name purchase_code status:e amount:m paid_amount:m balance:m '
+        'kind:e title=款项 project_code project_name partner_name purchase_code status:e amount:m paid_amount:m balance:m '
         'due_amount:m due_date:d',
         'entries',
         {'status': {'open': '未结清', 'awaiting': '待起算', 'overdue': '逾期', 'refund': '待退款', 'closed': '已结清',
@@ -111,40 +114,40 @@ DATASETS = {
     ),
     'reconciliations': Dataset(
         '付款与退款对账', '每张对账单一行：核准金额、还可付多少',
-        'code kind:e status:e supplier_name project_name settlement_month approved_amount:m remaining_amount:m '
+        'code kind:e status:e supplier_name project_code project_name settlement_month approved_amount:m remaining_amount:m '
         'created_at:d',
         'reconciliations',
     ),
     'bank_records': Dataset(
         '银行流水', '银行账户每笔进出一行，收入为正、支出为负；未匹配金额是还没对上单据的部分',
-        'date:d counterparty amount:m remaining_amount:m=未匹配金额 account project_name reason=摘要',
+        'date:d counterparty amount:m remaining_amount:m=未匹配金额 account project_code project_name reason=摘要',
         'bank-records', live='void_reason',
     ),
     'bills': Dataset(
         '承兑汇票', '每张收到或开出的汇票一行：金额、到期日',
         'bill_no=票号 bill_type_label=票据类型 direction_label=方向 amount:m remaining_amount:m counterparty '
-        'trade_date:d=收付日期 maturity_date:d=汇票到期日 project_name',
+        'trade_date:d=收付日期 maturity_date:d=汇票到期日 project_code project_name',
         'acceptance-bills', live='void_reason',
     ),
     'invoices': Dataset(
         '发票', '每张销项、进项发票一行',
         'direction_label=方向 invoice_type_label=发票类型 invoice_number=发票号码 invoice_date:d=开票日期 amount:m=含税金额 '
-        'tax_amount:m=税额 amount_excl_tax:m=不含税金额 partner_name project_name sale_code=销售单号 purchase_code',
+        'tax_amount:m=税额 amount_excl_tax:m=不含税金额 partner_name project_code project_name sale_code=销售单号 purchase_code',
         live='void_reason',
     ),
     'expense_claims': Dataset(
         '报销单', '员工费用报销，每张一行',
-        'code applicant_name=申请人 category_label=费用类别 project_name expense_date:d=费用日期 amount:m title=事由 '
+        'code applicant_name=申请人 category_label=费用类别 project_code project_name expense_date:d=费用日期 amount:m title=事由 '
         'status_label=状态 pay_date:d=付款日期',
     ),
     'tasks': Dataset(
         '项目任务', '每个任务一行：执行人、期限、完成情况、工时',
-        'title=任务 kind:e project_name assignee_name status:e due_date:d=期限 started_date:d completed_date:d '
+        'title=任务 kind:e project_code project_name assignee_name status:e due_date:d=期限 started_date:d completed_date:d '
         'logged_hours:n milestone_label',
         'tasks',
     ),
     'time': Dataset(
-        '工时', '每条工时登记一行，冲销为负数', 'date:d user_name hours:n project_name task_title cost:m', 'time'
+        '工时', '每条工时登记一行，冲销为负数', 'date:d user_name hours:n project_code project_name task_title cost:m', 'time'
     ),
     'deliveries': Dataset(
         '发货与验收', '每个交付批次一行', 'code project_code project_name quantity:n shipped_date:d accepted_date:d warranty_until:d',
@@ -166,7 +169,7 @@ DATASETS = {
     'hr_requests': Dataset(
         '请假与出差申请', '每张人力行政申请一行',
         'code category_label=类别 leave_type_label=假别 status:e applicant_name=申请人 approver_name=审批人 '
-        'start_date:d=开始日期 end_date:d=结束日期 effective_days:n=天数 project_name destination=目的地',
+        'start_date:d=开始日期 end_date:d=结束日期 effective_days:n=天数 project_code project_name destination=目的地',
         'hr-requests',
     ),
 }  # fmt: skip
@@ -205,7 +208,7 @@ SCHEMA = _object(
 RULES = """你把 ERP 用户的问题翻译成一次查询。你看不到数据，也不要回答问题本身，只写查询条件；数据由程序查询和计算。
 1. dataset 只能选下面列出的一个，字段只能用该数据集里的字段名。一个数据集答不了的，answerable 写 false，reason 用一句话说明缺什么或建议怎么问。
 2. filters 之间是“并且”；同一个条件有几个可选值时都放进 values。选项类字段的值只能用列出的选项原文，是否类写 是 或 否，日期写 YYYY-MM-DD，金额写数字（“10 万”写 100000）。empty、not_empty 的 values 为空列表。
-3. 人名、公司、项目、物料名称用 contains，只写关键字，不要补全你猜的全称。
+3. 人名、公司、项目名称、项目编号、物料名称用 contains，只写关键字，不要补全你猜的全称；按项目编号查时用 code 或 project_code，按项目名称查时用 name 或 project_name。
 4. 问“哪些、列出、明细”时填 columns（4 至 8 个最有用的字段），group_by 为空；同时问总数或合计的再填 measures。
 5. 问“每个、按月、各供应商、排名”时填 group_by 和 measures，columns 为空；按月统计时日期字段 part 写 month，其他字段写 none。
 6. 只问总数、合计时，columns 和 group_by 都为空，只填 measures。how 为 count 时 field 写空字符串。
@@ -461,11 +464,18 @@ def _load(user, query, dataset, view):
     if name in {'purchases', 'purchase_lines'}:
         rows = _purchases(rows, name == 'purchase_lines')
         _limit(len(rows))
-    if 'project_code' in dataset.fields and rows and 'project_code' not in rows[0]:
-        projects = {p.pk: p for p in Project.objects.filter(pk__in={row['project'] for row in rows})}
-        for row in rows:
-            project = projects.get(row['project'])
-            row.update(project_code=project.code if project else '', project_name=project.name if project else '')
+    if ('project_code' in dataset.fields or 'project_name' in dataset.fields) and rows:
+        need_code = 'project_code' in dataset.fields and 'project_code' not in rows[0]
+        need_name = 'project_name' in dataset.fields and 'project_name' not in rows[0]
+        if need_code or need_name:
+            pids = {row['project'] for row in rows if row.get('project')}
+            projects = {p.pk: p for p in Project.objects.filter(pk__in=pids)} if pids else {}
+            for row in rows:
+                project = projects.get(row.get('project'))
+                if need_code:
+                    row['project_code'] = project.code if project else ''
+                if need_name:
+                    row['project_name'] = project.name if project else ''
     return rows
 
 
@@ -515,13 +525,42 @@ def _passes(value, item):
     if item['kind'] in {NUMBER, MONEY}:
         values = [_number(text) for text in values]
     elif item['kind'] == TEXT:
-        value, values = _fold(value), [_fold(text) for text in values]
+        folded, targets = _fold(value), [_fold(text) for text in values]
+        if op == 'contains':
+            if any(text in folded for text in targets):
+                return True
+            if item['field'] in CODE_FIELDS:
+                key = _key(value)
+                return any((code := _key(text)) and code in key for text in values)
+            return False
+        if op in {'eq', 'ne'}:
+            matched = folded in targets
+            if not matched and item['field'] in CODE_FIELDS:
+                key = _key(value)
+                matched = any((code := _key(text)) and code == key for text in values)
+            return matched == (op == 'eq')
+        value, values = folded, targets
     if op == 'contains':
         return any(text in value for text in values)
     if op in {'eq', 'ne'}:
         return (value in values) == (op == 'eq')
     limit = values[0]
     return {'gt': value > limit, 'gte': value >= limit, 'lt': value < limit, 'lte': value <= limit}[op]
+
+
+def _row_passes(row, item, enums, dataset_name, fields):
+    if _passes(_value(row, item, enums), item):
+        return True
+    # 按项目编号或项目名称查时，即使 AI 把编号填进了名称字段（或把名称填进了编号字段），也两边互认。
+    if item['op'] not in {'eq', 'contains'} or item['kind'] != TEXT:
+        return False
+    field_name = item['field']
+    if field_name in {'code', 'name'} and dataset_name not in {'projects', 'project_costs'}:
+        return False
+    peer = PROJECT_PAIRS.get(field_name)
+    if not peer or peer not in fields:
+        return False
+    return _passes(_value(row, {**item, 'field': peer}, enums), {**item, 'field': peer})
 
 
 def _measure(rows, item, enums):
@@ -577,7 +616,7 @@ def _run(user, query, available):
         row
         for row in _load(user, query, dataset, view)
         if not (dataset.live and row.get(dataset.live))
-        and all(_passes(_value(row, item, enums), item) for item in query['filters'])
+        and all(_row_passes(row, item, enums, query['dataset'], fields) for item in query['filters'])
     ]
     groups, measures, sort = query['groups'], query['measures'], query['sort']
     if groups:

@@ -4,7 +4,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
 from apps.core.models import AuditLog
-from apps.core.permissions import PURCHASE_APPROVERS, PURCHASERS
+from apps.core.permissions import BUSINESS_PURCHASE_APPROVERS, PURCHASERS
 
 from .approval import independent_approval
 from .common import audit, fields, identity, save, state, text
@@ -88,4 +88,4 @@ def review_change(actor, key, purchase_id, data):
             self_approval=self_approval,
         )
 
-    return purchase_action(actor, key, REVIEW, purchase_id, data, PURCHASE_APPROVERS, execute)
+    return purchase_action(actor, key, REVIEW, purchase_id, data, BUSINESS_PURCHASE_APPROVERS, execute)

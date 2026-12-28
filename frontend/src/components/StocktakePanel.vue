@@ -15,8 +15,8 @@ const props = defineProps<{ revision?: number }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const canWarehouse = computed(() => can(['admin', 'warehouse']))
-const canApprove = computed(() => can(['admin', 'warehouse', 'general_manager', 'manager']))
-const isAdmin = computed(() => can(['admin']))
+const canApprove = computed(() => can(['warehouse', 'general_manager', 'manager']))
+const canSetZeroGainCost = computed(() => can(['general_manager', 'manager']))
 
 // 1. 扫码定位 & 库位调拨 & 二维码打印
 const scanInput = ref('')
@@ -391,7 +391,7 @@ void loadBatches()
               </span>
             </template>
           </el-table-column>
-          <el-table-column v-if="isAdmin && activeBatch.status === 'submitted'" label="零库存盘盈单价" width="130">
+          <el-table-column v-if="canSetZeroGainCost && activeBatch.status === 'submitted'" label="零库存盘盈单价" width="130">
             <template #default="{ row }">
               <input
                 v-if="Number(row.book_quantity) === 0 && Number(row.counted_quantity) > 0"

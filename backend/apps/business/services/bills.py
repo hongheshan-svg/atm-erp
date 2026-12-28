@@ -384,8 +384,12 @@ def unmatch(actor, key, match_id, data):
 
     def execute(user, project):
         fields(data, {'reason'})
+        if project.status == 'closed':
+            raise Conflict('项目已结项，不能撤销承兑汇票核销。')
         Entry.objects.select_for_update().get(pk=initial.payment.entry_id)
-        AcceptanceBill.objects.select_for_update().get(pk=initial.bill_id)
+        bill = AcceptanceBill.objects.select_for_update().get(pk=initial.bill_id)
+        if bill.project_id and bill.project.status == 'closed':
+            raise Conflict('承兑汇票所属项目已结项，不能撤销核销。')
         source = BillMatch.objects.select_for_update().get(pk=initial.pk)
         if source.reversal_of_id or BillMatch.objects.filter(reversal_of=source).exists():
             raise Conflict('此票据核销已撤销。')

@@ -239,7 +239,9 @@ const sourceTagType = (src: string) =>
 .rollup-chip:hover { border-color: var(--brand-line); background: var(--brand-wash-2); }
 .rollup-picked { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .rollup-picked li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--surface-border); border-radius: 6px; background: var(--surface); font-size: 12px; }
-.r-small-num { width: 68px; min-height: 28px; padding: 2px 6px; text-align: right; }
+.rollup-picked li :deep(.remote-select) { flex: 1 1 220px; min-width: 180px; }
+.rollup-picked li label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.r-small-num { width: 68px; flex: none; min-height: 28px; padding: 2px 6px; text-align: right; }
 .rollup-params { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; padding-top: 10px; border-top: 1px solid var(--surface-border); }
 .rollup-params label { display: grid; gap: 4px; font-size: 12px; min-width: 120px; }
 .rollup-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }

@@ -1,4 +1,4 @@
-"""审批进度：自己提交的、自己批过的单据走到哪一步、现在等谁。只读，不看别人的单据和金额。"""
+"""审批进度：流程上每个节点的人都看得到走到哪一步、现在等谁（含用户名与角色）。只读，不越权看他人单据。"""
 
 from datetime import timedelta
 
@@ -6,9 +6,17 @@ from django.contrib.auth import get_user_model
 from django.db.models import Q
 from django.utils import timezone
 
-from apps.core.permissions import ADMIN, FINANCE, PURCHASE_APPROVERS, has_role, project_allowed
+from apps.core.permissions import (
+    BUSINESS_FINANCE,
+    BUSINESS_MANAGERS,
+    BUSINESS_PURCHASE_APPROVERS,
+    has_role,
+    project_allowed,
+    role,
+    roles,
+)
 
-from ..models import BossApproval, ExpenseClaim, PurchaseOrder
+from ..models import BossApproval, ExpenseClaim, HRRequest, PurchaseOrder
 from . import boss_approval, buy_kinds
 from .expenses import can_approve_claim
 
@@ -22,151 +30,302 @@ def _name(user):
     return (user.display_name or user.username) if user else ''
 
 
+def _role_labels(user):
+    if not user:
+        return []
+    primary = role(user)
+    all_codes = roles(user)
+    return [user.Role(primary).label] + [
+        label for value, label in user.Role.choices if value in all_codes - {primary}
+    ]
+
+
+def _actor(user):
+    if not user:
+        return None
+    return {'id': user.pk, 'name': _name(user), 'username': user.username, 'roles': _role_labels(user)}
+
+
+def _format_actor(actor):
+    role_text = '/'.join(actor['roles'])
+    if actor['name'] and actor['name'] != actor['username']:
+        return (
+            f'{actor["name"]}（{actor["username"]} · {role_text}）'
+            if role_text
+            else f'{actor["name"]}（{actor["username"]}）'
+        )
+    return f'{actor["username"]}（{role_text}）' if role_text else actor['username']
+
+
 class _People:
     """在岗人员只读一次，逐张单据判断谁能办下一步。"""
 
     def __init__(self):
         self.all = list(get_user_model().objects.filter(is_active=True).order_by('pk'))
 
+    def matching(self, able):
+        """只返回具备对应业务审批岗位的人员，不把纯系统管理员作为兜底审批人。"""
+        return [person for person in self.all if able(person)]
+
     def names(self, able):
-        """能办的人；有对应岗位的人时不列管理员，管理员只是例外代办。"""
-        found = [person for person in self.all if able(person)]
-        regular = [person for person in found if not has_role(person, ADMIN)] or found
+        regular = self.matching(able)
         more = f' 等 {len(regular)} 人' if len(regular) > 3 else ''
         return '、'.join(_name(person) for person in regular[:3]) + more or '还没有人能办，请找管理员设置岗位'
+
+    def boss_list(self):
+        return self.matching(lambda person: has_role(person, boss_approval.DECIDERS))
 
     def boss(self):
         return self.names(lambda person: has_role(person, boss_approval.DECIDERS))
 
+    def finance_list(self):
+        return self.matching(lambda person: has_role(person, BUSINESS_FINANCE))
 
-def _step(label, state, who='', at=None, note=''):
+
+def _step(label, state, actors=(), at=None, note='', *, role_hint='', hide_who=False):
     """state：done 已办，now 正在等，todo 还没到，no 没通过。"""
-    return {'label': label, 'state': state, 'who': who, 'at': at, 'note': note}
+    if isinstance(actors, str):
+        who = '' if hide_who else actors
+        return {
+            'label': label,
+            'state': state,
+            'who': who,
+            'who_detail': who,
+            'actors': [],
+            'actor_total': 0,
+            'role_hint': role_hint,
+            'at': at,
+            'note': note,
+            '_ids': set(),
+        }
+    people_list = [person for person in (actors or ()) if person is not None]
+    shown = [_actor(person) for person in people_list[:3]]
+    more = f' 等 {len(people_list)} 人' if len(people_list) > 3 else ''
+    if hide_who:
+        who = ''
+    elif people_list:
+        who = '、'.join(actor['name'] for actor in shown) + more
+    elif state == 'now':
+        who = '还没有人能办，请找管理员设置岗位'
+    else:
+        who = ''
+    who_detail = (
+        '、'.join(_format_actor(actor) for actor in shown) + more
+        if people_list
+        else ('还没有人能办，请找管理员设置岗位' if state == 'now' else '')
+    )
+    return {
+        'label': label,
+        'state': state,
+        'who': who,
+        'who_detail': who_detail,
+        'actors': [{'name': a['name'], 'username': a['username'], 'roles': a['roles']} for a in shown],
+        'actor_total': len(people_list),
+        'role_hint': role_hint,
+        'at': at,
+        'note': note,
+        '_ids': {person.pk for person in people_list},
+    }
 
 
-def purchase_steps(order, people):
-    """待批采购单走到哪一步、现在等谁。"""
+def _strip(steps):
+    return [{key: value for key, value in step.items() if key != '_ids'} for step in steps]
+
+
+def _pack(user, key, kind, title, amount, link, steps):
+    now_step = next((step for step in steps if step['state'] == 'now'), None)
+    failed_step = next((step for step in steps if step['state'] == 'no'), None)
+    return {
+        'key': key,
+        'kind': kind,
+        'title': title,
+        'amount': amount,
+        'link': link,
+        'current_step': now_step['label'] if now_step else ('未通过' if failed_step else '已完成'),
+        'current_who': now_step['who'] if now_step else '',
+        'current_who_detail': now_step['who_detail'] if now_step else '',
+        'current_actors': now_step['actors'] if now_step else [],
+        'waiting_on_me': bool(now_step and user.pk in now_step['_ids']),
+        'steps': _strip(steps),
+    }
+
+
+def _purchase_steps(order, people):
+    """内部版本：附带各节点人员 ID，用于判断流程节点可见性与 waiting_on_me。"""
     from .supply import total
 
     amount = total(order)
     boss = boss_approval.purchase_line(order, amount) is not None
     first = order.first_approved_by
-    steps = [_step('提交', 'done', _name(order.created_by), order.updated_at if first is None else None)]
+    steps = [
+        _step(
+            '提交',
+            'done',
+            [order.created_by],
+            order.updated_at if first is None else None,
+            role_hint='提交人',
+        )
+    ]
 
     def approver(person, order=order):
-        return person.pk != order.created_by_id and project_allowed(person, order.project, PURCHASE_APPROVERS)
+        return person.pk != order.created_by_id and project_allowed(person, order.project, BUSINESS_PURCHASE_APPROVERS)
 
     if first:
-        steps.append(_step('经理审批', 'done', _name(first), order.first_approved_at))
+        steps.append(_step('经理审批', 'done', [first], order.first_approved_at, role_hint='采购/项目经理'))
     else:
-        steps.append(_step('经理审批', 'now', people.names(approver)))
+        steps.append(_step('经理审批', 'now', people.matching(approver), role_hint='采购/项目经理'))
     if boss:
-        steps.append(_step('总经理审批', 'now' if first else 'todo', people.boss()))
+        steps.append(_step('总经理审批', 'now' if first else 'todo', people.boss_list(), role_hint='总经理'))
     elif first:
 
         def final(person, order=order):
             return person.pk != order.first_approved_by_id and project_allowed(
-                person, order.project, boss_approval.MANAGERS
+                person, order.project, BUSINESS_MANAGERS, stock_pool=True
             )
 
-        steps.append(_step('终审', 'now', people.names(final)))
-    steps.append(_step('下单', 'todo'))
-    return steps
+        steps.append(_step('终审', 'now', people.matching(final), role_hint='项目/总经理'))
+    steps.append(_step('下单', 'todo', role_hint='采购'))
+    return amount, steps
+
+
+def purchase_steps(order, people):
+    """待批采购单走到哪一步、现在等谁。"""
+    _, steps = _purchase_steps(order, people)
+    return _strip(steps)
 
 
 def _purchases(user, people):
-    from .supply import total
-
     orders = (
         buy_kinds.scope(user, PurchaseOrder.objects.all())
-        .filter(Q(created_by=user) | Q(first_approved_by=user), status='submitted')
+        .filter(status='submitted')
         .select_related('supplier', 'project', 'created_by', 'first_approved_by')
         .prefetch_related('lines', 'project__members')
-        .order_by('-pk')[:LIMIT]
+        .order_by('-pk')[: LIMIT * 2]
     )
+    yielded = 0
     for order in orders:
-        amount, steps = total(order), purchase_steps(order, people)
-        yield {
-            'key': f'purchase:{order.pk}',
-            'kind': '采购',
-            'title': f'{order.original_po or order.code} {order.supplier.name}',
-            'amount': f'{amount:.2f}',
-            'link': f'/projects/{order.project_id}?tab=purchases&resource=purchases&focus={order.pk}',
-            'steps': steps,
-        }
+        amount, steps = _purchase_steps(order, people)
+        participants = {uid for step in steps for uid in step['_ids']}
+        if user.pk not in participants:
+            continue
+        yield _pack(
+            user,
+            f'purchase:{order.pk}',
+            '采购',
+            f'{order.original_po or order.code} {order.supplier.name}',
+            f'{amount:.2f}',
+            f'/projects/{order.project_id}?tab=purchases&resource=purchases&focus={order.pk}',
+            steps,
+        )
+        yielded += 1
+        if yielded >= LIMIT:
+            break
 
 
 def _claims(user, people):
     since = timezone.now() - timedelta(days=KEEP_DAYS)
     claims = (
-        ExpenseClaim.objects.filter(Q(applicant=user) | Q(approver=user))
-        .filter(Q(status__in=['submitted', 'approved']) | Q(status__in=['rejected', 'paid'], updated_at__gte=since))
-        .select_related('applicant', 'approver', 'project')
+        ExpenseClaim.objects.filter(
+            Q(status__in=['submitted', 'approved']) | Q(status__in=['rejected', 'paid'], updated_at__gte=since)
+        )
+        .select_related('applicant', 'approver', 'paid_by', 'project')
         .prefetch_related('boss_approvals__decided_by', 'project__members')
-        .order_by('-pk')[:LIMIT]
+        .order_by('-pk')[: LIMIT * 2]
     )
+    finances = people.finance_list()
+    yielded = 0
     for claim in claims:
-        steps = [_step('提交', 'done', _name(claim.applicant))]
+        steps = [_step('提交', 'done', [claim.applicant], role_hint='报销人')]
         if claim.status == 'submitted':
+            reviewers = people.matching(lambda person, claim=claim: can_approve_claim(person, claim))
             steps += [
-                _step('审核', 'now', people.names(lambda person, claim=claim: can_approve_claim(person, claim))),
-                _step('财务付款', 'todo'),
+                _step('审核', 'now', reviewers, role_hint='审核人'),
+                _step('财务付款', 'todo', finances, role_hint='财务', hide_who=True),
             ]
         else:
             latest = max(claim.boss_approvals.all(), key=lambda row: row.pk, default=None)
             refused = latest is not None and latest.status == Status.REJECTED
             if claim.status == 'rejected' and not refused:
-                steps.append(_step('审核', 'no', _name(claim.approver), note=claim.approval_note))
+                steps.append(_step('审核', 'no', [claim.approver], note=claim.approval_note, role_hint='审核人'))
             else:
-                steps.append(_step('审核', 'done', _name(claim.approver), claim.approved_at))
+                steps.append(_step('审核', 'done', [claim.approver], claim.approved_at, role_hint='审核人'))
             waiting = False
             if latest is not None and latest.status != Status.VOID:
                 steps.append(_decision(latest, people))
                 waiting = latest.status == Status.PENDING
             if claim.status != 'rejected':
                 paid = claim.status == 'paid'
-                who = '' if paid or waiting else people.names(lambda person: has_role(person, FINANCE))
-                steps.append(_step('财务付款', 'done' if paid else 'todo' if waiting else 'now', who))
-        yield {
-            'key': f'claim:{claim.pk}',
-            'kind': '报销',
-            'title': f'{claim.code} {claim.title}',
-            'amount': f'{claim.amount:.2f}',
-            'link': '/hr?section=expenses',
-            'steps': steps,
+                actors = [claim.paid_by] if paid and claim.paid_by_id else ([] if paid else finances)
+                steps.append(
+                    _step(
+                        '财务付款',
+                        'done' if paid else 'todo' if waiting else 'now',
+                        actors,
+                        role_hint='财务',
+                        hide_who=paid or waiting,
+                    )
+                )
+        # 财务仅在已过审进入待付款/待总审阶段可见，避免未审核草稿刷屏；其余节点人全程可见。
+        participants = {
+            uid
+            for step in steps
+            if not (step['label'] == '财务付款' and step['state'] == 'todo' and claim.status == 'submitted')
+            for uid in step['_ids']
         }
+        if user.pk not in participants:
+            continue
+        yield _pack(
+            user,
+            f'claim:{claim.pk}',
+            '报销',
+            f'{claim.code} {claim.title}',
+            f'{claim.amount:.2f}',
+            '/hr?section=expenses',
+            steps,
+        )
+        yielded += 1
+        if yielded >= LIMIT:
+            break
 
 
 def _decision(approval, people):
     if approval.status == Status.PENDING:
-        return _step('总经理审批', 'now', people.boss())
+        return _step('总经理审批', 'now', people.boss_list(), role_hint='总经理')
     state = 'no' if approval.status == Status.REJECTED else 'done'
-    return _step('总经理审批', state, _name(approval.decided_by), approval.decided_at, approval.note)
+    return _step('总经理审批', state, [approval.decided_by], approval.decided_at, approval.note, role_hint='总经理')
 
 
 def _others(user, people):
     """付款、签约和放行发货；报销已在报销单里列出。"""
     kinds = BossApproval.Kind
     since = timezone.now() - timedelta(days=KEEP_DAYS)
+    is_boss = has_role(user, boss_approval.DECIDERS)
+    is_finance = has_role(user, BUSINESS_FINANCE)
+    scope = (
+        Q(created_by=user)
+        | Q(sale__manager=user)
+        | Q(project__manager=user)
+        | Q(decided_by=user)
+        | Q(lines__entry__purchase__created_by=user)
+    )
+    if is_boss:
+        scope |= Q(status=Status.PENDING)
+    if is_finance:
+        scope |= Q(status=Status.APPROVED, kind__in=[kinds.SUPPLIER, kinds.EXPENSE, kinds.OTHER])
     approvals = (
-        BossApproval.objects.filter(
-            Q(created_by=user)
-            | Q(sale__manager=user)
-            | Q(project__manager=user)
-            | Q(decided_by=user)
-            | Q(lines__entry__purchase__created_by=user)
-        )
+        BossApproval.objects.filter(scope)
         .filter(Q(status=Status.PENDING) | Q(status__in=[Status.APPROVED, Status.REJECTED], decided_at__gte=since))
         .exclude(kind=kinds.CLAIM)
-        .select_related('created_by', 'decided_by', 'sale', 'company_expense')
+        .select_related('created_by', 'decided_by', 'sale__manager', 'project__manager', 'company_expense')
         .prefetch_related('lines__entry__purchase')
         .distinct()
         .order_by('-pk')[:LIMIT]
     )
-    finance = has_role(user, boss_approval.READERS)
+    finance_reader = has_role(user, boss_approval.READERS)
+    finances = people.finance_list()
     for approval in approvals:
         steps = [
-            _step('提交', 'done', _name(approval.created_by), approval.created_at),
+            _step('提交', 'done', [approval.created_by], approval.created_at, role_hint='提交人'),
             _decision(approval, people),
         ]
         done = boss_approval.finished(approval)
@@ -176,9 +335,26 @@ def _others(user, people):
             )
             redo = approval.kind == kinds.CHANGE and approval.status == Status.APPROVED and not done
             state = 'done' if done else 'now' if approval.status == Status.APPROVED else 'todo'
-            steps.append(_step(label, state, note='请在批准后 24 小时内再操作一次' if redo else ''))
+            if approval.kind == kinds.SALE and approval.sale_id:
+                final_actors, hint = [approval.sale.manager], '销售经理'
+            elif approval.kind == kinds.SHIPMENT and approval.project_id:
+                final_actors, hint = [approval.project.manager], '项目经理'
+            elif approval.kind == kinds.CHANGE:
+                final_actors, hint = [approval.created_by], '申请人'
+            else:
+                final_actors, hint = finances, '财务'
+            steps.append(
+                _step(
+                    label,
+                    state,
+                    final_actors if state != 'done' else (),
+                    note='请在批准后 24 小时内再操作一次' if redo else '',
+                    role_hint=hint,
+                    hide_who=state == 'todo',
+                )
+            )
         amount, title = approval.amount, approval.title
-        if not finance and approval.created_by_id != user.pk and approval.kind == kinds.SUPPLIER:
+        if not finance_reader and approval.created_by_id != user.pk and approval.kind == kinds.SUPPLIER:
             # 采购只看到自己那几张单的金额，合并付款里别人的不显示。
             mine = [line for line in approval.lines.all() if line.entry.purchase.created_by_id == user.pk]
             amount = sum(line.amount for line in mine)
@@ -188,19 +364,68 @@ def _others(user, people):
             kinds.SALE: '/sales',
             kinds.SHIPMENT: f'/projects/{approval.project_id}?tab=deliveries',
         }
-        yield {
-            'key': f'approval:{approval.pk}',
-            'kind': approval.get_kind_display(),
-            'title': title,
-            'amount': '' if approval.kind == kinds.CHANGE else f'{amount:.2f}',
-            'link': links.get(approval.kind, boss_approval.LINK if finance else '/purchases'),
-            'steps': steps,
-        }
+        yield _pack(
+            user,
+            f'approval:{approval.pk}',
+            approval.get_kind_display(),
+            title,
+            '' if approval.kind == kinds.CHANGE else f'{amount:.2f}',
+            links.get(approval.kind, boss_approval.LINK if finance_reader else '/purchases'),
+            steps,
+        )
+
+
+def _hr_requests(user, people):
+    """请假、出差、外出、加班审批：提交人与审批人都看得到当前节点与角色。"""
+    since = timezone.now() - timedelta(days=KEEP_DAYS)
+    requests = (
+        HRRequest.objects.filter(Q(applicant=user) | Q(approver=user) | Q(decided_by=user))
+        .filter(Q(status=HRRequest.Status.PENDING) | Q(status__in=['approved', 'rejected'], updated_at__gte=since))
+        .select_related('applicant', 'approver', 'decided_by')
+        .order_by('-pk')[:LIMIT]
+    )
+    for req in requests:
+        steps = [_step('提交', 'done', [req.applicant], req.submitted_at or req.created_at, role_hint='申请人')]
+        if req.status == HRRequest.Status.PENDING:
+            steps.append(_step('审批', 'now', [req.approver] if req.approver_id else (), role_hint='审批人'))
+        else:
+            state = 'done' if req.status == HRRequest.Status.APPROVED else 'no'
+            actor = req.decided_by or req.approver
+            steps.append(
+                _step(
+                    '审批',
+                    state,
+                    [actor] if actor else (),
+                    req.decided_at,
+                    req.decision_note,
+                    role_hint='审批人',
+                )
+            )
+        span = f'{req.start_date} 至 {req.end_date}' if req.end_date != req.start_date else str(req.start_date)
+        yield _pack(
+            user,
+            f'hr:{req.pk}',
+            req.get_category_display(),
+            f'{req.code} {span} · {req.reason[:30]}',
+            '',
+            '/hr?section=requests',
+            steps,
+        )
 
 
 def mine(user):
     people = _People()
-    rows = [*_purchases(user, people), *_claims(user, people), *_others(user, people)]
-    # 还在等的排前面，办完和没通过的排后面。
-    rows.sort(key=lambda row: not any(step['state'] == 'now' for step in row['steps']))
+    rows = [
+        *_purchases(user, people),
+        *_claims(user, people),
+        *_others(user, people),
+        *_hr_requests(user, people),
+    ]
+    # 待我处理的排最前，其次其他还在等的，办完和没通过的排最后。
+    rows.sort(
+        key=lambda row: (
+            not row['waiting_on_me'],
+            not any(step['state'] == 'now' for step in row['steps']),
+        )
+    )
     return {'results': rows}

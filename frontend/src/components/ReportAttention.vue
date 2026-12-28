@@ -99,6 +99,8 @@ watch([view, pageSize], () => { if (opened.value) void load() })
 </template>
 <style scoped>
 .attention-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.attention-controls label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; }
+.attention-controls select { width: auto; min-width: 170px; }
 .attention-summary { display: none; }
 .att-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin: 10px 0; }
 .att-kpi { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--surface-border); border-radius: 8px; background: var(--surface); }
@@ -110,7 +112,7 @@ watch([view, pageSize], () => { if (opened.value) void load() })
 @media (max-width: 600px) {
   .report-attention > .el-button { width: 100%; min-height: 40px; }
   .attention-controls label { display: grid; flex: 1 1 100%; gap: 6px; color: var(--muted); font-size: 13px; }
-  .attention-controls select { min-height: 40px; width: 100%; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--field-line); border-radius: 8px; background: white; color: var(--ink-2); }
+  .attention-controls select { min-height: 40px; width: 100%; }
   .attention-controls .el-button { min-height: 40px; }
   .attention-definition { font-size: 13px; line-height: 1.6; }
   .attention-summary { display: grid; margin-top: 4px; color: var(--ink-6); font-size: 12px; line-height: 1.6; }

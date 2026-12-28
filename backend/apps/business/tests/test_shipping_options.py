@@ -319,7 +319,7 @@ class BatchApprovalTests(ShippingFixtures, TestCase):
         self.assertEqual(self.send([row])['failed'], 1)
         purchase.refresh_from_db()
         self.assertEqual(purchase.status, 'submitted')
-        for role in ('purchaser', 'member', 'warehouse'):
+        for role in ('admin', 'purchaser', 'member', 'warehouse'):
             self.send([row], role=role, status=403)
 
     def test_general_manager_batches_payments_but_not_important_changes(self):

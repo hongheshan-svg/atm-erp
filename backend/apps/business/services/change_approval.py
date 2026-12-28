@@ -23,7 +23,6 @@ from django.utils import timezone
 
 from apps.core.api import Conflict
 from apps.core.models import AuditLog
-from apps.core.permissions import ADMIN, has_role
 
 from ..models import BossApproval, Entry, HRCompensationProfile, Item, Partner, Payment, Project
 from .common import save
@@ -494,5 +493,5 @@ def carry_out(approval):
 
 
 def can_stand_in(user, approval):
-    """管理员代批：不能批自己的申请，也不能批管理员操作。"""
-    return has_role(user, ADMIN) and approval.created_by_id != user.pk and approval.operation not in ADMIN_OPERATIONS
+    """管理员不再具备代批权限，所有重要改动均须由总经理本人审批。"""
+    return False

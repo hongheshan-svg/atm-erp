@@ -236,6 +236,6 @@ void loadDrafts()
 .td-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .td-head h3, .td-head h4 { margin: 0 0 4px; font-size: 16px; }
 .td-head p { margin: 0; font-size: 13px; }
-.td-select { min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 13px; }
+.td-select { width: auto; min-width: 110px; font-size: 13px; }
 .td-compare { border-top: 1px solid var(--surface-border); padding-top: 14px; display: flex; flex-direction: column; gap: 10px; }
 </style>

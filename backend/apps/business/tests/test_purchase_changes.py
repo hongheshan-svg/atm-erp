@@ -242,22 +242,14 @@ class PurchaseChangeTests(PurchaseChangeFixtures, TestCase):
         manager.save()
         self.review(request_id, status=403)
         self.assertFalse(self.detail('manager')['can_review_change'])
-        self.review(request_id, role='admin')
+        self.review(request_id, role='admin', status=403)
+        self.review(request_id, role='general_manager')
 
-    def test_admin_self_review_is_explicit_and_audited(self):
+    def test_admin_cannot_review_change_request(self):
         request_id = self.request_change('admin')
-        self.post(
-            'admin',
-            self.url + 'review-change/',
-            {
-                'request_id': request_id,
-                'decision': 'approve',
-                'reason': '',
-            },
-            status=400,
-        )
-        self.review(request_id, role='admin')
-        self.assertTrue(AuditLog.objects.get(operation=REVIEW).detail['self_approval'])
+        self.review(request_id, role='admin', status=403)
+        self.review(request_id, role='manager')
+        self.assertFalse(AuditLog.objects.get(operation=REVIEW).detail['self_approval'])
 
     def test_idempotent_replay_and_role_revocation(self):
         key = str(uuid.uuid4())
@@ -563,7 +555,7 @@ class PurchaseUnapproveTests(PurchaseChangeFixtures, TestCase):
         self.unapprove(status=409)
         self.assertEqual(Stock.objects.get(item=self.item).quantity, Decimal('8'))
 
-    def test_applicant_cannot_unapprove_own_order_admin_needs_reason(self):
+    def test_applicant_cannot_unapprove_own_order_and_admin_cannot_unapprove(self):
         data = self.post(
             'manager',
             'purchases/',
@@ -577,11 +569,13 @@ class PurchaseUnapproveTests(PurchaseChangeFixtures, TestCase):
         )
         self.url = f'purchases/{data["id"]}/'
         self.post('manager', self.url + 'submit/')
-        self.post('admin', self.url + 'approve/', {'reason': '经理本人申请，由管理员审批'})
+        self.post('admin', self.url + 'approve/', {'reason': '管理员不能审批'}, status=403)
+        self.post('general_manager', self.url + 'approve/', {'reason': '经理本人申请，由总经理审批'})
         self.assertFalse(self.check()['can_unapprove'])
         self.unapprove(status=403)
-        self.assertTrue(self.check('admin')['can_unapprove'])
-        self.unapprove('admin')
+        self.unapprove('admin', status=403)
+        self.assertTrue(self.check('general_manager')['can_unapprove'])
+        self.unapprove('general_manager')
         log = AuditLog.objects.get(operation='purchase.unapprove')
         self.assertEqual(log.detail['previous_status'], 'approved')
         self.assertFalse(log.detail['self_approval'])

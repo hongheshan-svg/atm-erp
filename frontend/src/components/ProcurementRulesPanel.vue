@@ -115,7 +115,7 @@ onMounted(load)
       <section class="panel">
         <h2>两个人互相核对</h2>
         <p class="settings-lead">同一件事不让一个人从头办到尾。</p>
-        <SettingRow title="采购要两个人批" note="达到这个金额，由另一位经理再批一次" help="第一位审批人批准后单据仍是“待批准”，须另一位经理或管理员终审。">
+        <SettingRow title="采购要两个人批" note="达到这个金额，由另一位经理再批一次" help="第一位审批人批准后单据仍是“待批准”，须另一位经理或总经理终审。">
           <AmountSwitch v-model="form.second_approval_amount" label="二级审批金额线" unit="元" :disabled="!form.editable" />
         </SettingRow>
         <SettingRow title="批准的人不能付款" note="达到这个金额，由另一位财务登记" help="采购单或报销单金额达到时，批准过它的人不能再登记付款或核付。">

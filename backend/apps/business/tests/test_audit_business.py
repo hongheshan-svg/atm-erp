@@ -1049,17 +1049,16 @@ class AuditConfirmedRulesTests(AuditBusinessFixtures, TestCase):
         log = AuditLog.objects.filter(operation='purchase.approve', resource=f'purchaseorder:{purchase.pk}').first()
         self.assertFalse(log.detail['self_approval'])
 
-    def test_admin_quantity_editor_approves_only_with_exception_reason(self):
+    def test_admin_cannot_approve_purchase_even_with_reason(self):
         purchase = self.returned_for_edit()
         url = f'purchases/{purchase.pk}/'
         self.edit_draft('admin', purchase, quantity='3')
         self.post('purchaser', url + 'submit/')
-        self.assertTrue(self.approval_ids('admin')[purchase.pk]['self_requested'])
-        self.post('admin', url + 'approve/', status=400)
+        self.assertNotIn('approvals', self.get('admin', 'workbench/'))
+        self.post('admin', url + 'approve/', status=403)
+        self.post('admin', url + 'approve/', {'reason': '供应商限时报价，例外批准'}, status=403)
         self.assertFalse(Entry.objects.filter(purchase=purchase).exists())
-        self.post('admin', url + 'approve/', {'reason': '供应商限时报价，例外批准'})
-        log = AuditLog.objects.filter(operation='purchase.approve', resource=f'purchaseorder:{purchase.pk}').first()
-        self.assertTrue(log.detail['self_approval'])
+        self.post('manager', url + 'approve/')
         self.assertEqual(Entry.objects.get(purchase=purchase).amount, Decimal('30.00'))
 
     def test_non_amount_draft_edits_do_not_make_editor_an_applicant(self):
@@ -1069,7 +1068,7 @@ class AuditConfirmedRulesTests(AuditBusinessFixtures, TestCase):
         self.edit_draft('purchase_manager', purchase, quantity='1', price='10.0', note='请随货附检验报告')
         self.post('purchaser', url + 'submit/')
         self.assertIn(purchase.pk, self.approval_ids('purchase_manager'))
-        self.assertFalse(self.approval_ids('admin')[purchase.pk]['self_requested'])
+        self.assertNotIn('approvals', self.get('admin', 'workbench/'))
         self.post('purchase_manager', url + 'approve/')
         purchase.refresh_from_db()
         self.assertEqual(purchase.status, 'approved')

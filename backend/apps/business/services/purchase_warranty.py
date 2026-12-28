@@ -137,8 +137,15 @@ def record(actor, key, purchase_id, data):
                 raise ValidationError({'replacement': '更换完成必须关联实际补换货收货流水。'})
             if data.get('returned'):
                 case.returned = lookup(
-                    StockMove, data['returned'], 'returned', kind='purchase_return', source=case.receipt
+                    StockMove,
+                    data['returned'],
+                    'returned',
+                    kind='purchase_return',
+                    source=case.receipt,
+                    undoes__isnull=True,
                 )
+                if StockMove.objects.filter(undoes=case.returned).exists():
+                    raise ValidationError({'returned': '该采购退货已撤销，不能关联质保单。'})
                 if -case.returned.quantity > case.quantity:
                     raise ValidationError(
                         {'returned': '关联的退货数量不能超过本质保单的报修数量，请选择对应本单的退货记录。'}

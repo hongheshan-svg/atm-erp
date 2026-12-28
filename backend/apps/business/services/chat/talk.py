@@ -152,18 +152,19 @@ def ask_again(text):
 
 def listen(user, words, before=()):
     """返回要回给本人的话；需要确认的另外建卡片。"""
-    from . import batch, customers, diagnose, fixes, reconcile
+    from . import batch, customers, diagnose, finder, fixes, reconcile
 
     new = customers.SPOKEN.fullmatch(words.strip())
     if new:
         return customers.propose(user, new[1])
-    # 说得明白的不用经过 AI：查状态、撤销、一起批、一键自动匹配流水/票据、AI 智能对账。
+    # 说得明白的不用经过 AI：查状态、撤销、一起批、一键自动匹配流水/票据、AI 智能对账、按编号/名称查项目。
     direct = (
         batch.spoken(user, words)
         or fixes.spoken(user, words)
         or reconcile.spoken_ai(user, words)
         or reconcile.spoken(user, words)
         or diagnose.spoken(user, words)
+        or finder.spoken(user, words)
     )
     if direct:
         return direct
@@ -189,7 +190,7 @@ def listen(user, words, before=()):
     except ai.AIError as exc:
         raise ValidationError(exc.message) from exc
     user = ask_data.current_reader(user)
-    from . import dues, finder, quotes, reminders, shipping, slips, stocktakes
+    from . import dues, quotes, reminders, shipping, slips, stocktakes
 
     said, past = _plain(words), _plain('\n'.join(before))
     replies, records, wanted, back = [], [], [], []

@@ -8,7 +8,14 @@ import re
 from django.db.models import Q
 from django.utils import timezone
 
-from apps.core.permissions import FINANCE, MANAGERS, OPERATION_ROLES, PURCHASE_APPROVERS, has_role, project_allowed
+from apps.core.permissions import (
+    BUSINESS_PURCHASE_APPROVERS,
+    FINANCE,
+    MANAGERS,
+    OPERATION_ROLES,
+    has_role,
+    project_allowed,
+)
 
 from ...models import ExpenseClaim, PurchaseOrder
 from .. import approval_progress, buy_kinds, execution, field_notes, unapprove
@@ -123,7 +130,7 @@ def _purchase(user, order, words):
     head = f'**采购单 {order.original_po or order.code}** {order.supplier.name}（{order.get_status_display()}）'
     link = f'[打开采购单](/purchases?resource=purchases&project=all&focus={order.pk})'
     if re.search(r'反审|改|填错|撤', words) and order.status in unapprove.STATUSES:
-        if not project_allowed(user, order.project, PURCHASE_APPROVERS):
+        if not project_allowed(user, order.project, BUSINESS_PURCHASE_APPROVERS):
             return f'{head}\n批准后的采购单由采购经理或项目经理反审；你可以在单子上点“申请修改”，写明要改什么。\n{link}'
         found = unapprove.check(user, order)
         if found['can_unapprove']:
@@ -133,13 +140,13 @@ def _purchase(user, order, words):
         text = f'还没有提交审批。{name_of(order.created_by)}核对后点“提交采购”。'
     elif order.status == 'submitted':
         steps = approval_progress.purchase_steps(order, approval_progress._People())
-        now = [f'{step["label"]}（{step["who"]}）' for step in steps if step['state'] == 'now']
+        now = [f'{step["label"]}（{step.get("who_detail") or step["who"]}）' for step in steps if step['state'] == 'now']
         text = f'正在等{"、".join(now) or "审批"}。批准以后才能下单和收货。'
     elif order.status in {'approved', 'partial'}:
         text = _arrival(order)
     elif order.status == 'received':
         text = '货已经收齐，仓库这边办完了。' + (
-            '付款按采购对账和付款条件由财务办。' if has_role(user, FINANCE | PURCHASE_APPROVERS) else ''
+            '付款按采购对账和付款条件由财务办。' if has_role(user, FINANCE | BUSINESS_PURCHASE_APPROVERS) else ''
         )
     else:
         text = '这张单已经不用办了。'
@@ -177,7 +184,7 @@ def _claim(user, words):
     for progress in approval_progress._claims(user, approval_progress._People()):
         if progress['key'] == f'claim:{claim.pk}':
             rows = progress['steps']
-    now = [f'{step["label"]}（{step["who"]}）' for step in rows if step['state'] == 'now']
+    now = [f'{step["label"]}（{step.get("who_detail") or step["who"]}）' for step in rows if step['state'] == 'now']
     refused = next((step for step in rows if step['state'] == 'no'), None)
     text = (
         f'没有通过：{refused["note"] or "没有写原因"}。改好后在报销单上点“重新提交”。'

@@ -145,17 +145,19 @@ select,
 textarea {
   font: inherit;
 }
-input:not([type='checkbox']):not(.el-select__input),
-select,
-textarea {
+:where(
+  input:not([type='checkbox']):not([type='radio']):not(.el-select__input):not(.el-input__inner):not(.el-range-input),
+  select,
+  textarea
+) {
   width: 100%;
-  min-height: 38px;
-  /* 与 Element Plus 控件同为 14px：同一行的搜索框、下拉框不再一大一小。手机上见下方 16px（避免 iOS 聚焦放大）。 */
+  min-height: 36px;
+  /* 与 Element Plus 控件同为 14px、36px 高：同一行的搜索框、下拉框、按钮不再参差不齐。手机上见下方 16px（避免 iOS 聚焦放大）。 */
   font-size: 14px;
   border: 1px solid var(--field-line);
   border-radius: var(--r-field);
-  padding: 8px 12px;
-  background: var(--panel);
+  padding: 6px 12px;
+  background-color: var(--panel);
   color: var(--ink);
 }
 input::placeholder,
@@ -164,22 +166,30 @@ textarea::placeholder {
   opacity: 1;
 }
 @media (max-width: 600px) {
-  input:not([type='checkbox']):not(.el-select__input), select, textarea { font-size: 16px; }
+  :where(
+    input:not([type='checkbox']):not([type='radio']):not(.el-select__input):not(.el-input__inner):not(.el-range-input),
+    select,
+    textarea
+  ) { font-size: 16px; }
 }
 /* 原生日期框保留（键盘可直接输入、手机弹系统日期盘），外观与其他输入框对齐：同高、同边框，空值的「年/月/日」用占位色。 */
 input[type='date'] { font-variant-numeric: tabular-nums; }
 input[type='date']:required:invalid { color: var(--ink-7); }
 input[type='date']::-webkit-calendar-picker-indicator { opacity: 0.55; cursor: pointer; }
 input[type='date']::-webkit-calendar-picker-indicator:hover { opacity: 0.9; }
-input:not(.el-select__input):focus,
-select:focus,
-textarea:focus {
+:where(
+  input:not([type='checkbox']):not([type='radio']):not(.el-select__input):not(.el-input__inner):not(.el-range-input):focus,
+  select:focus,
+  textarea:focus
+) {
   outline: 2px solid var(--brand-ring);
   outline-offset: 1px;
 }
-input:not(.el-select__input):disabled,
-select:disabled {
-  background: var(--disabled);
+:where(
+  input:not([type='checkbox']):not([type='radio']):not(.el-select__input):not(.el-input__inner):not(.el-range-input):disabled,
+  select:disabled
+) {
+  background-color: var(--disabled);
   color: var(--ink-6);
 }
 select[multiple] {
@@ -383,9 +393,12 @@ h3 {
 .panel-heading {
   display: flex;
   justify-content: space-between;
-  align-items: center;
-  gap: 15px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px 16px;
 }
+.panel-heading > div:first-child { flex: 1 1 280px; min-width: 0; }
+.panel-heading > .toolbar { flex: 0 1 auto; }
 .page-heading {
   margin-bottom: 22px;
 }
@@ -436,10 +449,24 @@ h3 {
   display: flex;
   gap: 7px;
 }
-.toolbar > select { width: auto; min-width: 80px; }
-.toolbar input {
+:where(.toolbar) select { width: auto; min-width: 88px; }
+:where(.toolbar) input:not([type='checkbox']):not([type='radio']):not([type='search']):not(.el-select__input):not(.el-input__inner):not(.el-range-input) {
+  width: auto;
   max-width: 180px;
 }
+:where(.toolbar) input[type='search'] {
+  width: auto;
+  flex: 1 1 220px;
+  min-width: 180px;
+  max-width: 360px;
+}
+/* 筛选条里的远程选择：统一收起键盘提示并浮层展示，不把表格顶下去。 */
+:where(.toolbar) .remote-select { flex: 0 1 280px; width: min(280px, 100%); }
+:where(.toolbar) .remote-select input { max-width: none; width: 100%; flex: none; }
+:where(.toolbar) .remote-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:where(.toolbar) .remote-popup { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 30; }
+.el-select__wrapper:not(.el-select__wrapper--small):not(.el-select__wrapper--large),
+.el-input__wrapper:not(.el-input--small .el-input__wrapper) { min-height: 36px; }
 .module-toolbar-target { min-width: 0; }
 .module-toolbar-target .toolbar { justify-content: flex-end; }
 .settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 20px; }
@@ -842,7 +869,7 @@ button:focus-visible {
 }
 .resource-search { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
 .resource-search input { max-width: 360px; }
-.resource-search select, .resource-search input:not([type='search']) { width: 150px; max-width: 100%; }
+.resource-search select, .resource-search input:not([type='search']):not([type='checkbox']):not([type='radio']) { width: 150px; max-width: 100%; }
 .resource-search input[type='search'] { flex: 1 1 220px; }
 /* 筛选条里的远程选择：与搜索框同一行，候选浮层不撑高筛选条，键盘提示只留给读屏。 */
 .resource-search .remote-select { flex: 0 1 300px; }
@@ -959,12 +986,16 @@ select:not([multiple]) {
 }
 input[type='checkbox'], input[type='radio'] { width: 16px; height: 16px; accent-color: var(--brand); cursor: pointer; flex: none; }
 input[type='checkbox']:disabled, input[type='radio']:disabled { cursor: default; }
-input:not([type='checkbox']):not([type='radio']):not(.el-select__input):hover:not(:disabled),
-select:hover:not(:disabled),
-textarea:hover:not(:disabled) { border-color: var(--check-line); }
-input:not(.el-select__input):focus,
-select:focus,
-textarea:focus { border-color: var(--brand); }
+:where(
+  input:not([type='checkbox']):not([type='radio']):not(.el-select__input):not(.el-input__inner):not(.el-range-input):hover:not(:disabled),
+  select:hover:not(:disabled),
+  textarea:hover:not(:disabled)
+) { border-color: var(--check-line); }
+:where(
+  input:not([type='checkbox']):not([type='radio']):not(.el-select__input):not(.el-input__inner):not(.el-range-input):focus,
+  select:focus,
+  textarea:focus
+) { border-color: var(--brand); }
 
 /* 详情面板底部：按钮靠右排成一行，放不下时整体换行。 */
 .detail-pane .dialog-footer { justify-content: flex-end; align-items: center; }

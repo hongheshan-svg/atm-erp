@@ -127,13 +127,16 @@ class PurchaseTests(BossFixtures, TestCase):
         self.post('general_manager', f'purchases/{over.pk}/approve/')
         self.assertEqual(self.status(over), 'approved')
 
-    def test_general_manager_approves_in_one_step_and_admin_needs_a_reason(self):
+    def test_general_manager_approves_in_one_step_and_admin_cannot_approve(self):
         self.turn_on(boss_purchase_days=0)
         first, second = self.order('500'), self.order('500')
         self.post('general_manager', f'purchases/{first.pk}/approve/')
         self.assertEqual(self.status(first), 'approved')
-        self.post('admin', f'purchases/{second.pk}/approve/', status=400)
-        self.post('admin', f'purchases/{second.pk}/approve/', {'reason': '总经理出差，已电话同意'})
+        self.post('admin', f'purchases/{second.pk}/approve/', status=403)
+        self.post('admin', f'purchases/{second.pk}/approve/', {'reason': '总经理出差，已电话同意'}, status=403)
+        self.get('admin', LIST, status=403)
+        self.assertEqual(self.status(second), 'submitted')
+        self.post('general_manager', f'purchases/{second.pk}/approve/')
         self.assertEqual(self.status(second), 'approved')
 
     def test_price_increase_over_the_line_needs_the_general_manager(self):
@@ -535,11 +538,21 @@ class ProgressTests(BossFixtures, TestCase):
         self.assertEqual([state for _, state, _ in steps], ['done', 'now', 'todo', 'todo'])
         self.assertIn('manager', steps[1][2])
         self.assertEqual(self.steps('member'), [])
+        self.assertEqual(self.steps('admin'), [])
+        # 当前待审批人与后续总经理节点都能看到流程进度、用户名和角色，且仅当前节点标记 waiting_on_me
+        mgr_row = self.get('manager', 'approval-progress/')['results'][0]
+        boss_row = self.get('general_manager', 'approval-progress/')['results'][0]
+        self.assertTrue(mgr_row['waiting_on_me'])
+        self.assertFalse(boss_row['waiting_on_me'])
+        self.assertEqual(mgr_row['current_step'], '经理审批')
+        self.assertTrue(any(actor['username'] == 'manager' and actor['roles'] for actor in mgr_row['current_actors']))
+        self.assertIn('manager', mgr_row['current_who_detail'])
         self.post('manager', f'purchases/{purchase.pk}/approve/')
-        for role in ('purchaser', 'manager'):
+        for role in ('purchaser', 'manager', 'general_manager'):
             self.assertEqual(
                 self.steps(role)[0][1:3], [('经理审批', 'done', 'manager'), ('总经理审批', 'now', 'general_manager')]
             )
+        self.assertTrue(self.get('general_manager', 'approval-progress/')['results'][0]['waiting_on_me'])
 
     def test_claim_and_payment_follow_to_the_end(self):
         self.turn_on(boss_purchase_amount='')

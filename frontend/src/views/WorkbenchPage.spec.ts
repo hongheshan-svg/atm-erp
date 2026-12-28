@@ -197,34 +197,23 @@ it('已结项/已验收项目的销售单不按交期标逾期，未签约与执
   wrapper.unmount()
 })
 
-it('待结算优先显示到期金额并同时给出余额，本人申请的审批给出提示', async () => {
+it('待结算优先显示到期金额并同时给出余额，纯管理员不显示批量审批入口', async () => {
   user.value = { id: 7, roles: ['finance'], display_name: '测试用户' }
   vi.mocked(read).mockResolvedValue({
     settlements: bucket([
       { id: 1, title: '货款', kind: 'payable', balance: '1000.00', due_amount: '300.00', due_date: '2020-01-01', project_name: 'P' },
     ]),
-    approvals: bucket([{ id: 3, code: 'PO-3', self_requested: true, due_date: '2020-01-01' }]),
   })
   const wrapper = await render()
   const text = wrapper.get('.priority-table').text()
   expect(text).toContain('到期待付 ¥ 300.00 · 余额 ¥ 1,000.00')
-  expect(text).toContain('本人申请，需填写例外原因')
   wrapper.unmount()
-})
 
-it('管理员本人申请的预付款核准同样提示需填写例外原因，他人申请不提示', async () => {
-  user.value = { id: 7, roles: ['admin'], display_name: '测试用户' }
-  vi.mocked(read).mockResolvedValue({
-    prepayments: bucket([
-      { id: 5, code: 'REC-5', project_name: '自申项目', self_requested: true },
-      { id: 6, code: 'REC-6', project_name: '他人项目', self_requested: false },
-    ]),
-  })
-  const wrapper = await render()
-  const cells = rows(wrapper).map((row: any) => row.text())
-  expect(cells.find((text: string) => text.includes('REC-5'))).toContain('本人申请，需填写例外原因')
-  expect(cells.find((text: string) => text.includes('REC-6'))).not.toContain('本人申请')
-  wrapper.unmount()
+  user.value = { id: 1, roles: ['admin'], display_name: '系统管理员' }
+  vi.mocked(read).mockResolvedValue({})
+  const adminWrapper = await render()
+  expect(adminWrapper.findComponent({ name: 'BatchApprovals' }).exists()).toBe(false)
+  adminWrapper.unmount()
 })
 
 it('无待办时保持中性配色、空态文案与错误提示', async () => {

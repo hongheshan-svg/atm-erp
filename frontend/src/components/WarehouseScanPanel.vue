@@ -836,6 +836,7 @@ onBeforeUnmount(stopCamera)
 .camera-video { width: min(420px, 100%); max-height: 260px; border-radius: 8px; background: #0f172a; object-fit: cover; }
 .scan-feedback { font-weight: 500; }
 .scan-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.scan-controls :deep(.el-select) { flex: 0 1 300px; width: min(300px, 100%); }
 .scan-body { display: flex; flex-direction: column; gap: 12px; }
 .scan-summary { margin: 0; font-size: 13px; }
 .slip-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid #bbf7d0; border-radius: 6px; background: #f0fdf4; color: #166534; }

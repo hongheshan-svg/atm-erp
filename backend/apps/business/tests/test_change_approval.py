@@ -72,14 +72,15 @@ class ChangeTests(BossFixtures, TestCase):
         self.reject('先不调')
         self.assertFalse(HRCompensationProfile.objects.exists())
 
-    def test_general_manager_acts_directly_and_admin_cannot_approve_own_request(self):
+    def test_general_manager_acts_directly_and_admin_cannot_approve_or_stand_in(self):
         self.turn_on(boss_people=True)
         self.salary(role='admin', status=409)
         self.approve(role='admin', reason='老板同意', status=403)
         self.approve()
         self.salary(base='9500', status=409)
-        # 别人的申请管理员可以写明原因代批。
-        self.approve(role='admin', reason='老板电话同意')
+        # 管理员不具备审批与代批权限，别人的申请也不能代批。
+        self.approve(role='admin', reason='老板电话同意', status=403)
+        self.approve()
         self.assertEqual(HRCompensationProfile.objects.get().base_salary, 9500)
 
     def test_leave_and_comp_off(self):

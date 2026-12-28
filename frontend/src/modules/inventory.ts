@@ -297,8 +297,8 @@ export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'stocks' && warehouse()) a.push(...(issueSelectable(r) ? ['领料'] : []), '盘点')
   // 金额较大的库存调整由经理办理（管控规则里设置），所以经理也能盘点。
   else if (resource === 'stocks' && r.manager_count && can(['general_manager', 'manager'])) a.push('盘点')
-  // 长周期件预留：采购经理或经理批准某项目挪用的额度，仓管凭额度领用（管理员两者都能做）。
-  if (resource === 'stocks' && can(['admin', 'general_manager', 'manager', 'purchase_manager'])) a.push('批准挪用')
+  // 长周期件预留：采购经理或经理批准某项目挪用的额度，仓管凭额度领用。
+  if (resource === 'stocks' && can(['general_manager', 'manager', 'purchase_manager'])) a.push('批准挪用')
   if (resource === 'issue-slips') {
     a.push('查看 / 打印')
     if (!r.reversal_mode && documentReverser()) a.push('反审领料单')

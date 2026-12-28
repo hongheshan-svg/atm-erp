@@ -148,27 +148,24 @@ function openSubmitToFinance() {
 }
 
 function openFinanceConfirm() {
-  const needsReason = Boolean(report.value?.permissions?.needs_self_confirm_reason)
   command.value = {
     title: `财务复核确认 · ${month.value} 工资表`,
     path: '/business/hr-payroll/finance-confirm/',
     subject: `税前 ¥ ${money(report.value?.totals?.gross_pay_total || 0)} · 个税 ¥ ${money(report.value?.totals?.income_tax_total || 0)} · 实发 ¥ ${money(report.value?.totals?.net_pay_total || 0)}`,
     fields: [
       {
-        key: needsReason ? 'reason' : 'note',
-        label: needsReason ? '管理员例外复核原因' : '财务复核备注（选填）',
+        key: 'note',
+        label: '财务复核备注（选填）',
         type: 'textarea',
-        optional: !needsReason,
-        placeholder: needsReason ? '必填；该工资表由本人提交，管理员复核须记录例外原因' : '确认个税与五险一金核对无误',
+        optional: true,
+        placeholder: '确认个税与五险一金核对无误',
       },
     ],
     prepare: data => ({ ...data, month: month.value, run_type: runType.value }),
-    notice: needsReason ? { type: 'warning', text: '该工资表由您提交，非管理员不可自审；管理员例外复核须填写原因并写入审计日志。' } : undefined,
   }
 }
 
 function openApprovePay() {
-  const needsReason = Boolean(report.value?.permissions?.needs_self_approve_reason)
   command.value = {
     title: `批准并发放 ${month.value} 月度工资`,
     path: '/business/hr-payroll/approve-pay/',
@@ -176,15 +173,15 @@ function openApprovePay() {
     fields: [
       { key: 'pay_date', label: '实际发放日期', type: 'date', initial: today() },
       {
-        key: needsReason ? 'reason' : 'note',
-        label: needsReason ? '管理员例外审批原因' : '批准备注（选填）',
+        key: 'note',
+        label: '批准备注（选填）',
         type: 'textarea',
-        optional: !needsReason,
-        placeholder: needsReason ? '必填；管理员审批本人参与核算/复核的工资表须填原因' : '确认发放后工资表锁定，员工可查看个人工资条',
+        optional: true,
+        placeholder: '确认发放后工资表锁定，员工可查看个人工资条',
       },
     ],
     prepare: data => ({ ...data, month: month.value, run_type: runType.value }),
-    notice: { type: 'warning', text: '批准发放后该月工资表锁定，算错了须由总经理或管理员撤回更正，所有员工将立即在「我的假期与工资条」看到本人明细。' },
+    notice: { type: 'warning', text: '批准发放后该月工资表锁定，算错了须由总经理或获授权经理撤回更正，所有员工将立即在「我的假期与工资条」看到本人明细。' },
   }
 }
 
@@ -329,6 +326,8 @@ void loadPayroll()
           </select>
         </label>
         <el-button :loading="busy" @click="loadPayroll">刷新</el-button>
+      </div>
+      <div class="toolbar hrp-actions">
         <el-button v-if="report?.permissions?.can_generate" type="primary" @click="openGenerate">
           {{ report.period.status === 'draft' ? '重新核算草稿' : runType === 'bonus' ? '生成奖金发放表' : '生成月度工资表' }}
         </el-button>

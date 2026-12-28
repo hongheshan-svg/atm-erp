@@ -162,11 +162,13 @@ it('库存为 0 的行只能盘点，不出现「领料」入口', () => {
   expect(actionNames('stocks', { id: 2, quantity: '3.000' })).toEqual(['领料', '盘点'])
 })
 
-it('长周期件「批准挪用」只给管理员、经理和采购经理，仓管只能凭额度领用', () => {
+it('长周期件「批准挪用」只给经理和采购经理，纯管理员和仓管不可批准挪用', () => {
   user.value = { id: 3, roles: ['purchase_manager'] }
   expect(actionNames('stocks', { id: 2, quantity: '3.000' })).toEqual(['批准挪用'])
   user.value = { id: 4, roles: ['warehouse'] }
   expect(actionNames('stocks', { id: 2, quantity: '3.000' })).toEqual(['领料', '盘点'])
   user.value = { id: 1, roles: ['admin'] }
-  expect(actionNames('stocks', { id: 2, quantity: '3.000' })).toEqual(['领料', '盘点', '批准挪用'])
+  expect(actionNames('stocks', { id: 2, quantity: '3.000' })).toEqual(['领料', '盘点'])
+  user.value = { id: 2, roles: ['general_manager'] }
+  expect(actionNames('stocks', { id: 2, quantity: '3.000' })).toEqual(['批准挪用'])
 })
