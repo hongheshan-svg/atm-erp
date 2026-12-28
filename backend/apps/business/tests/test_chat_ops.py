@@ -22,6 +22,7 @@ from apps.business.models import (
     PartnerBankChange,
     Payment,
     PriceAgreement,
+    Project,
     PurchaseLine,
     PurchaseOrder,
     SalesOrder,
@@ -531,15 +532,15 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
 
     def test_phase3_multiturn_slots_card_revision_and_masterdata_bom(self):
         # 1) 多轮槽位追问：新增物料缺规格 -> 追问 -> 回复规格 -> 确认建档；以及中途回复“取消”放弃。
-        ask_reply = self.say('manager', '新增物料 伺服电机')
+        ask_reply = self.say('manager', '新增物料 直线导轨模组')
         self.assertIn('规格', ask_reply)
         self.assertTrue(ChatItem.objects.filter(user=self.users['manager'], kind='slot', status='open').exists())
-        confirm_reply = self.say('manager', '400W-220V')
+        confirm_reply = self.say('manager', 'HGR20-800MM')
         self.assertIn('确认', confirm_reply)
         item_card = self.pending('manager', kind='newitem')
         self.press('manager', item_card, 'ok')
-        created_item = Item.objects.get(name='伺服电机')
-        self.assertEqual(created_item.specification, '400W-220V')
+        created_item = Item.objects.get(name='直线导轨模组')
+        self.assertEqual(created_item.specification, 'HGR20-800MM')
 
         self.say('manager', '新增物料 临时测试件')
         cancel_reply = self.say('manager', '取消')
@@ -636,8 +637,8 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.assertEqual(line.received_quantity, Decimal('0'))
 
         # 5) 重新打开已结项项目。
-        self.project.status = 'closed'
-        self.project.save()
+        Project.objects.filter(pk=self.project.pk).update(status='closed')
+        self.project.refresh_from_db()
         self.say('manager', f'重新打开 {self.project.name}，补登质保费用')
         self.press('manager', self.pending('manager', kind='reopenproj'), 'ok')
         self.project.refresh_from_db()
