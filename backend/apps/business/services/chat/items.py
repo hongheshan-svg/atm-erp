@@ -6,12 +6,15 @@
 
 import re
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import timedelta
 
 from django.db import transaction
 from django.http import Http404
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 
 from apps.core.models import AuditLog, Company
 
@@ -31,6 +34,7 @@ class Kind:
     run: Callable  # (user, item, button, words, key) -> 办成后告诉本人的话
     asks: dict = field(default_factory=dict)  # {按钮: 要本人补一句什么}
     after: Callable | None = None  # (user, item, button) -> 要花时间的事，点完以后在事务外办，返回要说的话
+    visible: Callable | None = None  # (user, item) -> 当前岗位和数据范围是否仍能读取这张卡片
     waiting: Callable | None = None  # (user, item) -> 还要不要本人办；别处办过的卡片自动收掉
 
 
@@ -46,6 +50,20 @@ def register(name, **options):
 
 
 CONFIRM = [['ok', '确认', 1], ['no', '取消', 2]]
+
+
+_reply_items = ContextVar('wecom_reply_items', default=None)
+
+
+@contextmanager
+def capture():
+    """只合并当前消息生成的卡片，排除并发推送和其他会话。"""
+    rows = []
+    token = _reply_items.set(rows)
+    try:
+        yield rows
+    finally:
+        _reply_items.reset(token)
 
 
 def offer(user, kind, key, title, detail='', *, buttons=CONFIRM, payload=None, link='', again=False):
@@ -64,7 +82,11 @@ def offer(user, kind, key, title, detail='', *, buttons=CONFIRM, payload=None, l
     row.buttons, row.payload = [list(button) for button in buttons], payload or {}
     row.status, row.result, row.sent_at, row.asking, row.reminded = OPEN, '', None, '', 0
     row.round += 1
-    return save(row, user)
+    row = save(row, user)
+    pending = _reply_items.get()
+    if pending is not None:
+        pending.append((row.pk, row.round))
+    return row
 
 
 # ---- 展示 ----
@@ -125,12 +147,33 @@ def press(user, item_id, button, *, words='', round=None):
         if item is None:
             return None, '这张卡片不是发给你的，或已经不在了。', True
         if item.status != OPEN:
-            return item, item.result or '这件事已经处理过了。', True
+            return None, '这件事已经处理过或失效了。', True
         if round is not None and round != item.round:
             return item, '内容已经更新，请看最新的一张卡片。', True
+        kind = KINDS.get(item.kind)
+        if not kind or (kind.visible and not kind.visible(user, item)):
+            return None, '这张卡片已不在你的权限范围内。', True
+        if item.kind in {
+            'purchase',
+            'draft',
+            'hr',
+            'claimed',
+            'payment',
+            'hours',
+            'mytask',
+            'done',
+            'postpone',
+            'auto',
+            'fix',
+            'fixed',
+            'report',
+            'award',
+            'costs',
+            'posting',
+        } and not current(item):
+            return None, '没有办成，这项待办改过，或不再由你办理，请刷新待办。', True
         if button not in {name for name, *_ in item.buttons}:
             return item, '这个按钮已经失效，请看最新的卡片。', False
-        kind = KINDS[item.kind]
         if button in kind.asks and not words:
             item.asking, item.asked_at = button, timezone.now()
             save(item, user)
@@ -168,18 +211,35 @@ def expecting(user):
     )
 
 
+def current(item):
+    """发送或展示前重验收件人和业务状态，过期卡片按原轮次收起。"""
+    if item.kind not in KINDS:
+        # 定时推送可能早于进程收到的第一条消息，先完成业务卡片注册。
+        from . import batch, boms, customers, fixes, inbound, quotes, receiving, signed, tables, which
+
+        assert (
+            batch and boms and customers and fixes and inbound and quotes and receiving and signed and tables and which
+        )
+    kind = KINDS.get(item.kind)
+    try:
+        alive = (
+            kind
+            and item.user.is_active
+            and (not kind.visible or kind.visible(item.user, item))
+            and (kind.waiting(item.user, item) if kind.waiting else item.created_at > timezone.now() - KEEP)
+        )
+    except (Http404, KeyError, PermissionDenied):
+        alive = False
+    if alive:
+        return True
+    ChatItem.objects.filter(pk=item.pk, status=OPEN, round=item.round).update(
+        status=ChatItem.Status.CLOSED, result='已在别处处理、已过期或不再由你办理。', updated_at=timezone.now()
+    )
+    return False
+
+
 def tidy(user=None):
     """别处已经办过的、放了一周没人理的卡片收掉；给了 user 只看他的。"""
     rows = ChatItem.objects.filter(status=OPEN).select_related('user')
     for item in rows.filter(user=user) if user else rows:
-        kind = KINDS.get(item.kind)
-        try:
-            alive = bool(kind) and item.user.is_active and (not kind.waiting or kind.waiting(item.user, item))
-        except Http404:
-            alive = False
-        if alive and (kind.waiting or item.created_at > timezone.now() - KEEP):
-            continue
-        # 只收还没点的；本人刚好在这时点了的不覆盖。
-        ChatItem.objects.filter(pk=item.pk, status=OPEN, round=item.round).update(
-            status=ChatItem.Status.CLOSED, result='已在别处处理，或已过期。', updated_at=timezone.now()
-        )
+        current(item)

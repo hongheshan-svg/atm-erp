@@ -128,7 +128,9 @@ def _before(project):
 
 def _same(user, item):
     project = Project.objects.filter(pk=item.payload['project']).first()
-    return project is not None and _before(project) == item.payload['before']
+    return (
+        project is not None and project_allowed(user, project, MANAGERS) and _before(project) == item.payload['before']
+    )
 
 
 @register(KIND, waiting=_same, asks={'name': '请回复客户签收人的姓名。'})

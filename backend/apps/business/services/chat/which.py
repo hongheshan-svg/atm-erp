@@ -64,7 +64,13 @@ def _go(user, item, button):
     return run(user, message, found)
 
 
-@register('which', after=_go, asks={'say': '请回复编号或名称。', 'new': customers.HOW})
+def _visible(user, item):
+    options = HANDLERS[item.payload['kind']][0](user)
+    allowed = {f'p:{row.pk}' for row in options}
+    return all(key in allowed for key, *_ in item.buttons if key.startswith('p:'))
+
+
+@register('which', visible=_visible, after=_go, asks={'say': '请回复编号或名称。', 'new': customers.HOW})
 def _which(user, item, button, words, key):
     if button == 'no':
         return '好的，没有办理。'

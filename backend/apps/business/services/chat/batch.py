@@ -61,7 +61,15 @@ def request(user):
     return '请核对下面这张清单，点一下才会批准。请假、工时等另有各自的卡片。'
 
 
-@register('batch')
+def _pending(user, item):
+    if not has_role(user, batch_approval.APPROVERS):
+        return False
+    ready, _ = _ready(user)
+    current = {(r['type'], r['id'], r['version']) for r in ready}
+    return all((r['type'], r['id'], r['version']) in current for r in item.payload['items'])
+
+
+@register('batch', waiting=_pending)
 def _batch(user, item, button, words, key):
     if button == 'no':
         return '好的，一张都没有批。'
@@ -70,4 +78,9 @@ def _batch(user, item, button, words, key):
     tidy(user)
     text = f'已批准 {result["approved"]} 张。'
     failed = [row['message'] for row in result['results'] if not row['ok']]
+    if failed:
+        # 变更后的单据仍待本人审批时，按最新金额重建待办。
+        from . import watch
+
+        watch._purchases(user, None)
     return text + (f'{len(failed)} 张没有批成：{"；".join(dict.fromkeys(failed))}'[:400] if failed else '')

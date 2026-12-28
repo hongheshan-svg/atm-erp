@@ -85,7 +85,15 @@ def confirm(user, row, again):
 
 
 def _still_open(user, item):
-    return _rows().filter(pk=item.payload['punch']).exists()
+    row = _rows().filter(pk=item.payload['punch']).first()
+    if not row:
+        return False
+    project = row.delivery.project
+    if item.kind == 'fix':
+        if item.key.startswith('said-fix:') and project_allowed(user, project, PRODUCTION_MANAGERS):
+            return True
+        return row.owner_id == user.pk and project_allowed(user, project)
+    return project.manager_id == user.pk and project_allowed(user, project, PRODUCTION_MANAGERS)
 
 
 def _close(user, key, row):

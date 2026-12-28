@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { read, write } from '../api'
 import { message, requestKey } from '../utils/request'
 import { useInboxFile } from '../utils/inbox-file'
@@ -8,7 +8,7 @@ import { money } from '../utils/money'
 import type { Row } from '../types'
 
 // 上传供应商发来的对账单，和系统里这个月的收货退货逐行比对。只列差异，不改任何记录。
-const props = defineProps<{ supplier: number | string; month: string; kind?: string }>()
+const props = defineProps<{ supplier: number | string; month: string; kind?: string; purchases?: string }>()
 const busy = ref(false)
 const error = ref('')
 const result = ref<Row | null>(null)
@@ -24,6 +24,13 @@ const title = (row: Row) => (row.kinds || [row.kind]).map((kind: string) => kind
 const facts = (side: Row) => `${side.date || '无日期'} ${side.order || side.number || ''} ${side.label} · 数量 ${side.quantity ?? '?'} · 单价 ${side.unit_price ?? '?'} · 金额 ${side.amount ?? '?'}`
 
 const { inboxId, inboxError, release, finish } = useInboxFile('statement', () => props.supplier, file => recognise(file))
+watch(() => props.purchases, () => {
+  generation++
+  busy.value = false
+  error.value = ''
+  result.value = null
+  release()
+}, { flush: 'sync' })
 function choose(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -42,7 +49,10 @@ async function recognise(file: File) {
     body.append('supplier', String(props.supplier))
     body.append('month', props.month)
     if (props.kind) body.append('kind', props.kind)
-    body.append('file', await shrinkPhoto(file))
+    if (props.purchases) body.append('purchases', props.purchases)
+    const upload = await shrinkPhoto(file)
+    if (current !== generation) return
+    body.append('file', upload)
     const found = await write('/business/reconciliations/supplier-monthly/compare/', body, requestKey())
     if (current === generation) result.value = found
   } catch (e) {
@@ -56,7 +66,7 @@ async function recognise(file: File) {
 <template>
   <section class="statement-compare" aria-label="比对供应商对账单">
     <label class="file-button">{{ busy ? '正在比对…' : '上传供应商对账单比对' }}<input type="file" accept=".xlsx,.xls,.csv,.pdf,.docx,.ofd,image/*" :disabled="busy" aria-label="选择供应商对账单文件" @change="choose" /></label>
-    <p class="muted">和本月收货、退货逐行比，只列差异，不改对账。PDF 和照片整页发给 AI 服务商；表格认不出表头时，把表头和前十几行发给 AI 认列。</p>
+    <p class="muted"><template v-if="purchases">仅比对所选 {{ purchases.split(',').length }} 单的收退货。可上传整月表，请保留采购单号列，未选单据自动跳过。</template><template v-else>和本月收货、退货逐行比。</template>只列差异，不改对账。PDF 和照片整页发给 AI 服务商；表格认不出表头时，把表头和前十几行发给 AI 认列。</p>
     <p v-if="!aiReady" class="muted">AI 识别没有启用，PDF 和照片用不了，请找管理员在“设置 → AI 识别”里打开。</p>
     <el-alert v-if="inboxError" :title="inboxError" type="warning" :closable="false" role="alert" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
@@ -65,7 +75,7 @@ async function recognise(file: File) {
       <p><strong>对上 {{ result.matched }} 笔，差异 {{ result.differences.length }} 处。</strong>
         我方合计 {{ money(result.ours_total) }}<template v-if="result.theirs_total != null">，对方合计 {{ money(result.theirs_total) }}，差额（对方－我方）{{ money(result.difference) }}</template><template v-else>，对方合计没有计算</template>。</p>
       <ul v-if="result.notices.length" class="warn"><li v-for="text in result.notices" :key="text">{{ text }}</li></ul>
-      <p v-if="!result.differences.length">没有发现差异。</p>
+      <p v-if="!result.differences.length">{{ result.unresolved ? '部分行未能归属采购单，请核实后再对账。' : purchases && !result.their_rows ? '文件中没有所选采购单的可比明细。' : '没有发现差异。' }}</p>
       <ul v-else class="differences" aria-label="对账差异">
         <li v-for="(row, index) in result.differences" :key="index">
           <strong>{{ title(row) }}</strong>

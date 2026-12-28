@@ -10,7 +10,7 @@ WHY = '请回复不批准的原因。'
 
 
 def _open(user, item):
-    return BossApproval.objects.filter(pk=item.payload['id'], status='pending').exists()
+    return boss_approval.is_boss(user) and BossApproval.objects.filter(pk=item.payload['id'], status='pending').exists()
 
 
 @register('payment', waiting=_open, asks={'no': WHY})

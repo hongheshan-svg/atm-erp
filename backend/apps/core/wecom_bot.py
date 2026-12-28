@@ -229,6 +229,7 @@ class Bot:
         self.config = config
         self.url = url or URL
         self.socket = None
+        self.closed = False
         self.waiting = {}
         self.guard = threading.Lock()
         self.unanswered = 0
@@ -251,6 +252,7 @@ class Bot:
         raise Closed('企业微信没有回应')
 
     def close(self):
+        self.closed = True
         if self.socket is not None:
             self.socket.close()
         with self.guard:
@@ -330,13 +332,16 @@ class Bot:
             with self.guard:
                 self.waiting.pop(number, None)
 
-    def stream(self, number, stream, content, *, finish):
+    def stream(self, number, stream, content, *, finish, card=None):
         text = content.encode()[:20000].decode(errors='ignore')
-        self.ask(
-            'aibot_respond_msg',
-            number,
-            {'msgtype': 'stream', 'stream': {'id': stream, 'finish': finish, 'content': text}},
-        )
+        body = {'msgtype': 'stream', 'stream': {'id': stream, 'finish': finish, 'content': text}}
+        if card is not None:
+            body.update(msgtype='stream_with_template_card', template_card=card)
+        self.ask('aibot_respond_msg', number, body)
+
+    def reply_card(self, number, card, *, welcome=False):
+        command = 'aibot_respond_welcome_msg' if welcome else 'aibot_respond_msg'
+        self.ask(command, number, {'msgtype': 'template_card', 'template_card': card})
 
     def welcome(self, number, content):
         self.ask('aibot_respond_welcome_msg', number, {'msgtype': 'text', 'text': {'content': content}})
@@ -437,7 +442,23 @@ def serve(bot, stop, pool):
                 due[name] = now + every
 
 
+_online = threading.Condition()
+_connected = None
+
+
+def reply_connection(original, timeout=14):
+    """耗时查询若跨越一次重连，只能用同一配置的新连接补发明确失败的回复。"""
+    if not isinstance(original, Bot) or not original.closed:
+        return original
+    with _online:
+        _online.wait_for(lambda: _connected is not None and _connected is not original, timeout)
+        if _connected and _connected.config == original.config and not _connected.closed:
+            return _connected
+    raise NotSent('企业微信连接尚未恢复或机器人配置已更改')
+
+
 def _loop(stop):
+    global _connected
     pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='erp-wecom-bot')
     failures, wait = 0, CONFIG_EVERY
     while not stop.wait(wait):
@@ -454,6 +475,9 @@ def _loop(stop):
                     continue
             bot = Bot(config)
             bot.connect()
+            with _online:
+                _connected = bot
+                _online.notify_all()
             failures = 0
             serve(bot, stop, pool)
             wait = 1
@@ -468,6 +492,8 @@ def _loop(stop):
             logger.warning('企业微信机器人断开：%s', exc)
         finally:
             if bot:
+                with _online:
+                    _connected = None
                 bot.close()
             # 关闭数据库连接即释放锁。
             connection.close()

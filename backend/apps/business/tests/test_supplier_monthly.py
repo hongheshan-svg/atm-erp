@@ -1,4 +1,5 @@
 import importlib
+import io
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -7,6 +8,7 @@ from django.apps import apps
 from django.db import connection
 from django.test import TestCase
 from django.utils import timezone
+from openpyxl import load_workbook
 
 from apps.business.models import Partner, Payment, Reconciliation, StockMove, SupplierStatement
 from apps.business.services import monthly
@@ -202,6 +204,54 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.assertEqual(self.clients['warehouse'].get('/api/business/' + PATH, {'month': self.month}).status_code, 403)
         exported = self.clients['finance'].get('/api/business/' + PATH, {'month': self.month, 'file_format': 'csv'})
         self.assertEqual(exported.status_code, 200)
+
+    def test_selected_print_and_exports_share_totals_and_details(self):
+        first, other, last = self.received(), self.received(self.active_project(), '3'), self.received(quantity='1')
+        type(other).objects.filter(pk=other.pk).update(source_po=first.code)
+        params = {'supplier': self.supplier.pk, 'month': self.month, 'purchases': f'{first.pk},{last.pk}'}
+        report = self.get('finance', PATH, params)
+        self.assertEqual({row['code'] for row in report['rows']}, {first.code, last.code})
+        self.assertEqual(report['totals']['closing'], '300.00')
+        self.assertEqual(report['totals']['uninvoiced'], '300.00')
+        self.assertEqual(report['po_totals'], [])
+        details = self.get('purchaser', PATH, {**params, 'detail': 1})['details']
+        self.assertEqual({row['po_code'] for row in details}, {first.code, last.code})
+        for detail in (0, 1):
+            response = self.clients['finance'].get(
+                '/api/business/' + PATH, {**params, 'file_format': 'xlsx', 'detail': detail}
+            )
+            self.assertEqual(response.status_code, 200)
+            book = load_workbook(io.BytesIO(response.content))
+            rows = list(book.active.values)
+            self.assertEqual({row[5] for row in rows[1:-1]}, {first.code, last.code})
+            self.assertEqual(rows[-1][5], '所选 2 单')
+            self.assertEqual(rows[-1][10], 300)
+            if detail:
+                self.assertEqual({row[2] for row in list(book['收退货明细'].values)[1:]}, {first.code, last.code})
+        csv = (
+            self.clients['finance']
+            .get('/api/business/' + PATH, {**params, 'file_format': 'csv'})
+            .content.decode('utf-8-sig')
+        )
+        self.assertIn('所选 2 单', csv)
+        self.assertNotIn(other.code, csv)
+        self.assertEqual(self.overview(supplier=self.supplier.pk)['totals']['closing'], '600.00')
+        self.assertFalse(SupplierStatement.objects.exists() or Reconciliation.objects.exists())
+
+    def test_output_cannot_fall_back_to_full_month_or_include_hidden_orders(self):
+        first = self.received()
+        hidden = self.active_project()
+        other = self.received(hidden)
+        type(hidden).objects.filter(pk=hidden.pk).update(manager=self.users['admin'])
+        hidden.members.clear()
+        params = {'supplier': self.supplier.pk, 'month': self.month, 'file_format': 'xlsx'}
+        for value in ('', '0', '1,', 'NaN', ['1', '2']):
+            self.get('finance', PATH, {**params, 'purchases': value}, status=400)
+        self.get('finance', PATH, {'month': self.month, 'purchases': first.pk}, status=400)
+        self.get('finance', PATH, {**params, 'purchases[]': first.pk}, status=400)
+        self.get('finance', PATH, {**params, 'purchases': f'{first.pk},{first.pk}'}, status=409)
+        self.get('manager', PATH, {**params, 'purchases': f'{first.pk},{other.pk}'}, status=409)
+        self.get('warehouse', PATH, {**params, 'purchases': first.pk}, status=403)
 
     def test_older_balance_is_listed_as_not_active_this_month(self):
         self.received()

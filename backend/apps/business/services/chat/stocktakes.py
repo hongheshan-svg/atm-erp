@@ -93,7 +93,7 @@ def _send(user, item, button):
     return sheet_of(StocktakeBatch.objects.get(pk=item.payload['batch'])) if button == 'ok' else ''
 
 
-@register('stocktake', after=_send)
+@register('stocktake', after=_send, visible=lambda user, item: has_role(user, WAREHOUSE))
 def _stocktake(user, item, button, words, key):
     if button == 'no':
         return '好的，不盘了。'
@@ -242,7 +242,10 @@ def _difference(line, number):
 
 
 def _open(user, item):
-    return StocktakeBatch.objects.filter(pk=item.payload['batch'], status__in=['draft', 'submitted']).exists()
+    return (
+        has_role(user, WAREHOUSE)
+        and StocktakeBatch.objects.filter(pk=item.payload['batch'], status__in=['draft', 'submitted']).exists()
+    )
 
 
 @register('counted', waiting=_open)
@@ -304,7 +307,12 @@ def waiting(user, now):
 
 @register(
     'posting',
-    waiting=lambda user, item: StocktakeBatch.objects.filter(pk=item.payload['batch'], status='submitted').exists(),
+    waiting=lambda user, item: (
+        bool(roles(user) & {'general_manager', 'warehouse'})
+        and StocktakeBatch.objects.filter(pk=item.payload['batch'], status='submitted', updated_at=item.payload['at'])
+        .exclude(updated_by=user)
+        .exists()
+    ),
     asks={'no': WHY},
 )
 def _posting(user, item, button, words, key):

@@ -99,7 +99,9 @@ def _ask(user, inquiry, table, complete, today):
 
 
 def _unchanged(user, item):
-    inquiry = Inquiry.objects.filter(pk=item.payload['inquiry'], status='open').first()
+    if not has_role(user, PURCHASERS):
+        return False
+    inquiry = Inquiry.objects.filter(pk=item.payload['inquiry'], created_by=user, status='open').first()
     return inquiry is not None and _print(inquiries.comparison(inquiry)) == item.payload['print']
 
 

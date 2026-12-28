@@ -127,7 +127,12 @@ def _reference(user, item, button):
     return ''
 
 
-@register('needs', after=_reference)
+def _can_quote(user, item):
+    pk = item.payload.get('sale')
+    return has_role(user, SALES) and (not pk or sales_for(user, SalesOrder.objects.filter(pk=pk)).exists())
+
+
+@register('needs', after=_reference, visible=_can_quote)
 def _needs(user, item, button, words, key):
     if button == 'no':
         return '好的，没有保存。'
@@ -247,7 +252,7 @@ def _paper(user, item, button):
     )
 
 
-@register('price', waiting=_price_open, after=_paper, asks={'ok': '请回复报价金额，例如“58 万”。'})
+@register('price', visible=_can_quote, waiting=_price_open, after=_paper, asks={'ok': '请回复报价金额，例如“58 万”。'})
 def _price(user, item, button, words, key):
     if button == 'no':
         return '好的，先不报。要报的时候说一句“某某设备报价 58 万”。'
@@ -257,7 +262,7 @@ def _price(user, item, button, words, key):
     return _save_quote(user, key, item, amount)
 
 
-@register('quoted', waiting=_price_open, after=_paper)
+@register('quoted', visible=_can_quote, waiting=_price_open, after=_paper)
 def _quoted(user, item, button, words, key):
     return _save_quote(user, key, item, Decimal(item.payload['amount'])) if button == 'ok' else '好的，没有保存。'
 

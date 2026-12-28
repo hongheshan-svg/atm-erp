@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import StatementPrintPage from '../views/StatementPrintPage.vue'
 import ElementPlus from 'element-plus'
 import { download, read } from '../api'
 import { user } from '../session'
@@ -41,6 +43,18 @@ it('明细勾选跨项目多张采购单，按分核对，切换报告清空选�
   await flushPromises()
   for (const i of [0, 1]) await w.get('[aria-label="选择 PO-' + i + '"]').setValue(true)
   expect(w.text()).toContain('已选 2 / 3 单')
+  expect(w.text()).toContain('仅打印、导出和比对所选 2 单')
+  expect(w.findAllComponents(RouterLinkStub).find(link => link.text() === '打印对账函')?.props('to')).toMatchObject({
+    query: { supplier: '1', buy: 'standard', month: '2026-12', purchases: '40,41' },
+  })
+  for (const label of ['导出 Excel', '导出收退货明细 (Excel)', '导出 CSV']) {
+    await button(w, label)[0]!.trigger('click')
+    await flushPromises()
+    const [, name, params] = vi.mocked(download).mock.calls.at(-1)!
+    expect(name).toContain('所选2单')
+    expect(params).toMatchObject({ supplier: 1, kind: 'standard', purchases: '40,41', file_format: label.endsWith('CSV') ? 'csv' : 'xlsx' })
+    expect(params?.detail).toBe(label.includes('明细') ? 'true' : undefined)
+  }
   await button(w, '对账所选 PO')[0]!.trigger('click')
   const cmd = w.getComponent(ActionDialog).props('command') as Command
   expect(cmd.notice?.text).toContain('16,298.30')
@@ -48,6 +62,46 @@ it('明细勾选跨项目多张采购单，按分核对，切换报告清空选�
   await w.get('input[type=month]').setValue('2026-10')
   expect(w.text()).not.toContain('已选 2')
   expect(w.getComponent(ActionDialog).props('command')).toBeNull()
+  w.unmount()
+})
+
+it('项目经理能勾选可见订单导出，清空恢复整月，不能办理采购对账或确认付款', async () => {
+  user.value = { role: 'manager' }
+  const detail = { supplier: 1, kind: 'standard', month: '2026-12', totals: amounts, statement: overview.rows[0],
+    rows: [{ ...amounts, code: 'PO-7', purchase: 7 }] }
+  vi.mocked(read).mockImplementation(async (path, params) => path === PATH ? params?.supplier ? detail : overview : { name: '甲供应商' })
+  const w = mountPanel()
+  await flushPromises()
+  await button(w, '查看明细')[0]!.trigger('click')
+  await flushPromises()
+  await w.get('[aria-label="选择 PO-7"]').setValue(true)
+  expect(button(w, '对账所选 PO')).toHaveLength(0)
+  expect(button(w, '确认所选 PO')).toHaveLength(0)
+  await button(w, '导出 Excel')[0]!.trigger('click')
+  await flushPromises()
+  expect(vi.mocked(download).mock.calls[0]![2]).toMatchObject({ purchases: '7' })
+  await button(w, '清空选择')[0]!.trigger('click')
+  await button(w, '导出 Excel')[0]!.trigger('click')
+  await flushPromises()
+  expect(vi.mocked(download).mock.calls[1]![2]).not.toHaveProperty('purchases')
+  expect(w.text()).toContain('打印、导出和比对整月')
+  w.unmount()
+})
+
+it('打印使用勾选范围，返回额外订单时阻止打印', async () => {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: StatementPrintPage }] })
+  await router.push({ path: '/', query: { kind: 'supplier', supplier: '1', buy: 'standard', month: '2026-12', purchases: '40,41' } })
+  const rows = [{ purchase: 40, code: 'P40' }, { purchase: 41, code: 'P41' }]
+  vi.mocked(read).mockImplementation(async path => path === PATH ? { rows, totals: amounts } : { name: '甲供应商' })
+  const w = mount(StatementPrintPage, { global: { plugins: [ElementPlus, router] } })
+  await flushPromises()
+  expect(read).toHaveBeenCalledWith(PATH, { supplier: '1', kind: 'standard', month: '2026-12', purchases: '40,41' })
+  expect(w.get('article').text()).toContain('仅含所选 2 张采购单')
+  expect(w.get('article').text()).toContain('P41')
+  await router.replace({ path: '/', query: { ...router.currentRoute.value.query, purchases: '40' } })
+  await flushPromises()
+  expect(w.find('article').exists()).toBe(false)
+  expect(w.text()).toContain('与勾选范围不一致')
   w.unmount()
 })
 

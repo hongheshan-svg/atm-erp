@@ -8,7 +8,7 @@ from .. import field_notes
 from ..ai_documents import _plain
 from . import guide, skills
 from .catalog import SKILLS
-from .items import INFO, OPEN
+from .items import INFO, OPEN, tidy
 
 
 def _pairs(text):
@@ -26,6 +26,7 @@ def _hit(term, text):
 
 def cards(user, row):
     """“批准小陈的请假”：找到那张卡片放到最前，由本人核对后点；不替人点，免得听错了批错。"""
+    tidy(user)
     waiting = list(ChatItem.objects.filter(user=user, status=OPEN).exclude(kind__in=INFO))
     if not waiting:
         return '现在没有等你处理的事。'

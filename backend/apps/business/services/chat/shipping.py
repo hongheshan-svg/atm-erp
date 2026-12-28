@@ -230,7 +230,13 @@ def ready(user, now):
 
 def _same_batch(user, item):
     project = get_object_or_404(Project, pk=item.payload['project'])
-    return project.status in STATES and project.deliveries.count() == item.payload['batch']
+    if item.kind == 'shipready' and project.manager_id != user.pk:
+        return False
+    return (
+        project_allowed(user, project, MANAGERS)
+        and project.status in STATES
+        and project.deliveries.count() == item.payload['batch']
+    )
 
 
 def _done(user, key, item, data):

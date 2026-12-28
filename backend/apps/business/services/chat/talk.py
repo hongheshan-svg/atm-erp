@@ -132,7 +132,7 @@ def help_for(user):
         [
             '我能帮你办这些事，直接说或发过来就行：',
             *lines,
-            '回复“待办”，我把等你处理的事重新发一遍。\n付款、改收款账号这类事，我只把表单打开填好，由你核对提交。',
+            '点“我的待办”或发送“待办”，查看需要你处理的事项。\n付款、改收款账号这类事，我只把表单打开填好，由你核对提交。',
         ]
     )
 
@@ -188,6 +188,7 @@ def listen(user, words, before=()):
         )[0]['items'][:10]
     except ai.AIError as exc:
         raise ValidationError(exc.message) from exc
+    user = ask_data.current_reader(user)
     from . import dues, finder, quotes, reminders, shipping, slips, stocktakes
 
     said, past = _plain(words), _plain('\n'.join(before))
@@ -343,8 +344,8 @@ def _report(user, words):
 # ---- 查数据 ----
 
 
-def _query(user, row, words):
-    result = ask_data.ask(user, {'question': (row['excerpt'] or words)[:300]})
+def _query(user, row, words, *, dataset=None):
+    result = ask_data.ask(user, {'question': (row['excerpt'] or words)[:300]}, chat=True, dataset=dataset)
     if not result['answered']:
         return result['reason']
     lines = [f'**{result["title"]}**（共 {result["matched"]} 条）']

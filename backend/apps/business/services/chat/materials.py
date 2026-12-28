@@ -115,7 +115,9 @@ def _others(item):
     return ChatItem.objects.filter(kind=item.kind, payload__ask=item.payload['ask'], status='done').exclude(pk=item.pk)
 
 
-@register('issue', waiting=lambda user, item: not _others(item).exists(), asks={'no': WHY})
+@register(
+    'issue', waiting=lambda user, item: has_role(user, WAREHOUSE) and not _others(item).exists(), asks={'no': WHY}
+)
 def _issue(user, item, button, words, key):
     # 几位仓管都收到卡片：先锁项目再看别人办没办，避免同一份料出两次库。
     Project.objects.select_for_update().get(pk=item.payload['project'])

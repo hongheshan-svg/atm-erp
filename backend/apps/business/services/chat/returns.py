@@ -108,7 +108,9 @@ def request(user, rows):
     return '请核对卡片，收到实物以后点“入库”。' if keepers == [user] else '已发给仓库，把料送过去，入库后会告诉你。'
 
 
-@register('return', waiting=lambda user, item: not _others(item).exists(), asks={'no': WHY})
+@register(
+    'return', waiting=lambda user, item: has_role(user, WAREHOUSE) and not _others(item).exists(), asks={'no': WHY}
+)
 def _return(user, item, button, words, key):
     # 几位仓管都收到卡片：先锁项目再看别人办没办，避免同一份料退两次。
     Project.objects.select_for_update().get(pk=item.payload['project'])

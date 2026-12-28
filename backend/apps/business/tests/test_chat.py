@@ -62,9 +62,14 @@ class FakeBot:
     def __init__(self):
         self.said, self.cards, self.updated, self.files, self.refuse = [], [], [], [], set()
 
-    def stream(self, number, stream, content, *, finish):
+    def stream(self, number, stream, content, *, finish, card=None):
+        if card:
+            self.cards.append((number, card))
         if finish:
             self.said.append(content)
+
+    def reply_card(self, number, card, *, welcome=False):
+        self.cards.append((number, card))
 
     def text(self, person, content):
         self.said.append(content)
@@ -185,8 +190,142 @@ class WhoTests(ChatFixtures, TestCase):
         frame = self.frame('member', {'msgtype': 'text', 'text': {'content': '帮助'}})
         inbound.receive(self.bot, frame)
         inbound.receive(self.bot, frame)
-        self.assertEqual(len(self.bot.said), 1)
-        self.assertIn('记工时', self.bot.said[0])
+        self.assertEqual(len(self.bot.cards), 1)
+        self.assertIn('记工时', self.bot.cards[0][1]['sub_title_text'])
+        self.assertEqual(self.bot.cards[0][1]['button_list'][0]['text'], '我的待办')
+
+
+class DeskTests(ChatFixtures, TestCase):
+    def click(self, card, label, role='member', chat='single'):
+        key = next(b['key'] for b in card['button_list'] if b['text'] == label)
+        event = {'eventtype': 'template_card_event', 'task_id': card['task_id'], 'event_key': key}
+        inbound.receive(self.bot, self.frame(role, {'event': event, 'chattype': chat}))
+
+    def test_welcome_inbox_page_detail_and_action_are_private(self):
+        member = self.users['member']
+        for i in range(4):
+            task = self.task(f'机械装配 {i}')
+            items.offer(
+                member,
+                'mytask',
+                f'my:{i}',
+                task.title,
+                '装配工作',
+                payload={'task': task.pk},
+                buttons=[['ok', '做完了', 1]],
+            )
+        items.offer(self.users['manager'], 'news', 'else', '他人通知')
+        inbound.receive(self.bot, self.frame('member', {'event': {'eventtype': 'enter_chat'}}))
+        card = self.bot.cards[-1][1]
+        self.click(card, '我的待办', role='manager')
+        self.click(card, '我的待办', chat='group')
+        self.assertFalse(self.bot.updated)
+        with patch.object(watch, 'run_for'):
+            self.click(card, '我的待办')
+        self.assertIn(member.pk, watch.talking())
+        page = self.bot.updated[-1]
+        self.assertIn('4 件', page['main_title']['title'])
+        self.assertNotIn('他人通知', str(page))
+        self.click(page, '下一页')
+        self.click(self.bot.updated[-1], '查看第1项')
+        detail = self.bot.updated[-1]
+        self.assertIn('装配工作', detail['sub_title_text'])
+        self.assertEqual(detail['task_id'], card['task_id'])
+        self.click(detail, '做完了')
+        self.click(detail, '做完了')
+        self.assertEqual(ChatItem.objects.filter(kind='mytask', status='done').count(), 1)
+        self.assertEqual(AuditLog.objects.filter(operation='chat.press').count(), 1)
+
+    def test_direct_hours_need_confirmation_and_repeated_click_only_saves_once(self):
+        self.task('机械装配')
+        inbound.receive(self.bot, self.frame('member', {'msgtype': 'text', 'text': {'content': '我的任务'}}))
+        self.click(self.bot.cards[-1][1], '第1项报工时')
+        self.click(self.bot.updated[-1], '4 小时')
+        self.assertFalse(TimeDraft.objects.exists())
+        confirm = self.bot.updated[-1]
+        self.click(confirm, '确认')
+        self.click(confirm, '确认')
+        self.assertEqual(TimeDraft.objects.get().hours, 4)
+
+    def test_project_removed_between_time_preview_and_confirmation(self):
+        self.task('装配工时')
+        inbound.receive(self.bot, self.frame('member', {'msgtype': 'text', 'text': {'content': '我的任务'}}))
+        self.click(self.bot.cards[-1][1], '第1项报工时')
+        self.click(self.bot.updated[-1], '4 小时')
+        card = self.bot.updated[-1]
+        self.project.members.clear()
+        self.click(card, '确认')
+        self.assertFalse(TimeDraft.objects.exists())
+        self.assertNotIn('装配工时', str(self.bot.updated[-1]))
+
+    def test_shortcut_query_does_not_accept_a_hidden_dataset_or_other_employee(self):
+        from apps.business.services.chat import desk
+
+        card = desk.home(self.users['warehouse'])
+        self.click(card, 'AI 查数据', role='warehouse')
+        menu = self.bot.updated[-1]
+        self.assertNotIn('本月签约', str(menu))
+        with patch('apps.business.services.ask_data.ask') as ask:
+            event = {'eventtype': 'template_card_event', 'task_id': card['task_id'], 'event_key': 'query_sales'}
+            inbound.receive(self.bot, self.frame('warehouse', {'event': event}))
+            self.click(menu, '待收货采购', role='manager')
+            ask.assert_not_called()
+        from .test_ask_data import measure, plan
+
+        self.script(plan('purchases', measures=[measure('amount')]))
+        self.click(menu, '待收货采购', role='warehouse')
+        self.assertIn('不在当前可用范围', self.bot.updated[-1]['sub_title_text'])
+        self.assertNotIn('采购金额', self.sent())
+
+    def test_roles_are_read_from_account_without_ai_or_processing_stream(self):
+        member = self.users['member']
+        member.additional_roles = ['warehouse']
+        member.save()
+        with patch.object(self.bot, 'stream') as stream:
+            inbound.receive(self.bot, self.frame('member', {'msgtype': 'text', 'text': {'content': '我是什么角色？'}}))
+            stream.assert_not_called()
+        card = self.bot.cards[-1][1]
+        self.assertIn('普通成员', card['sub_title_text'])
+        self.assertIn('仓管', card['sub_title_text'])
+        self.assertNotIn('总经理', str(card))
+        self.click(card, '岗位帮助')
+        member.additional_roles = []
+        member.save()
+        self.click(self.bot.updated[-1], '我的角色')
+        self.assertNotIn('仓管', str(self.bot.updated[-1]))
+        self.assertFalse(self.ai.requests)
+
+    def test_short_role_answer_falls_back_to_text_when_card_is_rejected(self):
+        with patch.object(self.bot, 'reply_card', side_effect=NotSent('拒收')):
+            reply = self.say('general_manager', '我是什么角色')
+        self.assertIn('总经理', reply)
+        self.assertFalse(self.ai.requests)
+
+    def test_disconnected_reply_is_sent_once_and_cancelled_for_a_changed_recipient(self):
+        member = self.users['member']
+        with patch.object(self.bot, 'stream', side_effect=NotSent('断开')):
+            inbound._say(self.bot, 'n', 's', '已处理', member)
+            get_user_model().objects.filter(pk=member.pk).update(is_active=False)
+            inbound._say(self.bot, 'n', 's', '已经停用', member)
+        self.assertEqual(self.bot.said, ['已处理'])
+
+    def test_reassigned_task_and_wrong_approver_are_never_shown(self):
+        task = self.task('原任务')
+        member = self.users['member']
+        item = items.offer(member, 'mytask', 'old', '原任务', payload={'task': task.pk})
+        Task.objects.filter(pk=task.pk).update(assignee=self.users['manager'])
+        items.offer(
+            member, 'purchase', 'wrong', '他人的采购金额', payload={'id': 123, 'at': timezone.now().isoformat()}
+        )
+        outgoing.flush(self.bot, member)
+        self.assertFalse(self.bot.cards)
+        self.assertEqual(ChatItem.objects.filter(status='closed').count(), 2)
+        self.press('member', item)
+        self.assertFalse(AuditLog.objects.filter(operation='chat.press').exists())
+        with patch.object(watch, 'run_for'):
+            inbound.receive(self.bot, self.frame('member', {'msgtype': 'text', 'text': {'content': '我有哪些待办？'}}))
+        self.assertIn('现在没有', self.bot.cards[-1][1]['sub_title_text'])
+        self.assertFalse(self.ai.requests)
 
 
 class BindingTests(ChatFixtures, TestCase):
@@ -214,7 +353,8 @@ class BindingTests(ChatFixtures, TestCase):
         self.assertEqual(self.get('admin', 'chat/bindings/')['waiting'], [])
         outgoing.flush(self.bot)
         self.assertEqual(self.bot.cards[-1][0], 'wx-member')
-        self.assertIn('记工时', self.say('member', '帮助'))
+        inbound.receive(self.bot, self.frame('member', {'msgtype': 'text', 'text': {'content': '帮助'}}))
+        self.assertIn('记工时', self.bot.cards[-1][1]['sub_title_text'])
 
     def test_people_with_the_same_name_are_not_preselected(self):
         get_user_model().objects.create_user(username='ming-2', password=uuid.uuid4().hex, display_name='王小明')
@@ -230,7 +370,9 @@ class TalkTests(ChatFixtures, TestCase):
         self.say('member', words, {'items': [said('record', excerpt=words)]}, {'items': [record]})
         self.assertFalse(TimeDraft.objects.exists())
         card = self.bot.cards[-1]
-        self.assertEqual(card[0], 'wx-member')
+        self.assertNotEqual(card[0], 'wx-member')
+        self.assertEqual(len(self.bot.cards), 1)
+        self.assertIsNotNone(ChatItem.objects.get(kind='time').sent_at)
         self.assertIn('电气接线', card[1]['sub_title_text'])
         item = self.press('member', self.pending('member'))
         draft = TimeDraft.objects.get()
@@ -506,7 +648,7 @@ class DayTests(ChatFixtures, TestCase):
         self.met('manager')
         self.assertNotIn('收不到卡片', actions.report_done(self.users['member'], task, self.today(), 'k'))
 
-    def test_people_who_never_opened_the_bot_wait_and_todo_resends(self):
+    def test_todo_replies_with_one_card_without_invalidating_original_buttons(self):
         task = self.task('机械装配', days=9)
         items.offer(self.users['member'], 'mytask', 'n', '做完了吗', '内容', payload={'task': task.pk})
         self.bot.refuse = {'wx-member'}
@@ -516,8 +658,10 @@ class DayTests(ChatFixtures, TestCase):
         outgoing.flush(self.bot, self.users['member'])
         first = self.bot.cards[-1][1]['task_id']
         with patch.object(watch, 'run_for'):
-            self.assertIn('1 件事', self.say('member', '待办'))
-        self.assertNotEqual(self.bot.cards[-1][1]['task_id'], first)
+            inbound.receive(self.bot, self.frame('member', {'msgtype': 'text', 'text': {'content': '待办'}}))
+        self.assertEqual(len(self.bot.cards), 2)
+        self.assertIn('1 件', self.bot.cards[-1][1]['main_title']['title'])
+        self.assertEqual(items.card(ChatItem.objects.get())['task_id'], first)
 
 
 TICKET = {'kind': '电子发票', 'number': '26312000000000000009', 'date': '2026-09-20', 'seller': '某某餐饮店',

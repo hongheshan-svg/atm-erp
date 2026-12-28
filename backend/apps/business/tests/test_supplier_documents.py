@@ -219,9 +219,63 @@ class StatementCompareTests(RecognitionFixtures, TestCase):
     def row(self, quantity, price='100', amount=None, name='伺服电机', day='2026-09-30'):
         return [day, 'SH', self.order.code, name, '台', quantity, price, amount]
 
-    def compare(self, rows, status=200, role='finance', header=None, month='2026-09', extra=()):
+    def compare(self, rows, status=200, role='finance', header=None, month='2026-09', extra=(), **params):
         file = book([['供应商：供应商'], header or self.header, *rows, *extra])
-        return self.upload(self.url, file, status=status, role=role, supplier=self.supplier.pk, month=month)
+        return self.upload(self.url, file, status=status, role=role, supplier=self.supplier.pk, month=month, **params)
+
+    def test_selected_orders_exclude_other_rows_and_never_swap_same_item_between_orders(self):
+        rows = [self.row(4, amount=400), self.row(6, amount=600)]
+        for qty in (2, 3):
+            order = self.purchase(self.project, str(qty), '100.00', over_bom_reason='备件')
+            self.post(
+                'warehouse',
+                f'purchases/{order.pk}/receive/',
+                {'lines': [{'line': order.lines.get().pk, 'quantity': str(qty)}]},
+            )
+            line = self.row(qty, amount=qty * 100)
+            line[2] = order.code
+            rows.append(line)
+        ids = f'{self.order.pk},{order.pk}'
+        result = self.compare(rows, purchases=ids)
+        self.assertEqual(
+            (result['matched'], result['differences'], result['their_rows'], result['our_rows']), (3, [], 3, 3)
+        )
+        self.assertEqual((result['ours_total'], result['theirs_total']), ('1300.00', '1300.00'))
+        self.assertIn('未勾选', ''.join(result['skipped']))
+        rows[0][2], rows[-1][2] = rows[-1][2], rows[0][2]
+        result = self.compare(rows, purchases=ids)
+        self.assertEqual(result['difference'], '0.00')
+        self.assertTrue(result['differences'])
+        self.assertFalse(SupplierStatement.objects.exists() or Reconciliation.objects.exists())
+
+    def test_selected_statement_reads_original_po_and_explicit_export_amount(self):
+        header = list(self.header)
+        header[2], header[-1] = '原 PO 号', '对账金额'
+        result = self.compare(
+            [self.row(4, amount=401), self.row(6, amount=600)], header=header, purchases=self.order.pk
+        )
+        self.assertEqual(result['theirs_total'], '1001.00')
+        self.assertEqual(result['difference'], '1.00')
+        self.assertEqual(result['differences'][0]['kind'], 'amount')
+
+    def test_selected_original_po_must_not_silently_include_other_projects(self):
+        other = self.purchase(self.project, '2', '100.00', over_bom_reason='备件')
+        self.post(
+            'warehouse', f'purchases/{other.pk}/receive/', {'lines': [{'line': other.lines.get().pk, 'quantity': '2'}]}
+        )
+        type(other).objects.filter(pk=other.pk).update(source_po=self.order.code)
+        row = self.row(12, amount=1200)
+        result = self.compare([row], purchases=f'{self.order.pk},{other.pk}')
+        self.assertEqual((result['differences'], result['theirs_total']), ([], '1200.00'))
+        missing = self.row(1, amount=100)
+        missing[2] = ''
+        result = self.compare([row, missing], purchases=self.order.pk)
+        self.assertEqual((result['unresolved'], result['their_rows']), (2, 0))
+        self.assertFalse(result['complete'])
+        self.assertIn('分单', ''.join(result['skipped']))
+        self.compare([row], purchases='bad', status=400)
+        self.compare([row], purchases='99999999', status=409)
+        self.assertEqual(self.ai.requests, [])
 
     def test_matching_statement_has_no_differences_and_changes_nothing(self):
         result = self.compare([self.row(4, amount=400), self.row(6, amount=600)])

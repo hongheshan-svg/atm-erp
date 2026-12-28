@@ -71,6 +71,40 @@ class ConnectionTests(SimpleTestCase):
                 time.sleep(0.01)
             self.assertEqual(got[0]['body'], {'msgid': '1'})
 
+    def test_replies_follow_only_the_same_robot_after_reconnection(self):
+        original = Bot({'bot_id': 'one'})
+        self.assertIs(wecom_bot.reply_connection(original), original)
+        original.close()
+        replacement = Bot({'bot_id': 'one'})
+        with patch.object(wecom_bot, '_connected', replacement):
+            self.assertIs(wecom_bot.reply_connection(original, timeout=0), replacement)
+            replacement.config = {'bot_id': 'another'}
+            with self.assertRaises(wecom_bot.NotSent):
+                wecom_bot.reply_connection(original, timeout=0)
+
+    def test_ai_stream_finishes_with_one_business_card(self):
+        with FakeWeCom() as server:
+            bot = self.connected(server)
+            self.reading(bot)
+            card = {'card_type': 'button_interaction', 'task_id': 'erp_1_1_1'}
+            bot.stream('req', 's1', '请核对', finish=True, card=card)
+            body = server.frames[-1]['body']
+            self.assertEqual(body['msgtype'], 'stream_with_template_card')
+            self.assertEqual(body['template_card'], card)
+            self.assertEqual(body['stream'], {'id': 's1', 'finish': True, 'content': '请核对'})
+
+    def test_passive_menu_and_welcome_cards_use_the_original_request(self):
+        with FakeWeCom() as server:
+            bot = self.connected(server)
+            self.reading(bot)
+            card = {'card_type': 'button_interaction', 'task_id': 'desk_1'}
+            bot.reply_card('one', card, welcome=True)
+            bot.reply_card('two', card)
+            self.assertEqual(server.frames[1]['cmd'], 'aibot_respond_welcome_msg')
+            self.assertEqual(server.frames[2]['cmd'], 'aibot_respond_msg')
+            self.assertEqual(server.frames[2]['headers']['req_id'], 'two')
+            self.assertEqual(server.frames[2]['body'], {'msgtype': 'template_card', 'template_card': card})
+
     def test_file_is_uploaded_in_parts_and_sent(self):
         with FakeWeCom() as server:
             bot = self.connected(server)

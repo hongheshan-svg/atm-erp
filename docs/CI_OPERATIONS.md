@@ -27,7 +27,7 @@ uv pip compile --no-config --universal --python-version 3.11 backend/requirement
 
 计划通过后，fast、browser、OTA、installers 独立并行，不再让慢任务等待整套 fast。fast 内后端、前端、运维测试也分开，未涉及的类别不启动依赖和数据库。所选检查失败、取消或意外跳过均使 CI gate 失败；并行不是放宽门禁。
 
-v1.8.120 仅发 Linux 和 Windows。发版预检按 `scripts/package_release.py` 中的 `release_platforms(tag)` 选择安装器验证、原生依赖和发布清单，其他版本默认仍覆盖三平台。每个平台都要有 Docker 和原生两个包，Docker 仍验证 amd64 和 arm64。独立安装器验证默认覆盖全部平台。
+v1.8.120、v1.8.121 仅发 Linux 和 Windows。发版预检按 `scripts/package_release.py` 中的 `release_platforms(tag)` 选择安装器验证、原生依赖和发布清单，其他版本默认仍覆盖三平台。每个平台都要有 Docker 和原生两个包，Docker 仍验证 amd64 和 arm64。独立安装器验证默认覆盖全部平台。
 
 依赖按锁文件缓存，Docker 使用构建层缓存。Chromium 不缓存：缓存键含锁文件哈希，每次版本号递增都会变，PR 与 tag 写入的缓存别的运行又读不到，实测首轮从未命中，却占用约三分之一的仓库缓存额度；直接下载约 8 秒。浏览器分片把前端依赖、Chromium 及其字体包的安装放到后台，与镜像构建、安装同时进行，装完（失败最多重试两次）才开始向导与用例，每片少等约半分钟；重试只针对这一步网络安装和安装器任务的 apt 下载，任何用例都不重试。计划任务的 actionlint 直接下载固定版本的官方预编译包并核对 SHA256，不再依赖缓存或现场编译；升级版本时同步更新 `ci.yml` 中的校验值。应用镜像的依赖层（apt、pip、npm ci）只由 main 上的 `ci-cache.yml` 写入共享 scope `app-image`（Dockerfile、运行时依赖、`frontend/package.json` 或前端锁文件变化时触发，另每周重建一次防止过期清理）；浏览器分片、容器内 OTA 任务和 Release 的镜像构建只读复用，不再各自导出缓存——PR 的缓存其他 PR 读不到，tag 触发的 Release 写入的缓存也只对同一 tag 可见，导出一次还要多花半分钟到一分钟。版本号合并到 main 时锁文件随之变化，预热流程会构建同一 tree，Release 的 amd64 镜像因此通常全部命中；`app-image` 只有 amd64 层，arm64 镜像仍完整构建。预热流程不运行测试、不产生验证凭据。缓存只用于加速，不能代替测试通过凭据。发布的原生依赖增加 pip 缓存；多架构镜像和多平台 wheelhouse 保持并行。
 

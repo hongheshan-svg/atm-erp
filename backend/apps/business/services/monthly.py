@@ -478,7 +478,21 @@ def export_overview(user, month, file_format='xlsx'):
     )
 
 
-def summary(user, supplier, month, kind=''):
+def output_purchases(params):
+    """打印、导出和上传比对共用。只有参数缺省才表示整月。"""
+    if any(key.startswith('purchases[') for key in params):
+        raise ValidationError({'purchases': '请用 purchases 传入逗号分隔的采购单编号。'})
+    if 'purchases' not in params:
+        return None
+    if hasattr(params, 'getlist') and len(params.getlist('purchases')) != 1:
+        raise ValidationError({'purchases': '请用逗号分隔采购单编号。'})
+    value = params['purchases']
+    if isinstance(value, str):
+        return value.split(',')
+    return value if isinstance(value, list) else []
+
+
+def summary(user, supplier, month, kind='', *, purchases=None):
     """一家供应商一类采购的月度对账；kind 见 kind_for。"""
     from decimal import Decimal
 
@@ -558,6 +572,10 @@ def summary(user, supplier, month, kind=''):
         )
     if len(rows) > 200:
         raise ValidationError('本月有余额或发生额的供应商应付超过200单，请分批在原应付页面核对。')
+    if purchases is not None:
+        chosen = selected_orders({'purchases': purchases}, {'rows': rows})
+        rows = [row for row in rows if row['purchase'] in chosen]
+        entry_ids = [row['entry'] for row in rows]
     invoiced = invoiced_totals(row['purchase'] for row in rows)
     for row in rows:
         received_invoices = invoiced.get(row['purchase'], ZERO)
@@ -603,7 +621,7 @@ def summary(user, supplier, month, kind=''):
     }
 
 
-def detail_rows(user, supplier, month, kind=''):
+def detail_rows(user, supplier, month, kind='', *, purchases=None):
     """kind 为空是本人能看的全部类别。查询该供应商在指定月份内的每一笔收货、退货及反审冲回物料明细（供供应商逐行核账导出）。"""
     require_role(user, PURCHASE_MONEY_READERS)
     start, end = bounds(month)
@@ -622,6 +640,8 @@ def detail_rows(user, supplier, month, kind=''):
     if kind:
         kind_for(user, int(supplier), month, kind)
         moves = moves.filter(purchase_line__purchase__kind=kind)
+    if purchases is not None:
+        moves = moves.filter(purchase_line__purchase_id__in=purchases)
     moves = buy_kinds.scope(user, moves, 'purchase_line__purchase__')
     kind_labels = {'receipt': '采购收货', 'purchase_return': '采购退货', 'receipt_reversal': '反审冲回'}
     result = []
@@ -663,11 +683,13 @@ def receipts_hash(user, supplier, month, kind=''):
     )
 
 
-def export(user, supplier, month, file_format='xlsx', *, detail=False, kind=''):
+def export(user, supplier, month, file_format='xlsx', *, detail=False, kind='', purchases=None):
     """导出供应商月度对账单（与界面查询同一口径与权限范围，附带期末合计与进项收票进度；detail=True 附加物料逐行收退货明细）。"""
-    report = summary(user, supplier, month, kind)
+    report = summary(user, supplier, month, kind, purchases=purchases)
     partner_name = Partner.all_objects.filter(pk=report['supplier']).values_list('name', flat=True).first() or ''
     file_id = f'{report["supplier"]}-{report["month"]}-{report["kind"]}'
+    if purchases is not None:
+        file_id += f'-selected-{len(purchases)}'
     headers = [
         '供应商',
         '类别',
@@ -711,7 +733,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False, kind=''):
             report['month'],
             report['through'],
             '合计',
-            f'共 {len(report["rows"])} 单',
+            ('所选' if purchases is not None else '共') + f' {len(report["rows"])} 单',
             totals['opening'],
             totals['received'],
             totals['returned'],
@@ -723,7 +745,7 @@ def export(user, supplier, month, file_format='xlsx', *, detail=False, kind=''):
         ]
     )
     if detail:
-        details = detail_rows(user, supplier, month, report['kind'])
+        details = detail_rows(user, supplier, month, report['kind'], purchases=purchases)
         d_headers = [
             '日期',
             '类型',

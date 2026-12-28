@@ -113,7 +113,7 @@ def read(user, message, kind):
     return f'{message.filename}：读出 {result["count"]} 条{label}，请核对卡片，没有问题点“导入”。'
 
 
-@register('sheet')
+@register('sheet', visible=lambda user, item: item.payload.get('kind') in kinds(user))
 def _import(user, item, button, words, key):
     if button == 'no':
         return '好的，没有导入。'

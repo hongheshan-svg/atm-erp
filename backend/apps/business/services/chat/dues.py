@@ -107,7 +107,12 @@ def request(user, row, words):
     return '请核对卡片，点“确认”才会改交期。'
 
 
-@register('due')
+def _visible(user, item):
+    ids = {pk for pk, _ in item.payload['lines']}
+    return has_role(user, PURCHASERS) and _open_lines(user).filter(pk__in=ids).count() == len(ids)
+
+
+@register('due', visible=_visible)
 def _due(user, item, button, words, key):
     if button == 'no':
         return '好的，没有改。'

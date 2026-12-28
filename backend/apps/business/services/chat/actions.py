@@ -9,7 +9,16 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
-from apps.core.permissions import task_management_roles
+from apps.core.permissions import (
+    ADMIN,
+    OPERATION_ROLES,
+    PURCHASE_APPROVERS,
+    PURCHASERS,
+    has_role,
+    project_allowed,
+    projects_for,
+    task_management_roles,
+)
 
 from ...models import (
     AutoRecord,
@@ -83,7 +92,12 @@ def _punch(user, item, button, words, key):
     return f'已登记整改项：{item.payload["title"]}'
 
 
-@register('time')
+def _time_visible(user, item):
+    task = Task.objects.select_related('project').filter(pk=item.payload.get('task')).first()
+    return bool(task and project_allowed(user, task.project))
+
+
+@register('time', visible=_time_visible)
 def _time(user, item, button, words, key):
     if button == 'no':
         return SKIPPED
@@ -129,7 +143,14 @@ def report_done(user, task, day, key):
 
 
 def _open_task(user, item):
-    return Task.objects.filter(pk=item.payload['task'], status='open').exists()
+    if item.kind == 'mytask':
+        return my_tasks(user).filter(pk=item.payload['task']).exists()
+    task = Task.objects.select_related('project').filter(pk=item.payload['task'], status='open').first()
+    if not task or not can_confirm_task(user, task):
+        return False
+    if item.kind == 'postpone':
+        return task.project.manager_id == user.pk
+    return user.pk in (supervisor_id(task), task.project.manager_id)
 
 
 def _tell(item, title, detail):
@@ -169,8 +190,6 @@ def _mytask(user, item, button, words, key):
 
 
 def ask_reschedule(user, task, day, words, key):
-    from apps.core.permissions import project_allowed
-
     if project_allowed(user, task.project, task_management_roles(task.kind)):
         execution.reschedule_task(user, key, task.pk, {'due_date': day.isoformat(), 'reason': words[:300]})
         return f'已把“{task.title}”改到 {day}。'
@@ -219,9 +238,20 @@ def _fill(user, item, button, words, key):
     return f'已填报今天工时 {item.payload["hours"]} 小时，等主管确认。'
 
 
+def _pending_hours(user, item):
+    rows = (
+        TimeDraft.objects.filter(pk__in=item.payload['ids'], status='pending')
+        .exclude(user=user)
+        .select_related('task__project')
+    )
+    return (
+        bool(rows) and len(rows) == len(item.payload['ids']) and all(supervisor_id(row.task) == user.pk for row in rows)
+    )
+
+
 @register(
     'hours',
-    waiting=lambda user, item: TimeDraft.objects.filter(pk__in=item.payload['ids'], status='pending').exists(),
+    waiting=_pending_hours,
     asks={'no': WHY},
 )
 def _hours(user, item, button, words, key):
@@ -232,12 +262,47 @@ def _hours(user, item, button, words, key):
     return f'{"已确认" if button == "ok" else "已退回"} {result["count"]} 条工时。'
 
 
-# ---- 审批 ----
+def _pending_purchase(user, item):
+    from .. import boss_approval, buy_kinds, workbench
+
+    rows = buy_kinds.scope(user, PurchaseOrder.objects.filter(pk=item.payload['id'], updated_at=item.payload['at']))
+    if item.kind == 'draft':
+        return has_role(user, PURCHASERS) and rows.filter(status='draft', created_by=user).exists()
+    if not has_role(user, PURCHASE_APPROVERS):
+        return False
+    approvals, mine = workbench.approvable_purchases(user, rows)
+    order = approvals.exclude(pk__in=mine).first()
+    if not order:
+        return False
+    return not (
+        has_role(user, ADMIN)
+        and not boss_approval.is_boss(user)
+        and boss_approval.purchase_line(order, supply.total(order)) is not None
+    )
+
+
+def _pending_claim(user, item):
+    if not has_role(user, expenses.CLAIM_APPROVERS):
+        return False
+    rows = (
+        ExpenseClaim.objects.select_related('project')
+        .filter(pk=item.payload['id'], updated_at=item.payload['at'], status='submitted')
+        .exclude(applicant=user)
+    )
+    row = expenses.visible_claims(user, rows).first()
+    return bool(
+        row and expenses.can_approve_claim(user, row) and (not row.project_id or row.project.manager_id == user.pk)
+    )
+
+
+def _pending_hr(user, item):
+    rows = HRRequest.objects.filter(pk=item.payload['id'], updated_at=item.payload['at'], approver=user)
+    return hr.pending_approvals_for(user, rows).exists()
 
 
 @register(
     'purchase',
-    waiting=lambda user, item: PurchaseOrder.objects.filter(pk=item.payload['id'], status='submitted').exists(),
+    waiting=_pending_purchase,
     asks={'no': WHY},
 )
 def _purchase(user, item, button, words, key):
@@ -250,9 +315,7 @@ def _purchase(user, item, button, words, key):
     return f'已批准采购单 {row.original_po}。' if row.status != 'submitted' else '你这一级已通过，等总经理或经理终审。'
 
 
-@register(
-    'draft', waiting=lambda user, item: PurchaseOrder.objects.filter(pk=item.payload['id'], status='draft').exists()
-)
+@register('draft', waiting=_pending_purchase)
 def _draft(user, item, button, words, key):
     if button == 'no':
         return '好的，草稿留着，要改请到系统里改。'
@@ -263,7 +326,7 @@ def _draft(user, item, button, words, key):
 
 @register(
     'hr',
-    waiting=lambda user, item: HRRequest.objects.filter(pk=item.payload['id'], status='pending').exists(),
+    waiting=_pending_hr,
     asks={'no': WHY},
 )
 def _hr(user, item, button, words, key):
@@ -274,7 +337,7 @@ def _hr(user, item, button, words, key):
 
 @register(
     'claimed',
-    waiting=lambda user, item: ExpenseClaim.objects.filter(pk=item.payload['id'], status='submitted').exists(),
+    waiting=_pending_claim,
     asks={'no': WHY},
 )
 def _claimed(user, item, button, words, key):
@@ -287,7 +350,10 @@ def _claimed(user, item, button, words, key):
 
 
 def _open_record(user, item):
-    return AutoRecord.objects.filter(pk=item.payload['record'], done=False, updated_at=item.payload['at']).exists()
+    from ..autopilot import runner
+
+    rows = AutoRecord.objects.filter(pk=item.payload['record'], done=False, updated_at=item.payload['at'])
+    return bool(runner._own(rows, user))
 
 
 @register('auto', waiting=_open_record)
@@ -333,9 +399,12 @@ def _paper(user, item, button, words, key):
 
 
 def my_tasks(user):
+    if not has_role(user, OPERATION_ROLES):
+        return Task.objects.none()
+    projects = projects_for(user, Project.objects.filter(status__in=['active', 'delivering', 'warranty']))
     return (
         Task.objects.filter(Q(assignee=user) | Q(co_assignees=user), status='open')
-        .filter(project__in=Project.objects.filter(status__in=['active', 'delivering', 'warranty']))
+        .filter(project__in=projects)
         .exclude(kind='acceptance')
         .select_related('project__manager')
         .distinct()

@@ -7,6 +7,8 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
+from apps.core.permissions import WAREHOUSE, has_role
+
 from ...models import PurchaseLine, PurchaseOrder, Stock, StockMove
 from .. import buy_kinds, paper_reading, supply
 from ..common import DEFAULT_LOCATION, location_value
@@ -71,7 +73,14 @@ def _upload(message):
     return upload_of(message)
 
 
-@register('receipt_order')
+def _visible(user, item):
+    if not has_role(user, WAREHOUSE):
+        return False
+    ids = {row['id'] for row in item.payload['rows']} if item.kind == 'receipt_order' else {item.payload['purchase']}
+    return buy_kinds.scope(user, PurchaseOrder.objects.filter(pk__in=ids)).count() == len(ids)
+
+
+@register('receipt_order', visible=_visible)
 def _order(user, item, button, words, key):
     if button == 'no':
         return '好的，没有入库' + MANUAL
@@ -194,7 +203,7 @@ def _corrected(state, words):
     return state
 
 
-@register('receipt', asks={'fix': HOW})
+@register('receipt', visible=_visible, asks={'fix': HOW})
 def _receipt(user, item, button, words, key):
     if button == 'no':
         return '好的，没有入库。清点好以后把送货单重新发给我。'

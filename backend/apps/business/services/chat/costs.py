@@ -5,7 +5,7 @@ from django.core.cache import cache
 from apps.core.permissions import PURCHASERS, has_role
 
 from ...models import Project, PurchaseLine, PurchaseOrder
-from .. import cost_reasons
+from .. import buy_kinds, cost_reasons
 from ..autopilot.base import child_key
 from .items import offer, register
 
@@ -55,7 +55,13 @@ def ready(user, now):
 
 def _unmarked(user, item):
     lines = [pk for pk, _ in item.payload['lines']]
-    return PurchaseLine.objects.filter(pk__in=lines, cost_reason='').count() == len(lines)
+    project = Project.objects.filter(pk=item.payload['project']).first()
+    if not project or not has_role(user, PURCHASERS) or not cost_reasons.can_mark(user, project):
+        return False
+    rows = PurchaseLine.objects.filter(
+        pk__in=lines, cost_reason='', purchase__created_by=user, purchase__project=project
+    )
+    return buy_kinds.scope(user, rows, 'purchase__').count() == len(lines)
 
 
 @register('costs', waiting=_unmarked)

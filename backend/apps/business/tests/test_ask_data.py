@@ -101,6 +101,42 @@ class AskTests(RecognitionFixtures, TestCase):
         self.project.members.clear()
         self.assertEqual(self.ask(plan('projects', columns=['name']), role='member')['matched'], 0)
 
+    def test_chat_only_returns_scoped_results_and_rechecks_permissions_after_ai(self):
+        from unittest.mock import patch
+
+        from rest_framework.exceptions import PermissionDenied
+
+        from apps.business.services import ask_data
+
+        member = self.users['member']
+        self.project.members.clear()
+        with patch.object(ask_data.ai, 'ask', return_value=[plan('projects', title='虚构金额', columns=['name'])]):
+            result = ask_data.ask(member, {'question': '看项目'}, chat=True)
+        self.assertEqual((result['title'], result['matched']), ('项目', 0))
+        self.assertNotIn(self.project.name, str(result['rows']))
+        for attempt in (
+            plan('bank_records'),
+            plan('purchases', columns=['amount']),
+            plan('purchases', answerable=False, reason='虚构金额'),
+        ):
+            with patch.object(ask_data.ai, 'ask', return_value=[attempt]):
+                refused = ask_data.ask(self.users['warehouse'], {'question': '采购金额'}, chat=True)
+                self.assertFalse(refused['answered'])
+                self.assertNotIn('虚构金额', str(refused))
+        with patch.object(ask_data.ai, 'ask', return_value=[plan('projects')]):
+            self.assertFalse(
+                ask_data.ask(self.users['admin'], {'question': '查库存'}, chat=True, dataset='stocks')['answered']
+            )
+
+        def revoke(*args, **kwargs):
+            type(member).objects.filter(pk=member.pk).update(is_active=False)
+            return [plan('projects')]
+
+        with patch.object(ask_data.ai, 'ask', side_effect=revoke), patch.object(ask_data, '_run') as execute:
+            with self.assertRaises(PermissionDenied):
+                ask_data.ask(member, {'question': '看项目'}, chat=True)
+            execute.assert_not_called()
+
     def test_wrong_conditions_are_rewritten_once_then_refused(self):
         answers = [
             plan('purchases', filters=[where('status', 'eq', '已完结')]),

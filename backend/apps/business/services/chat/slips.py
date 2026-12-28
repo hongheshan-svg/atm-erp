@@ -11,7 +11,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.permissions import has_role
 
-from ...models import Delivery, Project
+from ...models import Project
 from .. import delivery_notes, field_notes
 from .items import offer, register
 from .reports import Attachment
@@ -180,7 +180,14 @@ def _next(user, item, button):
     return ''
 
 
-@register('slip', after=_next, asks={'edit': HOW})
+def _can_read_note(user, item):
+    return (
+        has_role(user, delivery_notes.NOTE_ROLES)
+        and delivery_notes.visible(user).filter(pk=item.payload['delivery']).exists()
+    )
+
+
+@register('slip', visible=_can_read_note, after=_next, asks={'edit': HOW})
 def _slip(user, item, button, words, key):
     if button == 'no':
         return '好的。要的时候说一句“某某项目的送货单”。'
@@ -213,9 +220,10 @@ def _slip(user, item, button, words, key):
 @register(
     'receiver',
     after=_next,
-    waiting=lambda user, item: Delivery.objects.filter(
-        pk=item.payload['delivery'], updated_at=item.payload['at']
-    ).exists(),
+    visible=_can_read_note,
+    waiting=lambda user, item: (
+        delivery_notes.visible(user).filter(pk=item.payload['delivery'], updated_at=item.payload['at']).exists()
+    ),
 )
 def _receiver(user, item, button, words, key):
     if button == 'no':

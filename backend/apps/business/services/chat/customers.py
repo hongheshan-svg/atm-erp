@@ -108,7 +108,7 @@ def _next(user, item, button):
     return _read(user, message, SalesOrder(name=name[:150], customer=customer, manager=user, status='draft'))
 
 
-@register('customer', after=_next)
+@register('customer', after=_next, visible=lambda user, item: has_role(user, CUSTOMER_WRITERS))
 def _customer(user, item, button, words, key):
     if button == 'no':
         return '好的，没有登记。'

@@ -250,7 +250,14 @@ def _send_file(user, item, button):
     return workbook(user, item.payload['name'], date.fromisoformat(item.payload['date']))
 
 
-@register('report', after=_send_file)
+@register(
+    'report',
+    after=_send_file,
+    waiting=lambda user, item: (
+        scope_of(user) == ('business' if item.link == '/reports' else 'project')
+        and item.created_at > timezone.now() - timedelta(days=7)
+    ),
+)
 def _report(user, item, button, words, key):
     return '正在做表格，马上发来。' if button == 'file' else '好的。'
 

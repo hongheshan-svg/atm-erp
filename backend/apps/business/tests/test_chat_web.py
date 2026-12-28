@@ -373,8 +373,9 @@ class IntentTests(ChatFixtures, TestCase):
 
     def test_naming_a_card_brings_it_up_but_never_presses_it(self):
         boss = self.users['general_manager']
-        leave = items.offer(boss, 'request', 'a', '请假：小陈', '明天半天')
-        other = items.offer(boss, 'purchase', 'b', '采购 PO000123', '供应商甲')
+        # 只验证按标题定位，不伪造缺少原单和审批人的审批卡。
+        leave = items.offer(boss, 'leave', 'a', '请假：小陈', '明天半天')
+        other = items.offer(boss, 'task', 'b', '采购 PO000123', '供应商甲')
         state = self.talk('general_manager', '小陈的请假我批准', said('card', task='请假', place='小陈'))
         self.assertIn('找到了：**请假：小陈**', state['reply'])
         self.assertEqual(state['cards'][0]['id'], leave.pk)

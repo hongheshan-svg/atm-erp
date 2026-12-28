@@ -4,6 +4,7 @@
 """
 
 import re
+import unicodedata
 from decimal import Decimal
 
 from django.shortcuts import get_object_or_404
@@ -24,7 +25,21 @@ COLUMNS = {
     'number': {'label': '送货单号', 'names': ('送货单号', '单号', '单据号', '单据编号', '发货单号', '出库单号')},
     'order': {
         'label': '客户采购单号',
-        'names': ('采购单号', '订单号', '订单编号', '客户订单号', '合同号', 'PO号', 'PO'),
+        'names': (
+            '采购单号',
+            '采购单',
+            '采购编号',
+            '采购订单号',
+            '订单号',
+            '订单编号',
+            '客户订单号',
+            'PO号',
+            'PO',
+            'PO编号',
+            '原PO号',
+            '原PO',
+            '合同号',
+        ),
     },
     'kind': {'label': '业务类型（送货、退货）', 'names': ('类型', '业务类型', '单据类型')},
     'code': {'label': '料号、物料编码或图号', 'names': ('物料编码', '物料号', '料号', '编码', '货号', '图号')},
@@ -40,7 +55,17 @@ COLUMNS = {
     'amount': {
         'label': '金额',
         'hint': '这一行的金额，不是余额或累计',
-        'names': ('含税金额', '价税合计', '金额', '货款金额', '应收金额', '金额合计', '未税金额', '不含税金额'),
+        'names': (
+            '含税金额',
+            '价税合计',
+            '对账金额',
+            '金额',
+            '货款金额',
+            '应收金额',
+            '金额合计',
+            '未税金额',
+            '不含税金额',
+        ),
     },
 }
 HEAD = {
@@ -235,7 +260,9 @@ def _show_ours(row):
     return row and {
         'date': row['date'],
         'kind': row['kind'],
-        'order': row['original_po'],
+        'order': row['original_po']
+        if row['original_po'] == row['po_code']
+        else f'{row["original_po"]}（分单 {row["po_code"]}）',
         'label': f'{row["item_code"]} {row["item_name"]} {row["specification"]}'.strip(),
         'quantity': _number(row['quantity']),
         'unit_price': price_text(row['unit_price']),
@@ -314,6 +341,45 @@ def compare_any(actor, supplier, month, upload, read):
     return min(tried, key=lambda row: len(row[1]['differences']))
 
 
+def _po_key(value):
+    # 保留连字符等分隔符，避免把历史分单 PO-1 和独立订单 PO1 混在一起。
+    return unicodedata.normalize('NFKC', str(value or '')).strip().upper()
+
+
+def _selected_rows(rows, report, chosen, skipped, notices):
+    aliases = {}
+    selected = set()
+    for order in report['rows']:
+        code = order['code']
+        if order['purchase'] in chosen:
+            selected.add(code)
+        for alias in (code, order['original_po']):
+            aliases.setdefault(_po_key(alias), set()).add(code)
+
+    included = []
+    outside = unresolved = 0
+    for row in rows:
+        key = _po_key(row['order'])
+        codes = aliases.get(key)
+        if not codes:
+            reason = '采购单号无法识别' if key else '缺少采购单号'
+        elif not codes & selected:
+            skipped.append(f'第 {row["row"]} 行采购单未勾选')
+            outside += 1
+            continue
+        elif not codes <= selected:
+            reason = '原 PO 同时涉及已选和未选分单，请填写分单号或勾选全部相关分单'
+        else:
+            included.append({**row, 'scope': frozenset(codes)})
+            continue
+        unresolved += 1
+        skipped.append(f'第 {row["row"]} 行{reason}')
+    notices.append(f'仅比对所选 {len(chosen)} 张采购单，跳过未勾选的 {outside} 行。合计仅含参与比对的明细。')
+    if unresolved:
+        notices.append(f'另有 {unresolved} 行无法确定所属采购单，未计入比对。请展开未参与的行核实单号后重新上传。')
+    return included, unresolved
+
+
 def compare(actor, data, upload, read=None):
     require_role(actor, PURCHASE_MONEY_READERS)
     supplier = identity(data.get('supplier'), 'supplier')
@@ -321,7 +387,13 @@ def compare(actor, data, upload, read=None):
     start, end = monthly.bounds(month)
     partner = get_object_or_404(Partner.all_objects, pk=supplier)
     kind = str(data.get('kind') or '')
-    ours = _ours(monthly.detail_rows(actor, supplier, month, kind))
+    purchases = monthly.output_purchases(data)
+    chosen = None
+    if purchases is not None:
+        report = monthly.summary(actor, supplier, month, kind)
+        chosen = monthly.selected_orders({'purchases': purchases}, report)
+        kind = report['kind']
+    ours = _ours(monthly.detail_rows(actor, supplier, month, kind, purchases=chosen))
     read = read or read_file(actor, upload)
     head, notices, skipped = read.head, [], list(read.skipped)
     theirs = []
@@ -332,6 +404,9 @@ def compare(actor, data, upload, read=None):
             skipped.append(f'第 {raw["row"]} 行“{label.strip()[:30]}”像是付款或余额，不参与比对')
         else:
             theirs.append(row)
+    unresolved = 0
+    if chosen is not None:
+        theirs, unresolved = _selected_rows(theirs, report, chosen, skipped, notices)
     tax = documents.tax_basis(head)
     if tax == '' and documents.basis(head.get('amount_header')):
         tax = documents.basis(head.get('amount_header'))
@@ -349,7 +424,7 @@ def compare(actor, data, upload, read=None):
     name = head.get('supplier', '')
     if name and not _same_supplier(name, partner.name):
         notices.append(f'对账单上的供应商是“{name[:60]}”，你选的是“{partner.name}”，请确认没有选错。')
-    if scoped_project_ids(actor, PURCHASE_MONEY_READERS) is not None:
+    if chosen is None and scoped_project_ids(actor, PURCHASE_MONEY_READERS) is not None:
         notices.append('只比对了你能看到的项目，别的项目的收货会显示成“对方有我方没有”。')
     if read.scanned:
         notices.append('照片和扫描件没有原文可核对，有差异的行请对照原件。')
@@ -359,15 +434,22 @@ def compare(actor, data, upload, read=None):
         if row['date'] and not start.isoformat() <= row['date'] <= end.isoformat():
             differences.append(_difference('only_theirs', row, None, [f'日期 {row["date"]} 不在 {month} 内']))
             continue
-        item = _item(row, ours)
+        scope = row.get('scope')
+        item = _item(row, [other for other in ours if not scope or other['po_code'] in scope])
         if not item:
             details = ['系统里有几种物料都对得上，请人工核对'] if item is None else ['系统里没有找到这种物料的收退货']
             differences.append(_difference('unsure' if item is None else 'only_theirs', row, None, details))
             continue
-        groups.setdefault((item, row['sign']), []).append(row)
+        groups.setdefault((item, row['sign'], scope), []).append(row)
     matched, left = 0, list(ours)
-    for (item, sign), rows in groups.items():
-        pool = [other for other in ours if other['item_code'] == item and other['sign'] == sign]
+    # 指定分单的行先配对，原 PO 汇总行只可使用余下的收退货。
+    for item, sign, scope in sorted(groups, key=lambda key: len(key[2] or ())):
+        rows = groups[item, sign, scope]
+        pool = [
+            other
+            for other in left
+            if other['item_code'] == item and other['sign'] == sign and (not scope or other['po_code'] in scope)
+        ]
         pairs, extra, missing = _pair(rows, pool)
         for row, other in pairs:
             found = _compare_pair(row, other, money)
@@ -388,7 +470,7 @@ def compare(actor, data, upload, read=None):
     theirs_total = sum((row['amount'] for row in theirs), ZERO) if complete else None
     if money and not complete:
         notices.append('对账单有的行读不出金额，合计差额没有计算。')
-    stated = documents.number(head.get('total'))
+    stated = documents.number(head.get('total')) if chosen is None else None
     if theirs_total is not None and stated is not None and not _close(stated, theirs_total, len(theirs)):
         notices.append(
             f'对账单写的合计是 {stated:.2f}，各行加起来是 {theirs_total:.2f}，可能有漏读或重复，请对照原件。'
@@ -399,7 +481,8 @@ def compare(actor, data, upload, read=None):
         'supplier_read': name,
         'month': month,
         'through': str(end),
-        'complete': complete and not read.scanned and not any(row.get('doubt') for row in read.rows),
+        'unresolved': unresolved,
+        'complete': complete and not unresolved and not read.scanned and not any(row.get('doubt') for row in read.rows),
         'by': read.by,
         'provider': read.provider,
         'their_rows': len(theirs),

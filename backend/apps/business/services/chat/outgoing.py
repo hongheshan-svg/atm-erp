@@ -10,7 +10,7 @@ from django.utils import timezone
 from apps.core.mail import NotSent, Uncertain
 
 from ...models import ChatItem
-from .items import INFO, OPEN, SHORT, card
+from .items import INFO, OPEN, SHORT, card, current
 
 logger = logging.getLogger(__name__)
 PER_PERSON = 5  # 一次最多发几张，剩下的下一轮再发，免得刷屏
@@ -18,6 +18,32 @@ PER_PERSON = 5  # 一次最多发几张，剩下的下一轮再发，免得刷�
 SENDING = threading.Lock()  # 只有连着企业微信的这个进程在发；同一张卡片不让两个线程各发一次
 BREATH = 60  # 发满一批歇一分钟，不超过企业微信的频率限制
 PAUSE = 600  # 发不出去以后隔十分钟再试；本人一说话就马上补发
+
+
+def reply_with_item(bot, user, number, stream, text, offered):
+    """用被动回复携带本人确认卡。回执不明时不重发，明确拒绝时仍由原队列补送。"""
+    if not offered:
+        return False
+    with SENDING:
+        for pk, version in offered:
+            rows = ChatItem.objects.filter(pk=pk, user=user, status=OPEN, round=version, sent_at=None)
+            item = rows.first()
+            if not item or not current(item):
+                continue
+            content = text
+            if len(item.detail) > SHORT:
+                content += f'\n\n**{item.title}**\n{item.detail}'
+            if len(content.encode()) > 20000:
+                return False
+            try:
+                bot.stream(number, stream, content, finish=True, card=card(item))
+            except NotSent:
+                return False
+            except Uncertain:
+                logger.warning('企业微信未确认组合卡片送达，不重复发送')
+            rows.update(sent_at=timezone.now())
+            return True
+    return False
 
 
 def flush(bot, user=None):
@@ -34,6 +60,8 @@ def _flush(bot, user):
         if not person or count.get(person, 0) >= PER_PERSON:
             continue
         if not user and cache.get(f'wecom-bot:pause:{item.user_id}'):
+            continue
+        if not current(item):
             continue
         count[person] = count.get(person, 0) + 1
         round = item.round

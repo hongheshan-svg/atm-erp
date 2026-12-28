@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
+from django.contrib.auth import get_user_model
 from django.http import HttpRequest
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
@@ -622,14 +623,38 @@ def _run(user, query, available):
     }
 
 
-def ask(user, data):
+def current_reader(user):
+    # 模型响应期间可能撤销权限、停用账号或改绑企业微信，不沿用请求开始时的权限。
+    fresh = get_user_model().objects.filter(pk=user.pk, is_active=True).first()
+    if not fresh or any(
+        getattr(fresh, key) != getattr(user, key)
+        for key in (
+            'role',
+            'additional_roles',
+            'is_superuser',
+            'management_reports',
+            'wecom_userid',
+        )
+    ):
+        raise PermissionDenied('账号或权限已变更，请重新查询。')
+    require_role(fresh, ALL_ROLES)
+    return fresh
+
+
+def ask(user, data, *, chat=False, dataset=None):
     require_role(user, ALL_ROLES)
     question = str(data.get('question') or '').strip()
     if not 2 <= len(question) <= 300:
         raise ValidationError({'question': '请用 2 至 300 个字写出要查什么。'})
     if not ai.status()['ready']:
         raise ValidationError({'question': '还没有启用 AI，请管理员在“设置 → AI 识别”里选择服务商。'})
+    if chat:
+        user = current_reader(user)
     available = _available(user)
+    if dataset is not None:
+        if dataset not in available:
+            raise PermissionDenied('没有查询该数据的权限。')
+        available = {dataset: available[dataset]}
     previous = data.get('previous') if isinstance(data.get('previous'), dict) else None
     content = f'今天是 {timezone.localdate():%Y-%m-%d}。\n可以查的数据：\n{_catalogue(available)}\n'
     if previous:
@@ -647,16 +672,24 @@ def ask(user, data):
             )[0]
         except ai.AIError as exc:
             raise ValidationError({'question': exc.message}) from exc
+        if chat:
+            user = current_reader(user)
+            # 只采纳查询条件，拒绝模型补写的业务结论或将无权访问的查询换成其他数据。
+            if not plan['answerable'] or plan['dataset'] not in available:
+                return {'answered': False, 'reason': '没有可查询的数据或当前账号无权查看。'}
+            available = {name: source for name, source in _available(user).items() if name in available}
         if not plan['answerable']:
             return {'answered': False, 'reason': plan['reason'][:300] or '系统里没有能回答这个问题的数据。'}
         try:
             query = _check(plan, available)
         except _Invalid as exc:
+            if chat:
+                return {'answered': False, 'reason': '查询字段或条件不在当前可用范围内。'}
             problem = str(exc)
             continue
         return {
             'answered': True,
-            'title': plan['title'][:60] or question[:60],
+            'title': available[query['dataset']][0].label if chat else plan['title'][:60] or question[:60],
             'plan': {'question': question, 'query': plan},
             **_run(user, query, available),
         }

@@ -50,10 +50,21 @@ async function load() {
       const supplierId = route.query.supplier
       const month = String(route.query.month || '')
       if (!supplierId || !month) throw new Error('缺少供应商或月份参数，请从「供应商月度对账」进入打印。')
+      const purchases = route.query.purchases
+      if (purchases !== undefined && (typeof purchases !== 'string' || !purchases.trim())) {
+        throw new Error('采购单选择无效，请重新勾选后打印。')
+      }
       const [rep, p] = await Promise.all([
-        read('/business/reconciliations/supplier-monthly/', { supplier: supplierId, month, ...(route.query.buy ? { kind: route.query.buy } : {}) }),
+        read('/business/reconciliations/supplier-monthly/', { supplier: supplierId, month, ...(route.query.buy ? { kind: route.query.buy } : {}), ...(purchases ? { purchases } : {}) }),
         read(`/business/partners/${encodeURIComponent(String(supplierId))}/`).catch(() => null),
       ])
+      if (purchases) {
+        const expected = new Set(purchases.split(','))
+        const received = new Set(rep.rows.map((row: Row) => String(row.purchase)))
+        if (received.size !== expected.size || [...expected].some(id => !received.has(id))) {
+          throw new Error('返回的采购单与勾选范围不一致，请刷新后重新选择。')
+        }
+      }
       if (current === generation) { report.value = rep; partner.value = p }
     } else {
       const params: Row = { page: 1, page_size: 200 }
@@ -97,14 +108,14 @@ function print() { window.print() }
       <h1>{{ kind === 'supplier' ? '供应商月度对账函' : '客户往来对账函' }}</h1>
       <dl class="slip-meta">
         <div class="slip-wide"><dt>往来单位</dt><dd>{{ partner?.name || '全部筛选客户' }}<template v-if="partner?.tax_id">（税号：{{ partner.tax_id }}）</template></dd></div>
-        <div v-if="kind === 'supplier'"><dt>对账月份</dt><dd>{{ report.month }}{{ report.kind_label ? ` · ${report.kind_label}` : '' }}（截至 {{ report.through }}）</dd></div>
+        <div v-if="kind === 'supplier'"><dt>对账月份</dt><dd>{{ report.month }}{{ report.kind_label ? ` · ${report.kind_label}` : '' }}（截至 {{ report.through }}）<strong v-if="route.query.purchases">仅含所选 {{ supplierRows.length }} 张采购单</strong></dd></div>
         <div v-else><dt>汇总范围</dt><dd>共 {{ report.totals?.sale_count || 0 }} 张合同 · {{ report.totals?.row_count || 0 }} 个节点</dd></div>
         <div v-if="partner?.bank_name || partner?.bank_account" class="slip-wide"><dt>对方开户行 / 账号</dt><dd>{{ [partner?.bank_name, partner?.bank_account].filter(Boolean).join(' / ') }}</dd></div>
         <div v-if="company?.tax_id || company?.bank_account" class="slip-wide"><dt>我司开票与收付款账户</dt><dd>{{ [company?.name, company?.tax_id && `税号 ${company.tax_id}`, company?.bank_name, company?.bank_account].filter(Boolean).join(' / ') }}</dd></div>
       </dl>
 
       <template v-if="kind === 'supplier'">
-        <p class="summary-line">本期汇总：期初应付 <strong>¥ {{ money(report.totals?.opening) }}</strong> ＋ 本期收货 <strong>¥ {{ money(report.totals?.received) }}</strong> － 本期退货 <strong>¥ {{ money(report.totals?.returned) }}</strong> － 本期净付款 <strong>¥ {{ money(report.totals?.paid) }}</strong> ＝ 期末余额 <strong>¥ {{ money(report.totals?.closing) }}</strong>（累计已收票 ¥ {{ money(report.totals?.invoiced) }}，未收票 ¥ {{ money(report.totals?.uninvoiced) }}）。</p>
+        <p class="summary-line">{{ route.query.purchases ? '所选合计' : '本期汇总' }}：期初应付 <strong>¥ {{ money(report.totals?.opening) }}</strong> ＋ 本期收货 <strong>¥ {{ money(report.totals?.received) }}</strong> － 本期退货 <strong>¥ {{ money(report.totals?.returned) }}</strong> － 本期净付款 <strong>¥ {{ money(report.totals?.paid) }}</strong> ＝ 期末余额 <strong>¥ {{ money(report.totals?.closing) }}</strong>（累计已收票 ¥ {{ money(report.totals?.invoiced) }}，未收票 ¥ {{ money(report.totals?.uninvoiced) }}）。</p>
         <p v-if="report.paid_methods?.length" class="summary-line">本期付款方式：{{ report.paid_methods.map((row: Row) => `${row.label} ¥ ${money(row.amount)}`).join('，') }}。</p>
         <div class="slip-table-wrap">
           <table>

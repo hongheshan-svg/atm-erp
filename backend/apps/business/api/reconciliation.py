@@ -132,17 +132,24 @@ class SupplierMonthlyView(PermissionMixin, APIView):
         kind = request.query_params.get('kind') or ''
         file_format = request.query_params.get('file_format')
         detail = str(request.query_params.get('detail') or '').lower() in {'true', '1', 'yes'}
+        purchases = monthly.output_purchases(request.query_params)
         if not supplier:
+            if purchases is not None:
+                raise ValidationError({'supplier': '请先选择供应商再勾选采购单。'})
             # 不选供应商：列出当月全部供应商及各自的对账状态。
             if file_format:
                 return monthly.export_overview(request.user, month, file_format)
             return Response(monthly.overview(request.user, month))
         if file_format:
-            return monthly.export(request.user, supplier, month, file_format, detail=detail, kind=kind)
+            return monthly.export(
+                request.user, supplier, month, file_format, detail=detail, kind=kind, purchases=purchases
+            )
+        report = monthly.summary(request.user, supplier, month, kind, purchases=purchases)
         if detail:
-            report = monthly.summary(request.user, supplier, month, kind)
-            return Response({**report, 'details': monthly.detail_rows(request.user, supplier, month, report['kind'])})
-        report = monthly.summary(request.user, supplier, month, kind)
+            details = monthly.detail_rows(request.user, supplier, month, report['kind'], purchases=purchases)
+            return Response({**report, 'details': details})
+        if purchases is not None:
+            return Response(report)
         visible = {row['purchase'] for row in report['rows']}
         state = monthly.statement_of(report['supplier'], month, report['kind'], visible=visible)
         return Response({**report, 'statement': state})

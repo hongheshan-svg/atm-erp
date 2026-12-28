@@ -87,7 +87,9 @@ def _fresh(user, item):
     return timezone.now() - timezone.datetime.fromisoformat(item.payload['at']) < KEEP
 
 
-@register('bom', waiting=_fresh)
+@register(
+    'bom', waiting=_fresh, visible=lambda user, item: any(p.pk == item.payload.get('project') for p in _projects(user))
+)
 def _bom(user, item, button, words, key):
     if button == 'no':
         return '好的，没有导入。'

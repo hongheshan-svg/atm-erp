@@ -622,15 +622,15 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 patch.object(package_release.subprocess, 'run', side_effect=run),
             ):
                 package_release.build('v2.0.0', output, artifacts)
-                real_run(['git', 'tag', 'v1.8.120'], cwd=repo, check=True)
+                real_run(['git', 'tag', 'v1.8.121'], cwd=repo, check=True)
                 limited = temporary / 'limited'
-                package_release.build('v1.8.120', limited, artifacts)
-                assets = verify(limited, 'v1.8.120', commit)
+                package_release.build('v1.8.121', limited, artifacts)
+                assets = verify(limited, 'v1.8.121', commit)
                 self.assertEqual(len(assets), 5)
                 self.assertFalse(any('macos' in name for name in assets))
-                (limited / 'atm-erp-v1.8.120-macos-native.zip').touch()
+                (limited / 'atm-erp-v1.8.121-macos-native.zip').touch()
                 with self.assertRaises(ValueError):
-                    verify(limited, 'v1.8.120', commit)
+                    verify(limited, 'v1.8.121', commit)
             self.assertEqual(len(verify(output, 'v2.0.0', commit)), 7)
             with zipfile.ZipFile(output / 'atm-erp-v2.0.0-linux-docker.zip') as archive:
                 manifest = json.loads(archive.read('atm-erp-v2.0.0-linux-docker/INSTALL-MANIFEST.json'))
