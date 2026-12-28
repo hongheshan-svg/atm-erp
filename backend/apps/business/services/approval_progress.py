@@ -309,7 +309,10 @@ def _others(user, people):
     if is_boss:
         scope |= Q(status=Status.PENDING)
     if is_finance:
-        scope |= Q(status=Status.APPROVED, kind__in=[kinds.SUPPLIER, kinds.EXPENSE, kinds.OTHER])
+        scope |= Q(
+            status=Status.APPROVED,
+            kind__in=[kinds.SUPPLIER, kinds.REFUND, kinds.PROJECT, kinds.COMPANY, kinds.OTHER],
+        )
     approvals = (
         BossApproval.objects.filter(scope)
         .filter(Q(status=Status.PENDING) | Q(status__in=[Status.APPROVED, Status.REJECTED], decided_at__gte=since))

@@ -181,7 +181,7 @@ class PaymentTests(BossFixtures, TestCase):
         self.assertFalse(self.pending('finance')[0]['can_decide'])
         self.approve(role='finance', status=403)
         self.approve(role='manager', status=403)
-        self.approve(role='admin', status=400)
+        self.approve(role='admin', status=403)
         self.approve()
         self.approve(row, status=409)
         self.pay(entry, '1000', **statement)
@@ -539,11 +539,13 @@ class ProgressTests(BossFixtures, TestCase):
         self.assertIn('manager', steps[1][2])
         self.assertEqual(self.steps('member'), [])
         self.assertEqual(self.steps('admin'), [])
-        # 当前待审批人与后续总经理节点都能看到流程进度、用户名和角色，且仅当前节点标记 waiting_on_me
+        # 当前待审批人与后续总经理节点都能看到流程进度、用户名和角色；提交人不标记 waiting_on_me
+        purchaser_row = self.get('purchaser', 'approval-progress/')['results'][0]
         mgr_row = self.get('manager', 'approval-progress/')['results'][0]
         boss_row = self.get('general_manager', 'approval-progress/')['results'][0]
+        self.assertFalse(purchaser_row['waiting_on_me'])
         self.assertTrue(mgr_row['waiting_on_me'])
-        self.assertFalse(boss_row['waiting_on_me'])
+        self.assertTrue(boss_row['waiting_on_me'])
         self.assertEqual(mgr_row['current_step'], '经理审批')
         self.assertTrue(any(actor['username'] == 'manager' and actor['roles'] for actor in mgr_row['current_actors']))
         self.assertIn('manager', mgr_row['current_who_detail'])

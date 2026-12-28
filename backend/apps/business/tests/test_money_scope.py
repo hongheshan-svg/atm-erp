@@ -102,9 +102,9 @@ class MoneyScopeFixtures(BusinessFixtures):
         self.assertFalse(self.other.members.filter(pk=self.manager.pk).exists())
         self.assertNotEqual(self.other.manager_id, self.manager.pk)
 
-        self.approved = self.order(self.other, '5.000', '100.00', approver='admin')
+        self.approved = self.order(self.other, '5.000', '100.00', approver='general_manager')
         self.submitted = self.order(self.other, '1.000', '50.00')
-        self.own_approved = self.order(self.own, '2.000', '30.00', approver='admin')
+        self.own_approved = self.order(self.own, '2.000', '30.00', approver='general_manager')
         self.own_submitted = self.order(self.own, '1.000', '20.00')
         self.statement = self.post(
             'finance',

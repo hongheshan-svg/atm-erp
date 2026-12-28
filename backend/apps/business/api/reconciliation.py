@@ -8,6 +8,7 @@ from rest_framework.views import APIView
 
 from apps.core import ai
 from apps.core.permissions import (
+    BUSINESS_FINANCE,
     FINANCE,
     MANAGERS,
     MONEY_READERS,
@@ -119,10 +120,10 @@ class ReconciliationView(ImportableMixin, ReadView):
 
 
 class SupplierMonthlyView(PermissionMixin, APIView):
-    """供应商月度对账：采购与金额可读岗位查询/导出，采购完成对账后，财务与管理员才能确认并生成付款授权。"""
+    """供应商月度对账：采购与金额可读岗位查询/导出，采购完成对账后，财务才能确认并生成付款授权。"""
 
     read_roles = PURCHASE_MONEY_READERS
-    write_roles = FINANCE
+    write_roles = BUSINESS_FINANCE
 
     def get(self, request):
         from ..services import monthly

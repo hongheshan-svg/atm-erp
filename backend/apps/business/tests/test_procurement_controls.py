@@ -277,7 +277,10 @@ class ReservationTests(ControlFixtures, TestCase):
         )
         self.assertEqual(response.status_code, 403, response.data)
         self.assertIn('长周期', str(response.data))
-        self.post('admin', 'stocks/issue/', payload)
+        self.post('admin', 'stocks/issue/', payload, status=403)
+        self.users['general_manager'].additional_roles = ['warehouse']
+        self.users['general_manager'].save(update_fields=['additional_roles'])
+        self.post('general_manager', 'stocks/issue/', payload)
         self.rules(reserve_lead_days=0)
         self.post('warehouse', 'stocks/issue/', payload)
 

@@ -13,7 +13,7 @@ from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import AuditLog
 from apps.core.permissions import (
-    FINANCE,
+    BUSINESS_FINANCE,
     PURCHASE_MONEY_READERS,
     SUPPLIER_CHECKERS,
     projects_for,
@@ -1062,6 +1062,6 @@ def confirm(actor, key, data):
         key=key,
         operation='supplier.monthly_confirm',
         payload=data,
-        authorize=lambda user: require_role(user, FINANCE),
+        authorize=lambda user: require_role(user, BUSINESS_FINANCE),
         execute=execute,
     )

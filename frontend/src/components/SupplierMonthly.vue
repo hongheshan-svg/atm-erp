@@ -41,7 +41,7 @@ onBeforeUnmount(() => { generation++ })
 onMounted(() => { void load() })
 // 对账由采购办理，确认付款由财务办理；管理员两样都能做。
 const canCheck = () => can(['admin', ...BUYER_ROLES, 'purchase_manager'])
-const canConfirm = () => can(['admin', 'finance'])
+const canConfirm = () => can(['finance'])
 const allRows = computed<Row[]>(() => overview.value?.rows || [])
 const idleCount = computed(() => allRows.value.filter(row => !row.active).length)
 const shownRows = computed(() => allRows.value.filter(row => (showIdle.value || row.active) && (!statusFilter.value || row.status === statusFilter.value)))

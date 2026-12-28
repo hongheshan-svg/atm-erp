@@ -77,6 +77,16 @@ class SystemReliabilityTests(BusinessFixtures, TestCase):
             {
                 'confirmed': True,
                 'expected_snapshot': check['snapshot'],
+                'reason': '管理员不可审批',
+            },
+            status=403,
+        )
+        self.post(
+            'general_manager',
+            f'purchases/{purchase.pk}/approve-over-budget/',
+            {
+                'confirmed': True,
+                'expected_snapshot': check['snapshot'],
                 'reason': '批准例外',
             },
         )

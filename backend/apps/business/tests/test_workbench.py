@@ -159,7 +159,7 @@ class WorkbenchTests(BusinessFixtures, TestCase):
         self.assertNotIn('approvals', self.workbench('admin'))
         rows = {row['id']: row for row in self.workbench('general_manager')['approvals']['results']}
         self.assertEqual(set(rows), {mine.pk, resubmitted.pk})
-        self.assertTrue(all(row['self_requested'] is False for row in rows.values()))
+        self.assertTrue(all(not row.get('self_requested') for row in rows.values()))
 
     def test_prepayments_exclude_own_applications(self):
         from apps.business.models import Reconciliation

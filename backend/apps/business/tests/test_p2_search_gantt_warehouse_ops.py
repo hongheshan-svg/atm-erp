@@ -447,8 +447,16 @@ class P2SearchGanttWarehouseOpsTests(BusinessFixtures, TestCase):
         self.post('hr_admin', 'hr-payroll/submit/', {'month': month_str, 'run_type': 'bonus'})
         self.post('finance', f'hr-payroll/items/{target_item["id"]}/edit/', {'income_tax': '360.00'})
         self.post('finance', 'hr-payroll/finance-confirm/', {'month': month_str, 'run_type': 'bonus'})
+        self.post(
+            'admin',
+            'hr-payroll/approve-pay/',
+            {'month': month_str, 'run_type': 'bonus', 'pay_date': '2026-12-28'},
+            status=403,
+        )
         paid = self.post(
-            'admin', 'hr-payroll/approve-pay/', {'month': month_str, 'run_type': 'bonus', 'pay_date': '2026-12-28'}
+            'general_manager',
+            'hr-payroll/approve-pay/',
+            {'month': month_str, 'run_type': 'bonus', 'pay_date': '2026-12-28'},
         )
         self.assertEqual(paid['period']['status'], 'paid')
         self.assertEqual(HRPayrollItem.objects.get(pk=target_item['id']).net_pay, Decimal('11640.00'))

@@ -182,9 +182,10 @@ class PurchaseTests(RuleFixtures, AgentFixtures, TestCase):
         other, _ = self.shortage()
         self.left(self.submitted(project=other), '每日限额')
 
-    def test_applicant_never_approves_own_order_not_even_admin(self):
-        self.rule('purchase', 'admin')
-        self.left(self.submitted(who='admin'), '申请人')
+    def test_applicant_never_approves_own_order_and_admin_cannot_be_actor(self):
+        self.post('admin', 'auto-rules/purchase/', {'enabled': True, 'actor': self.users['admin'].pk}, status=400)
+        self.rule('purchase', 'general_manager')
+        self.left(self.submitted(who='general_manager'), '申请人')
 
     def test_orders_from_before_the_rule_are_not_touched(self):
         purchase = self.submitted()
@@ -486,10 +487,11 @@ class ClaimTests(RuleFixtures, RecognitionFixtures, TestCase):
         self.assertIn('里报过', self.outcome(self.claim(token))[1])
         self.assertIn('每月限额', self.outcome(self.claim(self.token(number='26319000000000000009')))[1])
 
-    def test_admin_never_approves_own_claim(self):
-        self.rule('claim', 'admin')
+    def test_approver_never_approves_own_claim_and_admin_cannot_be_actor(self):
+        self.post('admin', 'auto-rules/claim/', {'enabled': True, 'actor': self.users['admin'].pk}, status=400)
+        self.rule('claim', 'finance')
         claim = self.claim(self.token())
-        ExpenseClaim.objects.filter(pk=claim.pk).update(applicant=self.users['admin'])
+        ExpenseClaim.objects.filter(pk=claim.pk).update(applicant=self.users['finance'])
         self.assertIn('就是报销人', self.outcome(claim)[1])
 
 

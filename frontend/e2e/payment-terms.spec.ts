@@ -1,9 +1,9 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, api, approveApi, businessDate, choose, login, detailAction, openRowAction, submitDialog, type Page } from './fixtures'
+import { test, expect, api, approveApi, approverTokens, E2E_APPROVER, businessDate, choose, login, detailAction, openRowAction, submitDialog, type Page } from './fixtures'
 
 const dialog = (page: Page) => page.getByRole('dialog')
 
-test('供应商月结默认值带入采购，跨月收货显示各自到期金额', async ({ page }, info) => {
+test('供应商月结默认值带入采购，跨月收货显示各自到期金额', async ({ page, session }, info) => {
   const name = '月结验收' + Date.now()
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   // Set up a signed project and material through business APIs; exercise all new fields in the UI.
@@ -105,15 +105,35 @@ test('供应商月结默认值带入采购，跨月收货显示各自到期金�
   await page.getByRole('button', { name: '对账', exact: true }).click()
   await submitDialog(page, 'business/reconciliations/supplier-monthly/check/')
   await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('对账金额已确认，还有 500.00 元没有收到发票')
-  await page.getByRole('button', { name: '确认月度对账', exact: true }).click()
-  await dialog(page).getByLabel('供应商确认的期末余额', { exact: true }).fill('500.00')
-  await dialog(page).getByLabel('核对依据与说明', { exact: true }).fill('隔离验收供应商八月账单')
-  await submitDialog(page, 'business/reconciliations/supplier-monthly/')
+  // 纯管理员无权确认月度对账，切财务账号确认月度对账。
+  await expect(page.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
+  const adminToken = await page.evaluate(() => localStorage.getItem('access_token'))
+  await approverTokens(page.request, adminToken!)
+  const finPage = await session(E2E_APPROVER.username, E2E_APPROVER.password)
+  await finPage.goto('/erp/purchases?section=monthly')
+  await selectRemoteOption(finPage.getByLabel('对账供应商', { exact: true }), { id: supplier.id, text: supplier.name })
+  const finMonth = finPage.getByLabel('对账月份', { exact: true })
+  if (info.project.name === 'mobile') {
+    await finMonth.click()
+    const picker = finPage.getByRole('dialog').filter({ has: finPage.getByRole('grid', { name: '使用方向键与 Enter 键可选择月份' }) })
+    const year = picker.getByRole('button', { name: /^\d{4} 年$/ })
+    for (let shown = parseInt((await year.textContent())!); shown !== 2026; shown = parseInt((await year.textContent())!)) {
+      await picker.getByRole('button', { name: shown > 2026 ? '前一年' : '后一年', exact: true }).click()
+      await expect(year).toHaveText(`${shown > 2026 ? shown - 1 : shown + 1} 年`)
+    }
+    await picker.getByRole('gridcell', { name: '8 月', exact: true }).click()
+    await expect(picker).toBeHidden()
+  } else await finMonth.fill('2026-08')
+  await finPage.getByRole('button', { name: '查询月度对账', exact: true }).click()
+  await finPage.getByRole('button', { name: '确认月度对账', exact: true }).click()
+  await dialog(finPage).getByLabel('供应商确认的期末余额', { exact: true }).fill('500.00')
+  await dialog(finPage).getByLabel('核对依据与说明', { exact: true }).fill('隔离验收供应商八月账单')
+  await submitDialog(finPage, 'business/reconciliations/supplier-monthly/')
   // 返回总表：该供应商已标记已对账。
-  await page.getByRole('button', { name: '← 返回当月全部供应商', exact: true }).click()
-  await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('当月要对的账')
-  await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText(name + '供应商')
-  await page.screenshot({ path: info.outputPath('supplier-monthly.png'), animations: 'disabled' })
+  await finPage.getByRole('button', { name: '← 返回当月全部供应商', exact: true }).click()
+  await expect(finPage.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('当月要对的账')
+  await expect(finPage.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText(name + '供应商')
+  await finPage.screenshot({ path: info.outputPath('supplier-monthly.png'), animations: 'disabled' })
 
   await page.goto(`/erp/purchases?resource=purchases&focus=${purchase.id}`)
   await detailAction(page, '登记采购质保')

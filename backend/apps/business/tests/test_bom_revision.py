@@ -233,17 +233,23 @@ class RevisionInTransitTests(RevisionFixtures, TestCase):
             {'line': converted_self.pk, 'decision': 'confirm', 'unit_price': '15', 'reason': '涨价'},
             status=403,
         )
-        # 管理员未勾选 confirm_over_budget -> 409
-        conflict = self.post(
+        # 纯管理员不可确认调高单价 -> 403；总经理未勾选 confirm_over_budget -> 409
+        self.post(
             'admin',
+            f'purchases/{po_self.pk}/revision-review/',
+            {'line': converted_self.pk, 'decision': 'confirm', 'unit_price': '15', 'reason': '涨价'},
+            status=403,
+        )
+        conflict = self.post(
+            'general_manager',
             f'purchases/{po_self.pk}/revision-review/',
             {'line': converted_self.pk, 'decision': 'confirm', 'unit_price': '15', 'reason': '涨价'},
             status=409,
         )
         self.assertIn('确认承担超预算调价', str(conflict))
-        # 管理员勾选 confirm_over_budget -> 200 且记录超预算审计
+        # 总经理勾选 confirm_over_budget -> 200 且记录超预算审计
         self.post(
-            'admin',
+            'general_manager',
             f'purchases/{po_self.pk}/revision-review/',
             {
                 'line': converted_self.pk,

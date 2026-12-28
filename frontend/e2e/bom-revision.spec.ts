@@ -132,7 +132,7 @@ test('别的项目已升版时旧版行标出新版并一键换成已有新版�
     // 采购按新图确认（改价）：已归档合同的单子在工作台和合同页提醒重签。
     const detail = await api(page, `business/purchases/${purchase.id}/`)
     const converted = detail.lines.find((line: { revision_pending: boolean }) => line.revision_pending)
-    const reviewed = await api(page, `business/purchases/${purchase.id}/revision-review/`, { line: converted.id, decision: 'confirm', unit_price: '12', reason: '供应商按 B 版重新报价' })
+    const reviewed = await approveApi(page, `business/purchases/${purchase.id}/revision-review/`, { line: converted.id, decision: 'confirm', unit_price: '12', reason: '供应商按 B 版重新报价' })
     expect(reviewed.contract_version).toBe(1)
     const workbench = await api(page, 'business/workbench/?bucket=contract_updates')
     expect(workbench.contract_updates.results.map((r: { id: number }) => r.id)).toContain(purchase.id)
