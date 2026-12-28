@@ -50,7 +50,7 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
 
     def _approved_po(self, *, qty='5', price='100', due_offset=3, pending_qty='0', rev_pending=False):
         po = PurchaseOrder.objects.create(
-            code=f'PO{uuid.uuid4().hex[:6].upper()}',
+            code=f'PO2026{uuid.uuid4().hex[:4].upper()}',
             project=self.project,
             supplier=self.supplier,
             status='approved',
