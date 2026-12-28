@@ -537,7 +537,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
             lines = []
-            for platform in ('linux', 'macos', 'windows'):
+            for platform in ('linux', 'windows'):
                 for mode in ('docker', 'native'):
                     path = folder / f'atm-erp-v2.0.0-{platform}-{mode}.zip'
                     with zipfile.ZipFile(path, 'w') as archive:
@@ -569,7 +569,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
                             archive.writestr(path.stem + '/wheelhouse/x86_64/requirements.lock', b'lock')
                     lines.append(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name)
             (folder / 'atm-erp-v2.0.0-SHA256SUMS.txt').write_text('\n'.join(lines) + '\n')
-            self.assertEqual(len(verify(folder, 'v2.0.0', 'commit')), 7)
+            self.assertEqual(len(verify(folder, 'v2.0.0', 'commit')), 5)
             with self.assertRaises(ValueError):
                 verify(folder, 'v2.0.0', 'other-commit')
             path.write_bytes(b'tampered')
@@ -602,7 +602,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
                     {'docker_image': 'ghcr.io/hongheshan-svg/atm-erp@sha256:' + 'a' * 64, 'docker_archives': records}
                 )
             )
-            for platform, arch in (('linux', 'x86_64'), ('macos', 'arm64'), ('windows', 'amd64')):
+            for platform, arch in (('linux', 'x86_64'), ('windows', 'amd64')):
                 wheels = artifacts / 'wheels' / platform / arch
                 wheels.mkdir(parents=True)
                 (wheels / 'requirements.lock').write_text('django==5.2\n')
@@ -622,16 +622,14 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 patch.object(package_release.subprocess, 'run', side_effect=run),
             ):
                 package_release.build('v2.0.0', output, artifacts)
-                real_run(['git', 'tag', 'v1.8.121'], cwd=repo, check=True)
-                limited = temporary / 'limited'
-                package_release.build('v1.8.121', limited, artifacts)
-                assets = verify(limited, 'v1.8.121', commit)
+                assets = verify(output, 'v2.0.0', commit)
                 self.assertEqual(len(assets), 5)
                 self.assertFalse(any('macos' in name for name in assets))
-                (limited / 'atm-erp-v1.8.121-macos-native.zip').touch()
+                (output / 'atm-erp-v2.0.0-macos-native.zip').touch()
                 with self.assertRaises(ValueError):
-                    verify(limited, 'v1.8.121', commit)
-            self.assertEqual(len(verify(output, 'v2.0.0', commit)), 7)
+                    verify(output, 'v2.0.0', commit)
+                (output / 'atm-erp-v2.0.0-macos-native.zip').unlink()
+            self.assertEqual(len(verify(output, 'v2.0.0', commit)), 5)
             with zipfile.ZipFile(output / 'atm-erp-v2.0.0-linux-docker.zip') as archive:
                 manifest = json.loads(archive.read('atm-erp-v2.0.0-linux-docker/INSTALL-MANIFEST.json'))
                 compose = archive.read('atm-erp-v2.0.0-linux-docker/docker-compose.yml').decode()

@@ -13,7 +13,7 @@
 下载下方对应平台的 `atm-erp-{{TAG}}-<platform>-docker.zip`，解压并进入目录。仅需 Docker Engine / Docker Desktop（Linux 容器）与 Compose v2。包内 Compose 固定该版预构建多架构镜像摘要，不在本机构建。全新部署复制配置并填写随机密钥后启动：
 
 ```bash
-# macOS / Linux
+# Linux
 cp .env.example .env
 chmod 600 .env
 # 编辑 .env，填写数据库密码、SECRET_KEY 和管理员初始密码
@@ -41,7 +41,7 @@ curl -fL https://github.com/hongheshan-svg/atm-erp/releases/download/{{TAG}}/atm
 
 从下方 **Assets** 下载适合平台的安装包：
 
-- 平台：`macos` / `linux` / `windows`。
+- 平台：`linux` / `windows`。
 - 安装方式：`docker` / `native`；原生包包含预编译依赖，运行环境与安装步骤见 Installation Guide。
 - SHA256 校验清单：`atm-erp-{{TAG}}-SHA256SUMS.txt`。
 

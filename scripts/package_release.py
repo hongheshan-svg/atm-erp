@@ -15,8 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def release_platforms(tag):
-    """本次发行仅提供 Linux 和 Windows，其他版本默认仍为三平台。"""
-    return ('linux', 'windows') if tag in {'v1.8.120', 'v1.8.121'} else ('linux', 'macos', 'windows')
+    """默认仅发布 Linux 和 Windows 安装包，不再构建或发布 macOS。"""
+    del tag
+    return ('linux', 'windows')
 
 
 def git(*args):
