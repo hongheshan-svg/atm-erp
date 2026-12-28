@@ -13,12 +13,12 @@ from apps.business.models import (
     ChatItem,
     Delivery,
     PartnerBankChange,
+    PriceAgreement,
     PurchaseLine,
     PurchaseOrder,
-    Sale,
+    SalesOrder,
     Stock,
     StockMove,
-    SupplierPriceAgreement,
     Task,
 )
 from apps.business.services import (
@@ -127,14 +127,14 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.assertIn(self.supplier.name, sup_info)
 
         # 销售单直查按本人范围返回。
-        sale = Sale.objects.create(
+        sale = SalesOrder.objects.create(
             code='SO2026999',
             customer=self.customer,
-            equipment_name='自动锁附机',
-            quantity=1,
+            name='自动锁附机',
+            equipment_quantity=1,
             status='quoted',
             quote_amount=Decimal('120000'),
-            owner=self.users['sales_manager'],
+            manager=self.users['sales_manager'],
             created_by=self.users['sales_manager'],
             updated_by=self.users['sales_manager'],
         )
@@ -273,12 +273,12 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
             created_by=self.users['manager'],
             updated_by=self.users['manager'],
         )
-        SupplierPriceAgreement.objects.create(
+        PriceAgreement.objects.create(
             supplier=self.supplier,
             item=self.item,
             unit_price=Decimal('95.00'),
             valid_from=self.today() - timedelta(days=10),
-            valid_until=self.today() + timedelta(days=30),
+            valid_to=self.today() + timedelta(days=30),
             created_by=self.users['purchaser'],
             updated_by=self.users['purchaser'],
         )
@@ -302,8 +302,8 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.project.status = 'delivering'
         self.project.save()
         delivery = Delivery.objects.create(
+            code='DL2026001',
             project=self.project,
-            batch_no=1,
             quantity=1,
             shipped_date=self.today() - timedelta(days=2),
             created_by=self.users['manager'],

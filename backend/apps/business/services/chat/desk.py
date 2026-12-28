@@ -187,7 +187,7 @@ def _pending_accept_summary(user, task):
     )
     if not rows:
         return _text_card(user, task, '待验收项目', '当前名下没有待客户验收的交付批次。', '/projects?section=projects')
-    text = '\n'.join(f'• {d.project.code} {d.project.name}（第{d.batch_no}批，发于 {d.shipped_date}）' for d in rows)
+    text = '\n'.join(f'• {d.project.code} {d.project.name}（{d.code}，发于 {d.shipped_date}）' for d in rows)
     return _text_card(
         user,
         task,

@@ -18,7 +18,7 @@ from apps.core.permissions import (
     sales_for,
 )
 
-from ...models import ChatItem, ExpenseClaim, Item, Partner, PurchaseOrder, Sale, Stock, Task
+from ...models import ChatItem, ExpenseClaim, Item, Partner, PurchaseOrder, SalesOrder, Stock, Task
 from .. import approval_progress, buy_kinds, expenses, field_notes, supply
 from ..ai_documents import _plain
 from ..common import ZERO
@@ -152,11 +152,11 @@ def _purchase_summary(user, order):
 
 def _sale_summary(user, sale):
     lines = [f'**销售单 {sale.code}**（{sale.get_status_display()}）']
-    lines.append(f'客户：{sale.customer.name}｜设备：{sale.equipment_name} × {sale.quantity} 台')
-    lines.append(f'负责人：{name_of(sale.owner)}｜交期：{sale.delivery_date or "未定"}')
-    if sale.contract_amount is not None and has_role(user, MONEY_READERS):
+    lines.append(f'客户：{sale.customer.name}｜设备：{sale.name} × {sale.equipment_quantity} 台')
+    lines.append(f'负责人：{name_of(sale.manager)}｜交期：{sale.due_date or "未定"}')
+    if sale.contract_amount and has_role(user, MONEY_READERS):
         lines.append(f'合同金额：¥ {sale.contract_amount:.2f}')
-    elif sale.quote_amount is not None and has_role(user, MONEY_READERS):
+    elif sale.quote_amount and has_role(user, MONEY_READERS):
         lines.append(f'报价金额：¥ {sale.quote_amount:.2f}')
     if getattr(sale, 'project', None) and not sale.project.is_deleted:
         lines.append(f'关联项目：{sale.project.code} {sale.project.name}（{sale.project.get_status_display()}）')
@@ -201,7 +201,7 @@ def _lookup_document(user, code_text):
     ]
     if len(matched_po) == 1:
         return _purchase_summary(user, matched_po[0])
-    sales = sales_for(user, Sale.objects.select_related('customer', 'owner', 'project'))
+    sales = sales_for(user, SalesOrder.objects.select_related('customer', 'manager', 'project'))
     matched_sale = [s for s in sales.order_by('-pk')[:1000] if _key(s.code) == key]
     if len(matched_sale) == 1:
         return _sale_summary(user, matched_sale[0])
@@ -243,8 +243,8 @@ def _lookup_stock(user, target):
         total = totals.get(item.pk) or ZERO
         locs = '｜'.join(by_item.get(item.pk, [])) or '暂无库存'
         safe = (
-            f'（安全库存 {item.min_stock.normalize():f}）'
-            if getattr(item, 'min_stock', ZERO) and item.min_stock > ZERO
+            f'（安全库存 {item.safety_stock.normalize():f}）'
+            if getattr(item, 'safety_stock', ZERO) and item.safety_stock > ZERO
             else ''
         )
         lines.append(

@@ -97,7 +97,7 @@ def _accept(user, item, button, words, key):
     if button == 'no':
         return '好的，暂未登记验收。'
     execution.accept(user, key, item.payload['delivery'], item.payload['data'])
-    return f'已登记 {item.payload["project_label"]} 第 {item.payload["batch_no"]} 批交付终验收（{item.payload["data"]["date"]}）。'
+    return f'已登记 {item.payload["project_label"]} 交付批次 {item.payload["delivery_code"]} 终验收（{item.payload["data"]["date"]}）。'
 
 
 def request_accept(user, words):
@@ -109,7 +109,7 @@ def request_accept(user, words):
     project, _, problem = field_notes._match_project(words, visible)
     if project is None:
         return f'验收{problem.replace("请选择", "请说清项目名称或编号")}。'
-    unaccepted = list(project.deliveries.filter(accepted_date=None).order_by('batch_no', 'pk'))
+    unaccepted = list(project.deliveries.filter(accepted_date=None).order_by('shipped_date', 'pk'))
     if not unaccepted:
         return f'{project.code} {project.name} 没有待验收的发货批次。'
     delivery = unaccepted[0]
@@ -122,7 +122,7 @@ def request_accept(user, words):
     label = f'{project.code} {project.name}'
     facts = [
         f'项目：{label}',
-        f'批次：第 {delivery.batch_no} 批（发于 {delivery.shipped_date}，{delivery.quantity} 台）',
+        f'批次：{delivery.code}（发于 {delivery.shipped_date}，{delivery.quantity} 台）',
         f'验收日期：{day}　质保期：{project.warranty_months} 个月',
         *([f'另有 {len(unaccepted) - 1} 个待验收批次，本次办理最早一批。'] if len(unaccepted) > 1 else []),
     ]
@@ -132,7 +132,7 @@ def request_accept(user, words):
         _once(user, 'accept', delivery.pk, data),
         f'确认终验收：{project.name}',
         '\n'.join(facts),
-        payload={'delivery': delivery.pk, 'batch_no': delivery.batch_no, 'project_label': label, 'data': data},
+        payload={'delivery': delivery.pk, 'delivery_code': delivery.code, 'project_label': label, 'data': data},
         link=f'/projects/{project.pk}?tab=deliveries',
         again=True,
     )
@@ -220,7 +220,7 @@ def request_service(user, words):
     project, _, problem = field_notes._match_project(words, visible)
     if project is None:
         return f'登记售后{problem.replace("请选择", "请说清项目名称或编号")}。'
-    delivery = project.deliveries.order_by('-batch_no', '-pk').first()
+    delivery = project.deliveries.order_by('-shipped_date', '-pk').first()
     if not delivery:
         return f'{project.code} {project.name} 还没有发货交付记录，不能登记售后。'
     today = timezone.localdate()
@@ -245,7 +245,7 @@ def request_service(user, words):
         return f'{project.code} {project.name} 暂不能直接登记免费售后：{err}\n如属过保或收费售后，请由项目经理在网页填写费用后创建。'
     label = f'{project.code} {project.name}'
     facts = [
-        f'项目：{label}（第 {delivery.batch_no} 批）',
+        f'项目：{label}（批次 {delivery.code}）',
         f'问题：{title}',
         f'执行人：{name_of(assignee)}　期限：{data["due_date"]}',
         '费用：免费保内售后',
