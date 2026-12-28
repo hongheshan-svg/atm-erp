@@ -47,9 +47,9 @@ from .items import offer, register
 ASKING = re.compile(r'为什么|为啥|怎么|如何|能不能|可以吗|吗[?？]?$|[?？]$')
 
 NEW_ITEM_RE = re.compile(r'^(?:新增物料|新建物料|建物料|添加物料)\s*[:：=]?\s*(?P<body>.+)$')
-EDIT_ITEM_RE = re.compile(r'^(?:把|将)?物料\s*(?P<code>[A-Za-z0-9_-]{2,30})\s*(?:的)?(?P<rest>.+)$')
+EDIT_ITEM_RE = re.compile(r'^(?:把|将)?\s*物料\s*(?P<code>[A-Za-z0-9_-]{2,30})\s*(?:的)?\s*(?P<rest>.+)$')
 EDIT_PARTNER_RE = re.compile(
-    r'^(?:把|将)?(?P<name>[^\s，,。]{2,30}?)(?:的)?(?P<field>联系人|电话|手机|邮箱|地址|账期)\s*(?:改成|改为|换成|设为)\s*(?P<val>.+)$'
+    r'^(?:把|将)?\s*(?P<name>[^\s，,。]{2,30}?)\s*(?:的)?\s*(?P<field>联系人|电话|手机|邮箱|地址|账期)\s*(?:改成|改为|换成|设为)\s*(?P<val>.+)$'
 )
 BOM_EDIT_RE = re.compile(
     r'(?:给|把|将)?.*?\bbom\b.*?(?:加|新增|添加|改成|改为|调整为|数量)|\bbom\b.{0,12}(?:加料|改数量|改料)', re.I
