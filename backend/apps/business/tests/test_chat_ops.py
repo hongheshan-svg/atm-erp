@@ -374,19 +374,25 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
             created_by=self.users['finance'],
             updated_by=self.users['finance'],
         )
-        SalesOrder.objects.create(
-            code='SO2026P2A',
-            customer=self.customer,
-            project=self.project,
-            name='装配线',
-            equipment_quantity=1,
-            status='signed',
-            contract_amount=Decimal('100000.00'),
-            contract_date=self.today(),
-            manager=self.users['sales_manager'],
-            created_by=self.users['sales_manager'],
-            updated_by=self.users['sales_manager'],
-        )
+        sale = SalesOrder.objects.filter(project=self.project).first()
+        if sale:
+            sale.contract_amount = Decimal('100000.00')
+            sale.manager = self.users['sales_manager']
+            sale.save()
+        else:
+            SalesOrder.objects.create(
+                code='SO2026P2A',
+                customer=self.customer,
+                project=self.project,
+                name='装配线',
+                equipment_quantity=1,
+                status='signed',
+                contract_amount=Decimal('100000.00'),
+                contract_date=self.today(),
+                manager=self.users['sales_manager'],
+                created_by=self.users['sales_manager'],
+                updated_by=self.users['sales_manager'],
+            )
 
         # 1) 非财务不能登记收款；问句不触发写操作。
         self.assertIn('财务', self.say('member', f'登记 {self.project.name} 收款 20000 元'))
@@ -453,20 +459,27 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.assertIn('视觉检测设备', self.say('sales_manager', '我的销售单'))
 
         # 2) 销售调整已签合同交期（客户原因）。
-        signed = SalesOrder.objects.create(
-            code='SO2026D01',
-            customer=self.customer,
-            project=self.project,
-            name='测试机',
-            equipment_quantity=1,
-            status='signed',
-            contract_amount=Decimal('50000.00'),
-            contract_date=self.today(),
-            due_date=self.today() + timedelta(days=30),
-            manager=self.users['sales_manager'],
-            created_by=self.users['sales_manager'],
-            updated_by=self.users['sales_manager'],
-        )
+        signed = SalesOrder.objects.filter(project=self.project).first()
+        if signed:
+            signed.status = 'signed'
+            signed.manager = self.users['sales_manager']
+            signed.due_date = self.today() + timedelta(days=30)
+            signed.save()
+        else:
+            signed = SalesOrder.objects.create(
+                code='SO2026D01',
+                customer=self.customer,
+                project=self.project,
+                name='测试机',
+                equipment_quantity=1,
+                status='signed',
+                contract_amount=Decimal('50000.00'),
+                contract_date=self.today(),
+                due_date=self.today() + timedelta(days=30),
+                manager=self.users['sales_manager'],
+                created_by=self.users['sales_manager'],
+                updated_by=self.users['sales_manager'],
+            )
         new_due = (self.today() + timedelta(days=45)).isoformat()
         self.say('sales_manager', f'{signed.code} 合同交期改到 {new_due}')
         due_card = self.pending('sales_manager', kind='saledue')
