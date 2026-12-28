@@ -25,7 +25,8 @@ from .. import buy_kinds, execution, field_notes, purchase_expedite, supply, war
 from ..autopilot.base import reason_of
 from ..common import ZERO
 from ..paper_reading import _key, _remaining
-from .actions import my_tasks, name_of
+from ..task_supervision import can_confirm_task
+from .actions import name_of
 from .items import offer, register
 
 ASKING_QUESTION = re.compile(r'为什么|为啥|怎么|如何|能不能|可以吗|吗[?？]?$|[?？]$')
@@ -281,7 +282,13 @@ def _starttask(user, item, button, words, key):
 def request_start_task(user, words):
     if not has_role(user, OPERATION_ROLES):
         return ''
-    tasks = list(my_tasks(user).filter(started_date=None))
+    visible_projects = [p.pk for p in field_notes.all_projects(user)]
+    candidates = list(
+        Task.objects.filter(project__in=visible_projects, status='open', started_date=None)
+        .select_related('project')
+        .order_by('due_date', 'pk')[:200]
+    )
+    tasks = [t for t in candidates if can_confirm_task(user, t)]
     if not tasks:
         return ''
     matched = [
@@ -326,8 +333,11 @@ def _expnote(user, item, button, words, key):
 def expedite_summary(user, supplier_hint=''):
     if not has_role(user, PURCHASERS | MANAGERS):
         return '催货看板仅对采购员、采购经理与项目经理开放。'
-    board = purchase_expedite.expedite_board(user, {'scope': 'urgent'})
+    board = purchase_expedite.expedite_board(user, {'scope': '7d'})
     suppliers = board.get('suppliers') or []
+    if not suppliers and not supplier_hint:
+        board = purchase_expedite.expedite_board(user, {'scope': 'all'})
+        suppliers = board.get('suppliers') or []
     if supplier_hint:
         hint_key = _key(supplier_hint)
         filtered = [s for s in suppliers if hint_key in _key(s['supplier_name'])]
@@ -694,7 +704,7 @@ def spoken(user, words):
     cleaned = words.strip('。.!！~ \t\r\n')
     if not cleaned or len(cleaned) > 160 or ASKING_QUESTION.search(cleaned):
         return ''
-    if re.search(r'撤销|反审|登错了|填错了', cleaned):
+    if re.search(r'撤销|反审|登错了|填错了|请假|出差|外出|加班|小时|工时', cleaned):
         return ''
     if m := EXPEDITE_RE.fullmatch(cleaned):
         return expedite_summary(user, (m.groupdict().get('sup_name') or '').strip())

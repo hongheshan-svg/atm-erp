@@ -27,10 +27,10 @@ def my_hr_summary(user):
     quota = data.get('quota')
     if quota:
         lines.append(
-            f'• 年假：总额 {quota["annual_total"]} 天｜已用 {quota["annual_used"]} 天｜剩余 **{quota["annual_remaining"]} 天**'
+            f'• 年假：总额 {quota["annual_entitled_days"]} 天｜已用 {quota["annual_used_days"]} 天｜剩余 **{quota["annual_remaining_days"]} 天**'
         )
         lines.append(
-            f'• 调休：累计 {quota["comp_earned"]} 小时｜已用 {quota["comp_used"]} 小时｜剩余 **{quota["comp_remaining"]} 小时**'
+            f'• 调休：累计 {quota["comp_earned_hours"]} 小时｜已用 {quota["comp_used_hours"]} 小时｜剩余 **{quota["comp_available_hours"]} 小时**'
         )
     else:
         lines.append('• 假期额度：本年度暂未初始化年假与调休记录。')

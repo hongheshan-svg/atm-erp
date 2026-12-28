@@ -11,6 +11,7 @@ from apps.core.permissions import (
     MONEY_READERS,
     PRODUCTION_MANAGERS,
     PURCHASE_READERS,
+    SALES,
     SUPPLIER_READERS,
     has_role,
     partners_for,
@@ -115,10 +116,11 @@ def _lookup_projects(target, visible):
 
 
 STOCK_LOOKUP = re.compile(
-    r'^(?:查一下|查询|查看|查|看看|看下)?(?:库存|物料库存|物料|现有库存|查库存|库存查询)\s*[:：=]?\s*(?P<target>.+)$'
+    r'^(?:查一下|查询|查看|查|看看|看下)\s*(?:库存|物料库存|物料|现有库存)\s*[:：=]?\s*(?P<target>.+)$'
+    r'|^库存查询\s*[:：=]?\s*(?P<target2>.+)$'
 )
 PARTNER_LOOKUP = re.compile(
-    r'^(?:查一下|查询|查看|查|看看|看下)?(?P<kind>客户|供应商|往来单位)\s*[:：=]?\s*(?P<target>.+)$'
+    r'^(?:查一下|查询|查看|查|看看|看下)\s*(?P<kind>客户|供应商|往来单位)\s*[:：=]?\s*(?P<target>.+)$'
 )
 DOC_LOOKUP = re.compile(
     r'^(?:查一下|查询|查看|查|看看|看下)?\s*(?:采购单|销售单|报销单|单据)?\s*[:：=]?\s*(?P<code>[A-Za-z]{2,5}[-_]?\d[A-Za-z0-9-]{2,24})$'
@@ -154,9 +156,9 @@ def _sale_summary(user, sale):
     lines = [f'**销售单 {sale.code}**（{sale.get_status_display()}）']
     lines.append(f'客户：{sale.customer.name}｜设备：{sale.name} × {sale.equipment_quantity} 台')
     lines.append(f'负责人：{name_of(sale.manager)}｜交期：{sale.due_date or "未定"}')
-    if sale.contract_amount and has_role(user, MONEY_READERS):
+    if sale.contract_amount and has_role(user, SALES | MONEY_READERS):
         lines.append(f'合同金额：¥ {sale.contract_amount:.2f}')
-    elif sale.quote_amount and has_role(user, MONEY_READERS):
+    elif sale.quote_amount and has_role(user, SALES | MONEY_READERS):
         lines.append(f'报价金额：¥ {sale.quote_amount:.2f}')
     if getattr(sale, 'project', None) and not sale.project.is_deleted:
         lines.append(f'关联项目：{sale.project.code} {sale.project.name}（{sale.project.get_status_display()}）')
@@ -284,8 +286,9 @@ def spoken(user, words):
     if not cleaned or len(cleaned) > 60 or re.search(r'[，,;；\n]', cleaned):
         return ''
     if m := STOCK_LOOKUP.fullmatch(cleaned):
-        if not re.search(r'怎么|如何|为什么|多少|统计|领|退|调拨|盘点', m['target']):
-            res = _lookup_stock(user, m['target'])
+        stock_target = (m.groupdict().get('target') or m.groupdict().get('target2') or '').strip()
+        if stock_target and not re.search(r'怎么|如何|为什么|多少|统计|领|退|调拨|盘点', stock_target):
+            res = _lookup_stock(user, stock_target)
             if res:
                 return res
     if m := PARTNER_LOOKUP.fullmatch(cleaned):

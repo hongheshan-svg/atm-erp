@@ -201,8 +201,8 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.users['fin2'] = fin2
         PartnerBankChange.objects.create(
             partner=self.supplier,
-            old_bank_name='旧银行',
-            old_bank_account='1111',
+            old_bank_name=self.supplier.bank_name,
+            old_bank_account=self.supplier.bank_account,
             new_bank_name='招商银行',
             new_bank_account='622588889999',
             contact='李会计',
@@ -290,11 +290,11 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.assertEqual(PurchaseOrder.objects.count(), before_count + 1)
 
     def test_project_accept_service_start_task_and_close_via_wecom(self):
-        # 1) 开始任务。
+        # 1) 开始任务（由有确认权限的主管/项目经理登记）。
         task = self.task('气路安装', role='member')
-        self.say('member', '开始气路安装')
-        st_card = self.pending('member', kind='starttask')
-        self.press('member', st_card, 'ok')
+        self.say('manager', '开始气路安装')
+        st_card = self.pending('manager', kind='starttask')
+        self.press('manager', st_card, 'ok')
         task.refresh_from_db()
         self.assertEqual(task.started_date, self.today())
 

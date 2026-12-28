@@ -146,11 +146,15 @@ def _poreversal(user, item, button, words, key):
         purchase_reversals.reject_reversal(user, key, po_id, {'request_id': req_id, 'reason': words[:300]})
         return f'已驳回采购单 {item.payload["code"]} 的反审申请。'
     if item.payload['kind'] == 'receipt':
+        order = get_object_or_404(PurchaseOrder.objects.select_related('project'), pk=po_id)
+        moves = [m for m in unapprove.receipts(order) if m.pk in set(item.payload['receipts'])]
+        modes, _ = document_reversal.receipt_review(user, order, moves)
+        receipts_payload = [{'id': m.pk, 'mode': modes[m.pk][0]} for m in moves]
         document_reversal.reverse_receipts(
             user,
             key,
             po_id,
-            {'request_id': req_id, 'receipts': item.payload['receipts'], 'reason': '企业微信同意冲回入库'},
+            {'request_id': req_id, 'receipts': receipts_payload, 'reason': '企业微信同意冲回入库'},
         )
         return f'已同意冲回采购单 {item.payload["code"]} 的指定入库记录。'
     unapprove.unapprove(user, key, po_id, {'request_id': req_id, 'reason': '企业微信同意整单反审'})
