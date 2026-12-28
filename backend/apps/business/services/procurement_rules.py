@@ -22,7 +22,7 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
-from django.db.models import F, Q, Sum
+from django.db.models import Exists, F, OuterRef, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -296,15 +296,20 @@ def check_second_approver(user, purchase, reason):
 
 
 def invoiced_amount(entry):
-    """采购应付已收到的进项发票价税合计（不含作废）：挂在该款项或该采购单上的都算。"""
+    """采购应付已收到的进项发票价税合计（不含作废）：挂在该款项或该采购单上的都算，有分摊明细的不重复计入。"""
     query = Q(entry=entry)
     if entry.purchase_id:
         query |= Q(purchase_id=entry.purchase_id)
+    has_alloc = Exists(InvoiceAllocation.objects.filter(invoice=OuterRef('pk')))
     allocated = InvoiceAllocation.objects.filter(entry=entry, invoice__void_reason='').aggregate(total=Sum('amount'))
-    return (allocated['total'] or ZERO) + (
-        Invoice.objects.filter(query, direction='input', voided_at__isnull=True).aggregate(total=Sum('amount'))['total']
+    direct = (
+        Invoice.objects.filter(query, direction='input', void_reason='')
+        .annotate(_has_alloc=has_alloc)
+        .filter(_has_alloc=False)
+        .aggregate(total=Sum('amount'))['total']
         or ZERO
     )
+    return (allocated['total'] or ZERO) + direct
 
 
 def invoice_match(entry, *, ordered, received, paid):

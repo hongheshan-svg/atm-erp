@@ -122,7 +122,7 @@ watch(pageSize, () => load())
       </div>
       <details v-if="data.company.monthly_trend?.length" class="cockpit-trend">
         <summary>近 6 个月签单与现金收支趋势</summary>
-        <p class="muted">仅统计已登记收付款、实发工资和公司费用，剔除承兑收付。未认领银行流水不会再次加总，未登记月份的零值不代表没有收支。</p>
+        <p class="muted">左侧按 ERP 已登记收付款、实发工资和公司费用统计（不含承兑）；右侧对照当月导入银行流水的实际净流与待认领余额，存在大额待认领时请以银行流水为准。</p>
         <BusinessTable label="近6个月趋势" :data="data.company.monthly_trend" size="small" stripe>
           <el-table-column prop="month" label="月份" width="90" />
           <el-table-column label="新签合同" align="right"><template #default="{ row }">{{ money(row.signed) }}</template></el-table-column>
@@ -130,16 +130,18 @@ watch(pageSize, () => load())
           <el-table-column label="采购/项目支出" align="right"><template #default="{ row }">{{ money(row.payments) }}</template></el-table-column>
           <el-table-column label="实发工资" align="right"><template #default="{ row }">{{ money(row.payroll_net) }}</template></el-table-column>
           <el-table-column label="公司运营费用" align="right"><template #default="{ row }">{{ money(row.company_expenses) }}</template></el-table-column>
-          <el-table-column label="月净现金流" align="right"><template #default="{ row }"><strong :class="{ 'report-risk': Number(row.net_cashflow) < 0 }">{{ money(row.net_cashflow) }}</strong></template></el-table-column>
+          <el-table-column label="已登记净流" align="right"><template #default="{ row }"><strong :class="{ 'report-risk': Number(row.net_cashflow) < 0 }">{{ money(row.net_cashflow) }}</strong></template></el-table-column>
+          <el-table-column v-if="data.company.monthly_trend.some((item: Row) => item.bank_net != null)" label="银行实际净流" align="right" min-width="150"><template #default="{ row }"><strong :class="{ 'report-risk': Number(row.bank_net) < 0 }">{{ money(row.bank_net) }}</strong><small v-if="Number(row.bank_inflow) || Number(row.bank_outflow)" class="report-cost-note">收 {{ money(row.bank_inflow) }} / 支 {{ money(row.bank_outflow) }}</small></template></el-table-column>
+          <el-table-column v-if="data.company.monthly_trend.some((item: Row) => item.bank_unmatched != null)" label="银行待认领" align="right"><template #default="{ row }"><span :class="{ 'report-warning': Number(row.bank_unmatched) > 0 }">{{ money(row.bank_unmatched) }}</span></template></el-table-column>
         </BusinessTable>
       </details>
     </section>
     <div class="report-metrics">
-      <section v-for="metric in metrics" :key="metric.key" class="panel report-metric" :aria-label="metric.label"><span>{{ metric.label }}</span><strong>{{ money(data.summary[metric.key], { currency: true }) }}</strong><small>{{ metric.note }}<template v-if="metric.overdue">；其中逾期 <span class="report-risk">{{ money(data.summary[metric.overdue]) }}</span></template></small></section>
+      <section v-for="metric in metrics" :key="metric.key" class="panel report-metric" :aria-label="metric.label"><span>{{ metric.label }}</span><strong>{{ money(data.summary[metric.key], { currency: true }) }}</strong><small>{{ metric.note }}<template v-if="metric.overdue">；其中逾期 <span class="report-risk">{{ money(data.summary[metric.overdue]) }}</span></template><template v-if="metric.key === 'actual_cost' && Number(data.summary.internal_actual_cost || 0) > 0">；合同项目 {{ money(data.summary.contract_actual_cost) }} · 内部/无合同投入 {{ money(data.summary.internal_actual_cost) }}</template></small></section>
     </div>
     <section class="panel report-watch" aria-label="经营关注">
       <span>项目 <strong>{{ data.summary.projects }}</strong></span><span>执行 / 交付 / 质保 <strong>{{ data.summary.active_projects }}</strong></span>
-      <span v-if="data.summary.gross_profit != null">筛选毛利 <strong>{{ money(data.summary.gross_profit, { currency: true }) }}</strong><template v-if="data.summary.gross_margin_pct != null">（{{ data.summary.gross_margin_pct }}%）</template></span>
+      <span v-if="data.summary.gross_profit != null">筛选毛利 <strong>{{ money(data.summary.gross_profit, { currency: true }) }}</strong><template v-if="data.summary.gross_margin_pct != null">（{{ data.summary.gross_margin_pct }}%）</template><template v-if="Number(data.summary.internal_actual_cost || 0) > 0"> · 仅计合同项目</template></span>
       <el-button text @click="focusRisk('over_budget')">超预算 {{ data.summary.over_budget }}</el-button><el-button text @click="focusRisk('overdue')">交付逾期 {{ data.summary.overdue }}</el-button><el-button text @click="focusRisk('unbudgeted')">未设置预算 {{ data.summary.unbudgeted }}</el-button>
       <span v-for="amount in watchAmounts" :key="amount.key">{{ amount.label }} <strong>{{ money(data.summary[amount.key], { currency: true }) }}</strong></span>
     </section>

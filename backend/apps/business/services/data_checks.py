@@ -44,8 +44,9 @@ from ..models import (
     Payment,
     PurchaseWarranty,
     Reconciliation,
+    StockMove,
 )
-from . import bank_identity, bills, deletions, finance, tabular
+from . import bank_accounts, bank_identity, bills, deletions, finance, tabular
 from .banking import with_remaining
 from .common import ZERO
 
@@ -54,6 +55,7 @@ CATEGORIES = {
     'claim-manual': '认领与手工登记重复',
     'duplicate-banks': '疑似重复的银行记录',
     'bank-aliases': '华夏流水号不同写法的同一笔',
+    'bank-balance-drift': '与银行对账单余额冲突的手工流水',
     'unmatched-bills': '未核销承兑汇票',
     'warranty-links': '采购质保关联异常',
     'deleted-open': '已删除但仍在办的记录',
@@ -257,19 +259,74 @@ def bank_aliases():
     return rows
 
 
+def bank_balance_drift():
+    """Live manual bank records dated inside an account's continuous imported statement span."""
+    today = timezone.localdate()
+    accounts = sorted(
+        BankRecord.objects.filter(void_reason='', source__has_key='balance')
+        .values_list('account', flat=True)
+        .distinct()
+    )
+    states = bank_accounts.statement_states(accounts, today)
+    rows = []
+    for account in accounts:
+        stmt = states.get(account)
+        if not stmt or not stmt['chain_ok'] or not stmt['inside_manual']:
+            continue
+        start_d, end_d = stmt['opening_date'], stmt['closing_date']
+        for bank in stmt['inside_manual']:
+            rows.append(
+                row(
+                    'bank-balance-drift',
+                    'bank-records',
+                    bank.pk,
+                    f'{bank.account} · 流水号 {bank.reference}',
+                    bank.project,
+                    bank.amount,
+                    f'本条为手工录入流水（{bank.date}，{direction(bank.amount > 0)} {abs(bank.amount):.2f} 元），'
+                    f'日期位于该账户连续导入的银行对账单区间（{start_d} 至 {end_d}）内，且原始银行对账单余额链已连贯不含此笔；'
+                    '会导致推算余额与银行对账单偏差。若实为承兑汇票或误录，请先撤销匹配、冲销对应收付款后再作废本条银行记录。',
+                    finance_path('bank-records', bank.pk),
+                )
+            )
+    return rows
+
+
 def warranty_links():
+    reversed_receipt = Exists(StockMove.all_objects.filter(source_id=OuterRef('receipt_id'), kind='receipt_reversal'))
+    reversed_replacement = Exists(
+        StockMove.all_objects.filter(source_id=OuterRef('replacement_id'), kind='receipt_reversal')
+    )
+    returned_undone = Exists(StockMove.all_objects.filter(undoes_id=OuterRef('returned_id')))
     records = (
-        PurchaseWarranty.objects.filter(Q(returned__isnull=False) | Q(expense__isnull=False))
-        .annotate(
+        PurchaseWarranty.objects.annotate(
             return_cases=Window(Count('pk'), partition_by=[F('returned_id')]),
             expense_cases=Window(Count('pk'), partition_by=[F('expense_id')]),
+            receipt_reversed=reversed_receipt,
+            replacement_reversed=reversed_replacement,
+            returned_is_undone=returned_undone,
         )
-        .select_related('receipt__purchase_line__purchase__project', 'receipt__stock__item', 'returned', 'expense')
+        .select_related(
+            'receipt__purchase_line__purchase__project',
+            'receipt__stock__item',
+            'replacement',
+            'returned',
+            'expense',
+        )
         .order_by('pk')
     )
     rows = []
     for case in records:
         problems, amount = [], None
+        if case.receipt_reversed:
+            problems.append(f'原收货流水 ID {case.receipt_id} 已被反审冲回，质保单仍指向已冲回收货')
+        if case.status == 'replaced' and not case.replacement_id:
+            problems.append('质保状态为“已更换”，但未关联换货补发收货流水')
+        if case.replacement_id and case.replacement_reversed:
+            problems.append(f'换货补发收货流水 ID {case.replacement_id} 已被反审冲回')
+        if case.returned_id and (case.returned.undoes_id or case.returned_is_undone):
+            problems.append(f'关联退货流水 ID {case.returned_id} 已被撤销或是撤销流水，不能作为有效退货')
+            amount = abs(case.returned.value)
         if case.returned_id and case.return_cases > 1:
             problems.append(
                 f'退货流水 ID {case.returned_id} 同时关联了 {case.return_cases} 张质保单，退货可能被重复计算'
@@ -278,6 +335,9 @@ def warranty_links():
         if case.returned_id and -case.returned.quantity > case.quantity:
             problems.append(f'关联退货数量 {-case.returned.quantity} 超过本质保单报修数量 {case.quantity}')
             amount = abs(case.returned.value)
+        if case.expense_id and case.expense.cancelled:
+            problems.append(f'关联费用「{case.expense.title}」已取消')
+            amount = case.expense.amount
         if case.expense_id and case.expense_cases > 1:
             problems.append(f'费用「{case.expense.title}」同时关联了 {case.expense_cases} 张质保单，费用可能被重复计算')
             amount = case.expense.amount
@@ -467,7 +527,7 @@ def deleted_open():
 def unmatched_bills():
     records = (
         bills.with_remaining(AcceptanceBill.objects.filter(void_reason=''))
-        .filter(net_remaining__gt=0)
+        .filter(~Q(net_remaining=0))
         .select_related('project')
         .order_by('trade_date', 'pk')
     )
@@ -477,6 +537,16 @@ def unmatched_bills():
             '认领到账或匹配已有收款' if bill.direction == AcceptanceBill.Direction.IN else '批量核销应付或匹配已有付款'
         )
         mat = f'，到期日 {bill.maturity_date}' if bill.maturity_date else ''
+        if bill.net_remaining < 0:
+            problem = (
+                f'该承兑汇票原金额 {bill.amount:.2f} 元，累计核销超出票面 {-bill.net_remaining:.2f} 元'
+                f'（交易日 {bill.trade_date}{mat}）；请到「收付款 → 承兑汇票」撤销多核销的匹配。'
+            )
+        else:
+            problem = (
+                f'该承兑汇票原金额 {bill.amount:.2f} 元，尚有 {bill.net_remaining:.2f} 元未核销（交易日 {bill.trade_date}{mat}）；'
+                f'请到「收付款 → 承兑汇票」办理{action}，误录记录请直接作废。'
+            )
         rows.append(
             row(
                 'unmatched-bills',
@@ -485,8 +555,7 @@ def unmatched_bills():
                 f'{bill.get_bill_type_display()} · {bill.get_direction_display()} · {bill.counterparty} · {bill.reference_code}',
                 bill.project,
                 bill.net_remaining,
-                f'该承兑汇票原金额 {bill.amount:.2f} 元，尚有 {bill.net_remaining:.2f} 元未核销（交易日 {bill.trade_date}{mat}）；'
-                f'请到「收付款 → 承兑汇票」办理{action}，误录记录请直接作废。',
+                problem,
                 finance_path('acceptance-bills', bill.pk),
             )
         )
@@ -498,6 +567,7 @@ CHECKS = {
     'claim-manual': claim_manual,
     'duplicate-banks': duplicate_banks,
     'bank-aliases': bank_aliases,
+    'bank-balance-drift': bank_balance_drift,
     'unmatched-bills': unmatched_bills,
     'warranty-links': warranty_links,
     'deleted-open': deleted_open,

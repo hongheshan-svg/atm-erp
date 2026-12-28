@@ -183,6 +183,53 @@ describe('经营报表', () => {
     expect(wrapper.text()).not.toContain('CNY')
     wrapper.unmount()
   })
+  it('存在内部项目成本时拆清合同成本与内部投入，并在趋势表对照银行实际净流与待认领', async () => {
+    vi.mocked(read).mockResolvedValue({
+      ...payload,
+      summary: {
+        ...summary,
+        contract_amount: '5000000.00',
+        actual_cost: '2010000.00',
+        contract_actual_cost: '2000000.00',
+        internal_actual_cost: '10000.00',
+        gross_profit: '3000000.00',
+        gross_margin_pct: '60.00',
+      },
+      company: {
+        backlog_amount: '1000000.00',
+        backlog_count: 2,
+        quoted_pipeline_amount: '0.00',
+        quoted_pipeline_count: 0,
+        stock_total_value: '14000.00',
+        stale_stock_value: '0.00',
+        ytd_payroll_employer_cost: '0.00',
+        ytd_company_expense: '0.00',
+        monthly_trend: [
+          {
+            month: '2026-11',
+            signed: '300000.00',
+            receipts: '100000.00',
+            payments: '0.00',
+            payroll_net: '0.00',
+            company_expenses: '0.00',
+            net_cashflow: '100000.00',
+            bank_inflow: '500000.00',
+            bank_outflow: '700000.00',
+            bank_net: '-200000.00',
+            bank_unmatched: '400000.00',
+          },
+        ],
+      },
+    })
+    const wrapper = mountPage(tableStubs)
+    await flushPromises()
+    expect(wrapper.get('[aria-label="实际成本"]').text()).toContain('合同项目 2,000,000.00 · 内部/无合同投入 10,000.00')
+    expect(wrapper.get('[aria-label="经营关注"]').text()).toContain('仅计合同项目')
+    const trend = wrapper.get('.cockpit-trend').text()
+    expect(trend).toContain('-200,000.00')
+    expect(trend).toContain('400,000.00')
+    wrapper.unmount()
+  })
 })
 
 describe('经营周报入口', () => {

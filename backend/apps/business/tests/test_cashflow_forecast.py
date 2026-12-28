@@ -328,3 +328,50 @@ class CashflowForecastTests(APITestCase):
         opening = forecast(self.finance, {'horizon': 30}, today=timezone.localdate())['opening_cash']
         self.assertIsNone(opening['amount'])
         self.assertEqual(len(opening['missing']), 1)
+
+    def test_continuous_statement_derives_balance_and_flags_conflicting_manual_record(self):
+        from apps.business.services.reports import data_health
+
+        today = timezone.localdate()
+        d1 = today - timedelta(days=2)
+        d2 = today
+        BankAccount.objects.create(account='6222000077778888', bank='ICBC', alias='工行基本户')
+        BankRecord.objects.create(
+            account='6222000077778888',
+            date=d1,
+            amount=Decimal('200.00'),
+            reference='IMP-1',
+            counterparty='客户A',
+            reason='货款',
+            source={'bank': 'ICBC', 'balance': '1200.00', 'timestamp': f'{d1.isoformat()} 10:00:00'},
+        )
+        BankRecord.objects.create(
+            account='6222000077778888',
+            date=d2,
+            amount=Decimal('-50.00'),
+            reference='IMP-2',
+            counterparty='供应商B',
+            reason='付款',
+            source={'bank': 'ICBC', 'balance': '1150.00', 'timestamp': f'{d2.isoformat()} 15:00:00'},
+        )
+        health = data_health(today)
+        self.assertTrue(health['complete'])
+        self.assertEqual(health['balance'], '1150.00')
+        self.assertNotIn('opening', {row['key'] for row in health['issues']})
+
+        # 在连续导入区间内混入一条手工录入流水（如把承兑误录进银行流水）必须触发冲突告警并取消 complete
+        BankRecord.objects.create(
+            account='6222000077778888',
+            date=today - timedelta(days=1),
+            amount=Decimal('34000.00'),
+            reference='BILL-MISTAKE-1',
+            counterparty='客户C',
+            reason='误录承兑',
+        )
+        health2 = data_health(today)
+        self.assertFalse(health2['complete'])
+        self.assertIsNone(health2['balance'])
+        issues2 = {row['key']: row for row in health2['issues']}
+        self.assertIn('bank_conflict', issues2)
+        self.assertEqual(issues2['bank_conflict']['count'], 1)
+        self.assertEqual(issues2['bank_conflict']['amount'], '34000.00')

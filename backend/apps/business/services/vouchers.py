@@ -300,7 +300,7 @@ def stock_moves(builder, start, end):
 
 def invoices(builder, start, end):
     queryset = Invoice.objects.filter(
-        direction='output', voided_at__isnull=True, invoice_date__gte=start, invoice_date__lte=end
+        direction='output', void_reason='', invoice_date__gte=start, invoice_date__lte=end
     ).select_related('partner', 'project')
     for invoice in queryset.order_by('invoice_date', 'pk'):
         key = ('invoice', invoice.pk)

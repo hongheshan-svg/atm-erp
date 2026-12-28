@@ -15,6 +15,7 @@ from apps.core.permissions import FINANCE, require_role
 
 from ..bank_codes import BANKS, bank_label, guess_bank, masked
 from ..models import BankAccount, BankRecord
+from . import bank_balance
 from .common import ZERO, audit, day, fields, lookup, number, save, text
 
 # 导入文件格式识别出的银行代码与目录一致（工行、华夏、招行、建行、农行、宁波）。
@@ -134,41 +135,130 @@ def set_opening(obj, data):
     obj.opening_date = day(data, 'opening_date')
 
 
+def statement_states(accounts, today):
+    """批量核对多个账户已导入银行流水的余额链（单次查询），识别夹在连续对账单区间内的手工流水。"""
+    account_list = list(dict.fromkeys(accounts))
+    if not account_list:
+        return {}
+    by_account = {acc: ([], []) for acc in account_list}
+    for record in (
+        BankRecord.objects.filter(account__in=account_list, void_reason='', date__lte=today)
+        .select_related('project')
+        .order_by('date', 'pk')
+    ):
+        imported, manual = by_account[record.account]
+        try:
+            step = bank_balance._step(record.amount, record.source, record.pk)
+        except (KeyError, TypeError, ValueError, ValidationError):
+            manual.append(record)
+        else:
+            imported.append((record, step))
+    result = {}
+    for acc, (imported, manual) in by_account.items():
+        if not imported:
+            continue
+        span = bank_balance._chain([step for _, step in imported])
+        if span is not None:
+            opening_balance, closing_balance = span
+        else:
+            earliest_step = min((step for _, step in imported), key=lambda step: (step.stamp, step.row or 0))
+            latest_step = max((step for _, step in imported), key=lambda step: (step.stamp, step.row or 0))
+            opening_balance, closing_balance = earliest_step.opening, latest_step.closing
+        earliest_date = min(record.date for record, _ in imported)
+        latest_date = max(record.date for record, _ in imported)
+        inside_manual = [record for record in manual if earliest_date <= record.date <= latest_date] if span else []
+        after_manual = [record for record in manual if record.date > latest_date] if span else []
+        statement_balance = closing_balance + sum((record.amount for record in after_manual), ZERO)
+        as_of = max([latest_date, *(record.date for record in after_manual)])
+        result[acc] = {
+            'chain_ok': span is not None,
+            'opening_balance': opening_balance,
+            'opening_date': earliest_date,
+            'closing_balance': closing_balance,
+            'closing_date': latest_date,
+            'inside_manual': inside_manual,
+            'after_manual': after_manual,
+            'statement_balance': statement_balance,
+            'as_of': as_of,
+        }
+    return result
+
+
+def statement_state(account, today):
+    return statement_states([account], today).get(account)
+
+
 def coverage(today):
     accounts = list(BankAccount.objects.filter(is_active=True))
     balances, missing = projected_balances(accounts, today=today)
     bank = BankRecord.objects.filter(void_reason='', date__lte=today)
     stale = sum(row['as_of'] < today - timezone.timedelta(days=1) for row in balances)
     unknown = bank.exclude(account__in=[a.account for a in accounts]).values('account').distinct().count()
-    complete = bool(balances) and not missing and not stale and not unknown
+    has_drift = any(row.get('drift') or row.get('conflicts') for row in balances)
+    complete = bool(balances) and not missing and not stale and not unknown and not has_drift
     return balances, missing, stale, unknown, complete
 
 
 def projected_balances(accounts=None, *, today=None):
-    """按「期初余额 + 余额日期之后的有效流水」推算各账户当前余额；未填期初的账户列入 missing。
+    """推算各账户当前余额：优先按「期初余额 + 之后有效流水」，未填期初时可引用连续导入的对账单余额。
 
     流水金额带方向（到账为正、出账为负），作废流水不计。余额日期当日的流水视为已含在期初余额中。
+    若连续导入对账单区间内夹杂手工录入流水，或期初推算结果与导入期末余额不一致，记入 conflicts / drift 提示核查。
     """
     today = today or timezone.localdate()
     accounts = list(accounts if accounts is not None else BankAccount.objects.filter(is_active=True))
+    states = statement_states([account.account for account in accounts], today)
     rows, missing = [], []
     for account in accounts:
+        stmt = states.get(account.account)
+        label = describe(account.account, account.bank, account.alias)
         if account.opening_balance is None or account.opening_date is None or account.opening_date > today:
-            missing.append(describe(account.account, account.bank, account.alias))
+            if stmt and stmt['chain_ok']:
+                conflicts = stmt['inside_manual']
+                drift = sum((record.amount for record in conflicts), ZERO)
+                rows.append(
+                    {
+                        'id': account.pk,
+                        'label': label,
+                        'opening_balance': stmt['opening_balance'],
+                        'opening_date': stmt['opening_date'],
+                        'net_since': stmt['statement_balance'] - stmt['opening_balance'],
+                        'balance': stmt['statement_balance'],
+                        'as_of': stmt['as_of'],
+                        'source': 'statement',
+                        'statement_balance': stmt['closing_balance'],
+                        'drift': drift,
+                        'conflicts': conflicts,
+                    }
+                )
+            else:
+                missing.append(label)
             continue
         later = BankRecord.objects.filter(
             account=account.account, void_reason='', date__gt=account.opening_date, date__lte=today
         )
         totals = later.aggregate(net=Sum('amount'), last=Max('date'))
+        projected = account.opening_balance + (totals['net'] or ZERO)
+        conflicts = stmt['inside_manual'] if (stmt and stmt['chain_ok']) else []
+        drift = ZERO
+        if stmt and stmt['chain_ok']:
+            if conflicts:
+                drift = sum((record.amount for record in conflicts), ZERO)
+            elif account.opening_date < stmt['closing_date'] and projected != stmt['statement_balance']:
+                drift = projected - stmt['statement_balance']
         rows.append(
             {
                 'id': account.pk,
-                'label': describe(account.account, account.bank, account.alias),
+                'label': label,
                 'opening_balance': account.opening_balance,
                 'opening_date': account.opening_date,
                 'net_since': totals['net'] or ZERO,
-                'balance': account.opening_balance + (totals['net'] or ZERO),
+                'balance': projected,
                 'as_of': totals['last'] or account.opening_date,
+                'source': 'opening',
+                'statement_balance': stmt['closing_balance'] if (stmt and stmt['chain_ok']) else None,
+                'drift': drift,
+                'conflicts': conflicts,
             }
         )
     return rows, missing

@@ -1,4 +1,4 @@
-from django.db.models import Q, Sum
+from django.db.models import Exists, OuterRef, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -9,7 +9,7 @@ from apps.core.api import Conflict
 from apps.core.models import CodeRule
 from apps.core.permissions import SALES, SALES_ADMINS, has_role, require_project, require_role, require_sale
 
-from ..models import Entry, Invoice, Partner, Project, SalesOrder
+from ..models import Entry, Invoice, InvoiceAllocation, Partner, Project, SalesOrder
 from . import finance, projects
 from .boss_approval import require_sale_approval, sale_quoted, target_closed
 from .common import ZERO, audit, day, event_date, fields, identity, integer, lookup, number, rows, save, state, text
@@ -403,7 +403,7 @@ def unsign_problems(sale, project, entries):
         statements = list(entry.reconciliations.exclude(status='void').values_list('code', flat=True))
         if statements:
             result.append(f'收款节点「{entry.title}」已有对账单 {"、".join(statements)}，请财务先作废对账单。')
-    invoices = Invoice.objects.filter(voided_at__isnull=True).filter(
+    invoices = Invoice.objects.filter(void_reason='').filter(
         Q(sale=sale) | Q(entry__in=[entry.pk for entry in entries])
     )
     numbers = sorted({number for number in invoices.values_list('invoice_number', flat=True)})
@@ -471,9 +471,19 @@ def contract_entries(project, *, lock=False):
 
 
 def entry_facts(entry):
-    """节点上已经发生的事实：净收款、未作废发票（含合并收票分摊）、未作废对账单金额；更正后的节点金额不能低于其中最大值。"""
+    """节点上已经发生的事实：净收款、未作废发票（含单张直连采购/款项及合并收票分摊，避免重复计入）、未作废对账单金额；更正后的节点金额不能低于其中最大值。"""
     paid = finance.paid(entry)
-    direct = Invoice.objects.filter(entry=entry, void_reason='').aggregate(total=Sum('amount'))['total'] or ZERO
+    query = Q(entry=entry)
+    if entry.purchase_id:
+        query |= Q(purchase_id=entry.purchase_id)
+    has_alloc = Exists(InvoiceAllocation.objects.filter(invoice=OuterRef('pk')))
+    direct = (
+        Invoice.objects.filter(query, void_reason='')
+        .annotate(_has_alloc=has_alloc)
+        .filter(_has_alloc=False)
+        .aggregate(total=Sum('amount'))['total']
+        or ZERO
+    )
     allocated = (
         entry.invoice_allocations.filter(invoice__void_reason='').aggregate(total=Sum('amount'))['total'] or ZERO
     )

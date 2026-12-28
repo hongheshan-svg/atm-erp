@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from django.db.models import DecimalField, Q, Sum, Value
+from django.db.models import DecimalField, Exists, OuterRef, Q, Sum, Value
 from django.db.models.functions import Coalesce
 
 from apps.core.permissions import MONEY_READERS, projects_for, require_project, require_role
@@ -75,22 +75,31 @@ def _build_project_rows(projects):
         ordered_by_project[pid] += rounded(net_ordered_qty * line['unit_price'])
         received_by_project[pid] += rounded(net_received_qty * line['unit_price'])
 
-    # 3. 有效销项/进项发票（按发票去重，归属到项目）
+    # 3. 有效销项/进项发票（按发票去重，归属到项目；有分摊明细的发票只按分摊汇总，避免与直连字段重复计入）
     output_inv_by_project = {pk: ZERO for pk in project_ids}
     input_inv_by_project = {pk: ZERO for pk in project_ids}
-    inv_cond = Q(project_id__in=project_ids) | Q(purchase__project_id__in=project_ids)
+    inv_cond = (
+        Q(project_id__in=project_ids)
+        | Q(purchase__project_id__in=project_ids)
+        | Q(entry__project_id__in=project_ids)
+    )
     if sale_to_project:
         inv_cond |= Q(sale_id__in=list(sale_to_project))
+    has_alloc = Exists(InvoiceAllocation.objects.filter(invoice=OuterRef('pk')))
     seen_invoices = set()
-    for inv_id, direction, amount, proj_id, sale_id, po_proj_id in (
+    for inv_id, direction, amount, proj_id, sale_id, po_proj_id, entry_proj_id in (
         Invoice.objects.filter(void_reason='')
+        .annotate(_has_alloc=has_alloc)
+        .filter(_has_alloc=False)
         .filter(inv_cond)
-        .values_list('pk', 'direction', 'amount', 'project_id', 'sale_id', 'purchase__project_id')
+        .values_list(
+            'pk', 'direction', 'amount', 'project_id', 'sale_id', 'purchase__project_id', 'entry__project_id'
+        )
     ):
         if inv_id in seen_invoices:
             continue
         seen_invoices.add(inv_id)
-        target_pid = proj_id or po_proj_id or sale_to_project.get(sale_id)
+        target_pid = proj_id or po_proj_id or entry_proj_id or sale_to_project.get(sale_id)
         if target_pid not in output_inv_by_project:
             continue
         if direction == Invoice.Direction.OUTPUT:
@@ -98,10 +107,13 @@ def _build_project_rows(projects):
         else:
             input_inv_by_project[target_pid] += amount
 
-    for project_id, amount in InvoiceAllocation.objects.filter(
+    for project_id, direction, amount in InvoiceAllocation.objects.filter(
         entry__project_id__in=project_ids, invoice__void_reason=''
-    ).values_list('entry__project_id', 'amount'):
-        input_inv_by_project[project_id] += amount
+    ).values_list('entry__project_id', 'invoice__direction', 'amount'):
+        if direction == Invoice.Direction.OUTPUT:
+            output_inv_by_project[project_id] += amount
+        else:
+            input_inv_by_project[project_id] += amount
 
     # 4. 应收/采购应付已收付金额（净额，含冲销与退款）
     sales_paid_by_project = {pk: ZERO for pk in project_ids}
