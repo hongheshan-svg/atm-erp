@@ -39,9 +39,10 @@ watch(supplier, () => { kind.value = '' }, { flush: 'sync' })
 watch([supplier, month], () => { generation++; data.value = null; overview.value = null; command.value = null; busy.value = false; feedback.value = '' }, { flush: 'sync' })
 onBeforeUnmount(() => { generation++ })
 onMounted(() => { void load() })
-// 对账由采购办理，确认付款由财务办理；管理员两样都能做。
+// 对账由采购办理，确认月度对账限业务财务，登记付款与合并收票沿用财务写权限。
 const canCheck = () => can(['admin', ...BUYER_ROLES, 'purchase_manager'])
 const canConfirm = () => can(['finance'])
+const canFinance = () => can(['admin', 'finance'])
 const allRows = computed<Row[]>(() => overview.value?.rows || [])
 const idleCount = computed(() => allRows.value.filter(row => !row.active).length)
 const shownRows = computed(() => allRows.value.filter(row => (showIdle.value || row.active) && (!statusFilter.value || row.status === statusFilter.value)))
@@ -268,7 +269,7 @@ function saved(result: Row) {
         <small v-if="(canCheck() || canConfirm()) && chosen.length && !canCheckSelection && !canConfirmSelection">办理对账或确认付款时，请分开选择已对账和待对账单据。</small>
         <small v-if="chosen.length">跨项目同一原 PO 请按需勾选各项目行。</small>
       </div>
-      <SupplierPayment v-if="canConfirm()" :key="`pay:${data.supplier}:${data.kind}:${data.month}`" :purchases="selected" :supplier="data.supplier" :kind="data.kind" :month="data.month" :name="supplierName || `供应商 #${data.supplier}`" @saved="paid" />
+      <SupplierPayment v-if="canFinance()" :key="`pay:${data.supplier}:${data.kind}:${data.month}`" :purchases="selected" :supplier="data.supplier" :kind="data.kind" :month="data.month" :name="supplierName || `供应商 #${data.supplier}`" @saved="paid" />
       <SupplierStatementCompare :purchases="outputScope.purchases" :key="`${data.supplier}:${data.kind}:${data.month}`" :supplier="data.supplier" :kind="data.kind" :month="data.month" />
       <section v-if="data.po_totals?.length" aria-label="跨项目 PO 汇总">
         <h3>跨项目 PO 汇总</h3>
@@ -276,7 +277,7 @@ function saved(result: Row) {
           <li v-for="po in data.po_totals" :key="po.original_po">
             <strong>{{ po.original_po }} · {{ po.projects.join('、') }}</strong>
             <dl><div v-for="(label, key) in amountColumns" :key="key"><dt>{{ label }}</dt><dd>{{ money(po[key]) }}</dd></div></dl>
-            <el-button v-if="canConfirm() && invoiceParts(po).length > 1" type="primary" plain @click="invoice(po)">合并收票</el-button>
+            <el-button v-if="canFinance() && invoiceParts(po).length > 1" type="primary" plain @click="invoice(po)">合并收票</el-button>
           </li>
         </ul>
         <p class="muted">汇总仅含本月有发生额或余额的可见分单。财务确认后可在银行支出流水选择「按原 PO 付款核销」。</p>
