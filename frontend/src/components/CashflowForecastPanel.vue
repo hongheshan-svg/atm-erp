@@ -73,7 +73,8 @@ interface ForecastData {
     company_expense_months: number
   }
   weeks: ForecastWeek[]
-  opening_cash?: { amount: string | null; as_of: string; accounts: { label: string; balance: string; opening_date: string; as_of: string }[]; missing: string[] }
+  stale_pending?: { count: number; amount: string }
+  opening_cash?: { complete?: boolean; amount: string | null; as_of: string; accounts: { label: string; balance: string; opening_date: string; as_of: string }[]; missing: string[] }
   on_hand_bills?: { total: string; bank: string; commercial: string; count: number; expiring_30d: string; matured: string; in_horizon: string }
 }
 
@@ -83,7 +84,7 @@ const horizon = ref<number>(90)
 const openingCashInput = ref<string>('')
 const openingTouched = ref(false)
 const conservativeMode = ref(false)
-const includeOverduePayable = ref(true)
+const includeOverduePayable = ref(false)
 const selectedWeekIndex = ref<number | null>(null)
 
 const data = ref<ForecastData | null>(null)
@@ -100,7 +101,10 @@ async function load() {
     if (current !== generation) return
     data.value = res as ForecastData
     // 首次读取时用「账户期初余额 + 之后流水」推算的余额带入；财务手改或清空后不再覆盖。
-    if (!openingTouched.value && data.value.opening_cash?.amount != null) openingCashInput.value = data.value.opening_cash.amount
+    if (!openingTouched.value) {
+      const opening = data.value.opening_cash
+      openingCashInput.value = opening?.complete === false || opening?.missing.length ? '' : opening?.amount ?? ''
+    }
     if (selectedWeekIndex.value != null && !data.value.weeks.some(w => w.index === selectedWeekIndex.value)) {
       selectedWeekIndex.value = null
     }
@@ -111,18 +115,20 @@ async function load() {
   }
 }
 
-const openingCash = computed(() => {
-  const parsed = Number(openingCashInput.value.replace(/,/g, '').trim())
-  return Number.isFinite(parsed) ? parsed : 0
-})
-
-const hasOpeningCash = computed(() => openingCashInput.value.trim() !== '')
+const openingRaw = computed(() => openingCashInput.value.trim())
+const invalidCash = computed(() => !!openingRaw.value && !/^-?(?:\d{1,13}|\d{1,3}(?:,\d{3}){1,3})(?:\.\d{1,2})?$/.test(openingRaw.value))
+const hasOpeningCash = computed(() => !!openingRaw.value && !invalidCash.value)
+const openingCash = computed(() => hasOpeningCash.value ? Number(openingRaw.value.replace(/,/g, '')) : 0)
+const balanceLabel = computed(() => hasOpeningCash.value ? '模拟结余' : '累计净流量')
 const openingNote = computed(() => {
   const info = data.value?.opening_cash
   if (!info) return ''
   const missing = info.missing.length ? `；${info.missing.length} 个账户未填期初余额，未计入` : ''
-  if (info.amount == null) return info.missing.length ? '在「银行账户」填写期初余额后，可自动带入账面资金' : ''
-  return `${openingTouched.value ? '已手动调整；推算余额' : '已按'} ${info.accounts.length} 个账户期初余额与流水推算，截至 ${info.as_of}${missing}`
+  if (info.complete === false || info.missing.length) return info.amount == null
+    ? '期初资金未设置，请在银行账户补齐期初或输入已核实的可用资金。'
+    : `账户期初、流水日期或账户范围待核实，未自动带入${missing}。`
+  if (info.amount == null) return ''
+  return `${openingTouched.value ? '已手动调整；推算余额' : '已按'} ${info.accounts.length} 个账户期初余额与流水推算，截至 ${info.as_of}`
 })
 const openingDetail = computed(() => (data.value?.opening_cash?.accounts || []).map(row => `${row.label}：${row.balance}（截至 ${row.as_of}）`).join('\n'))
 
@@ -133,25 +139,27 @@ const overdueOutflowPressure = computed(() => {
 
 const simulatedWeeks = computed(() => {
   if (!data.value) return []
-  let running = openingCash.value - (includeOverduePayable.value ? overdueOutflowPressure.value : 0)
+  let running = Math.round(openingCash.value * 100)
   return data.value.weeks.map(w => {
     const inflow = conservativeMode.value ? Number(w.confirmed_inflow) : Number(w.total_inflow)
     const outflow = Number(w.total_outflow)
-    const net = inflow - outflow
-    running += net
+    const net = Math.round(inflow * 100) - Math.round(outflow * 100)
+    const pressure = includeOverduePayable.value && w.index === 1 ? overdueOutflowPressure.value : 0
+    running += net - Math.round(pressure * 100)
     return {
       ...w,
       sim_inflow: inflow,
       sim_outflow: outflow,
-      sim_net: net,
-      sim_balance: running,
+      pressure,
+      sim_net: net / 100,
+      sim_balance: running / 100,
     }
   })
 })
 
-const totalSimInflow = computed(() => simulatedWeeks.value.reduce((s, w) => s + w.sim_inflow, 0))
-const totalSimOutflow = computed(() => simulatedWeeks.value.reduce((s, w) => s + w.sim_outflow, 0))
-const totalSimNet = computed(() => totalSimInflow.value - totalSimOutflow.value)
+const totalSimInflow = computed(() => simulatedWeeks.value.reduce((s, w) => s + Math.round(w.sim_inflow * 100), 0) / 100)
+const totalSimOutflow = computed(() => simulatedWeeks.value.reduce((s, w) => s + Math.round(w.sim_outflow * 100), 0) / 100)
+const totalSimNet = computed(() => simulatedWeeks.value.reduce((s, w) => s + Math.round(w.sim_net * 100), 0) / 100)
 
 const lowestPoint = computed(() => {
   if (!simulatedWeeks.value.length) return { balance: 0, week: '' }
@@ -198,13 +206,13 @@ const chartOption = computed<EChartsOption>(() => {
         data: rows.map(w => Number(w.sim_inflow.toFixed(2))),
       },
       {
-        name: '预计流出',
+        name: includeOverduePayable.value ? '含逾期压力的流出' : '预计流出',
         type: 'bar',
         itemStyle: { color: '#ef4444', borderRadius: [3, 3, 0, 0] },
-        data: rows.map(w => Number(w.sim_outflow.toFixed(2))),
+        data: rows.map(w => Number((w.sim_outflow + w.pressure).toFixed(2))),
       },
       {
-        name: openingCash.value > 0 ? '模拟期末结余' : '累计净现金流',
+        name: balanceLabel.value,
         type: 'line',
         smooth: false,
         symbolSize: 6,
@@ -262,7 +270,7 @@ onBeforeUnmount(() => {
           style="width: 210px"
         />
         <el-checkbox v-model="conservativeMode" size="small">保守口径（仅已触发回款）</el-checkbox>
-        <el-checkbox v-model="includeOverduePayable" size="small">扣减已逾期应付</el-checkbox>
+        <el-checkbox v-model="includeOverduePayable" size="small">压力测试（首周扣逾期应付及应退款）</el-checkbox>
         <small v-if="openingNote" class="opening-note" :title="openingDetail">{{ openingNote }}</small>
         <el-button size="small" :loading="loading" @click="load">刷新</el-button>
       </div>
@@ -272,6 +280,14 @@ onBeforeUnmount(() => {
     <p v-else-if="loading && !data" class="muted" role="status">正在测算未来 {{ horizon }} 天现金流…</p>
 
     <template v-if="data">
+      <p v-if="invalidCash" role="alert">期初金额格式无效，请输入最多两位小数。本次仅显示流量。</p>
+      <p class="cf-notice">
+        {{ hasOpeningCash ? '按期初可用资金模拟，实际余额以银行核对为准。' : '未提供有效期初，仅显示累计净流量，负值不能判定资金不足。' }}
+        <template v-if="includeOverduePayable">压力测试在首周额外扣减 {{ money(overdueOutflowPressure) }} 元，不影响期间净现金流。</template>
+        <template v-if="data.stale_pending?.count">已排除 {{ data.stale_pending.count }} 笔过期未触发回款，共 {{ money(data.stale_pending.amount) }} 元，请重排预计日。</template>
+        <template v-if="!data.assumptions.payroll_source_month">缺工资基线。</template>
+        <template v-if="!data.assumptions.company_expense_months">缺固定费用基线。</template>
+      </p>
       <div class="cf-kpis">
         <div class="cf-kpi">
           <span>未来 {{ horizon }} 天预计流入</span>
@@ -301,6 +317,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <p>期末{{ balanceLabel }} <strong>{{ money(simulatedWeeks.at(-1)?.sim_balance ?? 0, { currency: true }) }}</strong>
+        · 按周末测算，未计入逾期应收。{{ includeOverduePayable ? '已计入逾期压力。' : '逾期应付及应退款单列。' }}</p>
       <div v-if="Number(data.overdue.receivable) > 0 || Number(data.overdue.payable) > 0" class="cf-overdue">
         <span>
           <strong>逾期积压池（不计入未来回款）：</strong>
@@ -325,10 +343,10 @@ onBeforeUnmount(() => {
 
       <figure class="cf-chart">
         <figcaption>
-          按周资金流入 / 流出与累计结余曲线
+          按周资金流入 / 流出与{{ balanceLabel }}曲线
           <small>点击下方周次行可查看当周构成明细</small>
         </figcaption>
-        <EChart :option="chartOption" label="未来按周资金流入流出与累计结余组合图" :height="260" />
+        <EChart :option="chartOption" :label="'未来按周资金流入流出与' + balanceLabel + '组合图'" :height="260" />
       </figure>
 
       <div class="cf-grid">
@@ -355,7 +373,10 @@ onBeforeUnmount(() => {
                 <span :class="row.sim_net < 0 ? 'tone-out' : 'tone-in'">{{ money(row.sim_net) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="模拟结余" width="115" align="right">
+            <el-table-column v-if="includeOverduePayable" label="逾期扣减" width="110" align="right">
+              <template #default="{ row }">{{ money(row.pressure) }}</template>
+            </el-table-column>
+            <el-table-column :label="balanceLabel" width="115" align="right">
               <template #default="{ row }">
                 <strong :class="row.sim_balance < 0 ? 'tone-out' : ''">{{ money(row.sim_balance) }}</strong>
               </template>
@@ -411,6 +432,7 @@ onBeforeUnmount(() => {
 .cf-kpi small { font-size: 12px; color: var(--ink-4); line-height: 1.4; }
 .tone-in { color: #15803d; }
 .tone-out { color: var(--risk, #dc2626); }
+.cf-notice { background: var(--el-fill-color-light); padding: 10px 14px; border-radius: 8px; line-height: 1.7; }
 .cf-overdue { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-radius: 6px; background: #fffbeb; border: 1px solid #fde68a; font-size: 13px; }
 .cf-bills { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-radius: 6px; background: #f0f9ff; border: 1px solid #bae6fd; font-size: 13px; }
 .cf-chart { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; overflow: hidden; }

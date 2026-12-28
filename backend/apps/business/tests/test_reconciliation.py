@@ -63,6 +63,111 @@ class ReconciliationTests(BusinessFixtures, TestCase):
             )
         return purchase.entry
 
+    def history_bank(self, amount, name=None, ref='HIS-1'):
+        return BankRecord.objects.create(
+            account='BANK-H',
+            reference=ref,
+            date=timezone.localdate(),
+            amount=Decimal(amount),
+            counterparty=name or self.customer.name,
+            reason='导入原流水',
+        )
+
+    def history(self, rows, key=None, preview=False):
+        items = {'items': rows}
+        plan = self.request('finance', 'entries/history-preview/', items)
+        if preview:
+            return plan
+        return self.request(
+            'finance', 'entries/history-confirm/', {**items, 'token': plan['token'], 'reason': '原单复核'}, key=key
+        )
+
+    def test_history_purchase_review_reuses_original_order_and_settlement(self):
+        e = self.purchase_entry()
+        bank = self.history_bank('-500', self.supplier.name)
+        path = '/api/business/entries/history-review/'
+        for role in ('warehouse', 'manager'):
+            self.assertEqual(self.clients[role].get(path).status_code, 403)
+        row = self.clients['finance'].get(path, {'state': 'suggested', 'search': e.purchase.code}).data['results'][0]
+        self.assertEqual((row['entry'], row['bank']['id'], row['receipt']), (e.pk, bank.pk, '已收货'))
+        line = {'entry': e.pk, 'bank': bank.pk, 'amount': '500'}
+        self.request('finance', 'entries/history-preview/', {'items': [line]}, 409)
+        line['reconciliation'] = self.statement(e)
+        plan = self.history([line], preview=True)
+        self.assertFalse(Payment.objects.exists())
+        self.assertEqual(plan['rows'][0]['action'], 'pay')
+        payload = {'items': [line], 'token': plan['token'], 'reason': '已比对回单'}
+        self.request('manager', 'entries/history-confirm/', payload, 403)
+        self.request('finance', 'entries/history-confirm/', {**payload, 'token': 'changed'}, 409)
+        self.assertEqual(self.request('finance', 'entries/history-confirm/', payload, key='check1')['created'], 1)
+        self.assertEqual(self.request('finance', 'entries/history-confirm/', payload, key='check1')['created'], 1)
+        self.assertEqual(self.history([line])['skipped'], 1)
+        self.assertEqual((Payment.objects.count(), BankMatch.objects.count(), StockMove.objects.count()), (1, 1, 1))
+        archived = self.clients['admin'].get(path, {'state': 'settled'}).data['results'][0]
+        self.assertEqual((archived['entry'], archived['balance']), (e.pk, '0.00'))
+
+    def test_history_multi_project_bank_reuse_and_stale_plan(self):
+        a = self.project.entries.get(kind='receivable')
+        b = self.active_project().entries.get(kind='receivable')
+        bank = self.history_bank('1000')
+        rows = [{'entry': e.pk, 'bank': bank.pk, 'amount': s} for e, s in [(a, '350'), (b, '650')]]
+        self.request('finance', 'entries/history-preview/', {'items': [rows[0]] * 2}, 400)
+        self.request('finance', 'entries/history-preview/', {'items': [rows[0], {**rows[1], 'amount': '651'}]}, 409)
+        old = self.history(rows, preview=True)
+        self.assertEqual(self.history(rows)['created'], 2)
+        self.request(
+            'finance', 'entries/history-confirm/', {'items': rows, 'token': old['token'], 'reason': '提交过期内容'}, 409
+        )
+        self.assertEqual(self.history(rows)['skipped'], 2)
+        self.assertEqual(banking.remaining(bank), 0)
+        self.assertEqual(finance.paid(a), 350)
+        self.assertEqual(finance.paid(b), 650)
+        self.assertEqual(Payment.objects.count(), 2)
+
+    def test_history_manual_registration_is_matched_even_if_settled(self):
+        e = self.project.entries.get(kind='receivable')
+        bank = self.history_bank('10000')
+        self.request(
+            'finance',
+            f'entries/{e.pk}/pay/',
+            {
+                'amount': '10000',
+                'date': TODAY,
+                'method': 'bank',
+                'account': bank.account,
+                'reference': bank.reference,
+            },
+        )
+        # 查询含不同往来单位时，已登记款项也必须用它自身的户名核对。
+        payable = self.purchase_entry()
+        Entry.objects.filter(pk=payable.pk).update(due_date=e.due_date + timedelta(days=5))
+        result = self.clients['finance'].get('/api/business/entries/history-review/', {'state': 'suggested'})
+        self.assertEqual(result.data['results'][0]['bank']['payment'], Payment.objects.get().pk)
+        rows = [{'entry': e.pk, 'bank': bank.pk, 'amount': '10000'}]
+        self.assertEqual(self.history(rows), {'created': 0, 'matched': 1, 'skipped': 0})
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertEqual(banking.remaining(bank), 0)
+
+    def test_history_ambiguity_cash_reimport_and_atomic_failure(self):
+        e = self.project.entries.get(kind='receivable')
+        b = self.history_bank('10000')
+        self.history_bank('10000', ref='ANOTHER')
+        url = '/api/business/entries/history-review/'
+        self.assertEqual(self.clients['finance'].get(url, {'state': 'suggested'}).data['count'], 0)
+        self.assertEqual(self.clients['finance'].get(url, {'state': 'ambiguous'}).data['count'], 1)
+        cash = {'entry': e.pk, 'reference': 'CASH-1', 'date': TODAY, 'amount': '25'}
+        rows = [cash, {'entry': e.pk, 'bank': b.pk, 'amount': '300'}]
+        data = self.history(rows, preview=True)
+        with patch.object(banking, 'match', side_effect=Conflict('并发变化')):
+            self.request(
+                'finance', 'entries/history-confirm/', {'items': rows, 'token': data['token'], 'reason': '复核'}, 409
+            )
+        self.assertFalse(Payment.objects.exists())
+        self.assertEqual(self.history([cash])['created'], 1)
+        self.assertEqual(self.history([cash])['skipped'], 1)
+        self.assertEqual(finance.balance(e), 9975)
+        self.request('finance', 'entries/history-preview/', {'items': [{**cash, 'amount': '26'}]}, 409)
+
     def test_create_takes_one_snapshot_and_inserts_once(self):
         entry = self.purchase_entry()
         with (
@@ -910,6 +1015,36 @@ class ReconciliationTests(BusinessFixtures, TestCase):
 class BankReferenceConcurrencyTests(BusinessFixtures, TransactionTestCase):
     def setUp(self):
         self.setup_business()
+
+    def test_history_reconcile_two_operators_cannot_pay_twice(self):
+        from apps.business.services import finance_history
+
+        e = self.active_project().entries.get(kind='receivable')
+        b = BankRecord.objects.create(
+            account='B-2', reference='M', date=TODAY, amount=100, counterparty=self.customer.name, reason='银行'
+        )
+        items = [{'entry': e.pk, 'bank': b.pk, 'amount': '100'}]
+        barrier = Barrier(2)
+
+        def run(role):
+            close_old_connections()
+            try:
+                actor = self.users[role]
+                token = finance_history.reconcile(actor, None, {'items': items})['token']
+                barrier.wait(timeout=10)
+                try:
+                    finance_history.reconcile(
+                        actor, str(uuid.uuid4()), {'items': items, 'token': token, 'reason': '核实'}, confirm=True
+                    )
+                    return 200
+                except Conflict:
+                    return 409
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(run, ['admin', 'finance'])), [200, 409])
+        self.assertEqual((Payment.objects.count(), BankMatch.objects.count()), (1, 1))
 
     def test_concurrent_bank_creation_serializes_and_rejects_duplicate(self):
         barrier = Barrier(2)

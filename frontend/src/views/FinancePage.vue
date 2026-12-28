@@ -5,6 +5,7 @@ import ModulePage from '../components/ModulePage.vue'
 import ResourcePanel from '../components/ResourcePanel.vue'
 import ModuleTabs from '../components/ModuleTabs.vue'
 import { can, reports } from '../session'
+import FinanceHistory from '../components/FinanceHistory.vue'
 import FinanceTotals from '../components/FinanceTotals.vue'
 import FourFlowPanel from '../components/FourFlowPanel.vue'
 import CashflowForecastPanel from '../components/CashflowForecastPanel.vue'
@@ -34,6 +35,7 @@ watch(
 const helpOpen = typeof window === 'undefined' || !window.matchMedia?.('(max-width: 600px)').matches
 const tabs = computed(() => [
   { key: 'entries', label: '应收应付与费用', resources: ['entries'] },
+  ...(can(['admin', 'finance']) ? [{ key: 'history', label: '历史接续' }] : []),
   { key: 'four-flow', label: '四流合一进度' },
   ...(can(['admin', 'finance']) || reports() ? [{ key: 'cashflow', label: '现金流预测' }] : []),
   { key: 'reconciliations', label: '付款与退款对账', resources: ['reconciliations'] },
@@ -67,6 +69,9 @@ const tabs = computed(() => [
           :revision="revision"
           @changed="refresh"
         />
+      </template>
+      <template #history>
+        <FinanceHistory :project-id="projectId" :revision="revision" @changed="refresh" />
       </template>
       <template #four-flow>
         <FourFlowPanel mode="finance" :project-id="projectId" :revision="revision" />

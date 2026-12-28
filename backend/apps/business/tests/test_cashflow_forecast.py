@@ -63,6 +63,61 @@ class CashflowForecastTests(APITestCase):
             res = self.client.get('/api/business/entries/cashflow-forecast/', {'horizon': 30})
             self.assertEqual(res.status_code, 403)
 
+    def test_expired_plans_and_fully_prepaid_purchase_are_not_projected_again(self):
+        today = timezone.localdate()
+        Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='过期待触发',
+            amount=Decimal('240'),
+            due_date=today - timedelta(days=1),
+            trigger='all_accepted',
+        )
+        po = PurchaseOrder.objects.create(
+            code='PAID',
+            project=self.project,
+            supplier=self.supplier,
+            status='approved',
+            payment_term='cash',
+            due_date=today,
+        )
+        PurchaseLine.objects.create(purchase=po, item=self.item, quantity=2, unit_price=100)
+        e = Entry.objects.create(
+            project=self.project, purchase=po, kind='payable', title='全额预付', amount=200, due_date=today
+        )
+        Payment.objects.create(entry=e, amount=200, date=today)
+        f = forecast(self.finance)
+        self.assertEqual(f['stale_pending'], {'count': 1, 'amount': '240.00'})
+        self.assertEqual(f['summary']['pending_inflow'], '0.00')
+        self.assertEqual(f['summary']['committed_po_outflow'], '0.00')
+        self.assertEqual(f['overdue']['receivable'], '0.00')
+
+    def test_health_distinguishes_unknown_opening_future_records_and_missing_business_data(self):
+        from apps.business.services.reports import data_health
+
+        today = timezone.localdate()
+        BankAccount.objects.create(account='bank1', opening_balance=100, opening_date=today - timedelta(days=7))
+        BankAccount.objects.create(account='bank2')
+        for days, value in [(0, -20), (1, 250)]:
+            BankRecord.objects.create(
+                account='bank1',
+                date=today + timedelta(days=days),
+                amount=value,
+                reference=f'bank-{days}',
+                counterparty='客户',
+                reason='流水',
+            )
+        f = forecast(self.finance)
+        self.assertFalse(f['opening_cash']['complete'])
+        self.assertEqual(f['opening_cash']['amount'], '80.00')
+        health = data_health(today)
+        self.assertIsNone(health['balance'])
+        issues = {row['key']: row for row in health['issues']}
+        self.assertEqual(issues['out']['amount'], '20.00')
+        self.assertTrue({'payroll', 'opening', 'expenses'}.issubset(issues))
+        BankAccount.objects.filter(account='bank2').update(opening_balance=0, opening_date=today)
+        self.assertEqual(data_health(today)['balance'], '80.00')
+
     def test_invalid_horizon_returns_400(self):
         self.client.force_authenticate(self.finance)
         res = self.client.get('/api/business/entries/cashflow-forecast/', {'horizon': 45})

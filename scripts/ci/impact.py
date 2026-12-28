@@ -273,6 +273,8 @@ MODULE_FILES = {
         'four_flow',
         'CashflowForecastPanel',
         'cashflow_forecast',
+        'finance_history',
+        'FinanceHistory',
         'business-date',
     ),
     'masterdata': (

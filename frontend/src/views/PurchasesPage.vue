@@ -67,6 +67,10 @@ const tabs = computed(() => [
           <template #listTools>
             <div v-if="can(['admin', ...BUYER_ROLES, 'purchase_manager'])" class="toolbar">
               <span class="muted">跨项目分批导入时，采购单号每次填写同一原 PO，无需加后缀。</span>
+              <details><summary>往年项目保修补买如何录入？</summary>
+                <p>在采购订单导入原项目编号、实际采购单号和下单日期。超 BOM 请写保修补买原因。已结项先由项目经理重新打开。</p>
+                <p>审批收货后，在原项目「交付与售后」关联已验收批次创建售后任务，仓管凭任务领料。已入库不再导入，避免重复计算库存和成本。</p>
+              </details>
               <el-button link type="primary" :loading="loading" @click="reviewHistory">核对历史后缀单</el-button>
               <span v-if="feedback" role="status">{{ feedback }}</span>
             </div>

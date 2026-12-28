@@ -4,18 +4,20 @@ from datetime import timedelta
 from decimal import Decimal
 
 from dateutil.relativedelta import relativedelta
-from django.db.models import Max, Q, Sum
+from django.db.models import Count, Max, Q, Sum
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 from rest_framework import serializers
 
 from ..models import (
+    BankRecord,
     CompanyExpense,
     Entry,
     HRPayrollItem,
     HRPayrollPeriod,
     Payment,
     Project,
+    PurchaseOrder,
     SalesOrder,
     Stock,
 )
@@ -38,6 +40,85 @@ def _margin_pct(contract, cost_val):
     if contract <= ZERO:
         return None
     return str(rounded((contract - cost_val) * HUNDRED / contract))
+
+
+def data_health(today):
+    """全公司只读检查，不返回银行账号、人员或单据内容。"""
+    from .bank_accounts import coverage
+    from .banking import with_remaining
+    from .payment_terms import AWAITING_TRIGGER
+
+    balances, missing, stale, unknown, complete = coverage(today)
+    bank = BankRecord.objects.filter(void_reason='', date__lte=today)
+    last = bank.aggregate(last=Max('date'))['last']
+    issues = []
+
+    def add(key, label, count, action, amount=None):
+        if count:
+            issues.append(
+                {
+                    'key': key,
+                    'label': label,
+                    'count': count,
+                    'action': action,
+                    'amount': None if amount is None else str(rounded(amount)),
+                }
+            )
+
+    add('opening', '账户未填有效期初', len(missing), 'bank')
+    add('accounts', '未设置启用的银行账户', int(not balances and not missing), 'bank')
+    add('unlisted', '流水账户未启用或未建档', unknown, 'bank')
+    add('coverage', '账户余额依据早于昨天', stale, 'bank')
+    if not last or last < today.replace(day=1):
+        add('currency', '本月尚无有效银行流水', 1, 'bank')
+    for incoming, label in [(True, '收入'), (False, '支出')]:
+        subset = bank.filter(amount__gt=0) if incoming else bank.filter(amount__lt=0)
+        pending = with_remaining(subset).filter(net_remaining__gt=0).aggregate(n=Count('pk'), s=Sum('net_remaining'))
+        add('in' if incoming else 'out', '银行' + label + '待认领', pending['n'], 'bank', pending['s'])
+    open_items = with_balances(Entry.objects.filter(cancelled=False).exclude(project__status='cancelled'))
+    overdue = open_items.filter(kind='receivable', due_date__lt=today).filter(AWAITING_TRIGGER)
+    add('pending', '预计日已过、未触发回款', overdue.count(), 'entries')
+    unpaid = open_items.filter(kind='payable', purchase__status__in=['received', 'partial'], net_paid=0)
+    add('history', '已收货或部分收货、尚无净付款', unpaid.count(), 'history')
+    po = PurchaseOrder.objects.filter(status__in=['approved', 'partial']).exclude(project__status='cancelled')
+    add('late', '超过计划交期仍未收齐', po.filter(due_date__lt=today).count(), 'purchases')
+    add(
+        'missing_entry',
+        '在途采购缺有效应付，预测待核',
+        po.filter(Q(entry__isnull=True) | Q(entry__cancelled=True) | Q(entry__is_deleted=True)).count(),
+        'entries',
+    )
+    first = today.replace(day=1)
+    start = first - relativedelta(months=3)
+    if not HRPayrollPeriod.objects.filter(
+        status='paid', month__gte=start.strftime('%Y-%m'), month__lte=today.strftime('%Y-%m')
+    ).exists():
+        add('payroll', '近期缺少已发工资记录', 1, 'payroll')
+    months = (
+        CompanyExpense.objects.filter(cancelled=False, date__gte=start, date__lt=first).dates('date', 'month').count()
+    )
+    add('expenses', '近三个完整月缺公司费用的月份', 3 - months, 'expenses')
+    # 只提示已有项目消耗迹象却没有登记人工的项目，避免把所有在执行项目当成异常。
+    from ..models import StockMove, TimeEntry
+
+    issued = StockMove.objects.filter(kind='issue', project_id__isnull=False).values('project_id')
+    labor = TimeEntry.objects.filter(task__project_id__isnull=False).values('task__project_id')
+    costs = Project.objects.filter(
+        pk__in=issued,
+        is_stock_pool=False,
+        status__in=['active', 'delivering', 'warranty'],
+        sale__status='signed',
+        sale__is_deleted=False,
+    ).exclude(pk__in=labor)
+    add('cost', '已领料但未登记工时的签约项目', costs.count(), 'projects')
+    return {
+        'issues': issues,
+        'as_of': str(today),
+        'last_bank_date': str(last or ''),
+        'accounts': len(balances) + len(missing),
+        'complete': complete,
+        'balance': str(rounded(sum((r['balance'] for r in balances), ZERO))) if complete else None,
+    }
 
 
 def company_overview(today=None):
@@ -123,7 +204,11 @@ def company_overview(today=None):
 
     receipts_by_m = {}
     payments_by_m = {}
-    for p_date, kind, amt in Payment.objects.filter(date__gte=range_start).values_list('date', 'entry__kind', 'amount'):
+    for p_date, kind, amt in (
+        Payment.objects.filter(date__gte=range_start, date__lte=today)
+        .exclude(method__in=['bank_acceptance', 'commercial_acceptance'])
+        .values_list('date', 'entry__kind', 'amount')
+    ):
         key = p_date.strftime('%Y-%m')
         if kind == 'receivable':
             receipts_by_m[key] = receipts_by_m.get(key, ZERO) + amt
@@ -145,9 +230,9 @@ def company_overview(today=None):
         payroll_emp_by_m[key] = payroll_emp_by_m.get(key, ZERO) + (row['employer'] or ZERO)
 
     comp_exp_by_m = {}
-    for e_date, amt in CompanyExpense.objects.filter(cancelled=False, date__gte=range_start).values_list(
-        'date', 'amount'
-    ):
+    for e_date, amt in CompanyExpense.objects.filter(
+        cancelled=False, date__gte=range_start, date__lte=today
+    ).values_list('date', 'amount'):
         key = e_date.strftime('%Y-%m')
         comp_exp_by_m[key] = comp_exp_by_m.get(key, ZERO) + amt
 
@@ -171,6 +256,7 @@ def company_overview(today=None):
         )
 
     return {
+        'health': data_health(today),
         'backlog_count': backlog_count,
         'backlog_amount': str(rounded(backlog_amount)),
         'quoted_pipeline_count': quoted_count,

@@ -1,12 +1,16 @@
 import hashlib
+import io
 import re
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
+from openpyxl import Workbook
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User
@@ -24,7 +28,7 @@ from apps.business.models import (
     Task,
     TimeEntry,
 )
-from apps.business.services import execution
+from apps.business.services import execution, transfers
 from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt, AuditLog
 from apps.core.permissions import MONEY_READERS
@@ -1010,6 +1014,74 @@ class ExecutionTests(ExecutionFixtures, TestCase):
                 {**payload, 'date': tomorrow.isoformat(), 'fee': '0'},
                 status=400,
             )
+
+    def test_prior_year_delivery_warranty_purchase_and_issue_is_service_cost(self):
+        previous = date.fromisoformat(TODAY) - timedelta(days=300)
+        with (
+            freeze_today(previous),
+            patch('apps.business.tests.test_commercial_chain.TODAY', previous.isoformat()),
+            patch('apps.business.tests.test_execution.TODAY', previous.isoformat()),
+        ):
+            project = self.ready_project(warranty=24)
+            stock = self.stock_and_issue(project)
+            delivery = self.deliver(project)
+            self.accept(delivery)
+        task = self.post(
+            'manager',
+            f'projects/{project.pk}/service/',
+            {
+                'delivery': delivery.pk,
+                'date': TODAY,
+                'title': '保内换件',
+                'assignee': self.users['member'].pk,
+            },
+        )['id']
+        row = {
+            'group': 'W1',
+            'project': project.code,
+            'supplier': self.supplier.code,
+            'item': self.item.code,
+            'quantity': '1',
+            'unit_price': '100',
+            'order_date': TODAY,
+            'due_date': TODAY,
+            'over_bom_reason': '原项目质保补买',
+        }
+        columns = transfers.SCHEMAS['purchases'][1]
+        book = Workbook()
+        book.active.append([label for label, _ in columns])
+        book.active.append([row.get(key, '') for _, key in columns])
+        stream = io.BytesIO()
+        book.save(stream)
+        preview = self.clients['purchaser'].post(
+            '/api/business/purchases/import-file/',
+            {'file': SimpleUploadedFile('warranty.xlsx', stream.getvalue())},
+            format='multipart',
+        )
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertTrue(preview.data['can_import'], preview.data)
+        self.assertFalse(PurchaseOrder.objects.filter(project=project).exists())
+        self.post('purchaser', 'purchases/import-confirm/', {'token': preview.data['token']})
+        po = PurchaseOrder.objects.get(project=project)
+        self.post('purchaser', f'purchases/{po.pk}/submit/')
+        self.post('manager', f'purchases/{po.pk}/approve/')
+        self.post(
+            'warehouse',
+            f'purchases/{po.pk}/receive/',
+            {'lines': [{'line': po.lines.get().pk, 'quantity': '1'}], 'reason': '保修采购收货'},
+        )
+        self.post(
+            'warehouse',
+            'stocks/issue/',
+            {'project': project.pk, 'stock': stock.pk, 'task': task, 'quantity': '1', 'reason': '保修领料'},
+        )
+        move = StockMove.objects.get(kind='issue', task_id=task)
+        self.assertEqual(move.project_id, project.pk)
+        self.assertEqual(project.entries.filter(kind='payable').count(), 1)
+        self.assertEqual(project.entries.filter(kind='receivable').count(), 1)
+        from apps.business.services.finance import costs
+
+        self.assertEqual(Decimal(costs([project.pk])[project.pk]['service_total']), 100)
 
     def test_in_warranty_chargeable_service_requires_non_warranty_reason(self):
         project = self.ready_project()

@@ -338,6 +338,14 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - `GET /documents/?sale=ID`、`?purchase=ID` 读取单据附件；`?project=ID` 按原关联汇总项目及其销售、采购附件，签约后自动可见，不复制文件。序列化的 `project` 为实际所属项目，`sale/purchase/source` 标明来源。列表、元数据导出和下载共用权限过滤。
 - 补充协议可关联当前销售单上传的合同或原项目合同，不接受采购合同。财务凭证继续沿用原项目附件流程。
 
+## 历史接续与经营数据检查
+
+- 财务、管理员通过 `GET /api/business/entries/history-review/` 读取原有应收、应付，不新建结转单。可传 project、search、cutoff、page 和 state（open / settled / suggested / ambiguous / unreceived / all），每页 50 条。日期按采购下单日、签约日或款项到期日筛选，收付余额反映当前净额。结清留档是查询条件，冲销后重新计算。
+- 候选先在公司范围比对户名、方向和金额，再筛选项目及分页。有手工登记先核对本方账户与原流水号。未核实、作废和未来流水不提供候选。同名同额有歧义、项目不符或部分分摊时提示复核。推荐本身不记账。
+- `POST /api/business/entries/history-preview/` 传可选 project 以及 1 至 100 行 items。每行填款项 entry、正金额 amount、银行流水 bank，新增采购付款需提供已确认的 reconciliation。仅真实现金可用 date、reference 代替 bank。返回逐行计划和绑定操作人、项目与计划的 15 分钟 token。
+- `POST /api/business/entries/history-confirm/` 原样提交明细、项目、token 和核对依据 reason，沿用幂等键、锁、对账、银行匹配与原收付款规则。余额或计划变化拒绝确认，任一行失败整批回滚。返回 created、matched、skipped。已匹配的相同款项与流水按金额核对后跳过，原登记只匹配，现金按同一款项的原凭证核对。无自动清账或批量改写原记录。
+- 经营报表 company.health 按全公司检查账户覆盖、未认领收支、往来及成本资料，不返回银行明细。资金预测 opening_cash.complete 标明是否适合自动带入，stale_pending 单列预计日期已过的未触发应收。缺期初、余额依据早于昨日或存在未归入启用账户的流水时请人工核实。已收部分与在途共用同一应付余额，承兑收付不计入经营现金收支趋势。
+
 ## 业务对账与银行核对
 
 - `reconciliations/` 财务/管理员 POST `entry/kind/counterparty_balance/approved_amount/basis?/document?/reason?`，kind 为 settlement/prepayment/refund；金额按两位小数字符串，退款对方余额为负数。生成 DZ 编号及原业务快照（发起说明选填，缺省“发起对账”）；列表与详情另返回只读 `created_by`；原业务快照 `snapshot` 只在详情和导出中返回，列表不带；GET 列表和详情仅金额可读角色，支持 `entry/entry__project/status/kind` 筛选及原导出入口。

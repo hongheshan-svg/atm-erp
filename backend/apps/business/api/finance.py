@@ -19,7 +19,7 @@ from ..serializers import (
     EntrySerializer,
     PaymentSerializer,
 )
-from ..services import finance
+from ..services import finance, finance_history
 from ..services.payment_terms import with_sources
 from .common import ImportableMixin, ReadView, key
 
@@ -76,6 +76,18 @@ class EntryView(ImportableMixin, ReadView):
         from ..services.cashflow_forecast import forecast
 
         return Response(forecast(request.user, request.query_params))
+
+    @action(detail=False, methods=['get'], url_path='history-review')
+    def history_review(self, request):
+        return Response(finance_history.review(request.user, request.query_params))
+
+    @action(detail=False, methods=['post'], url_path='history-preview')
+    def history_preview(self, request):
+        return Response(finance_history.reconcile(request.user, None, request.data))
+
+    @action(detail=False, methods=['post'], url_path='history-confirm')
+    def history_confirm(self, request):
+        return Response(finance_history.reconcile(request.user, key(request), request.data, confirm=True))
 
     @action(detail=False, methods=['post'])
     def expense(self, request):

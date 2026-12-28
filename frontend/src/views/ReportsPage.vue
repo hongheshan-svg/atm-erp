@@ -16,7 +16,14 @@ import StatusBadge from '../components/StatusBadge.vue'
 import ReportCharts from '../components/ReportCharts.vue'
 import CashflowForecastPanel from '../components/CashflowForecastPanel.vue'
 import WeeklyReport from '../components/WeeklyReport.vue'
-import { reports } from '../session'
+import { can, reports } from '../session'
+
+function healthLink(action: string) {
+  if (action === 'projects' || action === 'purchases') return '/' + action
+  if (!can(['admin', 'finance'])) return ''
+  if (action === 'payroll') return '/hr?section=payroll'
+  return '/finance?section=' + action
+}
 
 const data = ref<Row | null>(null)
 // 逾期账龄是全公司口径，与项目筛选无关：只在进入页面和点「刷新」时取，筛选不重复计算。
@@ -90,6 +97,21 @@ watch(pageSize, () => load())
   <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
   <p v-if="loading" role="status">正在汇总经营数据…</p>
   <template v-if="data">
+    <section v-if="data.company?.health" class="panel report-health" aria-label="数据健康检查">
+      <h2>数据健康检查 · 全公司</h2>
+      <p>银行流水截至 {{ data.company.health.last_bank_date || '暂无记录' }} · 启用账户 {{ data.company.health.accounts }} 个 ·
+        银行推算余额 <strong>{{ data.company.health.complete ? money(data.company.health.balance, { currency: true }) : '待核实' }}</strong>
+      </p>
+      <details v-if="data.company.health.issues.length" open>
+        <summary>有 {{ data.company.health.issues.length }} 项需核对，毛利和现金流仅供参考</summary>
+        <ul><li v-for="item in data.company.health.issues" :key="item.key">
+          <component :is="healthLink(item.action) ? 'router-link' : 'span'" :to="healthLink(item.action)">
+            {{ item.label }} · {{ item.count }}<template v-if="item.amount != null">（{{ money(item.amount, { currency: true }) }}）</template>
+          </component>
+        </li></ul>
+      </details>
+      <small v-else>当前规则未发现异常，仍需核对银行对账单。</small>
+    </section>
     <section v-if="data.company" class="panel cockpit-strip" aria-label="公司经营驾驶舱">
       <header class="panel-heading"><h2>公司级经营驾驶舱</h2><small class="muted">全公司汇总（独立于下方项目筛选）</small></header>
       <div class="cockpit-kpis">
@@ -100,6 +122,7 @@ watch(pageSize, () => load())
       </div>
       <details v-if="data.company.monthly_trend?.length" class="cockpit-trend">
         <summary>近 6 个月签单与现金收支趋势</summary>
+        <p class="muted">仅统计已登记收付款、实发工资和公司费用，剔除承兑收付。未认领银行流水不会再次加总，未登记月份的零值不代表没有收支。</p>
         <BusinessTable label="近6个月趋势" :data="data.company.monthly_trend" size="small" stripe>
           <el-table-column prop="month" label="月份" width="90" />
           <el-table-column label="新签合同" align="right"><template #default="{ row }">{{ money(row.signed) }}</template></el-table-column>
@@ -141,6 +164,9 @@ watch(pageSize, () => load())
   <CashflowForecastPanel v-if="data?.company" :compact="true" />
 </template>
 <style scoped>
+.report-health { margin-bottom: 14px; }
+.report-health summary { color: #935112; cursor: pointer; }
+.report-health ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 8px 20px; padding-left: 20px; }
 .report-detail { padding: 12px 24px; line-height: 1.8; }
 .report-filters { padding: 16px 20px; margin-bottom: 12px; }
 .report-filters form { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }

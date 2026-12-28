@@ -173,7 +173,10 @@ def forecast(user, params=None, *, today=None):
         .order_by('due_date', 'pk')
     )
 
-    po_prepaid_excess = {}
+    # 已收货部分只走到期批次。剩余应付才可分给在途，含全额预付、反审与退货。
+    po_remaining = {}
+    stale_pending = ZERO
+    stale_count = 0
 
     for entry in open_entries:
         bal = entry.amount - entry.credit_amount - entry.net_paid
@@ -184,11 +187,6 @@ def forecast(user, params=None, *, today=None):
         elif project and project.customer_id:
             partner_name = project.customer.name
         entry_path = f'/projects/{project.pk}?tab=finance' if project else '/finance?section=entries'
-
-        if entry.purchase_id and entry.kind == 'payable' and bal > ZERO:
-            excess = payment_terms.prepaid_excess(entry)
-            if excess > ZERO:
-                po_prepaid_excess[entry.purchase_id] = po_prepaid_excess.get(entry.purchase_id, ZERO) + excess
 
         # 负余额：应收负余额=待退客户款（流出），应付/费用负余额=待收供应商退款（流入）
         if bal < ZERO:
@@ -272,7 +270,10 @@ def forecast(user, params=None, *, today=None):
         if project and project.status == 'cancelled':
             continue
 
-        for slot in payment_terms.schedule(entry):
+        slots = payment_terms.schedule(entry)
+        if entry.purchase_id and entry.kind == 'payable':
+            po_remaining[entry.purchase_id] = max(ZERO, bal - sum((s['amount'] for s in slots), ZERO))
+        for slot in slots:
             due = slot['due_date']
             amt = slot['amount']
             pending = bool(slot.get('pending'))
@@ -281,24 +282,9 @@ def forecast(user, params=None, *, today=None):
             if entry.kind == 'receivable':
                 if due < today:
                     if pending:
-                        # 尚未触发起算事件但预计日期已过：放进第 1 周待触发预计回款，不虚增已逾期确定应收
-                        bucket = weeks[0]
-                        bucket['pending_inflow'] += amt
-                        bucket['items'].append(
-                            {
-                                'direction': 'in',
-                                'kind': 'receivable_pending',
-                                'kind_label': '待触发预计回款',
-                                'due_date': due.isoformat(),
-                                'title': entry.title,
-                                'project': entry.project_id,
-                                'project_code': project.code if project else '',
-                                'partner_name': partner_name,
-                                'amount': amt,
-                                'pending': True,
-                                'path': entry_path,
-                            }
-                        )
+                        # 过期的预计日不是新的回款承诺，单列待重排，不能滚入首周。
+                        stale_pending += amt
+                        stale_count += 1
                     else:
                         overdue_receivable += amt
                         overdue_items.append(
@@ -384,7 +370,9 @@ def forecast(user, params=None, *, today=None):
         .order_by('due_date', 'pk')
     )
     for po in open_pos:
-        prepaid_left = po_prepaid_excess.get(po.pk, ZERO)
+        available = po_remaining.get(po.pk, ZERO)
+        if available <= ZERO:
+            continue
         po_slots = []
         for line in po.lines.all():
             net_ordered = rounded((line.quantity + line.replace_quantity - line.cancelled_quantity) * line.unit_price)
@@ -400,11 +388,10 @@ def forecast(user, params=None, *, today=None):
             po_slots.append((maturity, unreceived))
         po_slots.sort(key=lambda pair: pair[0])
         grouped = {}
-        for maturity, unreceived in po_slots:
-            if prepaid_left > ZERO:
-                used = min(prepaid_left, unreceived)
-                prepaid_left -= used
-                unreceived -= used
+        # 预付抵最早批次。由末批往前分配未付金额，任一 PO 的预测不超过剩余应付。
+        for maturity, unreceived in reversed(po_slots):
+            unreceived = min(unreceived, available)
+            available -= unreceived
             if unreceived <= ZERO:
                 continue
             grouped[maturity] = grouped.get(maturity, ZERO) + unreceived
@@ -593,9 +580,9 @@ def forecast(user, params=None, *, today=None):
     total_inflow = total_confirmed_in + total_pending_in
     total_outflow = total_payable_out + total_committed_out + total_payroll_out + total_company_out
 
-    from .bank_accounts import projected_balances
+    from .bank_accounts import coverage
 
-    balances, missing_accounts = projected_balances()
+    balances, missing_accounts, _, _, complete = coverage(today)
     opening_cash = {
         # 期初可用资金建议值：各启用账户「期初余额 + 之后流水」之和；前端带入输入框，财务仍可改。
         'amount': _money(sum((row['balance'] for row in balances), ZERO)) if balances else None,
@@ -616,7 +603,11 @@ def forecast(user, params=None, *, today=None):
     return {
         'generated_at': timezone.localtime().isoformat(),
         'as_of': today.isoformat(),
-        'opening_cash': opening_cash,
+        'opening_cash': {
+            **opening_cash,
+            'complete': complete,
+        },
+        'stale_pending': {'count': stale_count, 'amount': _money(stale_pending)},
         'on_hand_bills': {
             'total': _money(bill_snap['on_hand_total']),
             'bank': _money(bill_snap['on_hand_bank']),

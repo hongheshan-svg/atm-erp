@@ -70,6 +70,17 @@ function mountPage(stubs: Record<string, Component>) {
 }
 
 describe('经营报表', () => {
+  it('未补齐期初时显示核对原因，隐藏部分账户的推算金额', async () => {
+    const health = { accounts: 2, balance: '98765.00', complete: false, issues: [{ key: 'opening', label: '账户未填有效期初', count: 1, action: 'bank' }] }
+    vi.mocked(read).mockResolvedValue({ ...payload, company: { health } })
+    const wrapper = mountPage(tableStubs)
+    await flushPromises()
+    const check = wrapper.get('[aria-label="数据健康检查"]').text()
+    expect(check).toContain('待核实')
+    expect(check).toContain('账户未填有效期初 · 1')
+    expect(check).not.toContain('98,765')
+    wrapper.unmount()
+  })
   it('项目状态与项目列表共用执行阶段，不再出现草稿和已报价', async () => {
     vi.mocked(read).mockResolvedValue(payload)
     const wrapper = mountPage(tableStubs)

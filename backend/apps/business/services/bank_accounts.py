@@ -7,6 +7,7 @@
 import re
 
 from django.db.models import Max, Sum
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.actions import perform
@@ -133,18 +134,31 @@ def set_opening(obj, data):
     obj.opening_date = day(data, 'opening_date')
 
 
-def projected_balances(accounts=None):
+def coverage(today):
+    accounts = list(BankAccount.objects.filter(is_active=True))
+    balances, missing = projected_balances(accounts, today=today)
+    bank = BankRecord.objects.filter(void_reason='', date__lte=today)
+    stale = sum(row['as_of'] < today - timezone.timedelta(days=1) for row in balances)
+    unknown = bank.exclude(account__in=[a.account for a in accounts]).values('account').distinct().count()
+    complete = bool(balances) and not missing and not stale and not unknown
+    return balances, missing, stale, unknown, complete
+
+
+def projected_balances(accounts=None, *, today=None):
     """按「期初余额 + 余额日期之后的有效流水」推算各账户当前余额；未填期初的账户列入 missing。
 
     流水金额带方向（到账为正、出账为负），作废流水不计。余额日期当日的流水视为已含在期初余额中。
     """
+    today = today or timezone.localdate()
     accounts = list(accounts if accounts is not None else BankAccount.objects.filter(is_active=True))
     rows, missing = [], []
     for account in accounts:
-        if account.opening_balance is None or account.opening_date is None:
+        if account.opening_balance is None or account.opening_date is None or account.opening_date > today:
             missing.append(describe(account.account, account.bank, account.alias))
             continue
-        later = BankRecord.objects.filter(account=account.account, void_reason='', date__gt=account.opening_date)
+        later = BankRecord.objects.filter(
+            account=account.account, void_reason='', date__gt=account.opening_date, date__lte=today
+        )
         totals = later.aggregate(net=Sum('amount'), last=Max('date'))
         rows.append(
             {
