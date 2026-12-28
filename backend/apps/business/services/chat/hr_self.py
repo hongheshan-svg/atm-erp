@@ -70,7 +70,7 @@ def _step_text(step):
 def my_progress_summary(user):
     """本人发起或参与的全部审批进度总览（复用工作台 approval_progress.mine）。"""
     data = approval_progress.mine(user)
-    items = data.get('items') or []
+    items = data.get('results') or []
     if not items:
         return '当前没有你发起或参与的在途/近期审批单。\n[打开工作台](/workbench)'
     lines = [f'**我的审批进度**（共 {len(items)} 项，展示前 {min(len(items), 10)} 项）']
@@ -85,7 +85,7 @@ def my_progress_summary(user):
         else:
             stage = '已通过'
         amount = f'｜¥{item["amount"]}' if item.get('amount') else ''
-        lines.append(f'{idx}. **{item["type_label"]}** {item["title"]}{amount}\n   {stage}')
+        lines.append(f'{idx}. **{item["kind"]}** {item["title"]}{amount}\n   {stage}')
     if len(items) > 10:
         lines.append(f'另有 {len(items) - 10} 项，请在工作台「审批进度」查看完整列表。')
     lines.append('[打开审批进度](/workbench)')

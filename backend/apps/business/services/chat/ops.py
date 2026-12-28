@@ -362,11 +362,11 @@ def expedite_summary(user, supplier_hint=''):
         offer(
             user,
             'expnote',
-            _once(user, 'expnote', first['purchase_id'], timezone.localdate().isoformat()),
+            _once(user, 'expnote', first['purchase'], timezone.localdate().isoformat()),
             f'登记催货记录：{sup["supplier_name"]}',
             f'采购单：{first["purchase_code"]}（共 {len(sup["lines"])} 行未到齐）\n点下方按钮可快速登记供应商回复。',
             buttons=[['ok', '登记催货记录', 1], ['no', '暂不登记', 2]],
-            payload={'purchase_id': first['purchase_id'], 'code': first['purchase_code']},
+            payload={'purchase_id': first['purchase'], 'code': first['purchase_code']},
             link='/purchases?section=expedite',
             again=True,
         )
