@@ -6,13 +6,23 @@ import uuid
 from django.utils import timezone
 
 from apps.core import ai
-from apps.core.permissions import OPERATION_ROLES, has_role, role, roles
+from apps.core.permissions import (
+    BUSINESS_FINANCE,
+    MANAGERS,
+    OPERATION_ROLES,
+    PURCHASERS,
+    WAREHOUSE,
+    has_role,
+    role,
+    roles,
+)
 
-from ...models import ChatItem
+from ...models import ChatItem, Delivery, PurchaseLine
 from ...task_milestones import AUTOMATIC
-from .. import ask_data
+from .. import ask_data, boss_approval
 from ..autopilot.base import child_key
-from . import actions, items, talk, watch
+from ..common import ZERO
+from . import actions, hr_self, items, ops, reconcile, reports, talk, watch
 
 # 企业微信模板卡片固定宽度：3/5/6 个按钮会按每行 3 个排版，4 字按钮会被截成“我的...”。
 # 导航卡片统一控制为 2 或 4 个按钮（每行 2 个），确保每个按钮文字完整可见。
@@ -70,13 +80,120 @@ QUESTIONS = {
 def home(user, task='', *, hint=''):
     # 固定 4 个按钮（2×2 排版）；当前角色已写在正文中，也可在「岗位帮助」或发送“我的角色”查看。
     third = button('AI 查数据', 'ask', 1) if ai.status()['ready'] else button('我的角色', 'role')
-    buttons = [button('我的待办', 'refresh', 1), button('我的任务', 'tasks_0'), third, button('岗位帮助', 'help_0')]
+    buttons = [button('我的待办', 'refresh', 1), button('岗位常用', 'quick', 1), third, button('岗位帮助', 'help_0')]
     return _card(
         user,
         task,
         'ERP 助手',
-        hint or identity(user) + '\n点卡片选择操作，也可直接发项目编号/名称、语音、照片或表格。',
+        hint or identity(user) + '\n点卡片选择操作，也可直接发单号/项目名、语音、照片或表格。',
         buttons,
+    )
+
+
+def quick(user, task=''):
+    """按当前岗位定制的 2×2 高频快捷菜单，免打字直达核心业务。"""
+    buttons = []
+    if boss_approval.is_boss(user):
+        buttons = [
+            button('审批进度', 'progress', 1),
+            button('今日日报', 'daily_report', 1),
+            button('假期工资条', 'my_hr'),
+            button('返回首页', 'home'),
+        ]
+    elif has_role(user, PURCHASERS):
+        buttons = [
+            button('待催货清单', 'expedite', 1),
+            button('缺料查单', 'shortage', 1),
+            button('审批进度', 'progress'),
+            button('返回首页', 'home'),
+        ]
+    elif has_role(user, WAREHOUSE):
+        buttons = [
+            button('隔离待检品', 'quarantine_list', 1),
+            button('我的任务', 'tasks_0', 1),
+            button('假期工资条', 'my_hr'),
+            button('返回首页', 'home'),
+        ]
+    elif has_role(user, BUSINESS_FINANCE):
+        buttons = [
+            button('自动对账', 'auto_reconcile', 1),
+            button('审批进度', 'progress', 1),
+            button('假期工资条', 'my_hr'),
+            button('返回首页', 'home'),
+        ]
+    elif has_role(user, MANAGERS):
+        buttons = [
+            button('我的任务', 'tasks_0', 1),
+            button('待验收项目', 'pending_accept', 1),
+            button('审批进度', 'progress'),
+            button('返回首页', 'home'),
+        ]
+    else:
+        buttons = [
+            button('我的任务', 'tasks_0', 1),
+            button('审批进度', 'progress', 1),
+            button('假期工资条', 'my_hr'),
+            button('返回首页', 'home'),
+        ]
+    return _card(
+        user,
+        task,
+        '岗位常用操作',
+        identity(user) + '\n点下方按钮直接办理或查询；也可直接发采购单号、项目号或“查库存 物料名”。',
+        buttons,
+    )
+
+
+def _text_card(user, task, title, text, link='/workbench', *, back='quick'):
+    plain = text.replace('**', '')
+    if len(plain) > items.SHORT:
+        plain = plain[:170].rpartition('\n')[0] + '\n更多详情请直接发送文字或点下方链接查看。'
+    return _card(user, task, title, plain, [button('岗位常用', back), button('返回首页', 'home')], link)
+
+
+def _quarantine_summary(user, task):
+    if not has_role(user, WAREHOUSE):
+        return quick(user, task)
+    lines = list(
+        PurchaseLine.objects.filter(purchase__status__in=['approved', 'partial'], pending_quantity__gt=ZERO)
+        .select_related('purchase__supplier', 'item')
+        .order_by('-updated_at')[:5]
+    )
+    if not lines:
+        return _text_card(
+            user, task, '隔离待检品', '当前没有待判定的隔离到货。', '/inventory?section=receipts&project=all'
+        )
+    text = '\n'.join(
+        f'• {l.purchase.original_po or l.purchase.code} {l.item.name} × {l.pending_quantity.normalize():f} {l.item.unit}'
+        for l in lines
+    )
+    return _card(
+        user,
+        task,
+        f'隔离待检品 · {len(lines)} 项',
+        text + '\n点“我的待办”可直接判定合格入库或退回供应商。',
+        [button('去待办判定', 'refresh', 1), button('返回首页', 'home')],
+        '/inventory?section=receipts&project=all',
+    )
+
+
+def _pending_accept_summary(user, task):
+    if not has_role(user, MANAGERS):
+        return quick(user, task)
+    rows = list(
+        Delivery.objects.filter(accepted_date=None, project__status='delivering', project__manager=user)
+        .select_related('project')
+        .order_by('shipped_date')[:5]
+    )
+    if not rows:
+        return _text_card(user, task, '待验收项目', '当前名下没有待客户验收的交付批次。', '/projects?section=projects')
+    text = '\n'.join(f'• {d.project.code} {d.project.name}（第{d.batch_no}批，发于 {d.shipped_date}）' for d in rows)
+    return _text_card(
+        user,
+        task,
+        f'待验收批次 · {len(rows)} 批',
+        text + '\n回复“项目名 验收通过”即可在企微直接登记终验收。',
+        '/projects?section=projects',
     )
 
 
@@ -242,6 +359,36 @@ def detail(user, task, pk, version, page, source):
 def navigate(user, task, key):
     if key == 'home':
         return home(user, task)
+    if key == 'quick':
+        return quick(user, task)
+    if key == 'progress':
+        return _text_card(user, task, '我的审批进度', hr_self.my_progress_summary(user), '/workbench')
+    if key == 'my_hr':
+        return _text_card(user, task, '我的假期与工资条', hr_self.my_hr_summary(user), '/hr?section=my')
+    if key == 'expedite':
+        return _text_card(user, task, '供应商催货清单', ops.expedite_summary(user), '/purchases?section=expedite')
+    if key == 'shortage':
+        return _text_card(
+            user, task, '待采购缺料', ops.request_shortage_buy(user, '缺料下单'), '/purchases?section=demand'
+        )
+    if key == 'quarantine_list':
+        return _quarantine_summary(user, task)
+    if key == 'pending_accept':
+        return _pending_accept_summary(user, task)
+    if key == 'auto_reconcile':
+        return _text_card(
+            user, task, '自动匹配流水/票据', reconcile.request(user, '自动匹配银行流水'), '/finance?section=bank'
+        )
+    if key == 'daily_report':
+        return _text_card(
+            user,
+            task,
+            '今日日报',
+            str(
+                reports.give(user, 'daily', timezone.localdate(), key=f'asked:daily:{timezone.localdate()}', again=True)
+            ),
+            '/reports',
+        )
     if key == 'ask':
         return questions(user, task)
     if key.startswith('query_'):

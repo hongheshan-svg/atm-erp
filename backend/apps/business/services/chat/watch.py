@@ -17,7 +17,7 @@ from .. import boss_approval, buy_kinds, expenses, hr, supply, workbench
 from ..autopilot import runner
 from ..autopilot.base import reason_of
 from ..task_supervision import supervisor_id
-from . import awards, costs, nodes, payments, punches, reminders, reports, shipping, slips, stocktakes
+from . import approvals, awards, costs, nodes, payments, punches, reminders, reports, shipping, slips, stocktakes
 from .actions import my_tasks, name_of, stamp
 from .items import offer, tidy
 
@@ -52,6 +52,7 @@ def run_for(person):
     now = timezone.localtime()
     for find in (
         _purchases,
+        approvals.ready,
         _drafts,
         awards.ready,
         _requests,

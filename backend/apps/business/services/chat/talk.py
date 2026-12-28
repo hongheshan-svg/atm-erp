@@ -121,6 +121,13 @@ HELP = (
     (APPROVERS, '**一起批**：日常单据全部批准'),
     (FINANCE, '**自动匹配流水 / 票据**：把确定的银行流水自动匹配了，或自动匹配承兑汇票 / 联合结算'),
     (FINANCE, '**AI 智能对账**：用 AI 智能对账（识别代付、简称、摘要语义与部分收付款）'),
+    (ALL_ROLES, '**我的假期与工资条**：发送“我的假期”“我的工资条”查本人年假/调休余额与已发工资条'),
+    (ALL_ROLES, '**我的审批进度**：发送“审批进度”查本人发起或参与的全部审批流当前节点与处理人'),
+    (ALL_ROLES, '**查单据与库存**：直接发项目号、采购单号、销售单号、报销单号，或“查库存 气缸”“查供应商 某某”'),
+    (MANAGERS, '**终验收与结项**：A 项目验收通过，A 项目结项'),
+    (PRODUCTION_MANAGERS, '**登记售后**：A 项目客户报修：气缸漏气'),
+    (PURCHASERS, '**催货与缺料下单**：说“催货”“催货 某供应商”“A 项目缺料下单”或“取消 PO123 未收余量”'),
+    (WAREHOUSE, '**文字收货与调拨**：PO123 全部到齐放主仓，或“把 主仓 的 5 个 气缸 调拨到 A-01”'),
     (ALL_ROLES, '**问操作**：审批到哪一步了，我按使用手册和公司技能告诉你'),
 )
 
@@ -152,18 +159,20 @@ def ask_again(text):
 
 def listen(user, words, before=()):
     """返回要回给本人的话；需要确认的另外建卡片。"""
-    from . import batch, customers, diagnose, finder, fixes, reconcile
+    from . import batch, customers, diagnose, finder, fixes, hr_self, ops, reconcile
 
     new = customers.SPOKEN.fullmatch(words.strip())
     if new:
         return customers.propose(user, new[1])
-    # 说得明白的不用经过 AI：查状态、撤销、一起批、一键自动匹配流水/票据、AI 智能对账、按编号/名称查项目。
+    # 说得明白的不用经过 AI：批量批、撤销、自动/AI 对账、假期工资条与审批进度、查状态、高频业务卡片、全单据直查。
     direct = (
         batch.spoken(user, words)
         or fixes.spoken(user, words)
         or reconcile.spoken_ai(user, words)
         or reconcile.spoken(user, words)
+        or hr_self.spoken(user, words)
         or diagnose.spoken(user, words)
+        or ops.spoken(user, words)
         or finder.spoken(user, words)
     )
     if direct:

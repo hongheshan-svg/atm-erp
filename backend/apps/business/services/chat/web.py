@@ -30,6 +30,7 @@ COUNT_EVERY = 10 * 60  # 没打开窗口时，十分钟找一次，角标才会�
 WHO = {'你是谁', '你好', '您好', '在吗', '你能帮我做什么', '你能做什么', '岗位助手是什么', '岗位助手怎么用'}
 BUYERS = PURCHASER_ROLES | {'purchase_manager'}
 IDEAS = (
+    (BUYERS, '催货清单'),
     (BUYERS, '怎么从 BOM 多选下单'),
     (BUYERS, '还没到货的采购明细，按交期排'),
     ({'warehouse'}, '怎么拍送货单收货'),
@@ -39,6 +40,7 @@ IDEAS = (
     ({'finance'}, '用 AI 智能对账'),
     ({'finance'}, '逾期没收的款有哪些'),
     ({'sales_manager'}, '怎么报价和签约'),
+    ({'manager', 'general_manager'}, '我的审批进度'),
     ({'manager', 'general_manager'}, '发货日期填错了怎么改'),
     ({'manager', 'general_manager'}, '周报'),
     ({'hr_admin'}, '怎么取企业微信考勤'),

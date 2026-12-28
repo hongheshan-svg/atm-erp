@@ -21,9 +21,26 @@ from apps.core.permissions import roles
 from ...models import ChatItem, ChatMessage
 from ..ask_data import current_reader
 from ..autopilot.base import reason_of
-from . import actions, binding, desk, dues, items, materials, outgoing, papers, reconcile, reports, returns, talk, watch
+from . import (
+    actions,
+    approvals,
+    binding,
+    desk,
+    dues,
+    hr_self,
+    items,
+    materials,
+    ops,
+    outgoing,
+    papers,
+    reconcile,
+    reports,
+    returns,
+    talk,
+    watch,
+)
 
-assert actions and dues and materials and reconcile and returns  # 导入时登记各种卡片
+assert actions and approvals and dues and hr_self and materials and ops and reconcile and returns  # 导入时登记各种卡片
 logger = logging.getLogger(__name__)
 FOLLOW = timedelta(minutes=10)
 OUTSIDE = '这里只给本公司的员工用。'
@@ -53,7 +70,7 @@ REPORTS = {
     **{word: ('monthly', 0) for word in ('月报', '本月月报', '出月报')},
     **{word: ('monthly', 1) for word in ('上月月报', '上个月月报', '上个月的月报')},
 }
-SHORTCUTS = {'首页', '菜单', '常用操作', '你好', '我的任务', 'ai查数据', 'ai 查数据'}
+SHORTCUTS = {'首页', '菜单', '常用操作', '岗位常用', '你好', '我的任务', 'ai查数据', 'ai 查数据'}
 MY_ROLES = {
     '我是什么角色',
     '我是什么岗位',
@@ -109,6 +126,8 @@ def receive(bot, frame):
             if short in SHORTCUTS:
                 if short == '我的任务':
                     card = desk.navigate(user, '', 'tasks_0')
+                elif short == '岗位常用':
+                    card = desk.quick(user)
                 elif short.startswith('ai'):
                     card = desk.questions(user, '')
                 else:

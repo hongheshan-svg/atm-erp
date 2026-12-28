@@ -2,15 +2,27 @@
 
 import re
 
-from django.db.models import Count, F, Q
+from django.db.models import Count, F, Q, Sum
 from django.utils import timezone
 
-from apps.core.permissions import MONEY_READERS, project_allowed
+from apps.core.permissions import (
+    CUSTOMER_READERS,
+    ENGINEERS,
+    MONEY_READERS,
+    PRODUCTION_MANAGERS,
+    PURCHASE_READERS,
+    SUPPLIER_READERS,
+    has_role,
+    partners_for,
+    project_allowed,
+    sales_for,
+)
 
-from ...models import ChatItem, Task
-from .. import field_notes
+from ...models import ChatItem, ExpenseClaim, Item, Partner, PurchaseOrder, Sale, Stock, Task
+from .. import approval_progress, buy_kinds, expenses, field_notes, supply
 from ..ai_documents import _plain
-from ..paper_reading import _key
+from ..common import ZERO
+from ..paper_reading import _key, _remaining
 from . import guide, skills
 from .actions import name_of
 from .catalog import SKILLS
@@ -102,10 +114,190 @@ def _lookup_projects(target, visible):
     return [p for p in visible if key in _key(p.code) or key in _key(p.name) or key in _key(f'{p.code}{p.name}')]
 
 
+STOCK_LOOKUP = re.compile(
+    r'^(?:查一下|查询|查看|查|看看|看下)?(?:库存|物料库存|物料|现有库存|查库存|库存查询)\s*[:：=]?\s*(?P<target>.+)$'
+)
+PARTNER_LOOKUP = re.compile(
+    r'^(?:查一下|查询|查看|查|看看|看下)?(?P<kind>客户|供应商|往来单位)\s*[:：=]?\s*(?P<target>.+)$'
+)
+DOC_LOOKUP = re.compile(
+    r'^(?:查一下|查询|查看|查|看看|看下)?\s*(?:采购单|销售单|报销单|单据)?\s*[:：=]?\s*(?P<code>[A-Za-z]{2,5}[-_]?\d[A-Za-z0-9-]{2,24})$'
+)
+
+
+def _purchase_summary(user, order):
+    code = order.original_po or order.code
+    lines = [f'**采购单 {code}**（{order.get_status_display()}）']
+    lines.append(f'项目：{order.project.code} {order.project.name}｜供应商：{order.supplier.name}')
+    lines.append(f'申请人：{name_of(order.created_by)}｜交期：{order.due_date or "未定"}')
+    if project_allowed(user, order.project, MONEY_READERS):
+        lines.append(f'采购总额：¥ {supply.total(order):.2f}')
+    po_lines = list(order.lines.select_related('item').order_by('pk'))
+    for row in po_lines[:6]:
+        rem = _remaining(row)
+        held = f'（隔离 {row.pending_quantity.normalize():f}）' if row.pending_quantity > ZERO else ''
+        lines.append(
+            f'• {row.item.name} × {row.quantity.normalize():f} {row.item.unit}｜已收 {row.received_quantity.normalize():f}｜待收 {rem.normalize():f}{held}'
+        )
+    if len(po_lines) > 6:
+        lines.append(f'另有 {len(po_lines) - 6} 行明细。')
+    if order.status == 'submitted':
+        steps = approval_progress.purchase_steps(order, approval_progress._People())
+        now = [f'{s["label"]}（{s.get("who_detail") or s["who"]}）' for s in steps if s['state'] == 'now']
+        if now:
+            lines.append(f'当前审批：{"、".join(now)}')
+    lines.append(f'[打开采购单](/purchases?resource=purchases&project=all&focus={order.pk})')
+    return '\n'.join(lines)
+
+
+def _sale_summary(user, sale):
+    lines = [f'**销售单 {sale.code}**（{sale.get_status_display()}）']
+    lines.append(f'客户：{sale.customer.name}｜设备：{sale.equipment_name} × {sale.quantity} 台')
+    lines.append(f'负责人：{name_of(sale.owner)}｜交期：{sale.delivery_date or "未定"}')
+    if sale.contract_amount is not None and has_role(user, MONEY_READERS):
+        lines.append(f'合同金额：¥ {sale.contract_amount:.2f}')
+    elif sale.quote_amount is not None and has_role(user, MONEY_READERS):
+        lines.append(f'报价金额：¥ {sale.quote_amount:.2f}')
+    if getattr(sale, 'project', None) and not sale.project.is_deleted:
+        lines.append(f'关联项目：{sale.project.code} {sale.project.name}（{sale.project.get_status_display()}）')
+    lines.append(f'[打开销售单](/sales?search={sale.code})')
+    return '\n'.join(lines)
+
+
+def _claim_summary(user, claim):
+    lines = [f'**报销单 {claim.code}**（{claim.get_status_display()}）']
+    lines.append(
+        f'报销人：{name_of(claim.applicant)}｜类别：{claim.get_category_display()}｜金额：¥ {claim.amount:.2f}'
+    )
+    if claim.project_id:
+        lines.append(f'归属项目：{claim.project.code} {claim.project.name}')
+    lines.append(f'事由：{claim.title}')
+    if claim.status == 'submitted':
+        for row in approval_progress._claims(user, approval_progress._People()):
+            if row['key'] == f'claim:{claim.pk}':
+                now = [
+                    f'{s["label"]}（{s.get("who_detail") or s["who"]}）' for s in row['steps'] if s['state'] == 'now'
+                ]
+                if now:
+                    lines.append(f'当前审批：{"、".join(now)}')
+                break
+    lines.append('[打开报销单](/hr?section=claims)')
+    return '\n'.join(lines)
+
+
+def _lookup_document(user, code_text):
+    key = _key(code_text)
+    if len(key) < 4:
+        return ''
+    visible_projects = [p.pk for p in field_notes.all_projects(user)]
+    orders = buy_kinds.scope(
+        user,
+        PurchaseOrder.objects.filter(project__in=visible_projects).select_related('project', 'supplier', 'created_by'),
+    )
+    matched_po = [
+        o
+        for o in orders.order_by('-pk')[:2000]
+        if _key(o.code) == key or (o.original_po and _key(o.original_po) == key)
+    ]
+    if len(matched_po) == 1:
+        return _purchase_summary(user, matched_po[0])
+    sales = sales_for(user, Sale.objects.select_related('customer', 'owner', 'project'))
+    matched_sale = [s for s in sales.order_by('-pk')[:1000] if _key(s.code) == key]
+    if len(matched_sale) == 1:
+        return _sale_summary(user, matched_sale[0])
+    claims = expenses.visible_claims(user, ExpenseClaim.objects.select_related('applicant', 'project'))
+    matched_claim = [c for c in claims.order_by('-pk')[:500] if _key(c.code) == key]
+    if len(matched_claim) == 1:
+        return _claim_summary(user, matched_claim[0])
+    return ''
+
+
+def _lookup_stock(user, target):
+    if not has_role(user, PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS):
+        return '库存与物料信息仅对仓库、采购、工程、生产及管理岗位开放。'
+    target = target.strip(' ：:的')
+    if len(target) < 2:
+        return ''
+    items = list(
+        Item.objects.filter(
+            Q(code__icontains=target)
+            | Q(name__icontains=target)
+            | Q(specification__icontains=target)
+            | Q(brand__icontains=target)
+        ).order_by('code')[:8]
+    )
+    if not items:
+        return f'没有找到匹配“{target}”的物料。'
+    stocks = Stock.objects.filter(item__in=items, quantity__gt=ZERO).order_by('location')
+    by_item = {}
+    for s in stocks:
+        by_item.setdefault(s.item_id, []).append(f'{s.location}: {s.quantity.normalize():f}')
+    totals = dict(
+        Stock.objects.filter(item__in=items)
+        .values('item_id')
+        .annotate(total=Sum('quantity'))
+        .values_list('item_id', 'total')
+    )
+    lines = [f'**物料与实时库存**（匹配“{target}”，共 {len(items)} 项）']
+    for item in items:
+        total = totals.get(item.pk) or ZERO
+        locs = '｜'.join(by_item.get(item.pk, [])) or '暂无库存'
+        safe = (
+            f'（安全库存 {item.min_stock.normalize():f}）'
+            if getattr(item, 'min_stock', ZERO) and item.min_stock > ZERO
+            else ''
+        )
+        lines.append(
+            f'• **{item.code}** {item.name} {item.specification}'.strip()
+            + f'\n  可用 {total.normalize():f} {item.unit}{safe}｜{locs}'
+        )
+    lines.append('[打开库存列表](/inventory?section=stocks)')
+    return '\n'.join(lines)
+
+
+def _lookup_partner(user, kind_word, target):
+    if not has_role(user, CUSTOMER_READERS | SUPPLIER_READERS):
+        return '你当前岗位没有往来单位档案查询权限。'
+    target = target.strip(' ：:的')
+    if len(target) < 2:
+        return ''
+    qs = partners_for(user, Partner.objects.filter(is_active=True))
+    if kind_word == '客户':
+        qs = qs.filter(kind__in=['customer', 'both'])
+    elif kind_word == '供应商':
+        qs = qs.filter(kind__in=['supplier', 'both'])
+    rows = list(qs.filter(Q(name__icontains=target) | Q(code__icontains=target)).order_by('name')[:6])
+    if not rows:
+        return f'在你的权限范围内没有找到匹配“{target}”的{kind_word}。'
+    lines = [f'**{kind_word}档案**（匹配“{target}”）']
+    for p in rows:
+        contact = f'{p.contact or "未填"} {p.phone or ""}'.strip()
+        extra = f'｜账期：{p.get_payment_term_display()}' if p.kind in {'supplier', 'both'} else ''
+        lines.append(f'• **{p.name}**（{p.code}｜{p.get_kind_display()}）\n  联系人：{contact}{extra}')
+    lines.append('[打开往来单位](/masterdata?section=partners)')
+    return '\n'.join(lines)
+
+
 def spoken(user, words):
-    """按项目编号或项目名称直接查项目基本信息；不经 AI，未启用 AI 时也能用。"""
+    """按编号/名称直接查采购单、销售单、报销单、物料库存、往来单位与项目；不经 AI，未启用 AI 时也能用。"""
     cleaned = words.strip('。.!！?？~ \t\r\n')
-    if not cleaned or len(cleaned) > 60 or re.search(r'[，,;；\n]', cleaned) or NOT_PROJECT_INFO.search(cleaned):
+    if not cleaned or len(cleaned) > 60 or re.search(r'[，,;；\n]', cleaned):
+        return ''
+    if m := STOCK_LOOKUP.fullmatch(cleaned):
+        if not re.search(r'怎么|如何|为什么|多少|统计|领|退|调拨|盘点', m['target']):
+            res = _lookup_stock(user, m['target'])
+            if res:
+                return res
+    if m := PARTNER_LOOKUP.fullmatch(cleaned):
+        if not re.search(r'怎么|如何|为什么|登记|新增|新建|改|编辑|催|报价|签约|对账', cleaned):
+            res = _lookup_partner(user, m['kind'], m['target'])
+            if res:
+                return res
+    if m := DOC_LOOKUP.fullmatch(cleaned):
+        doc = _lookup_document(user, m['code'])
+        if doc:
+            return doc
+    if NOT_PROJECT_INFO.search(cleaned):
         return ''
     match = PROJECT_QUERY.match(cleaned)
     if not match:

@@ -19,8 +19,8 @@ AHEAD = 3
 PROJECT_DAYS = {14, 7, 3, 1, 0}
 UNACCEPTED = 14
 ASKING = (
-    'purchase', 'draft', 'award', 'hr', 'claimed', 'hours', 'done', 'postpone', 'issue', 'return', 'fix', 'fixed', 'auto',
-    'posting', 'costs', 'payment',
+    'purchase', 'pochange', 'poreversal', 'bomrev', 'monthly', 'bankverify', 'quarantine', 'draft', 'award', 'hr',
+    'claimed', 'hours', 'done', 'postpone', 'issue', 'return', 'fix', 'fixed', 'auto', 'posting', 'costs', 'payment',
 )  # fmt: skip
 REMIND_AFTER = timedelta(hours=20)
 REMIND_TIMES = 3
