@@ -728,7 +728,7 @@ def push_reminders(actor, key):
         # 1. 待审批采购单
         pending_pos = PurchaseOrder.objects.filter(status='submitted').count()
         if pending_pos:
-            targets = wecom.users_with_roles(PURCHASE_APPROVERS)
+            targets = wecom.users_with_roles(BUSINESS_PURCHASE_APPROVERS)
             res = wecom.send_card(
                 targets,
                 f'待审批采购提醒（{pending_pos} 单）',
@@ -852,6 +852,6 @@ def push_reminders(actor, key):
         key=key,
         operation='workbench.push_reminders',
         payload={'date': timezone.localdate().isoformat()},
-        authorize=lambda user: require_role(user, ADMIN | FINANCE | MANAGERS),
+        authorize=lambda user: require_role(user, FINANCE | MANAGERS),
         execute=execute,
     )

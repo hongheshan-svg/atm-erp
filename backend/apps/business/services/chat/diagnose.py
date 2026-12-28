@@ -140,7 +140,9 @@ def _purchase(user, order, words):
         text = f'还没有提交审批。{name_of(order.created_by)}核对后点“提交采购”。'
     elif order.status == 'submitted':
         steps = approval_progress.purchase_steps(order, approval_progress._People())
-        now = [f'{step["label"]}（{step.get("who_detail") or step["who"]}）' for step in steps if step['state'] == 'now']
+        now = [
+            f'{step["label"]}（{step.get("who_detail") or step["who"]}）' for step in steps if step['state'] == 'now'
+        ]
         text = f'正在等{"、".join(now) or "审批"}。批准以后才能下单和收货。'
     elif order.status in {'approved', 'partial'}:
         text = _arrival(order)

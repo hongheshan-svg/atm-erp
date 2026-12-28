@@ -1,5 +1,5 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, api, businessDate, choose, login, detailAction, openRowAction, submitDialog, type Page } from './fixtures'
+import { test, expect, api, approveApi, businessDate, choose, login, detailAction, openRowAction, submitDialog, type Page } from './fixtures'
 
 const dialog = (page: Page) => page.getByRole('dialog')
 
@@ -37,7 +37,7 @@ test('供应商月结默认值带入采购，跨月收货显示各自到期金�
   const detail = await api(page, `business/purchases/${purchase.id}/`)
   expect(detail.payment_term).toBe('month30')
   await api(page, `business/purchases/${purchase.id}/submit/`, {})
-  await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离验收：管理员明确记录本人申请的例外审批依据' })
+  await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离验收审批' })
   await page.goto(`/erp/purchases?resource=purchases&focus=${purchase.id}`)
   await detailAction(page, '预览采购合同')
   const contract = page.getByRole('article', { name: '采购合同预览' })

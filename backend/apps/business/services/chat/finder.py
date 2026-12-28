@@ -33,7 +33,9 @@ PROJECT_QUERY = re.compile(
     r'\s*[:：=]?\s*(?P<target>.+?)\s*'
     r'(?P<tail>(?:是什么|是哪个|的)?(?:项目)?(?:信息|详情|情况|资料|概况|基本信息|进度)|(?:是什么|是哪个)?项目)?$'
 )
-GENERIC_TARGET = re.compile(r'^(?:的)?(?:项目|编号|项目编号|项目号|名称|项目名称|信息|详情|情况|资料|概况|基本信息|进度|全部|所有)+$')
+GENERIC_TARGET = re.compile(
+    r'^(?:的)?(?:项目|编号|项目编号|项目号|名称|项目名称|信息|详情|情况|资料|概况|基本信息|进度|全部|所有)+$'
+)
 
 
 def _pairs(text):
@@ -93,17 +95,11 @@ def _lookup_projects(target, visible):
     if len(key) < 2:
         return []
     exact = [
-        p
-        for p in visible
-        if key in {_key(p.code), _key(p.name), _key(f'{p.code}{p.name}'), _key(f'{p.name}{p.code}')}
+        p for p in visible if key in {_key(p.code), _key(p.name), _key(f'{p.code}{p.name}'), _key(f'{p.name}{p.code}')}
     ]
     if exact:
         return exact
-    return [
-        p
-        for p in visible
-        if key in _key(p.code) or key in _key(p.name) or key in _key(f'{p.code}{p.name}')
-    ]
+    return [p for p in visible if key in _key(p.code) or key in _key(p.name) or key in _key(f'{p.code}{p.name}')]
 
 
 def spoken(user, words):

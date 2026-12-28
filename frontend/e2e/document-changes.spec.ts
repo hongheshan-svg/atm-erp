@@ -1,4 +1,4 @@
-import { test, expect, login, openRowAction, submitDialog, api, businessDate, type Page } from './fixtures'
+import { test, expect, login, openRowAction, submitDialog, api, approveApi, businessDate, type Page } from './fixtures'
 
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
 
@@ -13,7 +13,7 @@ test('已批准采购变更单价，合同变更记录按版本显示', async ({
   const day = businessDate()
   const purchase = await api(page, 'business/purchases/', { project: project.id, supplier: partner.id, due_date: day, lines: [{ item: material.id, quantity: '5', unit_price: '80' }] }, 201)
   await api(page, `business/purchases/${purchase.id}/submit/`, {})
-  await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '验收用例由管理员自批' })
+  await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '验收用例审批' })
   const detail = await api(page, `business/purchases/${purchase.id}/`)
 
   await page.goto(`/erp/projects/${project.id}?tab=purchases`)

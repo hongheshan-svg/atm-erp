@@ -251,7 +251,7 @@ def stock_reviewing():
 
 def stock_roles(regular):
     """能调整库存的岗位：启用库存差异审核后加上经理和总经理，由他们办理仓库办不了的大额调整。"""
-    return regular | MANAGERS if stock_reviewing() else regular
+    return regular | BUSINESS_MANAGERS if stock_reviewing() else regular
 
 
 def stock_review_line(value):

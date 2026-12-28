@@ -1,5 +1,4 @@
-import { businessDate } from './fixtures'
-import { test, expect, login } from './fixtures'
+import { test, expect, login, approveApi, businessDate } from './fixtures'
 
 test('签署版本归档后保持原资料，整套打印且经营关注只读展开', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -25,7 +24,7 @@ test('签署版本归档后保持原资料，整套打印且经营关注只读�
     const signed = await post(`sales/${sale.id}/sign/`, { date: day, manager: me.id, milestones: [{ title: '合同款', amount: '1000', due_date: day }] })
     const purchase = await post('purchases/', { project: signed.project, supplier: partner.id, due_date: day, lines: [{ item: material.id, quantity: '1', unit_price: '100' }] })
     await post(`purchases/${purchase.id}/submit/`, {})
-    await post(`purchases/${purchase.id}/approve/`, { reason: '隔离测试管理员自批例外' })
+    await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离测试审批' })
     const uploaded = await page.request.post('/api/business/documents/', { headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() }, multipart: { purchase: String(purchase.id), category: 'contract', file: { name: '隔离测试签署样本.txt', mimeType: 'text/plain', buffer: Buffer.from('自动验收样本，不是企业真实签署合同') } } })
     expect(uploaded.status()).toBe(201)
     const document = await uploaded.json()

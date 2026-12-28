@@ -1,6 +1,4 @@
-import { businessDate } from './fixtures'
-import { cancelEditing } from './fixtures'
-import { test, expect, login } from './fixtures'
+import { test, expect, login, approveApi, businessDate, cancelEditing } from './fixtures'
 
 test('概念图全部页面与子模块在真实数据下可查看，侧边详情可关闭', async ({ page }, info) => {
   test.setTimeout(240000)
@@ -30,7 +28,7 @@ test('概念图全部页面与子模块在真实数据下可查看，侧边详�
   const task = await post('tasks/', { project, title: '机械方案设计', kind: 'design', assignee: me.id, due_date: businessDate(20) })
   const purchase = await post('purchases/', { project, supplier: partner.id, due_date: businessDate(30), payment_term: 'month30', lines: [{ item: item.id, quantity: '4', unit_price: '100' }] })
   await post(`purchases/${purchase.id}/submit/`, {})
-  await post(`purchases/${purchase.id}/approve/`, { reason: '隔离界面验收管理员批准例外' })
+  await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离界面验收审批' })
   const upload = await page.request.post('/api/business/documents/', { headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() }, multipart: { sale: String(sale.id), category: 'contract', file: { name: '技术协议-界面验收.txt', mimeType: 'text/plain', buffer: Buffer.from('隔离 UI 验收附件，不是企业实际合同。') } } })
   expect(upload.ok()).toBeTruthy()
   const routes = [

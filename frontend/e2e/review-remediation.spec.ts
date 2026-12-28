@@ -1,6 +1,5 @@
-import { businessDate, cancelEditing, choose, submitDialog } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, login, detailAction, observePage, type Page, type Locator, openRowAction } from './fixtures'
+import { test, expect, login, approveApi, businessDate, cancelEditing, choose, detailAction, observePage, openRowAction, submitDialog, type Page, type Locator } from './fixtures'
 import { selectRoles } from './role-helpers'
 
 test.use({ timezoneId: 'UTC' })
@@ -312,7 +311,7 @@ test('整单取消55条采购未收余量，只填一次原因并保留已收货
   }
   const created = await request('business/purchases/', { project: project.id, supplier: supplier.id, due_date: businessDate(60), lines })
   await request(`business/purchases/${created.id}/submit/`, {})
-  await request(`business/purchases/${created.id}/approve/`, { reason: '隔离验收管理员审批例外' })
+  await approveApi(page, `business/purchases/${created.id}/approve/`, { reason: '隔离验收审批' })
   let order = await read(page, `purchases/${created.id}/`)
   await request(`business/purchases/${created.id}/receive/`, { reason: '首项收一件', lines: [{ line: order.lines[0].id, quantity: '1' }] })
   order = await read(page, `purchases/${created.id}/`)

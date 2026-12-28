@@ -21,9 +21,11 @@ test('人力行政企微考勤导入、假期额度自动查询、三段式自�
   const hrUser = `hr_${stamp}`
   const empUser = `emp_${stamp}`
   const finUser = `hrfin_${stamp}`
+  const gmUser = `hrgm_${stamp}`
   await post('/api/auth/users/', { username: hrUser, display_name: `人事${stamp}`, roles: ['hr_admin'], password: userPass })
   const empAccount = await post('/api/auth/users/', { username: empUser, display_name: `员工${stamp}`, roles: ['member'], password: userPass })
   await post('/api/auth/users/', { username: finUser, display_name: `财务${stamp}`, roles: ['finance'], password: userPass })
+  await post('/api/auth/users/', { username: gmUser, display_name: `总经理${stamp}`, roles: ['general_manager'], password: userPass })
 
   const openSession = async (username: string) => {
     const ctx = await browser.newContext({ baseURL: info.project.use.baseURL, viewport: info.project.use.viewport })
@@ -150,13 +152,22 @@ test('人力行政企微考勤导入、假期额度自动查询、三段式自�
     await fin.ctx.close()
   }
 
-  // 3) 管理员批准并发放工资
+  // 3) 总经理批准并发放工资（纯管理员不再拥有业务审批权限）
   await page.goto('/erp/hr?section=payroll')
   const adminPay = page.getByRole('region', { name: '薪资核算', exact: true })
   await expect(adminPay).toContainText('待批准发放')
-  await adminPay.getByRole('button', { name: '批准并发放', exact: true }).click()
-  await submitDialog(page, 'business/hr-payroll/approve-pay/', 200)
-  await expect(adminPay).toContainText('已批准发放')
+  await expect(adminPay.getByRole('button', { name: '批准并发放', exact: true })).toHaveCount(0)
+  const gm = await openSession(gmUser)
+  try {
+    await gm.page.goto('/erp/hr?section=payroll')
+    const gmPay = gm.page.getByRole('region', { name: '薪资核算', exact: true })
+    await expect(gmPay).toContainText('待批准发放')
+    await gmPay.getByRole('button', { name: '批准并发放', exact: true }).click()
+    await submitDialog(gm.page, 'business/hr-payroll/approve-pay/', 200)
+    await expect(gmPay).toContainText('已批准发放')
+  } finally {
+    await gm.ctx.close()
+  }
 
   // 4) 普通员工登录：仅见「我的假期与工资条」，自动查到剩余年假 8.0 天、可用调休 20.0 小时、企微考勤与已发放工资条明细
   const emp = await openSession(empUser)

@@ -70,7 +70,9 @@ def _purchases(user):
         return []
     scope = buy_kinds.scope(
         user,
-        PurchaseOrder.objects.filter(project__in=projects_for(user, Project.objects.all(), BUSINESS_PURCHASE_APPROVERS)),
+        PurchaseOrder.objects.filter(
+            project__in=projects_for(user, Project.objects.all(), BUSINESS_PURCHASE_APPROVERS)
+        ),
     ).select_related('project', 'supplier', 'created_by')
     approvals, mine = approvable_purchases(user, scope)
     pending_change = supply.pending_requests(approvals)

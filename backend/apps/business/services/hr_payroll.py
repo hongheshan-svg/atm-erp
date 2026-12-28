@@ -1127,10 +1127,7 @@ def payroll_report(user, params):
 
     status = period.status if period else 'uncreated'
     can_finance_confirm = bool(
-        period
-        and status == HRPayrollPeriod.Status.FINANCE_REVIEW
-        and is_fin
-        and period.submitted_by_id != user.pk
+        period and status == HRPayrollPeriod.Status.FINANCE_REVIEW and is_fin and period.submitted_by_id != user.pk
     )
     can_approve_pay = bool(
         period

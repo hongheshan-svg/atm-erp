@@ -1,4 +1,4 @@
-import { test, expect, api, businessDate, login, openRowAction, submitDialog, type Page } from './fixtures'
+import { test, expect, api, approveApi, businessDate, login, openRowAction, submitDialog, type Page } from './fixtures'
 
 const dialog = (page: Page) => page.getByRole('dialog')
 
@@ -13,7 +13,7 @@ test('仓管反审填错的领料单并改正重领，再冲回一次收货重�
   await api(page, `business/projects/${project.id}/revise-bom/`, { expected_revision: demand.revision, lines: [{ item: item.id, quantity: '5' }] })
   const purchase = await api(page, 'business/purchases/', { project: project.id, supplier: partner.id, due_date: businessDate(), lines: [{ item: item.id, quantity: '5', unit_price: '20' }] }, 201)
   await api(page, `business/purchases/${purchase.id}/submit/`, {})
-  await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '单据反审验收管理员审批例外' })
+  await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '单据反审验收审批' })
   const order = await api(page, `business/purchases/${purchase.id}/`)
   const user = await api(page, 'auth/users/', { username: `whrev${suffix}`, display_name: '反审仓管', roles: ['warehouse'], password }, 201)
   const wh = await session(user.username, password)

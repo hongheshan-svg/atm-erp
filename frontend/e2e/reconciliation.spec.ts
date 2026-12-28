@@ -1,7 +1,5 @@
-import { businessDate } from './fixtures'
-import { cancelEditing, choose, submitDialog } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, expectHttpError, login, detailAction, type Page, type Locator, openRowAction } from './fixtures'
+import { test, expect, expectHttpError, login, approveApi, approverTokens, E2E_APPROVER, businessDate, cancelEditing, choose, detailAction, openRowAction, submitDialog, type Page, type Locator } from './fixtures'
 
 const dialog = (p: Page) => p.getByRole('dialog')
 async function action(p: Page, row: Locator, name: string) {
@@ -15,7 +13,7 @@ async function read(p: Page, path: string) {
   return response.json()
 }
 
-test('对账差异阻断确认，银行到账认领匹配和多汇退回不重复记账', async ({ page }, info) => {
+test('对账差异阻断确认，银行到账认领匹配和多汇退回不重复记账', async ({ page, session }, info) => {
   test.setTimeout(180000)
   const name = '对账验收' + Date.now(), bankRef = 'BANK-' + Date.now()
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -47,22 +45,25 @@ test('对账差异阻断确认，银行到账认领匹配和多汇退回不重�
   await dialog(page).getByLabel('对方确认余额（待退款填负数）', { exact: true }).fill('999')
   await dialog(page).getByLabel('原因 / 说明', { exact: true }).fill('对方账单少一元')
   const statement = await submitDialog(page, 'business/reconciliations/')
-  await page.goto(`/erp/finance?section=reconciliations&resource=reconciliations&focus=${statement.id}`)
-  await expect(dialog(page)).toContainText('-1.00')
-  await expect(dialog(page).getByRole('button', { name: '关闭', exact: true })).toBeInViewport()
-  await page.screenshot({ path: info.outputPath('reconciliation-difference.png'), animations: 'disabled' })
-  await detailAction(page, '确认对账')
-  await dialog(page).getByLabel('原因 / 说明', { exact: true }).fill('尝试确认未解决差异')
-  expectHttpError(page, `/api/business/reconciliations/${statement.id}/confirm/`, 409)
-  const rejected = page.waitForResponse(r => r.url().endsWith(`/reconciliations/${statement.id}/confirm/`))
-  await dialog(page).locator('button[type="submit"]').click()
+  const adminToken = await page.evaluate(() => localStorage.getItem('access_token'))
+  await approverTokens(page.request, adminToken!)
+  const finPage = await session(E2E_APPROVER.username, E2E_APPROVER.password)
+  await finPage.goto(`/erp/finance?section=reconciliations&resource=reconciliations&focus=${statement.id}`)
+  await expect(dialog(finPage)).toContainText('-1.00')
+  await expect(dialog(finPage).getByRole('button', { name: '关闭', exact: true })).toBeInViewport()
+  await finPage.screenshot({ path: info.outputPath('reconciliation-difference.png'), animations: 'disabled' })
+  await detailAction(finPage, '确认对账')
+  await dialog(finPage).getByLabel('原因 / 说明', { exact: true }).fill('尝试确认未解决差异')
+  expectHttpError(finPage, `/api/business/reconciliations/${statement.id}/confirm/`, 409)
+  const rejected = finPage.waitForResponse(r => r.url().endsWith(`/reconciliations/${statement.id}/confirm/`))
+  await dialog(finPage).locator('button[type="submit"]').click()
   expect((await rejected).status()).toBe(409)
-  await expect(dialog(page).getByRole('alert').filter({ hasText: '对账差异未解决' })).toBeVisible()
-  await cancelEditing(dialog(page))
-  await page.goto(`/erp/finance?section=reconciliations&resource=reconciliations&focus=${statement.id}`)
-  await detailAction(page, '作废对账')
-  await dialog(page).getByLabel('原因 / 说明', { exact: true }).fill('原错误账单作废')
-  await submitDialog(page, `business/reconciliations/${statement.id}/void/`)
+  await expect(dialog(finPage).getByRole('alert').filter({ hasText: '对账差异未解决' })).toBeVisible()
+  await cancelEditing(dialog(finPage))
+  await finPage.goto(`/erp/finance?section=reconciliations&resource=reconciliations&focus=${statement.id}`)
+  await detailAction(finPage, '作废对账')
+  await dialog(finPage).getByLabel('原因 / 说明', { exact: true }).fill('原错误账单作废')
+  await submitDialog(finPage, `business/reconciliations/${statement.id}/void/`)
 
   async function bank(amount: string, reference: string) {
     await page.goto('/erp/finance?section=bank')
@@ -182,24 +183,25 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
     lines: [{ item: item.id, quantity: '3', unit_price: '200' }],
   }, buyerToken)
   await post(`/api/business/purchases/${po.id}/submit/`, {}, buyerToken)
-  await post(`/api/business/purchases/${po.id}/approve/`, { reason: '批准' })
+  await approveApi(page, `business/purchases/${po.id}/approve/`, { reason: '批准' })
   const poDetail = await (await page.request.get(`/api/business/purchases/${po.id}/`, { headers: { Authorization: `Bearer ${token}` } })).json()
   await post(`/api/business/purchases/${po.id}/receive/`, { received_date: today, lines: [{ line: poDetail.lines[0].id, quantity: '3' }] })
 
-  // 1) 管理员/财务在「销售 → 客户对账」发起并确认客户应收对账
-  await page.goto('/erp/sales?section=reconciliation')
-  const crPanel = page.getByRole('region', { name: '客户对账', exact: true })
+  // 1) 财务在「销售 → 客户对账」发起并确认客户应收对账
+  const finPage = await session(E2E_APPROVER.username, E2E_APPROVER.password)
+  await finPage.goto('/erp/sales?section=reconciliation')
+  const crPanel = finPage.getByRole('region', { name: '客户对账', exact: true })
   await expect(crPanel).toBeVisible()
   await crPanel.getByLabel('搜索客户对账', { exact: true }).fill(`对账客户${stamp}`)
   await crPanel.getByRole('button', { name: '查询', exact: true }).click()
   await expect(crPanel).toContainText(`对账客户${stamp}`)
   await expect(crPanel).toContainText('8,800.00')
-  await page.screenshot({ path: info.outputPath('sales-customer-reconciliation.png'), fullPage: true, animations: 'disabled' })
+  await finPage.screenshot({ path: info.outputPath('sales-customer-reconciliation.png'), fullPage: true, animations: 'disabled' })
   await crPanel.getByRole('button', { name: '发起对账', exact: true }).first().click()
-  const created = await submitDialog(page, 'business/reconciliations/')
+  const created = await submitDialog(finPage, 'business/reconciliations/')
   await expect(crPanel).toContainText('待确认')
   await crPanel.getByRole('button', { name: '确认对账', exact: true }).first().click()
-  await submitDialog(page, `business/reconciliations/${created.id}/confirm/`)
+  await submitDialog(finPage, `business/reconciliations/${created.id}/confirm/`)
   await expect(crPanel).toContainText('已确认')
 
   // 2) 销售经理只能只读查看本人客户对账，不能发起/确认
@@ -359,7 +361,7 @@ test('三层智能对账：流水+承兑联合结算、待对账指引、AI 建�
     lines: [{ item: item.id, quantity: '4', unit_price: '200' }],
   })
   await apiPost(`purchases/${po1.id}/submit/`, {}, 200)
-  await apiPost(`purchases/${po1.id}/approve/`, { reason: '批准' }, 200)
+  await approveApi(page, `business/purchases/${po1.id}/approve/`, { reason: '批准' }, 200)
   const po1Detail = await read(page, `purchases/${po1.id}/`)
   await apiPost(`purchases/${po1.id}/receive/`, { received_date: today, lines: [{ line: po1Detail.lines[0].id, quantity: '4' }] }, 200)
   const payableEntries = (await read(page, `entries/?project=${signed.project}&kind=payable`)).results
@@ -373,7 +375,7 @@ test('三层智能对账：流水+承兑联合结算、待对账指引、AI 建�
     basis: '结算',
     reason: '确认对账',
   })
-  await apiPost(`reconciliations/${rec1.id}/confirm/`, { reason: '财务确认' }, 200)
+  await approveApi(page, `business/reconciliations/${rec1.id}/confirm/`, { reason: '财务确认' }, 200)
 
   // 采购单 2：已收货 900 元但未建付款对账单（验证「待先确认付款对账单」指引，且绝不绕过自动入账）
   const po2 = await apiPost('purchases/', {
@@ -383,7 +385,7 @@ test('三层智能对账：流水+承兑联合结算、待对账指引、AI 建�
     lines: [{ item: item.id, quantity: '3', unit_price: '300' }],
   })
   await apiPost(`purchases/${po2.id}/submit/`, {}, 200)
-  await apiPost(`purchases/${po2.id}/approve/`, { reason: '批准' }, 200)
+  await approveApi(page, `business/purchases/${po2.id}/approve/`, { reason: '批准' }, 200)
   const po2Detail = await read(page, `purchases/${po2.id}/`)
   await apiPost(`purchases/${po2.id}/receive/`, { received_date: today, lines: [{ line: po2Detail.lines[0].id, quantity: '3' }] }, 200)
 

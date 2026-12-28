@@ -1,4 +1,4 @@
-import { test, expect, login, openRowAction, api, businessDate, type Page } from './fixtures'
+import { test, expect, login, openRowAction, api, approveApi, businessDate, type Page } from './fixtures'
 
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
 
@@ -14,7 +14,7 @@ test('关联单据、收发存汇总与凭证导出', async ({ page }) => {
   const day = businessDate()
   const purchase = await api(page, 'business/purchases/', { project: project.id, supplier: partner.id, due_date: day, lines: [{ item: material.id, quantity: '4', unit_price: '25' }] }, 201)
   await api(page, `business/purchases/${purchase.id}/submit/`, {})
-  await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '验收用例由管理员自批' })
+  await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '验收用例审批' })
   const detail = await api(page, `business/purchases/${purchase.id}/`)
   await api(page, `business/purchases/${purchase.id}/receive/`, { lines: [{ line: detail.lines[0].id, quantity: '4' }], reason: '到货' })
 

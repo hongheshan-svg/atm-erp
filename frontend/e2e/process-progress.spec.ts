@@ -1,5 +1,4 @@
-import { businessDate } from './fixtures'
-import { test, expect, login, accountTokens, openRowAction } from './fixtures'
+import { test, expect, login, accountTokens, approverTokens, businessDate, openRowAction } from './fixtures'
 
 test('项目相关人员和销售可查看流程节点与跟进人员，原单权限继续隔离', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -76,7 +75,8 @@ test('项目相关人员和销售可查看流程节点与跟进人员，原单�
     entry: payable.id, kind: 'prepayment', counterparty_balance: '123.45', approved_amount: '100',
     basis: '隔离测试合同约定预付100元', reason: '申请预付款',
   }, financeHeaders)
-  await post(`business/reconciliations/${prepayment.id}/confirm/`, { reason: '项目负责人核对合同后批准' })
+  const gm = await approverTokens(page.request, token!)
+  await post(`business/reconciliations/${prepayment.id}/confirm/`, { reason: '项目负责人核对合同后批准' }, { Authorization: `Bearer ${gm.access}`, 'Idempotency-Key': '' })
   await post(`business/entries/${payable.id}/pay/`, {
     amount: '100', date: today, method: 'cash', reconciliation: prepayment.id, reason: '实际预付款',
   }, financeHeaders)

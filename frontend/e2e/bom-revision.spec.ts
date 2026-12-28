@@ -1,4 +1,4 @@
-import { test, expect, api, businessDate, cancelEditing, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
+import { test, expect, api, approveApi, businessDate, cancelEditing, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
 
 const dialog = (page: Page) => page.getByRole('dialog')
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
@@ -19,7 +19,7 @@ test('BOM 升版后在途按新图改单，旧版在库报废，采购确认新�
   const line = (await api(page, `business/projects/${project.id}/demand/`)).lines[0]
   const purchase = await api(page, 'business/purchases/', { project: project.id, supplier: supplier.id, due_date: businessDate(30), lines: [{ item: item.id, bom_line: line.bom_line, quantity: '6', unit_price: '10' }] }, 201)
   await api(page, `business/purchases/${purchase.id}/submit/`, {})
-  await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离验收管理员审批例外' })
+  await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离验收审批' })
   const ordered = await api(page, `business/purchases/${purchase.id}/`)
   await api(page, `business/purchases/${purchase.id}/receive/`, { lines: [{ line: ordered.lines[0].id, quantity: '4' }] })
   const stock = (await api(page, `business/stocks/?item=${item.id}`)).results[0]
@@ -101,7 +101,7 @@ test('别的项目已升版时旧版行标出新版并一键换成已有新版�
     // 第二个项目已下单并归档了签署合同。
     const purchase = await api(page, 'business/purchases/', { project: second.id, supplier: supplier.id, due_date: businessDate(30), lines: [{ item: item.id, bom_line: lines[second.id], quantity: '4', unit_price: '10' }] }, 201)
     await api(page, `business/purchases/${purchase.id}/submit/`, {})
-    await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离验收管理员审批例外' })
+    await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离验收审批' })
     const detailCode = (await api(page, `business/purchases/${purchase.id}/`)).code as string
     const uploaded = await page.request.post('/api/business/documents/', { headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() }, multipart: { purchase: String(purchase.id), category: 'contract', file: { name: '隔离测试签署样本.txt', mimeType: 'text/plain', buffer: Buffer.from('自动验收样本') } } })
     expect(uploaded.status()).toBe(201)

@@ -161,6 +161,47 @@ export async function api(page: Page, path: string, data?: object, status = 200)
   return response.json()
 }
 
+// 隔离验收造数据专用：确保存在一个兼任总经理与财务的非管理员审批测试账号，
+// 用于测试夹具里的采购审批、对账确认等前置步骤（纯管理员已取消业务审批权限）。
+export const E2E_APPROVER = { username: 'e2e_gm_approver', password: 'E2E-Approver-isolated-2026-only' }
+let approverReady: Promise<void> | null = null
+
+export async function approverTokens(request: APIRequestContext, adminToken: string): Promise<Tokens> {
+  if (!approverReady) {
+    approverReady = (async () => {
+      const headers = { Authorization: `Bearer ${adminToken}`, 'Idempotency-Key': randomUUID() }
+      const existing = await retryThrottled(() => request.get(`/api/auth/users/?search=${E2E_APPROVER.username}`, { headers }))
+      const found = existing.ok() ? ((await existing.json()).results || []).find((u: { username: string }) => u.username === E2E_APPROVER.username) : null
+      if (!found) {
+        const created = await retryThrottled(() => request.post('/api/auth/users/', {
+          headers,
+          data: { username: E2E_APPROVER.username, display_name: '验收审批总经理', roles: ['general_manager', 'finance'], password: E2E_APPROVER.password },
+        }))
+        if (created.status() !== 201 && created.status() !== 400) expect(created.status(), await created.text()).toBe(201)
+      }
+    })().catch((err) => { approverReady = null; throw err })
+  }
+  await approverReady
+  return accountTokens(request, E2E_APPROVER.username, E2E_APPROVER.password)
+}
+
+export async function approverClient(request: APIRequestContext, admin: ApiClient): Promise<ApiClient> {
+  const adminToken = admin.headers.Authorization.replace(/^Bearer\s+/i, '')
+  return apiClient(request, (await approverTokens(request, adminToken)).access)
+}
+
+// 以总经理+财务测试账号调用业务审批/确认接口（用于测试夹具造数据）；path 相对 /api/。
+export async function approveApi(page: Page, path: string, data: object = {}, status = 200) {
+  const adminToken = await page.evaluate(() => localStorage.getItem('access_token'))
+  const { access } = await approverTokens(page.request, adminToken!)
+  const response = await retryThrottled(() => page.request.post('/api/' + path, {
+    headers: { Authorization: `Bearer ${access}`, 'Idempotency-Key': randomUUID() },
+    data,
+  }))
+  expect(response.status(), await response.text()).toBe(status)
+  return response.json()
+}
+
 // 点当前对话框的提交按钮并等这次写入的响应。path（相对 /api/ 或以 / 开头的完整路径）按完整路径匹配；
 // 省略时取第一个写请求，但不取登录与令牌续期，免得把后台续期当成保存结果。
 // status 省略时接受 2xx；给定时精确比较，≥400 同时登记为预期的控制台错误。成功后等所有对话框关闭。

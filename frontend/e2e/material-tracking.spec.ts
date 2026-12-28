@@ -1,4 +1,4 @@
-import { test, expect, api, businessDate, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
+import { test, expect, api, approveApi, businessDate, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
 const dialog = (page: Page) => page.getByRole('dialog')
 
@@ -19,7 +19,7 @@ test('物料跟踪：跨项目一行看清需求、采购、到货、领料与�
   const bom = await api(page, `business/projects/${project.id}/demand/`)
   let order = await api(page, 'business/purchases/', { project: project.id, supplier: supplier.id, due_date: businessDate(20), lines: [{ item: plate.id, bom_line: bom.lines[0].bom_line, quantity: '4', unit_price: '35' }] }, 201)
   await api(page, `business/purchases/${order.id}/submit/`, {})
-  await api(page, `business/purchases/${order.id}/approve/`, { reason: '物料跟踪验收管理员审批例外' })
+  await approveApi(page, `business/purchases/${order.id}/approve/`, { reason: '物料跟踪验收审批' })
   order = await api(page, `business/purchases/${order.id}/`)
   await api(page, `business/purchases/${order.id}/receive/`, { lines: [{ line: order.lines[0].id, quantity: '4' }], reason: `送货单 SH-${suffix}` })
   // 项目后来另外买的零星物料：不在 BOM，也要出现在跟踪表里。

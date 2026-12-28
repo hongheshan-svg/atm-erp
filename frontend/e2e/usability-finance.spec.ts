@@ -1,6 +1,5 @@
-import { businessDate } from './fixtures'
 import { randomUUID } from 'node:crypto'
-import { test, expect, login, authenticate, detailAction, type Page } from './fixtures'
+import { test, expect, login, authenticate, approverClient, businessDate, detailAction, type Page } from './fixtures'
 
 // Real API fixtures: prepare one approved, unreceived purchase; no sales/receiving UI chain.
 const fixturePassword = 'Finance-usability-isolated-2026-only'
@@ -21,6 +20,7 @@ async function fixture(page: Page) {
   }
   const finance = await authenticate(page.request, financeName, fixturePassword)
   const purchaser = await authenticate(page.request, purchaserName, fixturePassword)
+  const approver = await approverClient(page.request, admin)
   const partner = await admin.post(business + 'partners/', { name: `付款验收单位-${suffix}`, kind: 'both' }, 201)
   const item = await admin.post(business + 'items/', { name: `付款验收物料-${suffix}`, unit: '件' }, 201)
   const project = await admin.post(business + 'projects/', {
@@ -31,8 +31,8 @@ async function fixture(page: Page) {
     lines: [{ item: item.id, quantity: '5', unit_price: '100' }],
   }, 201)
   await admin.post(business + `purchases/${purchase.id}/submit/`, {}, 200)
-  await admin.post(business + `purchases/${purchase.id}/approve/`, {
-    reason: '隔离夹具：管理员记录本人采购申请的例外审批依据',
+  await approver.post(business + `purchases/${purchase.id}/approve/`, {
+    reason: '隔离夹具：总经理审批采购单',
   }, 200)
   const entries = await admin.get(business + `entries/?project=${project.id}`)
   expect(entries.count).toBe(1)
@@ -41,7 +41,7 @@ async function fixture(page: Page) {
   expect(Number(entry.balance)).toBe(500)
   expect(Number(entry.paid_amount)).toBe(0)
   expect(entry.payment_schedule).toEqual([]) // No receipt batches; cannot settle as ordinary received goods.
-  return { admin, finance, purchaser, financeName, project, entry, purchase, suffix }
+  return { admin, approver, finance, purchaser, financeName, project, entry, purchase, suffix }
 }
 
 async function openPayment(page: Page, entryId: number) {
@@ -102,7 +102,7 @@ test('U04 未收货付款先说明前置条件，可就近申请核准并查看�
   const detail = page.getByRole('dialog', { name: '查看对账明细', exact: true })
   await expect(detail).toContainText(basis)
   await expect(detail.getByRole('button', { name: '确认对账', exact: true })).toHaveCount(0)
-  await expect(detail.getByLabel('确认要求', { exact: true })).toHaveValue('预付款对账须由项目经理或管理员确认')
+  await expect(detail.getByLabel('确认要求', { exact: true })).toHaveValue('预付款对账须由项目经理或总经理确认')
   await page.screenshot({ path: info.outputPath('prepayment-created-result.png'), animations: 'disabled' })
 })
 
@@ -112,7 +112,7 @@ test('U14 有效核准后在付款表单上传并选中凭证，实际付款及�
     entry: f.entry.id, kind: 'prepayment', counterparty_balance: '500.00', approved_amount: paymentAmount,
     basis: `合同 UX-${f.suffix}：预付25%`, reason: '隔离夹具：财务申请预付款',
   }, 201)
-  await f.admin.post(business + `reconciliations/${statement.id}/confirm/`, { reason: '项目负责人核对合同后核准' }, 200)
+  await f.approver.post(business + `reconciliations/${statement.id}/confirm/`, { reason: '总经理核对合同后核准' }, 200)
   expect(await f.finance.get(business + `reconciliations/${statement.id}/`)).toMatchObject({ status: 'confirmed', valid: true })
 
   const receipt = { name: `receipt-${f.suffix}.txt`, mimeType: 'text/plain', buffer: Buffer.from(`隔离付款凭证 UX-${f.suffix}，金额125.00元`) }

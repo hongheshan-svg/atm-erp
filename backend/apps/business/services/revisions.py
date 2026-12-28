@@ -937,7 +937,9 @@ def review(actor, key, purchase_id, data):
                     require_role(user, BUSINESS_PURCHASE_APPROVERS)
                     require_project(user, purchase.project, BUSINESS_PURCHASE_APPROVERS)
                 except PermissionDenied as exc:
-                    raise PermissionDenied('换版改单调高单价会增加已批准应付，请由采购经理、项目经理或总经理确认。') from exc
+                    raise PermissionDenied(
+                        '换版改单调高单价会增加已批准应付，请由采购经理、项目经理或总经理确认。'
+                    ) from exc
                 self_approval = independent_approval(user, purchase_applicants(purchase), reason)
                 over_budget = False
                 budget_adjuster_approval = False

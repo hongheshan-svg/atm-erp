@@ -35,9 +35,7 @@ def _role_labels(user):
         return []
     primary = role(user)
     all_codes = roles(user)
-    return [user.Role(primary).label] + [
-        label for value, label in user.Role.choices if value in all_codes - {primary}
-    ]
+    return [user.Role(primary).label] + [label for value, label in user.Role.choices if value in all_codes - {primary}]
 
 
 def _actor(user):

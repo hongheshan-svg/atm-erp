@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { businessDate, expect, expectHttpError, login, test } from './fixtures'
+import { approveApi, businessDate, expect, expectHttpError, login, test } from './fixtures'
 
 test('管理员强制清空模块数据支持级联预览、密码拦截、清零复验与审计留痕', async ({ page }, info) => {
   const adminPassword = process.env.E2E_ADMIN_PASSWORD!
@@ -38,7 +38,7 @@ test('管理员强制清空模块数据支持级联预览、密码拦截、清�
     lines: [{ item: item.id, quantity: '2', unit_price: '100' }],
   }, buyerToken)
   await post(`/api/business/purchases/${po.id}/submit/`, {}, buyerToken)
-  await post(`/api/business/purchases/${po.id}/approve/`, { reason: '批准采购' })
+  await approveApi(page, `business/purchases/${po.id}/approve/`, { reason: '批准采购' })
   const poDetail = await (await page.request.get(`/api/business/purchases/${po.id}/`, { headers: { Authorization: `Bearer ${token}` } })).json()
   await post(`/api/business/purchases/${po.id}/receive/`, { received_date: today, lines: [{ line: poDetail.lines[0].id, quantity: '2' }] })
 

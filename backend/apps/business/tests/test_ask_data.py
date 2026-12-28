@@ -182,7 +182,9 @@ class AskTests(RecognitionFixtures, TestCase):
         swapped = self.ask(plan('projects', columns=['code', 'name'], filters=[where('name', 'contains', 'A2608-01')]))
         self.assertEqual(swapped['rows'], [['A2608-01', '精密涂装线']])
         # AI 误把项目名称填进 code 字段时也能命中
-        swapped_back = self.ask(plan('projects', columns=['code', 'name'], filters=[where('code', 'contains', '涂装线')]))
+        swapped_back = self.ask(
+            plan('projects', columns=['code', 'name'], filters=[where('code', 'contains', '涂装线')])
+        )
         self.assertEqual(swapped_back['rows'], [['A2608-01', '精密涂装线']])
         # 任务、应收等关联数据集也支持按 project_code 与 project_name 双向查询
         task_by_code = self.ask(

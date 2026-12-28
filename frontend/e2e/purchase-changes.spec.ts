@@ -1,6 +1,5 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { businessDate } from './fixtures'
-import { test, expect, login, openRowAction, observePage, api, submitDialog, type Page } from './fixtures'
+import { test, expect, login, openRowAction, observePage, api, approveApi, submitDialog, businessDate, type Page } from './fixtures'
 
 const row = (page: Page, code: string) => page.locator('.el-table__body tr:visible').filter({ hasText: code }).first()
 const save = (page: Page, title: string, path: string) => submitDialog(page, 'business/' + path, 200, page.getByRole('dialog', { name: title, exact: true }))
@@ -22,7 +21,7 @@ test('跨项目后缀单关联、收货图号候选与合并收票', async ({ pa
       lines: [item, other].map(m => ({ item: m.id, quantity: '2', unit_price: '3.524' })) }, 201)
     const path = `business/purchases/${purchase.id}/`
     await api(buyerPage, path + 'submit/', {})
-    await api(page, path + 'approve/', {})
+    await approveApi(page, path + 'approve/', {})
     const detail = await api(page, path)
     if (!part) {
       await page.goto(`/erp/projects/${project.id}?tab=purchases`)

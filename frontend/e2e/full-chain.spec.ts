@@ -79,7 +79,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
     supplier: '供应商' + suffix,
     project: (combinedRoles ? '项目采购双岗' : '完整交付') + suffix,
   }
-  const roles = ['sales_manager', 'manager', 'purchaser', 'warehouse', 'finance', 'member']
+  const roles = ['sales_manager', 'general_manager', 'manager', 'purchaser', 'warehouse', 'finance', 'member']
   const people: Record<string, Page> = {}
   const errors: string[] = []
   page.setDefaultTimeout(15000)
@@ -110,7 +110,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
     people[role] = p
     await login(p, (samePerson ? 'manager' : role) + suffix)
   }
-  const { sales_manager: salesperson, manager, purchaser, warehouse, finance, member } = people
+  const { sales_manager: salesperson, general_manager: gm, manager, purchaser, warehouse, finance, member } = people
   if (combinedRoles) {
     const identity = await read(manager, 'auth/me/')
     expect(identity.roles.slice().sort()).toEqual(['manager', 'standard_purchaser'])
@@ -234,13 +234,13 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   expect(po.status).toBe('submitted')
   await purchaser.goto('/erp/purchases')
   if (combinedRoles) await rejectSelfApproval(purchaser, po, true, info.outputPath('self-approval-over-budget-denied.png'))
-  await page.goto('/erp/purchases')
-  await action(page, row(page, po.code), '批准采购')
-  await expect(dialog(page).getByRole('heading', { name: '超预算采购审批' })).toBeVisible()
-  await page.screenshot({ path: info.outputPath('over-budget-approval.png'), animations: 'disabled' })
-  await fill(page, '超预算批准原因', '管理员复核预算调整人的申请，批准本次超额')
-  await dialog(page).getByLabel('确认承担本次超预算采购', { exact: true }).check()
-  await submitDialog(page)
+  await gm.goto('/erp/purchases')
+  await action(gm, row(gm, po.code), '批准采购')
+  await expect(dialog(gm).getByRole('heading', { name: '超预算采购审批' })).toBeVisible()
+  await gm.screenshot({ path: info.outputPath('over-budget-approval.png'), animations: 'disabled' })
+  await fill(gm, '超预算批准原因', '总经理复核预算调整人的申请，批准本次超额')
+  await dialog(gm).getByLabel('确认承担本次超预算采购', { exact: true }).check()
+  await submitDialog(gm)
   await manager.goto(`/erp/projects/${id}?tab=cost&section=budget`)
   await expect(manager.getByRole('region', { name: '项目预算与成本管控' }).getByRole('alert')).toContainText('超预算')
   await manager.getByRole('button', { name: '设置预算', exact: true }).click()
@@ -312,7 +312,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await submitDialog(purchaser)
   await manager.reload()
   if (combinedRoles) await rejectSelfApproval(manager, po2, false, info.outputPath('self-approval-within-budget-denied.png'))
-  const secondApprover = combinedRoles ? page : manager
+  const secondApprover = combinedRoles ? gm : manager
   await secondApprover.goto('/erp/purchases')
   await action(secondApprover, row(secondApprover, po2.code), '批准采购')
   await submitDialog(secondApprover)

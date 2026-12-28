@@ -1,4 +1,4 @@
-import { test, expect, api, businessDate, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
+import { test, expect, api, approveApi, businessDate, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
 const dialog = (page: Page) => page.getByRole('dialog')
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
@@ -18,7 +18,7 @@ test('仓管收货及项目出库展示完整物料资料并逐条保存备注',
   const bom = await api(page, `business/projects/${project.id}/demand/`)
   let purchase = await api(page, 'business/purchases/', { project: project.id, supplier: supplier.id, due_date: businessDate(60), lines: bom.lines.map((line: { bom_line: number; quantity: string }) => ({ item: item.id, bom_line: line.bom_line, quantity: line.quantity, unit_price: '10' })) }, 201)
   await api(page, `business/purchases/${purchase.id}/submit/`, {})
-  await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离验收管理员审批例外' })
+  await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '隔离验收审批' })
   project = await api(page, `business/projects/${project.id}/`)
   item = await api(page, `business/items/${item.id}/`)
   purchase = await api(page, `business/purchases/${purchase.id}/`)
@@ -109,7 +109,7 @@ test('按 BOM 领料：非标件和标准件分开筛，只领勾选的行，Shi
     const lines = bom.lines.filter((line: { item: number }) => owner === other || !standardIds.includes(line.item))
     const purchase = await api(page, 'business/purchases/', { project: owner.id, supplier: supplier.id, due_date: businessDate(30), lines: lines.map((line: { item: number; bom_line: number }) => ({ item: line.item, bom_line: line.bom_line, quantity: '2', unit_price: '10' })) }, 201)
     await api(page, `business/purchases/${purchase.id}/submit/`, {})
-    await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '领料筛选验收管理员审批例外' })
+    await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '领料筛选验收审批' })
     const ordered = await api(page, `business/purchases/${purchase.id}/`)
     await api(page, `business/purchases/${purchase.id}/receive/`, { lines: ordered.lines.map((line: { id: number }) => ({ line: line.id, quantity: '2' })) })
   }
@@ -173,7 +173,7 @@ test('一张采购单分次送货：粘贴送货单图号只收这几行，其�
   await api(page, `business/projects/${project.id}/revise-bom/`, { expected_revision: demand.revision, lines: items.map(item => ({ item: item.id, quantity: '20' })) })
   const purchase = await api(page, 'business/purchases/', { project: project.id, supplier: partner.id, due_date: businessDate(), lines: items.map(item => ({ item: item.id, quantity: '20', unit_price: '1' })) }, 201)
   await api(page, `business/purchases/${purchase.id}/submit/`, {})
-  await api(page, `business/purchases/${purchase.id}/approve/`, { reason: '分批收货验收' })
+  await approveApi(page, `business/purchases/${purchase.id}/approve/`, { reason: '分批收货验收' })
 
   await page.goto('/erp/purchases?resource=purchases')
   await page.getByRole('searchbox', { name: /^搜索/ }).first().fill(drawing(3))

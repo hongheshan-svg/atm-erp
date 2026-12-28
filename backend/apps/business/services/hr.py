@@ -181,7 +181,7 @@ def can_return_early(user, obj):
     return (
         obj.applicant_id == user.pk
         or has_role(user, HR_ADMINS)
-        or (obj.approver_id == user.pk and has_role(user, HR_APPROVERS))
+        or (obj.approver_id == user.pk and has_role(user, BUSINESS_HR_APPROVERS))
     )
 
 
@@ -192,7 +192,7 @@ def can_cancel_request(user, obj):
         return (
             obj.applicant_id == user.pk
             or has_role(user, HR_ADMINS)
-            or (obj.approver_id == user.pk and has_role(user, HR_APPROVERS))
+            or (obj.approver_id == user.pk and has_role(user, BUSINESS_HR_APPROVERS))
         )
     return False
 
@@ -203,7 +203,7 @@ def can_upload_documents(user, obj):
     return (
         obj.applicant_id == user.pk
         or has_role(user, HR_ADMINS)
-        or (obj.approver_id == user.pk and has_role(user, HR_APPROVERS))
+        or (obj.approver_id == user.pk and has_role(user, BUSINESS_HR_APPROVERS))
     )
 
 
@@ -631,7 +631,7 @@ def return_early(actor, key, request_id, data):
         allowed = (
             obj.applicant_id == user.pk
             or has_role(user, HR_ADMINS)
-            or (obj.approver_id == user.pk and has_role(user, HR_APPROVERS))
+            or (obj.approver_id == user.pk and has_role(user, BUSINESS_HR_APPROVERS))
         )
         if not allowed:
             raise PermissionDenied('仅申请人、原审批人、人事行政或管理员可办理销假。')
