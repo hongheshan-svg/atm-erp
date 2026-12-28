@@ -56,7 +56,7 @@ def _once(user, kind, *parts):
 
 def _match_po(user, words, statuses=('approved', 'partial')):
     text = _key(words)
-    if not re.search(r'[a-z0-9-]{4,}', text):
+    if not re.search(r'[A-Za-z0-9]{4,}', text):
         return None
     visible = [p.pk for p in field_notes.all_projects(user)]
     qs = buy_kinds.scope(user, PurchaseOrder.objects.filter(project__in=visible, status__in=statuses)).select_related(
