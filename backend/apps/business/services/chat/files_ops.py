@@ -119,7 +119,9 @@ def _resolve_month(word):
 
 
 def send_statement_file(user, target, month_word=''):
-    target = re.sub(r'^(?:供应商|客户|往来单位)\s*', '', target).strip(' ：:的')
+    raw = target.strip(' ：:的')
+    stripped = re.sub(r'^(?:供应商|客户|往来单位)\s*', '', raw).strip(' ：:的')
+    target = stripped if len(stripped) >= 2 else raw
     if len(target) < 2:
         return '请写明要导出对账单的客户或供应商名称。'
     visible_partners = list(
