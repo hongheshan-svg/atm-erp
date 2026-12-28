@@ -27,6 +27,8 @@ from . import (
     binding,
     desk,
     dues,
+    files_ops,
+    finance_ops,
     hr_self,
     items,
     materials,
@@ -36,11 +38,24 @@ from . import (
     reconcile,
     reports,
     returns,
+    sales_ops,
     talk,
     watch,
 )
 
-assert actions and approvals and dues and hr_self and materials and ops and reconcile and returns  # 导入时登记各种卡片
+assert (
+    actions
+    and approvals
+    and dues
+    and files_ops
+    and finance_ops
+    and hr_self
+    and materials
+    and ops
+    and reconcile
+    and returns
+    and sales_ops
+)  # 导入时登记各种卡片
 logger = logging.getLogger(__name__)
 FOLLOW = timedelta(minutes=10)
 OUTSIDE = '这里只给本公司的员工用。'

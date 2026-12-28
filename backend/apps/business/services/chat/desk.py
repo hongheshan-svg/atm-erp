@@ -11,6 +11,7 @@ from apps.core.permissions import (
     MANAGERS,
     OPERATION_ROLES,
     PURCHASERS,
+    SALES,
     WAREHOUSE,
     has_role,
     role,
@@ -22,7 +23,7 @@ from ...task_milestones import AUTOMATIC
 from .. import ask_data, boss_approval
 from ..autopilot.base import child_key
 from ..common import ZERO
-from . import actions, hr_self, items, ops, reconcile, reports, talk, watch
+from . import actions, finance_ops, hr_self, items, ops, reconcile, reports, sales_ops, talk, watch
 
 # 企业微信模板卡片固定宽度：3/5/6 个按钮会按每行 3 个排版，4 字按钮会被截成“我的...”。
 # 导航卡片统一控制为 2 或 4 个按钮（每行 2 个），确保每个按钮文字完整可见。
@@ -116,9 +117,16 @@ def quick(user, task=''):
         ]
     elif has_role(user, BUSINESS_FINANCE):
         buttons = [
-            button('自动对账', 'auto_reconcile', 1),
-            button('审批进度', 'progress', 1),
-            button('假期工资条', 'my_hr'),
+            button('未核销流水', 'unmatched_bank', 1),
+            button('客户欠款', 'ar_unpaid', 1),
+            button('自动对账', 'auto_reconcile'),
+            button('返回首页', 'home'),
+        ]
+    elif has_role(user, SALES) and not has_role(user, MANAGERS):
+        buttons = [
+            button('我的销售单', 'my_sales', 1),
+            button('客户欠款', 'ar_unpaid', 1),
+            button('审批进度', 'progress'),
             button('返回首页', 'home'),
         ]
     elif has_role(user, MANAGERS):
@@ -379,6 +387,16 @@ def navigate(user, task, key):
         return _text_card(
             user, task, '自动匹配流水/票据', reconcile.request(user, '自动匹配银行流水'), '/finance?section=bank'
         )
+    if key == 'unmatched_bank':
+        return _text_card(
+            user, task, '未核销银行流水', finance_ops.unmatched_bank_summary(user), '/finance?section=bank'
+        )
+    if key == 'ar_unpaid':
+        return _text_card(
+            user, task, '客户应收与欠款', finance_ops.ar_summary(user), '/finance?section=customer-reconciliation'
+        )
+    if key == 'my_sales':
+        return _text_card(user, task, '我的销售单', sales_ops.my_sales_summary(user), '/sales')
     if key == 'daily_report':
         return _text_card(
             user,

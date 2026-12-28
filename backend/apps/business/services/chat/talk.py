@@ -128,6 +128,12 @@ HELP = (
     (PRODUCTION_MANAGERS, '**登记售后**：A 项目客户报修：气缸漏气'),
     (PURCHASERS, '**催货与缺料下单**：说“催货”“催货 某供应商”“A 项目缺料下单”或“取消 PO123 未收余量”'),
     (WAREHOUSE, '**文字收货与调拨**：PO123 全部到齐放主仓，或“把 主仓 的 5 个 气缸 调拨到 A-01”'),
+    (
+        FINANCE,
+        '**收款、费用与流水认领**：登记 A 项目收款 5 万、登记 A 项目运费 800 元、把 50000 的到账认领到 A 项目、查未匹配银行流水/汇票、查客户欠款',
+    ),
+    (SALES, '**商机与合同交期**：新建销售 某某精机 视觉设备 2 台、SO2026001 交期改到 2027-01-15、我的销售单'),
+    (ALL_ROLES, '**直接发文件**：PO2026001 图纸包、导出 A 项目 BOM 表、导出 某某供应商/客户 对账单'),
     (ALL_ROLES, '**问操作**：审批到哪一步了，我按使用手册和公司技能告诉你'),
 )
 
@@ -159,12 +165,12 @@ def ask_again(text):
 
 def listen(user, words, before=()):
     """返回要回给本人的话；需要确认的另外建卡片。"""
-    from . import batch, customers, diagnose, finder, fixes, hr_self, ops, reconcile
+    from . import batch, customers, diagnose, files_ops, finance_ops, finder, fixes, hr_self, ops, reconcile, sales_ops
 
     new = customers.SPOKEN.fullmatch(words.strip())
     if new:
         return customers.propose(user, new[1])
-    # 说得明白的不用经过 AI：批量批、撤销、自动/AI 对账、假期工资条与审批进度、查状态、高频业务卡片、全单据直查。
+    # 说得明白的不用经过 AI：批量批、撤销、自动/AI 对账、假期工资条与审批进度、查状态、文件直传、高频财务/销售/业务卡片、全单据直查。
     direct = (
         batch.spoken(user, words)
         or fixes.spoken(user, words)
@@ -172,6 +178,9 @@ def listen(user, words, before=()):
         or reconcile.spoken(user, words)
         or hr_self.spoken(user, words)
         or diagnose.spoken(user, words)
+        or files_ops.spoken(user, words)
+        or finance_ops.spoken(user, words)
+        or sales_ops.spoken(user, words)
         or ops.spoken(user, words)
         or finder.spoken(user, words)
     )

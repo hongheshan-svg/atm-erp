@@ -5,14 +5,21 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.core.files.base import ContentFile
 from django.test import TestCase
 from django.utils import timezone
 
 from apps.business.models import (
+    AcceptanceBill,
+    BankMatch,
+    BankRecord,
     BOMLine,
     ChatItem,
     Delivery,
+    Document,
+    Entry,
     PartnerBankChange,
+    Payment,
     PriceAgreement,
     PurchaseLine,
     PurchaseOrder,
@@ -356,3 +363,154 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.press('manager', rev_card, 'ok')
         line.refresh_from_db()
         self.assertEqual(line.received_quantity, Decimal('0'))
+
+    def test_phase2_finance_receive_expense_bank_claim_and_ar_queries(self):
+        entry = Entry.objects.create(
+            project=self.project,
+            kind='receivable',
+            title='进度款',
+            amount=Decimal('100000.00'),
+            due_date=self.today(),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        SalesOrder.objects.create(
+            code='SO2026P2A',
+            customer=self.customer,
+            project=self.project,
+            name='装配线',
+            equipment_quantity=1,
+            status='signed',
+            contract_amount=Decimal('100000.00'),
+            contract_date=self.today(),
+            manager=self.users['sales_manager'],
+            created_by=self.users['sales_manager'],
+            updated_by=self.users['sales_manager'],
+        )
+
+        # 1) 非财务不能登记收款；问句不触发写操作。
+        self.assertIn('财务', self.say('member', f'登记 {self.project.name} 收款 20000 元'))
+        self.assertFalse(ChatItem.objects.filter(kind='recvpay').exists())
+
+        # 2) 财务登记客户收款 30000 元。
+        self.say('finance', f'登记 {self.project.name} 收款 30000 元')
+        pay_card = self.pending('finance', kind='recvpay')
+        self.press('finance', pay_card, 'ok')
+        self.assertEqual(Payment.objects.filter(entry=entry).count(), 1)
+        self.assertEqual(Payment.objects.get(entry=entry).amount, Decimal('30000.00'))
+
+        # 3) 财务登记项目费用（只挂未付款应付，不直接打款）。
+        self.say('finance', f'登记 {self.project.name} 运费 800 元')
+        exp_card = self.pending('finance', kind='projexp')
+        self.press('finance', exp_card, 'ok')
+        exp_entry = Entry.objects.get(project=self.project, kind='expense')
+        self.assertEqual(exp_entry.amount, Decimal('800.00'))
+        self.assertFalse(Payment.objects.filter(entry=exp_entry).exists())
+
+        # 4) 未核销银行流水/承兑直查 + 单笔到账认领。
+        bank = BankRecord.objects.create(
+            account='基本户',
+            date=self.today(),
+            amount=Decimal('25000.00'),
+            counterparty=self.customer.name,
+            reference='REF2026001',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        AcceptanceBill.objects.create(
+            bill_type='bank_acceptance',
+            direction='in',
+            bill_no='BILL2026001',
+            amount=Decimal('15000.00'),
+            trade_date=self.today(),
+            maturity_date=self.today() + timedelta(days=90),
+            counterparty=self.customer.name,
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        self.assertIn('25000.00', self.say('finance', '查未匹配银行流水'))
+        self.assertIn('BILL2026001', self.say('finance', '查未核销承兑'))
+
+        self.say('finance', f'把 25000 的到账认领到 {self.project.name}')
+        claim_card = self.pending('finance', kind='bankclaim')
+        self.press('finance', claim_card, 'ok')
+        self.assertTrue(BankMatch.objects.filter(bank=bank, amount=Decimal('25000.00')).exists())
+
+        # 5) 欠款与项目回款直查（剩余 45000）。
+        ar = self.say('finance', '查客户欠款')
+        self.assertIn('45000.00', ar)
+
+    def test_phase2_sales_create_delay_and_direct_file_delivery(self):
+        # 1) 销售新建商机/报价单；普通成员无权建单。
+        self.assertIn('销售', self.say('member', f'新建销售 {self.customer.name} 视觉检测设备 2 台'))
+        self.say('sales_manager', f'新建销售 {self.customer.name} 视觉检测设备 2 台 报价 35 万')
+        sale_card = self.pending('sales_manager', kind='newsale')
+        self.press('sales_manager', sale_card, 'ok')
+        created = SalesOrder.objects.get(name='视觉检测设备')
+        self.assertEqual(
+            (created.equipment_quantity, created.status, created.quote_amount), (2, 'quoted', Decimal('350000.00'))
+        )
+        self.assertIn('视觉检测设备', self.say('sales_manager', '我的销售单'))
+
+        # 2) 销售调整已签合同交期（客户原因）。
+        signed = SalesOrder.objects.create(
+            code='SO2026D01',
+            customer=self.customer,
+            project=self.project,
+            name='测试机',
+            equipment_quantity=1,
+            status='signed',
+            contract_amount=Decimal('50000.00'),
+            contract_date=self.today(),
+            due_date=self.today() + timedelta(days=30),
+            manager=self.users['sales_manager'],
+            created_by=self.users['sales_manager'],
+            updated_by=self.users['sales_manager'],
+        )
+        new_due = (self.today() + timedelta(days=45)).isoformat()
+        self.say('sales_manager', f'{signed.code} 合同交期改到 {new_due}')
+        due_card = self.pending('sales_manager', kind='saledue')
+        self.press('sales_manager', due_card, 'ok')
+        self.say('sales_manager', '客户产线改造顺延')
+        signed.refresh_from_db()
+        self.assertEqual(signed.due_date.isoformat(), new_due)
+
+        # 3) 企微直接回传业务文件：BOM 表 XLSX、图纸包 ZIP、客户对账表 XLSX。
+        BOMLine.objects.create(
+            project=self.project,
+            item=self.item,
+            quantity=Decimal('4'),
+            required_date=self.today() + timedelta(days=10),
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        self.bot.files.clear()
+        self.say('manager', f'导出 {self.project.name} BOM 表')
+        self.assertTrue(
+            any(name.endswith('.xlsx') and content.startswith(b'PK') for _, name, content in self.bot.files)
+        )
+
+        po, _ = self._approved_po(qty='2')
+        doc = Document.objects.create(
+            item=self.item,
+            category='drawing',
+            original_name='part-001.pdf',
+            sha256='a' * 64,
+            size=16,
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        doc.file.save('part-001.pdf', ContentFile(b'%PDF-1.4 dummy!!'))
+        self.bot.files.clear()
+        self.say('purchaser', f'{po.code} 图纸包')
+        self.assertTrue(any(name.endswith('.zip') and content.startswith(b'PK') for _, name, content in self.bot.files))
+
+        self.bot.files.clear()
+        self.say('finance', f'导出 {self.customer.name} 对账单')
+        self.assertTrue(
+            any(name.endswith('.xlsx') and content.startswith(b'PK') for _, name, content in self.bot.files)
+        )
+        # 普通成员不能导出客户对账单。
+        self.bot.files.clear()
+        self.assertIn('没有', self.say('member', f'导出 {self.customer.name} 对账单'))
+        self.assertEqual(self.bot.files, [])
