@@ -451,7 +451,7 @@ def request_shortage_buy(user, words):
                 payload_lines.append(
                     {
                         'project': alloc['project'],
-                        'item': row['item_id'],
+                        'item': row['item'],
                         'bom_line': alloc['bom_line'],
                         'quantity': str(qty),
                         'unit_price': str(price),
