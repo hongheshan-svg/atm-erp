@@ -10,6 +10,7 @@ const stubs = {
   ElButton: { props: ['disabled', 'loading'], template: '<button :disabled="disabled"><slot /></button>' },
   ElAlert: { props: ['title'], template: '<p role="status">{{ title }}</p>' },
   ElTag: { template: '<span><slot /></span>' },
+  ElDialog: { template: '<div class="dialog-stub"><slot /><slot name="footer" /></div>' },
 }
 
 beforeEach(() => {
@@ -232,5 +233,99 @@ it('支持联合结算一键核销、待对账指引展示与 AI 智能对账批
   )
   expect(wrapper.emitted('changed')).toHaveLength(2)
   expect(wrapper.text()).toContain('已确认并入账 2 条 AI 对账建议')
+  wrapper.unmount()
+})
+
+it('支持打开银行流水聚类批量清淤弹窗并执行勾选归类', async () => {
+  vi.mocked(read)
+    .mockResolvedValueOnce({
+      ready_count: 0,
+      doubt_count: 0,
+      manual_count: 0,
+      pending_reconciliation_count: 0,
+      combo_ready_count: 0,
+      combo_doubt_count: 0,
+      unmatched_count: 5,
+      ai: { ready: true, name: 'DeepSeek' },
+      ready: [],
+      doubt: [],
+      pending_reconciliation: [],
+      combo_ready: [],
+      combo_doubt: [],
+    })
+    .mockResolvedValueOnce({
+      ready_count: 0,
+      doubt_count: 0,
+      manual_count: 0,
+      pending_reconciliation_count: 0,
+      combo_ready_count: 0,
+      combo_doubt_count: 0,
+      unmatched_count: 1,
+      ai: { ready: true, name: 'DeepSeek' },
+      ready: [],
+      doubt: [],
+      pending_reconciliation: [],
+      combo_ready: [],
+      combo_doubt: [],
+    })
+
+  vi.mocked(write)
+    .mockResolvedValueOnce({
+      total_unmatched_count: 5,
+      ready_row_count: 4,
+      ai: { ready: true, name: 'DeepSeek' },
+      clusters: [
+        {
+          key: 'out:elec',
+          direction_label: '支出',
+          counterparty: '深圳供电局',
+          count: 4,
+          total_amount: '3200.00',
+          action: 'company_expense',
+          category: 'utilities',
+          action_label: '公司费用 · 水电网通讯',
+          confidence: 'high',
+          reason: '公用事业水电单位支出',
+          executable: true,
+          default_checked: true,
+          bank_ids: [101, 102, 103, 104],
+        },
+      ],
+    })
+    .mockResolvedValueOnce({ applied_rows: 4, learned_counterparties: 1 })
+
+  const wrapper = shallowMount(FinanceAutoMatchBar, {
+    props: { resource: 'bank-records', revision: 1 },
+    global: { stubs },
+  })
+  await flushPromises()
+  const openBtn = wrapper.findAll('button').find(b => b.text() === '批量清淤归类')
+  expect(openBtn).toBeTruthy()
+  await openBtn!.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenNthCalledWith(1, '/business/smart-reconcile/triage/', { use_ai: false }, expect.any(String))
+  expect(wrapper.text()).toContain('深圳供电局')
+
+  const execBtn = wrapper.findAll('button').find(b => b.text().startsWith('执行所选归类'))
+  await execBtn!.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenNthCalledWith(
+    2,
+    '/business/smart-reconcile/triage-apply/',
+    {
+      items: [
+        {
+          action: 'company_expense',
+          category: 'utilities',
+          counterparty: '深圳供电局',
+          reason: '公用事业水电单位支出',
+          bank_ids: [101, 102, 103, 104],
+        },
+      ],
+    },
+    expect.any(String),
+  )
+  expect(wrapper.emitted('changed')).toHaveLength(1)
+  expect(wrapper.text()).toContain('已完成批量清淤入账 4 笔银行流水')
   wrapper.unmount()
 })

@@ -1,0 +1,533 @@
+"""进销项发票 AI 智能归属、跨单分摊与转公司费用服务。
+
+三层架构：
+1. 规则与闭环记忆层：先走 invoice_matching.Matcher 精确匹配 + ai_memory 已学习的费用供应商 + 水电物业审验关键词；
+2. AI 语义层：对有在办候选销售单/采购单或待辨识供应商的未关联发票，结合备注、金额、开票日期与收货日期邻近度推荐单单关联、
+   多单拆单分摊（InvoiceAllocation）或转为公司运营费用（CompanyExpense）；
+3. 程序硬校验与原子执行层：逐单校验往来单位一致性、单据状态与未收/未开票余额上限；关联单据走 invoices.link_invoices，
+   转公司费用走 expenses.create_company_expense 并在发票备注留痕。
+"""
+
+import hashlib
+import re
+from decimal import Decimal, InvalidOperation
+
+from django.db import transaction
+from django.db.models import Sum
+from rest_framework.exceptions import ValidationError
+
+from apps.core import ai
+from apps.core.actions import perform
+from apps.core.permissions import FINANCE, require_role
+
+from ..models import CompanyExpense, Invoice, PurchaseOrder, SalesOrder
+from . import ai_memory, expenses, invoices
+from .common import ZERO, audit, fields, identity, rounded, save, text
+from .invoice_matching import Matcher
+from .monthly import invoiced_totals
+
+MAX_AI_INVOICES = 25
+EXP_LABELS = dict(CompanyExpense.Category.choices)
+
+INVOICE_AI_RULES = """你是中国非标自动化企业的财务税务专家，负责为「规则未能唯一匹配」的进销项发票推荐关联目标。
+严格遵守：
+1. 只能从每张发票自带的 candidates 候选单据里挑选 id，绝不编造不存在的 ID！
+2. 销项发票（output）：
+   - 只能选 action="link_sale"，target_id 填一个候选销售单 id（可选填 entry_id 收款节点）；如果候选都不合适或余额不足，选 action="none"。
+3. 进项发票（input）：
+   - 若对应 1 张候选采购单且该单未收票余额 >= 发票金额，选 action="link_purchase"，target_id 填该采购单 id；
+   - 若发票由同一供应商多张候选采购单合并开具，选 action="allocate_purchases"，allocations 填 [{"purchase": 采购单id, "amount": "分摊金额"}]，各分摊金额之和必须严格等于发票含税金额，且每张不超过其未收票余额；
+   - 若该供应商无候选采购单，且从供应商名称/备注明显属于公司日常运营费用（水电网费 utilities、厂房物业房租 rent、税费社保 tax_social、日常办公 office、审计认证检测服务 other），选 action="company_expense"，expense_category 填对应类别；
+   - 其余情况（如建账前老项目采购票但系统无对应采购单）必须选 action="none"，并在 reason 说明疑似历史票据。
+4. 返回简洁中文 reason 说明匹配依据。
+"""
+
+INVOICE_AI_SCHEMA = {
+    'type': 'object',
+    'additionalProperties': False,
+    'required': ['results'],
+    'properties': {
+        'results': {
+            'type': 'array',
+            'items': {
+                'type': 'object',
+                'additionalProperties': False,
+                'required': [
+                    'invoice_id',
+                    'action',
+                    'target_id',
+                    'entry_id',
+                    'allocations',
+                    'expense_category',
+                    'confidence',
+                    'reason',
+                ],
+                'properties': {
+                    'invoice_id': {'type': 'integer'},
+                    'action': {
+                        'type': 'string',
+                        'enum': ['link_sale', 'link_purchase', 'allocate_purchases', 'company_expense', 'none'],
+                    },
+                    'target_id': {'type': ['integer', 'null']},
+                    'entry_id': {'type': ['integer', 'null']},
+                    'allocations': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'additionalProperties': False,
+                            'required': ['purchase', 'amount'],
+                            'properties': {
+                                'purchase': {'type': 'integer'},
+                                'amount': {'type': 'string'},
+                            },
+                        },
+                    },
+                    'expense_category': {'type': 'string'},
+                    'confidence': {'type': 'string', 'enum': ['high', 'medium', 'low']},
+                    'reason': {'type': 'string'},
+                },
+            },
+        }
+    },
+}
+
+
+def _expense_rule_for_partner(partner_name, note):
+    joined = f'{partner_name} {note}'
+    if re.search(r'供电|电力|水务|自来水|燃气|电信|移动通信|联通|铁塔', joined):
+        return ('utilities', '供应商为水电网通讯公用事业单位')
+    if re.search(r'物业|房屋租赁|置业|园区管理|工业园|科技园', joined):
+        return ('rent', '供应商为物业或园区租赁单位')
+    if re.search(r'会计师事务所|审计|认证|检测技术|校准|计量院|律师事务所|知识产权', joined):
+        return ('other', '供应商为审计、认证检测或专业咨询机构')
+    if re.search(r'办公用品|文具|图文|印刷|饮用水|餐饮|酒店|航空|铁路', joined):
+        return ('office', '供应商为行政办公或差旅会务服务商')
+    return None
+
+
+def _partner_candidates(unlinked_invoices):
+    """批量预载相关往来单位的在办已签约销售单与已批准采购单未开/收票余额。"""
+    out_partners = {inv.partner_id for inv in unlinked_invoices if inv.direction == Invoice.Direction.OUTPUT}
+    in_partners = {inv.partner_id for inv in unlinked_invoices if inv.direction == Invoice.Direction.INPUT}
+
+    sales_by_partner = {}
+    if out_partners:
+        sales = list(
+            SalesOrder.objects.filter(customer_id__in=out_partners, status='signed').select_related('project')
+        )
+        invoiced_map = dict(
+            Invoice.objects.filter(direction='output', void_reason='', sale__in=sales)
+            .values('sale_id')
+            .annotate(t=Sum('amount'))
+            .values_list('sale_id', 't')
+        )
+        for s in sales:
+            rem = s.contract_amount - (invoiced_map.get(s.pk) or ZERO)
+            if rem > ZERO:
+                sales_by_partner.setdefault(s.customer_id, []).append(
+                    {
+                        'id': s.pk,
+                        'code': s.code,
+                        'project_code': s.project.code if s.project_id else '',
+                        'name': s.name,
+                        'contract_date': str(s.contract_date or ''),
+                        'remaining': rem,
+                    }
+                )
+
+    pos_by_partner = {}
+    if in_partners:
+        pos = list(
+            PurchaseOrder.objects.filter(supplier_id__in=in_partners, entry__isnull=False, entry__cancelled=False)
+            .exclude(status__in=['draft', 'submitted', 'cancelled'])
+            .select_related('entry', 'project')
+            .order_by('order_date', 'pk')
+        )
+        inv_totals = invoiced_totals(po.pk for po in pos)
+        for po in pos:
+            net = po.entry.amount - po.entry.credit_amount
+            rem = net - inv_totals.get(po.pk, ZERO)
+            if rem > ZERO:
+                pos_by_partner.setdefault(po.supplier_id, []).append(
+                    {
+                        'id': po.pk,
+                        'code': po.code,
+                        'original_po': po.original_po,
+                        'project_code': po.project.code,
+                        'project_name': po.project.name,
+                        'order_date': str(po.order_date),
+                        'status': po.status,
+                        'remaining': rem,
+                    }
+                )
+    return sales_by_partner, pos_by_partner
+
+
+def analyze(actor, data=None):
+    """分析未关联有效发票，返回规则 + 闭环记忆 + AI 辅助推荐清单。"""
+    require_role(actor, FINANCE)
+    data = data if isinstance(data, dict) else {}
+    use_ai = bool(data.get('use_ai', True))
+
+    rows = list(
+        Invoice.objects.filter(
+            void_reason='',
+            sale=None,
+            purchase=None,
+            entry=None,
+            allocations__isnull=True,
+        )
+        .exclude(note__contains='[已转公司费用')
+        .select_related('partner', 'project')
+        .order_by('-invoice_date', '-pk')
+    )
+    matcher = Matcher()
+    learned_exp = ai_memory.recall_invoice_expense_partners()
+    sales_by_partner, pos_by_partner = _partner_candidates(rows)
+
+    suggestions = []
+    ai_queue = []
+    unmatched = []
+
+    for inv in rows:
+        base = {
+            'invoice': inv.pk,
+            'direction': inv.direction,
+            'direction_label': invoices.DIRECTION_LABELS[inv.direction],
+            'invoice_number': inv.invoice_number,
+            'invoice_date': str(inv.invoice_date),
+            'partner': inv.partner_id,
+            'partner_name': inv.partner.name,
+            'amount': f'{inv.amount:.2f}',
+            'note': inv.note,
+        }
+        # 1. 现有确定性规则优先
+        rule_hit = matcher.suggest(
+            inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)
+        )
+        if rule_hit:
+            allocs = rule_hit.get('allocations')
+            suggestions.append(
+                {
+                    **base,
+                    'action': 'allocate_purchases'
+                    if allocs
+                    else ('link_sale' if inv.direction == 'output' else 'link_purchase'),
+                    'target': rule_hit.get('target'),
+                    'target_code': rule_hit['target_code'],
+                    'target_name': rule_hit['target_name'],
+                    'entry': rule_hit.get('entry'),
+                    'allocations': allocs or [],
+                    'expense_category': '',
+                    'confidence': 'high',
+                    'source': 'rule',
+                    'basis': rule_hit['basis'],
+                    'default_checked': True,
+                }
+            )
+            continue
+
+        # 2. 无在办采购单的进项票：检查已学习费用供应商或水电物业关键词
+        cands = (
+            sales_by_partner.get(inv.partner_id, [])
+            if inv.direction == 'output'
+            else pos_by_partner.get(inv.partner_id, [])
+        )
+        if inv.direction == 'input' and not cands:
+            if inv.partner_id in learned_exp:
+                cat = learned_exp[inv.partner_id]
+                suggestions.append(
+                    {
+                        **base,
+                        'action': 'company_expense',
+                        'target': None,
+                        'target_code': f'公司费用 · {EXP_LABELS[cat]}',
+                        'target_name': inv.partner.name,
+                        'entry': None,
+                        'allocations': [],
+                        'expense_category': cat,
+                        'confidence': 'high',
+                        'source': 'learned',
+                        'basis': '按已学习供应商费用习惯一键转公司运营费用',
+                        'default_checked': True,
+                    }
+                )
+                continue
+            exp_rule = _expense_rule_for_partner(inv.partner.name, inv.note)
+            if exp_rule:
+                cat, rsn = exp_rule
+                suggestions.append(
+                    {
+                        **base,
+                        'action': 'company_expense',
+                        'target': None,
+                        'target_code': f'公司费用 · {EXP_LABELS[cat]}',
+                        'target_name': inv.partner.name,
+                        'entry': None,
+                        'allocations': [],
+                        'expense_category': cat,
+                        'confidence': 'high',
+                        'source': 'rule',
+                        'basis': rsn,
+                        'default_checked': False,
+                    }
+                )
+                continue
+
+        # 3. 进项多单贪心近似组合（同一供应商在办未收票总额足够时交给 AI 或提示）
+        total_cand_rem = sum((c['remaining'] for c in cands), ZERO)
+        if cands and total_cand_rem >= inv.amount:
+            ai_queue.append((inv, base, cands))
+        elif inv.direction == 'input' and not cands and len(ai_queue) < MAX_AI_INVOICES:
+            ai_queue.append((inv, base, []))
+        else:
+            reason = (
+                f'该单位在办未开/收票余额合计 ¥{total_cand_rem:.2f}，不足本票 ¥{inv.amount:.2f}（疑似建账前老项目历史发票）'
+                if cands
+                else '系统无该单位在办签约合同或已批采购单（疑似建账前历史票据）'
+            )
+            unmatched.append({**base, 'reason': reason})
+
+    ai_status = ai.status()
+    ai_used = False
+    ai_error = ''
+    if use_ai and ai_queue and ai_status['ready']:
+        batch = ai_queue[:MAX_AI_INVOICES]
+        payload = [
+            {
+                'invoice_id': inv.pk,
+                'direction': inv.direction,
+                'partner_name': inv.partner.name,
+                'invoice_date': str(inv.invoice_date),
+                'amount': f'{inv.amount:.2f}',
+                'note': inv.note,
+                'candidates': [
+                    {k: (f'{v:.2f}' if isinstance(v, Decimal) else v) for k, v in c.items()} for c in cands[:15]
+                ],
+            }
+            for inv, _, cands in batch
+        ]
+        try:
+            ans = ai.ask(
+                INVOICE_AI_RULES,
+                [f'待关联发票与候选单据：\n{payload}'],
+                INVOICE_AI_SCHEMA,
+                actor=actor,
+                purpose='invoice-match',
+            )[0]
+            ai_used = True
+            ai_map = {r['invoice_id']: r for r in ans.get('results', ())}
+        except ai.AIError as exc:
+            ai_error = exc.message
+            ai_map = {}
+
+        for inv, base, cands in ai_queue:
+            hit = ai_map.get(inv.pk)
+            validated = _validate_ai_hit(inv, base, cands, hit) if hit else None
+            if validated:
+                suggestions.append(validated)
+            else:
+                rsn = (hit or {}).get('reason') or '未能唯一确定关联单据，建议人工核对或归档为历史票据'
+                unmatched.append({**base, 'reason': rsn})
+    else:
+        for _, base, cands in ai_queue:
+            unmatched.append(
+                {
+                    **base,
+                    'reason': f'有 {len(cands)} 张在办候选单据可覆盖本票金额，启用 AI 可自动拆单匹配'
+                    if cands
+                    else '待人工确认归属',
+                }
+            )
+
+    return {
+        'total_unlinked': len(rows),
+        'ai': {'ready': ai_status['ready'], 'name': ai_status['name'], 'used': ai_used, 'error': ai_error},
+        'results': suggestions,
+        'unmatched': unmatched,
+    }
+
+
+def _validate_ai_hit(inv, base, cands, hit):
+    """程序硬校验 AI 推荐，拦截幻觉 ID、方向错误或超未开票余额项。"""
+    act = hit.get('action')
+    cand_map = {c['id']: c for c in cands}
+    if act == 'link_sale' and inv.direction == 'output':
+        c = cand_map.get(hit.get('target_id'))
+        if not c or c['remaining'] < inv.amount:
+            return None
+        return {
+            **base,
+            'action': 'link_sale',
+            'target': c['id'],
+            'target_code': c['code'],
+            'target_name': f'{c["project_code"]} {c["name"]}'.strip(),
+            'entry': None,
+            'allocations': [],
+            'expense_category': '',
+            'confidence': hit['confidence'],
+            'source': 'ai',
+            'basis': hit['reason'] or 'AI 语义匹配销售合同',
+            'default_checked': False,
+        }
+    if act == 'link_purchase' and inv.direction == 'input':
+        c = cand_map.get(hit.get('target_id'))
+        if not c or c['remaining'] < inv.amount:
+            return None
+        return {
+            **base,
+            'action': 'link_purchase',
+            'target': c['id'],
+            'target_code': c['original_po'] or c['code'],
+            'target_name': f'{c["project_code"]} {c["project_name"]}',
+            'entry': None,
+            'allocations': [],
+            'expense_category': '',
+            'confidence': hit['confidence'],
+            'source': 'ai',
+            'basis': hit['reason'] or 'AI 语义匹配采购单',
+            'default_checked': False,
+        }
+    if act == 'allocate_purchases' and inv.direction == 'input':
+        raw_allocs = hit.get('allocations') or []
+        if len(raw_allocs) < 2:
+            return None
+        clean_allocs = []
+        seen = set()
+        total = ZERO
+        codes = []
+        for part in raw_allocs:
+            pid = part.get('purchase')
+            c = cand_map.get(pid)
+            if not c or pid in seen:
+                return None
+            seen.add(pid)
+            try:
+                amt = rounded(Decimal(str(part.get('amount') or '0')))
+            except InvalidOperation:
+                return None
+            if amt <= ZERO or amt > c['remaining']:
+                return None
+            total += amt
+            codes.append(c['original_po'] or c['code'])
+            clean_allocs.append({'purchase': pid, 'amount': f'{amt:.2f}'})
+        if total != inv.amount:
+            return None
+        return {
+            **base,
+            'action': 'allocate_purchases',
+            'target': None,
+            'target_code': '、'.join(codes[:3]) + (f' 等 {len(codes)} 张' if len(codes) > 3 else ''),
+            'target_name': f'AI 拆单分摊 {len(codes)} 张采购单',
+            'entry': None,
+            'allocations': clean_allocs,
+            'expense_category': '',
+            'confidence': hit['confidence'],
+            'source': 'ai',
+            'basis': hit['reason'] or 'AI 合并收票自动拆单分摊',
+            'default_checked': False,
+        }
+    if act == 'company_expense' and inv.direction == 'input' and not cands:
+        cat = hit.get('expense_category')
+        if cat not in EXP_LABELS:
+            return None
+        return {
+            **base,
+            'action': 'company_expense',
+            'target': None,
+            'target_code': f'公司费用 · {EXP_LABELS[cat]}',
+            'target_name': inv.partner.name,
+            'entry': None,
+            'allocations': [],
+            'expense_category': cat,
+            'confidence': hit['confidence'],
+            'source': 'ai',
+            'basis': hit['reason'] or 'AI 识别为日常运营费用发票',
+            'default_checked': False,
+        }
+    return None
+
+
+def apply(actor, key, data):
+    """批量确认关联单据或将无采购单运营发票登记为公司运营费用。"""
+    fields(data, {'items'})
+    raw_items = data.get('items')
+    if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= 200:
+        raise ValidationError({'items': '请选择 1 至 200 张要处理的发票。'})
+
+    link_rows = []
+    expense_rows = []
+    for idx, row in enumerate(raw_items):
+        if not isinstance(row, dict):
+            raise ValidationError({'items': {idx: '格式错误。'}})
+        fields(row, {'invoice', 'action', 'target', 'entry', 'allocations', 'expense_category'})
+        inv_id = identity(row.get('invoice'), 'invoice')
+        act = text(row, 'action', maximum=30)
+        if act == 'link_sale':
+            link_rows.append(
+                {
+                    'invoice': inv_id,
+                    'sale': identity(row.get('target'), 'sale'),
+                    **({'entry': identity(row['entry'], 'entry')} if row.get('entry') else {}),
+                }
+            )
+        elif act == 'link_purchase':
+            link_rows.append({'invoice': inv_id, 'purchase': identity(row.get('target'), 'purchase')})
+        elif act == 'allocate_purchases':
+            link_rows.append({'invoice': inv_id, 'allocations': row.get('allocations') or []})
+        elif act == 'company_expense':
+            cat = text(row, 'expense_category', maximum=30)
+            if cat not in EXP_LABELS:
+                raise ValidationError({'items': {idx: '无效的公司费用类别。'}})
+            expense_rows.append((inv_id, cat))
+        else:
+            raise ValidationError({'items': {idx: '不支持的发票处理动作。'}})
+
+    def execute(user):
+        linked_cnt = 0
+        expense_cnt = 0
+        with transaction.atomic():
+            if link_rows:
+                sub_key = hashlib.sha256(f'{key}:links'.encode()).hexdigest()
+                res = invoices.link_invoices(user, f'inv-ai-link:{sub_key}', {'links': link_rows})
+                linked_cnt = res['count']
+            for inv_id, cat in expense_rows:
+                inv = (
+                    Invoice.objects.select_for_update(of=('self',))
+                    .select_related('partner')
+                    .filter(pk=inv_id, void_reason='', direction='input')
+                    .first()
+                )
+                if not inv or inv.purchase_id or inv.entry_id or inv.allocations.exists():
+                    continue
+                marker = f'[已转公司费用:{EXP_LABELS[cat]}]'
+                if '[已转公司费用' in (inv.note or ''):
+                    continue
+                sub_exp = hashlib.sha256(f'{key}:invexp:{inv.pk}'.encode()).hexdigest()
+                created = expenses.create_company_expense(
+                    user,
+                    f'inv-ai-exp:{sub_exp}',
+                    {
+                        'category': cat,
+                        'title': f'{inv.partner.name} 发票 {inv.invoice_number}'[:150],
+                        'amount': f'{inv.amount:.2f}',
+                        'date': inv.invoice_date.isoformat(),
+                        'payee': inv.partner.name[:150],
+                        'note': f'源自进项发票 {inv.invoice_number}（税额 ¥{inv.tax_amount:.2f}）',
+                    },
+                )
+                inv.note = f'{inv.note} {marker}'.strip()[:500]
+                save(inv, user)
+                audit(user, 'invoice.to_company_expense', inv, company_expense=created['id'], category=cat)
+                ai_memory.remember_invoice_expense_partner(inv.partner_id, cat)
+                expense_cnt += 1
+        return {'linked_count': linked_cnt, 'expense_count': expense_cnt, 'count': linked_cnt + expense_cnt}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='invoice.ai_apply',
+        payload=data,
+        authorize=lambda user: require_role(user, FINANCE),
+        execute=execute,
+    )

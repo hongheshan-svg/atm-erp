@@ -519,3 +519,41 @@ class AIConnectionTestTests(AIFixtures):
         self.run_test(lambda body, path: {'answer': '数量 4827'})
         response = self.save({'model': 'another-model'})
         self.assertIsNone(response.data['tested'])
+
+    def test_fast_model_routes_light_purposes_while_deep_purposes_stay_on_main_model(self):
+        with FakeAI(lambda body, path: GOOD) as main_srv, FakeAI(lambda body, path: GOOD) as fast_srv:
+            configure(f'{main_srv.url}/v1')
+            response = self.save(
+                {
+                    'fast': {
+                        'provider': 'custom',
+                        'base_url': f'{fast_srv.url}/v1',
+                        'model': 'fast-mini',
+                        'api_key': 'sk-fast',
+                    }
+                },
+                key='fast-cfg',
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data['fast']['model'], 'fast-mini')
+            self.assertTrue(response.data['fast']['key_configured'])
+
+            # 高频轻任务（chat / data-question / data-insight）自动路由到 fast 模型
+            ai.ask('系统', ['你好'], SCHEMA, actor=self.admin, purpose='chat')
+            self.assertEqual((len(fast_srv.requests), len(main_srv.requests)), (1, 0))
+            last_log = AuditLog.objects.filter(operation='ai.ask', resource='ai:chat').latest('id')
+            self.assertEqual((last_log.detail['tier'], last_log.detail['model']), ('fast', 'fast-mini'))
+
+            # 重推理任务（bank-triage / budget-draft）仍走主模型
+            ai.ask('系统', ['研判'], SCHEMA, actor=self.admin, purpose='bank-triage')
+            self.assertEqual((len(fast_srv.requests), len(main_srv.requests)), (1, 1))
+            deep_log = AuditLog.objects.filter(operation='ai.ask', resource='ai:bank-triage').latest('id')
+            self.assertEqual(deep_log.detail['tier'], 'main')
+
+            # 关闭 fast 模型后自动回退主模型
+            off = self.save({'fast': None}, key='fast-off')
+            self.assertEqual(off.status_code, 200, off.data)
+            self.assertIsNone(off.data['fast'])
+            ai.ask('系统', ['再问'], SCHEMA, actor=self.admin, purpose='chat')
+            self.assertEqual(len(main_srv.requests), 2)
+

@@ -226,6 +226,11 @@ async function drop(event: DragEvent) {
   if (busy.value) return
   try { take(await dropped(event.dataTransfer)) } catch { error.value = '文件夹没有读出来，请改为选择文件。' }
 }
+async function dropOnFace(event: DragEvent) {
+  const files = await dropped(event.dataTransfer).catch(() => [] as File[])
+  await show()
+  if (files.length) take(files)
+}
 async function say(text = draft.value) {
   const words = text.trim()
   if (picked.value.length > 1 && !busy.value) return sendAll(picked.value, words)
@@ -304,7 +309,7 @@ const parts = (text: string) => String(text || '').split(/(\*\*.+?\*\*|\[[^\]\n]
 
 <template>
   <div class="mascot-root" @keydown.esc.stop="open && close()">
-    <button v-if="!open" ref="face" type="button" class="mascot-face" :aria-label="label" title="小岗：说一句话就能办事，也可以问怎么操作" @click="show">
+    <button v-if="!open" ref="face" type="button" class="mascot-face" :aria-label="label" title="小岗：说一句话或直接拖入图纸/发票/送货单/BOM 就能办事" @click="show" @dragover.prevent @drop.prevent="dropOnFace">
       <!-- 自动化小机器人：胸口齿轮、左手握拳、右手机械夹爪。 -->
       <svg viewBox="0 0 72 72" aria-hidden="true">
         <path d="M36 9V4" class="joint" /><circle cx="36" cy="4" r="2.6" class="lamp" />

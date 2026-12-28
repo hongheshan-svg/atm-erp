@@ -1,5 +1,5 @@
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -24,7 +24,7 @@ from ..serializers import (
     ItemSerializer,
     PartnerSerializer,
 )
-from ..services import buy_kinds, masterdata, material_match, partner_bank_changes, title_block
+from ..services import ai_memory, buy_kinds, masterdata, material_match, partner_bank_changes, title_block
 from .common import ImportableMixin, ImportThrottle, ReadView, key
 
 
@@ -67,6 +67,13 @@ class ItemView(MasterView):
 
     def get_serializer_context(self):
         return {**super().get_serializer_context(), 'revision_hints': self.action in {'list', 'retrieve', 'similar'}}
+
+    def get_permissions(self):
+        if self.action == 'reference_prices':
+            self.read_roles = PURCHASE_MONEY_READERS
+        elif self.action == 'learn_alias':
+            self.write_roles = ITEM_WRITERS
+        return super().get_permissions()
 
     @action(detail=True, methods=['get'])
     def revisions(self, request, pk=None):
@@ -188,6 +195,32 @@ class ItemView(MasterView):
     )
     def read_title_block(self, request, pk=None):
         return Response(title_block.read(request.user, self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'], url_path='learn-alias')
+    def learn_alias(self, request, pk=None):
+        item = self.get_object()
+        alias_name = str(request.data.get('alias') or request.data.get('name') or '').strip()
+        if len(alias_name) < 2:
+            raise ValidationError({'alias': '请提供至少 2 个字符的物料别名。'})
+        spec = str(request.data.get('specification') or '').strip()
+        saved = ai_memory.remember_item_alias(alias_name, item.pk, spec=spec)
+        return Response({'item': item.pk, 'code': item.code, 'saved': saved})
+
+    @action(detail=False, methods=['get'], url_path='reference-prices')
+    def reference_prices(self, request):
+        raw = str(request.query_params.get('ids') or '').strip()
+        if not raw:
+            return Response({'prices': {}})
+        ids = []
+        for token in raw.split(',')[:200]:
+            token = token.strip()
+            if not token:
+                continue
+            if not token.isdecimal():
+                raise ValidationError({'ids': '物料 ID 必须为正整数。'})
+            ids.append(int(token))
+        prices = material_match.reference_prices(request.user, ids)
+        return Response({'prices': {str(k): v for k, v in prices.items()}})
 
 
 class PartnerView(MasterView):

@@ -1,11 +1,14 @@
-from rest_framework.parsers import MultiPartParser
+import json
+
+from rest_framework.exceptions import ValidationError
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core import ai
 from apps.core.permissions import PURCHASERS, PermissionMixin
 
-from ..services import inquiries, procurement_rules, quote_reading, supplier_score
+from ..services import inquiries, procurement_rules, quote_compare, quote_reading, supplier_score
 from .common import ImportThrottle, key
 
 
@@ -59,6 +62,54 @@ class InquiryQuoteReadView(PermissionMixin, APIView):
 
     def post(self, request, pk):
         return Response(quote_reading.read_quote(request.user, pk, request.data, request.FILES.get('file')))
+
+
+def _json_list(raw, field_name):
+    if raw in (None, ''):
+        return []
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError as exc:
+            raise ValidationError({field_name: 'JSON 格式错误。'}) from exc
+        if isinstance(parsed, list):
+            return parsed
+    raise ValidationError({field_name: '请提交数组格式。'})
+
+
+class InquiryAICompareView(PermissionMixin, APIView):
+    """多份供应商报价单（PDF/Excel/图片）与微信文字报价 AI 横向比价矩阵。"""
+
+    read_roles = write_roles = PURCHASERS
+    parser_classes = [MultiPartParser, JSONParser]
+    throttle_classes = [ImportThrottle]
+
+    def post(self, request, pk):
+        uploads = request.FILES.getlist('files')
+        if not uploads and request.FILES.get('file'):
+            uploads = [request.FILES['file']]
+        text_quotes = _json_list(request.data.get('text_quotes'), 'text_quotes')
+        supplier_ids = _json_list(request.data.get('supplier_ids'), 'supplier_ids')
+        return Response(
+            quote_compare.compare_sources(
+                request.user,
+                pk,
+                uploads=uploads,
+                text_quotes=text_quotes,
+                supplier_ids=supplier_ids,
+            )
+        )
+
+
+class InquiryAIRegisterQuotesView(PermissionMixin, APIView):
+    """确认横向比价结果并一次性批量登记到询价单。"""
+
+    read_roles = write_roles = PURCHASERS
+
+    def post(self, request, pk):
+        return Response(quote_compare.register_compared_quotes(request.user, key(request), pk, request.data))
 
 
 class PriceAgreementView(APIView):

@@ -106,3 +106,20 @@ it('取消另选后提交空值，恢复用同一个模型', async () => {
   await flushPromises()
   expect(write).toHaveBeenCalledWith('/core/ai/settings/', expect.objectContaining({ document: null }), expect.any(String))
 })
+
+it('快速轻任务可以单独配置轻量模型，关闭时恢复回退主模型', async () => {
+  const wrapper = await render()
+  await wrapper.get('input[aria-label="快速轻任务另选模型"]').setValue(true)
+  await wrapper.get('select[aria-label="快速模型服务商"]').setValue('a')
+  expect(wrapper.text()).toContain('留空就沿用上面的')
+  await wrapper.get('input[aria-label="快速模型名称"]').setValue(' m1-flash ')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith(
+    '/core/ai/settings/',
+    expect.objectContaining({
+      fast: { provider: 'a', base_url: 'https://a.test/v1', model: 'm1-flash', price_in: '', price_out: '' },
+    }),
+    expect.any(String),
+  )
+})

@@ -1,10 +1,12 @@
 """送货单收货：对上采购单出卡片；有几张单让本人点，数量不对回一句实收数，不用登录系统。"""
 
+import hashlib
 import re
 import unicodedata
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
 from apps.core.permissions import WAREHOUSE, has_role
@@ -44,26 +46,38 @@ def read(user, message):
     if len(rows) == 1:
         return _start(user, message.pk, rows[0], found['number'], found['notices'])
     shown = rows[:4]
+    combined = found.get('combined')
+    has_multi = bool(combined and len(combined.get('orders') or ()) >= 2)
     facts = [f'供应商：{shown[0]["supplier"]}']
     for index, row in enumerate(shown, 1):
         off = f'，{len(row["unmatched"])} 行对不上' if row['unmatched'] else ''
         facts.append(f'{index}. {row["code"]}　{row["project"]}　对上 {len(row["lines"])} 行{off}')
     facts += [f'另有 {len(rows) - 4} 张没有列出{MANUAL}'] if len(rows) > 4 else []
+    if has_multi:
+        facts.append(
+            f'★ 可跨单合并收货：按交期自动拆分到 {len(combined["orders"])} 张采购单（共对上 {combined["matched_line_count"]} 行）'
+        )
+    multi_btn = [['multi', f'合并跨单收货（{len(combined["orders"])}单）', 1]] if has_multi else []
     offer(
         user,
         'receipt_order',
         f'receipt-order:{message.pk}',
         '送的是哪张采购单的货？',
         '\n'.join(facts),
-        buttons=[[f'p:{index}', f'第 {index} 张', 1] for index in range(1, len(shown) + 1)] + [['no', '都不是', 2]],
+        buttons=multi_btn
+        + [[f'p:{index}', f'第 {index} 张', 1] for index in range(1, len(shown) + 1)]
+        + [['no', '都不是', 2]],
         payload={
             'message': message.pk,
             'rows': [{name: row[name] for name in ('id', 'code', 'lines', 'unmatched')} for row in shown],
+            'combined': combined,
             'number': found['number'],
             'notices': found['notices'],
         },
         link=LINK,
     )
+    if has_multi:
+        return '这家供应商有几张待收货的采购单，可点“合并跨单收货”，或点卡片告诉我是哪一张。'
     return '这家供应商有几张待收货的采购单，请点卡片告诉我是哪一张。'
 
 
@@ -76,7 +90,14 @@ def _upload(message):
 def _visible(user, item):
     if not has_role(user, WAREHOUSE):
         return False
-    ids = {row['id'] for row in item.payload['rows']} if item.kind == 'receipt_order' else {item.payload['purchase']}
+    if item.kind == 'multi_receipt':
+        ids = {o['id'] for o in item.payload.get('orders', ())}
+    elif item.kind == 'receipt_order':
+        ids = {row['id'] for row in item.payload['rows']}
+        if item.payload.get('combined'):
+            ids |= {o['id'] for o in item.payload['combined'].get('orders', ())}
+    else:
+        ids = {item.payload['purchase']}
     return buy_kinds.scope(user, PurchaseOrder.objects.filter(pk__in=ids)).count() == len(ids)
 
 
@@ -85,7 +106,68 @@ def _order(user, item, button, words, key):
     if button == 'no':
         return '好的，没有入库' + MANUAL
     payload = item.payload
+    if button == 'multi' and payload.get('combined'):
+        return _start_multi(user, payload['message'], payload['combined'], payload['number'], payload['notices'])
     return _start(user, payload['message'], payload['rows'][int(button[2:]) - 1], payload['number'], payload['notices'])
+
+
+def _start_multi(user, message_id, combined, number, notices):
+    orders = combined['orders']
+    first_po = PurchaseOrder.objects.get(pk=orders[0]['id'])
+    loc = _location(first_po)
+    all_line_ids = [ln['line'] for o in orders for ln in o['lines']]
+    line_map = {
+        pl.pk: pl for pl in PurchaseLine.objects.filter(pk__in=all_line_ids).select_related('item', 'purchase')
+    }
+    facts = [
+        f'供应商：{combined["supplier"]}',
+        f'跨单收货：共 {len(orders)} 张采购单，放到库位 {loc}',
+    ]
+    for o in orders:
+        facts.append(f'【{o["code"]}】{o["project"]}')
+        for ln in o['lines']:
+            pl = line_map[ln['line']]
+            facts.append(f'  • {pl.item.name} {pl.item.specification} × {ln["quantity"]} {pl.item.unit}')
+    if combined.get('unmatched'):
+        unm = '；'.join(f'{u["label"]} × {u["quantity"] or "?"}' for u in combined['unmatched'][:4])
+        facts.append(f'未匹配不入库：{unm}')
+    facts += [f'注意：{n}' for n in notices]
+    offer(
+        user,
+        'multi_receipt',
+        f'multi-receipt:{message_id}',
+        f'确认跨单合并收货（共 {len(orders)} 张采购单）',
+        '\n'.join(facts),
+        buttons=[['ok', f'确认全部入库（{len(orders)}单）', 1], ['no', '先不入库', 2]],
+        payload={'orders': orders, 'location': loc, 'number': number},
+        link=LINK,
+    )
+    return '已按交期先后拆分到多张采购单，请清点实物无误后点“确认全部入库”。'
+
+
+@register('multi_receipt', visible=_visible)
+def _multi_receipt(user, item, button, words, key):
+    if button == 'no':
+        return '好的，没有入库' + MANUAL
+    orders = item.payload['orders']
+    loc = item.payload['location']
+    number = item.payload.get('number') or ''
+    codes = []
+    with transaction.atomic():
+        for idx, o in enumerate(orders):
+            sub_key = hashlib.sha256(f'{key}:mrecv:{idx}:{o["id"]}'.encode()).hexdigest()
+            supply.receive(
+                user,
+                f'multi-recv:{sub_key}',
+                o['id'],
+                {
+                    'location': loc,
+                    'lines': [{'line': ln['line'], 'quantity': ln['quantity']} for ln in o['lines']],
+                    **({'reason': f'送货单 {number} 跨单收货'} if number else {'reason': '送货单跨单合并收货'}),
+                },
+            )
+            codes.append(o['code'])
+    return f'已完成跨单合并收货入库（共 {len(codes)} 张采购单：{"、".join(codes[:6])}）。'
 
 
 def _start(user, message_id, row, number, notices):

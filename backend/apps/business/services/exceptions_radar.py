@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
 
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Count, Exists, OuterRef, Q, Sum
 from django.utils import timezone
 
 from apps.core.actions import perform
@@ -15,6 +15,8 @@ from apps.core.models import AuditLog
 from apps.core.permissions import (
     ADMIN,
     ENGINEERS,
+    FINANCE,
+    HR_ADMINS,
     MANAGERS,
     MONEY_READERS,
     OPERATION_ROLES,
@@ -26,8 +28,8 @@ from apps.core.permissions import (
     require_role,
 )
 
-from ..models import BOMLine, DeliveryPunchItem, Project, PurchaseLine
-from . import bom, budgets, buy_kinds, finance, four_flow
+from ..models import BankRecord, BOMLine, DeliveryPunchItem, Project, PurchaseLine, TimeEntry
+from . import banking, bom, budgets, buy_kinds, finance, four_flow
 from .common import ZERO, rounded
 
 CATEGORY_LABELS = {
@@ -35,8 +37,22 @@ CATEGORY_LABELS = {
     'stale_overdue_po': '逾期未催采购',
     'four_flow_risk': '四流缺口',
     'margin_budget_risk': '超预算 / 低毛利',
+    'unclaimed_bank_inflow': '大额待认领进账',
+    'unbudgeted_project': '在执行未设预算',
+    'zero_rate_labor': '零时薪工时入账',
     'delivery_punch_risk': 'FAT/SAT 整改未闭环',
 }
+
+MONEY_SENSITIVE_CATEGORIES = frozenset(
+    {
+        'four_flow_risk',
+        'margin_budget_risk',
+        'unclaimed_bank_inflow',
+        'unbudgeted_project',
+        'zero_rate_labor',
+    }
+)
+LARGE_UNCLAIMED_INFLOW = Decimal('50000')
 
 HUNDRED = Decimal('100')
 LOW_MARGIN_THRESHOLD = Decimal('15')
@@ -297,6 +313,108 @@ def _margin_budget_risk_items(user):
     return items
 
 
+def _unclaimed_bank_inflow_items(user):
+    """大额待认领银行进账：单笔未认领进账 >= 5 万元，仅对 ADMIN | FINANCE 开放。"""
+    if not has_role(user, ADMIN | FINANCE):
+        return []
+    rows = list(
+        banking.with_remaining(BankRecord.objects.filter(void_reason='', amount__gt=ZERO))
+        .filter(net_remaining__gte=LARGE_UNCLAIMED_INFLOW)
+        .order_by('-net_remaining', '-date', '-pk')[:15]
+    )
+    items = []
+    for row in rows:
+        cp = row.counterparty.strip() or '缺失对手方户名'
+        items.append(
+            {
+                'id': f'unclaimed_bank_inflow:{row.pk}',
+                'category': 'unclaimed_bank_inflow',
+                'category_label': CATEGORY_LABELS['unclaimed_bank_inflow'],
+                'severity': 'high' if row.net_remaining >= Decimal('200000') else 'medium',
+                'project': row.project_id,
+                'code': f'BANK#{row.pk}',
+                'title': f'{cp} · {row.date.isoformat()}',
+                'summary': (
+                    f'单笔待认领进账 ¥{rounded(row.net_remaining):,.2f}'
+                    f'（账户尾号 {row.account[-4:] if row.account else "未知"}）'
+                ),
+                'path': '/finance?section=bank',
+            }
+        )
+    return items
+
+
+def _unbudgeted_project_items(user):
+    """在执行未设预算项目：active/delivering 非备库项目未配置预算基线，仅对 MONEY_READERS 开放。"""
+    if not has_role(user, MONEY_READERS):
+        return []
+    projects = list(
+        projects_for(
+            user,
+            Project.objects.filter(
+                is_stock_pool=False,
+                status__in=['active', 'delivering'],
+                budget_materials__isnull=True,
+            ),
+            MONEY_READERS,
+        )
+        .select_related('sale')
+        .order_by('code', 'pk')[:25]
+    )
+    items = []
+    for p in projects:
+        sale = getattr(p, 'sale', None)
+        contract = (
+            sale.contract_amount if (sale and not sale.is_deleted and sale.status == 'signed') else ZERO
+        )
+        contract_note = f'已签合同 ¥{contract:,.2f}，' if contract > ZERO else ''
+        items.append(
+            {
+                'id': f'unbudgeted_project:{p.pk}',
+                'category': 'unbudgeted_project',
+                'category_label': CATEGORY_LABELS['unbudgeted_project'],
+                'severity': 'high' if contract >= Decimal('100000') else 'medium',
+                'project': p.pk,
+                'code': p.code,
+                'title': f'{p.code} {p.name}',
+                'summary': f'{contract_note}项目已进入{p.get_status_display()}但尚未配置成本预算基线',
+                'path': f'/projects/{p.pk}?tab=budget',
+            }
+        )
+    return items
+
+
+def _zero_rate_labor_items(user):
+    """零时薪工时入账：已产生正式工时但核算时薪为 0，导致项目人工成本漏记，仅对 ADMIN | HR_ADMINS | FINANCE 开放。"""
+    if not has_role(user, ADMIN | HR_ADMINS | FINANCE):
+        return []
+    agg = TimeEntry.objects.filter(hourly_cost__lte=ZERO, hours__gt=ZERO).aggregate(
+        total_hours=Sum('hours'),
+        user_count=Count('user_id', distinct=True),
+        entry_count=Count('pk'),
+    )
+    total_hours = agg['total_hours'] or ZERO
+    user_count = agg['user_count'] or 0
+    if total_hours <= ZERO or not user_count:
+        return []
+    return [
+        {
+            'id': 'zero_rate_labor:company',
+            'category': 'zero_rate_labor',
+            'category_label': CATEGORY_LABELS['zero_rate_labor'],
+            'severity': 'high' if total_hours >= Decimal('40') else 'medium',
+            'project': None,
+            'code': 'LABOR-RATE',
+            'title': f'{user_count} 名员工工时按 0 元/小时入账',
+            'summary': (
+                f'累计 {rounded(total_hours):g} 小时（{agg["entry_count"]} 条记录）因员工档案未设核算时薪而记为 0 成本，'
+                '请在员工管理补齐时薪'
+            ),
+            'path': '/settings?tab=users',
+        }
+    ]
+
+
 def _delivery_punch_risk_items(user, today):
     """FAT/SAT 整改未闭环：项目临近或已超过交期（5天内/已逾期），仍存在未关闭整改项。"""
     punch_roles = MANAGERS | PRODUCTION_MANAGERS | ENGINEERS
@@ -367,6 +485,9 @@ def radar(user):
         *_stale_overdue_po_items(user, today),
         *_four_flow_risk_items(user),
         *_margin_budget_risk_items(user),
+        *_unclaimed_bank_inflow_items(user),
+        *_unbudgeted_project_items(user),
+        *_zero_rate_labor_items(user),
         *_delivery_punch_risk_items(user, today),
     ]
     severity_rank = {'high': 0, 'medium': 1, 'low': 2}
@@ -432,10 +553,10 @@ def push_daily_brief(actor, key):
             total_recipients += res.get('sent', 0)
             groups.append({'audience': 'management', 'count': report['total_count'], **res})
 
-        # 运营岗位早报严格过滤掉金额敏感分类（four_flow_risk / margin_budget_risk），杜绝向非金额岗位泄密。
-        ops_items = [it for it in report['items'] if it['category'] not in {'four_flow_risk', 'margin_budget_risk'}]
+        # 运营岗位早报严格过滤掉金额/预算/薪资敏感分类，杜绝向非金额岗位泄密。
+        ops_items = [it for it in report['items'] if it['category'] not in MONEY_SENSITIVE_CATEGORIES]
         if ops_items:
-            ops_cats = [c for c in report['categories'] if c['key'] not in {'four_flow_risk', 'margin_budget_risk'}]
+            ops_cats = [c for c in report['categories'] if c['key'] not in MONEY_SENSITIVE_CATEGORIES]
             audience = wecom.users_with_roles(
                 PURCHASERS | PRODUCTION_MANAGERS,
                 exclude_ids=wecom.users_with_roles(ADMIN | MANAGERS),

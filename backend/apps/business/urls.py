@@ -95,6 +95,8 @@ from .api.inventory import (
     StockView,
 )
 from .api.invoices import (
+    InvoiceAIApplyView,
+    InvoiceAIMatchView,
     InvoiceAttachView,
     InvoiceImportView,
     InvoiceMatchView,
@@ -108,6 +110,8 @@ from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingV
 from .api.module_purge import ModulePurgeView
 from .api.procurement import (
     InquiryActionView,
+    InquiryAICompareView,
+    InquiryAIRegisterQuotesView,
     InquiryDetailView,
     InquiryQuoteReadView,
     InquiryView,
@@ -131,6 +135,8 @@ from .api.reconciliation import (
     SupplierStatementCompareView,
 )
 from .api.smart_reconcile import (
+    BankTriageAnalyzeView,
+    BankTriageApplyView,
     SmartReconcileAIAnalyzeView,
     SmartReconcileAIApplyView,
     SmartReconcileComboApplyView,
@@ -214,6 +220,8 @@ urlpatterns = [
     path('inquiries/', InquiryView.as_view()),
     path('inquiries/<int:pk>/', InquiryDetailView.as_view()),
     path('inquiries/<int:pk>/read-quote/', InquiryQuoteReadView.as_view()),
+    path('inquiries/<int:pk>/ai-compare/', InquiryAICompareView.as_view()),
+    path('inquiries/<int:pk>/ai-register-quotes/', InquiryAIRegisterQuotesView.as_view()),
     path('inquiries/<int:pk>/<str:name>/', InquiryActionView.as_view()),
     path('price-agreements/', PriceAgreementView.as_view()),
     path('price-agreements/<int:pk>/remove/', PriceAgreementRemoveView.as_view()),
@@ -264,6 +272,8 @@ urlpatterns = [
     path('inbox/entries/dismiss/', InboxDismissView.as_view()),
     path('invoices/', InvoiceView.as_view()),
     path('invoices/match/', InvoiceMatchView.as_view()),
+    path('invoices/ai-match/', InvoiceAIMatchView.as_view()),
+    path('invoices/ai-apply/', InvoiceAIApplyView.as_view()),
     path('invoices/<int:invoice_id>/purchases/', InvoicePurchaseOptionsView.as_view()),
     path('invoices/<int:invoice_id>/void/', InvoiceVoidView.as_view()),
     path('invoices/<int:invoice_id>/attach/', InvoiceAttachView.as_view()),
@@ -273,6 +283,8 @@ urlpatterns = [
     path('smart-reconcile/apply-combos/', SmartReconcileComboApplyView.as_view()),
     path('smart-reconcile/ai-analyze/', SmartReconcileAIAnalyzeView.as_view()),
     path('smart-reconcile/apply-ai/', SmartReconcileAIApplyView.as_view()),
+    path('smart-reconcile/triage/', BankTriageAnalyzeView.as_view()),
+    path('smart-reconcile/triage-apply/', BankTriageApplyView.as_view()),
     path('ask/', AskDataView.as_view()),
     path('field-notes/', FieldNoteView.as_view()),
     path('expense-claims/', ExpenseClaimView.as_view()),

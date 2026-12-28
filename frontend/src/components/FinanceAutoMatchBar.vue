@@ -86,6 +86,11 @@ const resultNote = ref('')
 const aiMessage = ref('')
 const aiSuggestions = ref<AISuggestion[]>([])
 const aiSelected = ref<string[]>([])
+const triageOpen = ref(false)
+const triageBusy = ref(false)
+const triageApplyBusy = ref(false)
+const triageData = ref<Row | null>(null)
+const triageSelected = ref<string[]>([])
 let requestSeq = 0
 
 const allowed = computed(() => can(['admin', 'finance']))
@@ -300,6 +305,63 @@ async function applySelectedAi() {
     aiApplyBusy.value = false
   }
 }
+
+const triageClusters = computed<Row[]>(() => (Array.isArray(triageData.value?.clusters) ? triageData.value!.clusters : []))
+const executableTriageClusters = computed<Row[]>(() => triageClusters.value.filter(c => c.executable && c.action !== 'manual'))
+
+async function loadTriage(useAi = false) {
+  if (triageBusy.value) return
+  triageOpen.value = true
+  triageBusy.value = true
+  error.value = ''
+  try {
+    const data = await write('/business/smart-reconcile/triage/', { use_ai: useAi }, requestKey())
+    triageData.value = data
+    triageSelected.value = ((data.clusters || []) as Row[])
+      .filter(c => c.executable && c.default_checked)
+      .map(c => String(c.key))
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    triageBusy.value = false
+  }
+}
+
+function toggleTriageCluster(ckey: string) {
+  if (triageSelected.value.includes(ckey)) {
+    triageSelected.value = triageSelected.value.filter(k => k !== ckey)
+  } else {
+    triageSelected.value = [...triageSelected.value, ckey]
+  }
+}
+
+async function applyTriage() {
+  if (triageApplyBusy.value || !triageSelected.value.length) return
+  const chosen = new Set(triageSelected.value)
+  const items = executableTriageClusters.value
+    .filter(c => chosen.has(String(c.key)))
+    .map(c => ({
+      action: c.action,
+      category: c.category || '',
+      counterparty: c.counterparty || '',
+      reason: c.reason || '',
+      ...(c.action === 'internal_offset' ? { pairs: c.pairs || [] } : { bank_ids: c.bank_ids || [] }),
+    }))
+  if (!items.length) return
+  triageApplyBusy.value = true
+  error.value = ''
+  try {
+    const res = await write('/business/smart-reconcile/triage-apply/', { items }, requestKey())
+    resultNote.value = `已完成批量清淤入账 ${res.applied_rows || 0} 笔银行流水（沉淀 ${res.learned_counterparties || 0} 个户名记忆）。${undoHint.value}`
+    triageOpen.value = false
+    emit('changed')
+    await loadPreview()
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    triageApplyBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -379,6 +441,15 @@ async function applySelectedAi() {
           @click="runAiAnalyze"
         >
           AI 智能对账（{{ preview.unmatched_count }}）
+        </el-button>
+        <el-button
+          v-if="props.resource === 'bank-records' && !props.projectId && preview.unmatched_count > 0"
+          size="small"
+          plain
+          :loading="triageBusy"
+          @click="loadTriage(false)"
+        >
+          批量清淤归类
         </el-button>
       </div>
     </div>
@@ -503,6 +574,68 @@ async function applySelectedAi() {
         </li>
       </ul>
     </div>
+
+    <el-dialog
+      v-if="triageOpen"
+      v-model="triageOpen"
+      title="银行流水聚类批量清淤"
+      width="min(980px, 95vw)"
+      append-to-body
+    >
+      <p class="muted ai-safety-note">
+        按对手方户名与摘要将大批量无项目流水自动聚类：自动配对本方公户互转对冲、识别税费/水电/房租等公司日常运营费用及手续费/结息/备用金等非经营往来；在办客户与供应商货款单独保护，绝不误归类。
+      </p>
+      <div v-if="triageData" class="ai-panel-head" style="margin: 10px 0">
+        <span>
+          待认领共 <strong>{{ triageData.total_unmatched_count }}</strong> 笔，聚为 <strong>{{ triageClusters.length }}</strong> 组（可执行 {{ executableTriageClusters.length }} 组 / {{ triageData.ready_row_count }} 笔）
+        </span>
+        <div class="ai-panel-actions">
+          <el-button
+            v-if="triageData.ai?.ready"
+            size="small"
+            type="warning"
+            plain
+            :loading="triageBusy"
+            @click="loadTriage(true)"
+          >
+            请 AI 研判疑难户名
+          </el-button>
+          <el-button size="small" text @click="triageSelected = executableTriageClusters.map(c => String(c.key))">全选可执行组</el-button>
+          <el-button size="small" text @click="triageSelected = []">清空</el-button>
+        </div>
+      </div>
+      <p v-if="triageBusy && !triageClusters.length" role="status">正在聚类分析银行流水…</p>
+      <ul v-if="triageClusters.length" class="ai-suggestion-list" style="max-height: 440px; overflow-y: auto">
+        <li v-for="c in triageClusters" :key="String(c.key)" class="ai-suggestion-item">
+          <label class="ai-check-row">
+            <input
+              v-if="c.executable && c.action !== 'manual'"
+              type="checkbox"
+              :checked="triageSelected.includes(String(c.key))"
+              @change="toggleTriageCluster(String(c.key))"
+            >
+            <span class="ai-item-body">
+              <span class="ai-item-top">
+                <el-tag :type="confidenceType(String(c.confidence || 'low'))" size="small">{{ c.action_label || c.action }}</el-tag>
+                <span class="auto-match-meta">{{ c.direction_label }} · {{ c.counterparty }} · {{ c.count }} 笔 · 合计 ¥{{ money(c.total_amount) }}</span>
+              </span>
+              <span class="muted ai-reason">{{ c.reason }}{{ c.sample_memo ? `（摘要示例：${c.sample_memo}）` : '' }}</span>
+            </span>
+          </label>
+        </li>
+      </ul>
+      <template #footer>
+        <el-button :disabled="triageApplyBusy" @click="triageOpen = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :loading="triageApplyBusy"
+          :disabled="!triageSelected.length"
+          @click="applyTriage"
+        >
+          执行所选归类（{{ triageSelected.length }} 组）
+        </el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>
 

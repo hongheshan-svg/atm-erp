@@ -18,11 +18,20 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from apps.core import ai
-from apps.core.permissions import ALL_ROLES, reports_allowed, require_role
+from apps.core.permissions import (
+    ALL_ROLES,
+    MONEY_READERS,
+    PURCHASE_MONEY_READERS,
+    PURCHASE_READERS,
+    has_role,
+    projects_for,
+    reports_allowed,
+    require_role,
+)
 
-from ..models import ExpenseClaim, Invoice, Project
+from ..models import ExpenseClaim, Invoice, Project, PurchaseLine
 from .ai_documents import _plain
-from .common import rounded
+from .common import ZERO, rounded
 from .paper_reading import _key
 from .tabular import LABELS
 
@@ -60,6 +69,30 @@ DATASETS = {
         'code=项目编号 name=项目名称 manager=负责人 status:e due_date:d contract_amount:m budget:m actual_cost:m committed_cost:m '
         'gross_profit:m gross_margin_pct:n projected_margin_pct:n receivable:m payable:m overdue_receivable:m '
         'overdue_payable:m over_budget:b overdue:b',
+    ),
+    'four_flow': Dataset(
+        '四流合一进度与缺口',
+        '每个项目一行：合同、发货、销项票、回款与采购、收货、进项票、付款进度及四流缺口；查欠票、已发未开票、已开票未回款时用',
+        'project_code=项目编号 project_name=项目名称 customer_name status:e contract_amount:m shipped_amount:m=已发货金额 '
+        'sales_invoiced:m=已开销项票 sales_paid:m=已回款 shipped_uninvoiced:m=已发未开票 invoiced_unpaid:m=已开票未回款 '
+        'ordered_amount:m=采购净额 received_amount:m=已收货金额 purchase_invoiced:m=已收进项票 purchase_paid:m=已付货款 '
+        'paid_uninvoiced:m=供应商欠票 received_uninvoiced:m=已收未收票 gap_total:m=四流缺口合计',
+    ),
+    'budget_variances': Dataset(
+        '项目预算与报价偏差',
+        '每个项目一行：合同额、报价测算成本、总预算、材料/人工/费用实际与占用、预算超支额、预计毛利率；查哪类成本超支、报价准不准时用',
+        'project_code=项目编号 project_name=项目名称 manager_name status:e project_type:e contract_amount:m '
+        'quote_cost:m=报价测算成本 budget_total:m=总预算 budget_materials:m=材料预算 budget_labor:m=人工预算 '
+        'budget_expenses:m=费用预算 occupied_materials:m=材料占用 actual_labor:m=人工实际 actual_expenses:m=费用实际 '
+        'occupied_total:m=总成本占用 budget_variance:m=预算超支额 quote_variance:m=超报价测算额 '
+        'projected_margin_pct:n=预计毛利率 over_budget:b=是否超预算 budget_configured:b=已设预算',
+    ),
+    'price_changes': Dataset(
+        '采购单价波动对比',
+        '每条已生效采购明细一行：本次单价对比该物料历史均价与最低价的差额和涨幅百分比；查哪些物料涨价、采购价格异动时用',
+        'original_po=采购单号 order_date:d=下单日期 project_code project_name supplier_name item_code item_name '
+        'specification brand unit quantity:n unit_price:m=本次单价 hist_avg_price:m=历史均价 hist_min_price:m=历史最低价 '
+        'price_diff:m=较均价差额 price_change_pct:n=较均价涨幅百分比 sample_count:n=历史采购次数',
     ),
     'projects': Dataset(
         '项目', '每个项目一行：客户、负责人、状态、交期、任务完成情况',
@@ -266,6 +299,10 @@ def _available(user):
                 fields = {key: value for key, value in fields.items() if value[0] != MONEY}
         elif name == 'project_costs' and not reports_allowed(user):
             continue
+        elif name in {'four_flow', 'budget_variances'} and not has_role(user, MONEY_READERS):
+            continue
+        elif name == 'price_changes' and not has_role(user, PURCHASE_MONEY_READERS):
+            continue
         elif name == 'invoices':
             try:
                 require_role(user, INVOICE_READERS)
@@ -439,6 +476,12 @@ def _load(user, query, dataset, view):
         from .reports import summary
 
         return summary({}, export=True)['results']
+    if name == 'four_flow':
+        return _load_four_flow(user)
+    if name == 'budget_variances':
+        return _load_budget_variances(user)
+    if name == 'price_changes':
+        return _load_price_changes(user)
     if name == 'invoices':
         from .invoices import serialize_invoice, visible_invoices
 
@@ -476,6 +519,168 @@ def _load(user, query, dataset, view):
                     row['project_code'] = project.code if project else ''
                 if need_name:
                     row['project_name'] = project.name if project else ''
+    return rows
+
+
+def _load_four_flow(user):
+    from . import four_flow
+
+    projects = list(
+        projects_for(
+            user,
+            Project.objects.filter(is_stock_pool=False)
+            .exclude(status='cancelled')
+            .select_related('customer', 'sale'),
+            MONEY_READERS,
+        ).order_by('code', 'pk')
+    )
+    _limit(len(projects))
+    rows = []
+    for item in four_flow._build_project_rows(projects):
+        proj, sales, pur = item['project'], item['sales'], item['purchase']
+        rows.append(
+            {
+                'project_code': proj['code'],
+                'project_name': proj['name'],
+                'customer_name': proj['customer_name'],
+                'status': proj['status'],
+                'contract_amount': sales['contract_amount'],
+                'shipped_amount': sales['shipped_amount'],
+                'sales_invoiced': sales['invoiced_amount'],
+                'sales_paid': sales['paid_amount'],
+                'shipped_uninvoiced': sales['shipped_uninvoiced'],
+                'invoiced_unpaid': sales['invoiced_unpaid'],
+                'ordered_amount': pur['ordered_amount'],
+                'received_amount': pur['received_amount'],
+                'purchase_invoiced': pur['invoiced_amount'],
+                'purchase_paid': pur['paid_amount'],
+                'paid_uninvoiced': pur['paid_uninvoiced'],
+                'received_uninvoiced': pur['received_uninvoiced'],
+                'gap_total': f'{rounded(item["_gap_total"]):.2f}',
+            }
+        )
+    return rows
+
+
+def _load_budget_variances(user):
+    from . import budgets, finance, sales
+
+    projects = list(
+        projects_for(
+            user,
+            Project.objects.filter(is_stock_pool=False)
+            .exclude(status='cancelled')
+            .select_related('sale', 'manager'),
+            MONEY_READERS,
+        ).order_by('code', 'pk')
+    )
+    _limit(len(projects))
+    if not projects:
+        return []
+    pids = [p.pk for p in projects]
+    costs_map = finance.costs(pids)
+    comm_map = budgets.commitments(pids)
+    rows = []
+    for p in projects:
+        act = {k: Decimal(v) for k, v in costs_map[p.pk].items()}
+        comm = comm_map.get(p.pk, ZERO)
+        occ_mat = rounded(budgets.material_actual(act) + comm)
+        act_lab = rounded(act['labor'])
+        act_exp = rounded(act['expenses'])
+        occ_total = rounded(act['total'] + comm)
+        sale = getattr(p, 'sale', None)
+        signed = bool(sale and not sale.is_deleted and sale.status == 'signed')
+        contract = sale.contract_amount if signed else ZERO
+        quote_cost = sales.estimate_total(sale) if (signed and sale.estimate_materials is not None) else None
+        configured = p.budget_materials is not None
+        b_total = (
+            rounded((p.budget_materials or ZERO) + (p.budget_labor or ZERO) + (p.budget_expenses or ZERO))
+            if configured
+            else None
+        )
+        b_var = rounded(occ_total - b_total) if b_total is not None else None
+        q_var = rounded(occ_total - quote_cost) if quote_cost is not None else None
+        margin_pct = rounded((contract - occ_total) * Decimal('100') / contract) if contract > ZERO else None
+        rows.append(
+            {
+                'project_code': p.code,
+                'project_name': p.name,
+                'manager_name': p.manager.display_name or p.manager.username,
+                'status': p.status,
+                'project_type': p.project_type,
+                'contract_amount': contract,
+                'quote_cost': quote_cost,
+                'budget_total': b_total,
+                'budget_materials': p.budget_materials,
+                'budget_labor': p.budget_labor,
+                'budget_expenses': p.budget_expenses,
+                'occupied_materials': occ_mat,
+                'actual_labor': act_lab,
+                'actual_expenses': act_exp,
+                'occupied_total': occ_total,
+                'budget_variance': b_var,
+                'quote_variance': q_var,
+                'projected_margin_pct': margin_pct,
+                'over_budget': bool(b_total is not None and occ_total > b_total),
+                'budget_configured': configured,
+            }
+        )
+    return rows
+
+
+def _load_price_changes(user):
+    from . import buy_kinds
+
+    allowed_projects = projects_for(user, Project.objects.all(), PURCHASE_READERS)
+    lines = list(
+        buy_kinds.scope(user, PurchaseLine.objects.all(), 'purchase__')
+        .filter(
+            purchase__is_deleted=False,
+            purchase__project__in=allowed_projects,
+            purchase__status__in=['approved', 'partial', 'received'],
+        )
+        .exclude(quantity__lte=ZERO)
+        .select_related('purchase__project', 'purchase__supplier', 'item')
+        .order_by('-purchase__order_date', '-pk')[:MAX_ROWS]
+    )
+    by_item = defaultdict(list)
+    for line in lines:
+        net_qty = line.quantity + line.replace_quantity - line.cancelled_quantity
+        if net_qty > ZERO and line.unit_price > ZERO:
+            by_item[line.item_id].append(line.unit_price)
+    stats = {}
+    for item_id, prices in by_item.items():
+        avg_p = rounded(sum(prices, ZERO) / Decimal(len(prices)))
+        stats[item_id] = (avg_p, min(prices), len(prices))
+    rows = []
+    for line in lines:
+        net_qty = line.quantity + line.replace_quantity - line.cancelled_quantity
+        if net_qty <= ZERO:
+            continue
+        avg_p, min_p, cnt = stats.get(line.item_id, (line.unit_price, line.unit_price, 1))
+        diff = rounded(line.unit_price - avg_p)
+        pct = rounded(diff * Decimal('100') / avg_p) if avg_p > ZERO else ZERO
+        rows.append(
+            {
+                'original_po': line.purchase.original_po or line.purchase.code,
+                'order_date': line.purchase.order_date,
+                'project_code': line.purchase.project.code if line.purchase.project_id else '',
+                'project_name': line.purchase.project.name if line.purchase.project_id else '',
+                'supplier_name': line.purchase.supplier.name if line.purchase.supplier_id else '',
+                'item_code': line.item.code,
+                'item_name': line.item.name,
+                'specification': line.item.specification,
+                'brand': line.item.brand,
+                'unit': line.item.unit,
+                'quantity': net_qty,
+                'unit_price': line.unit_price,
+                'hist_avg_price': avg_p,
+                'hist_min_price': min_p,
+                'price_diff': diff,
+                'price_change_pct': pct,
+                'sample_count': cnt,
+            }
+        )
     return rows
 
 
@@ -680,6 +885,56 @@ def current_reader(user):
     return fresh
 
 
+INSIGHT_RULES = """你是制造企业经营分析助手。程序已经按用户权限查出真实汇总与脱敏样本行。
+请仅依据给出的数字，用 2~3 句简洁中文（120字内）提炼核心异动、集中度或风险点；严禁编造输入中不存在的数字或公司名。"""
+INSIGHT_SCHEMA = _object({'insight': STRING})
+SAFE_TEXT_LABELS = {'项目编号', '采购单号', '销售单号', '物料编码', '状态', '类别', '方向', '票据类型', '发票类型', '单位'}
+
+
+def _summarize_result(user, question, payload):
+    if not payload.get('matched'):
+        return ''
+    cols = payload.get('columns') or []
+    safe_rows = []
+    alias_seq = {}
+    for row in (payload.get('rows') or [])[:10]:
+        masked = []
+        for val, col in zip(row, cols, strict=True):
+            is_safe = (
+                val in (None, '')
+                or col['kind'] in {NUMBER, MONEY, DATE, ENUM, BOOL}
+                or col['label'] in SAFE_TEXT_LABELS
+            )
+            if is_safe:
+                masked.append(val)
+            else:
+                key = (col['label'], str(val))
+                if key not in alias_seq:
+                    alias_seq[key] = f'{col["label"]}#{len(alias_seq) + 1}'
+                masked.append(alias_seq[key])
+        safe_rows.append(masked)
+    digest = {
+        'question': question[:200],
+        'dataset': payload['dataset'],
+        'matched': payload['matched'],
+        'conditions': payload['conditions'],
+        'totals': payload['totals'],
+        'columns': [c['label'] for c in cols],
+        'top_rows': safe_rows,
+    }
+    try:
+        parsed, _ = ai.ask(
+            INSIGHT_RULES,
+            [json.dumps(digest, ensure_ascii=False)],
+            INSIGHT_SCHEMA,
+            actor=user,
+            purpose='data-insight',
+        )
+        return str(parsed.get('insight') or '').strip()[:300]
+    except ai.AIError:
+        return ''
+
+
 def ask(user, data, *, chat=False, dataset=None):
     require_role(user, ALL_ROLES)
     question = str(data.get('question') or '').strip()
@@ -726,10 +981,13 @@ def ask(user, data, *, chat=False, dataset=None):
                 return {'answered': False, 'reason': '查询字段或条件不在当前可用范围内。'}
             problem = str(exc)
             continue
+        executed = _run(user, query, available)
+        insight = _summarize_result(user, question, executed) if (not chat and bool(data.get('summarize'))) else ''
         return {
             'answered': True,
             'title': available[query['dataset']][0].label if chat else plan['title'][:60] or question[:60],
             'plan': {'question': question, 'query': plan},
-            **_run(user, query, available),
+            'insight': insight,
+            **executed,
         }
     return {'answered': False, 'reason': '没有理解这个问题，请换个说法，写明要查什么、哪段时间。'}
