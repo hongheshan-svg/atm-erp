@@ -57,7 +57,7 @@ class LogisticsExpenseTests(BusinessFixtures, TestCase):
         self.assertEqual(rec_pub['status'], 'pm_review')
         self.assertIsNone(rec_pub['company_expense'])
         # 待复核阶段不计入项目成本，不进公司费用。
-        self.assertEqual(Decimal(finance.project_cost(self.project)['expenses']), Decimal('0.00'))
+        self.assertEqual(Decimal(finance.cost(self.project)['expenses']), Decimal('0.00'))
         self.assertFalse(CompanyExpense.objects.exists())
 
         # 2) 工作台、审批进度与企微卡片均向采购经理推送，纯管理员无权复核/退回。
@@ -94,7 +94,7 @@ class LogisticsExpenseTests(BusinessFixtures, TestCase):
         )
         self.assertEqual(reviewed['count'], 2)
         # 复核通过后自动生成唯一项目费用与唯一公司费用，计入项目成本且不重复。
-        self.assertEqual(Decimal(finance.project_cost(self.project)['expenses']), Decimal('40.00'))
+        self.assertEqual(Decimal(finance.cost(self.project)['expenses']), Decimal('40.00'))
         self.assertEqual(Entry.objects.filter(project=self.project, kind='expense', cancelled=False).count(), 1)
         self.assertEqual(CompanyExpense.objects.filter(cancelled=False).count(), 1)
         # 不能绕过物流单直接取消底层项目费用或公司费用。
@@ -129,7 +129,7 @@ class LogisticsExpenseTests(BusinessFixtures, TestCase):
         self.assertEqual(Payment.objects.filter(entry_id=entry_id).count(), 1)
         self.assertEqual(BankMatch.objects.filter(bank=bank).count(), 2)
         # 成本仍精确为 40.00，不重复计费。
-        self.assertEqual(Decimal(finance.project_cost(self.project)['expenses']), Decimal('40.00'))
+        self.assertEqual(Decimal(finance.cost(self.project)['expenses']), Decimal('40.00'))
         # 已付款记录不能再作废或重复付款。
         self.post('finance', PATH + 'pay/', {'ids': [rec_proj['id']]}, status=409)
         self.post('finance', PATH + 'cancel/', {'ids': [rec_proj['id']], 'reason': '误作废'}, status=409)
@@ -151,11 +151,11 @@ class LogisticsExpenseTests(BusinessFixtures, TestCase):
         )
         self.assertEqual(created['status'], 'approved')
         self.assertIsNotNone(created['entry'])
-        self.assertEqual(Decimal(finance.project_cost(self.project)['expenses']), Decimal('520.00'))
+        self.assertEqual(Decimal(finance.cost(self.project)['expenses']), Decimal('520.00'))
         # 采购员无权作废已复核的记录；采购经理作废后项目费用同步取消、成本回零。
         self.post('purchaser', PATH + 'cancel/', {'ids': [created['id']], 'reason': '越权作废'}, status=403)
         self.post('purchase_manager', PATH + 'cancel/', {'ids': [created['id']], 'reason': '录错金额'})
-        self.assertEqual(Decimal(finance.project_cost(self.project)['expenses']), Decimal('0.00'))
+        self.assertEqual(Decimal(finance.cost(self.project)['expenses']), Decimal('0.00'))
         self.assertTrue(Entry.objects.get(pk=created['entry']).cancelled)
 
     def test_project_manager_sees_only_own_project_logistics(self):

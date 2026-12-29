@@ -5,7 +5,7 @@ from rest_framework.response import Response
 from apps.core.permissions import (
     BUSINESS_FINANCE,
     PURCHASE_MONEY_READERS,
-    PURCHASERS,
+    SUPPLIER_CHECKERS,
     PermissionMixin,
 )
 
@@ -17,7 +17,7 @@ class LogisticsExpenseView(ImportableMixin, PermissionMixin, viewsets.ViewSet):
     """快递与物流费：采购登记与批量导入、采购经理复核/退回、财务对公合并付款核销与导出。"""
 
     read_roles = PURCHASE_MONEY_READERS
-    write_roles = PURCHASERS | BUSINESS_FINANCE
+    write_roles = SUPPLIER_CHECKERS | BUSINESS_FINANCE
 
     def list(self, request):
         return Response(logistics.listing(request.user, request.query_params))

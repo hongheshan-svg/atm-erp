@@ -21,7 +21,8 @@ from apps.core.permissions import (
     BUSINESS_FINANCE,
     BUSINESS_PURCHASE_MANAGER,
     PURCHASE_MONEY_READERS,
-    PURCHASERS,
+    STOCK_VALUE_READERS,
+    SUPPLIER_CHECKERS,
     has_role,
     project_allowed,
     projects_for,
@@ -97,7 +98,7 @@ def _visible_queryset(user):
     qs = LogisticsExpense.objects.select_related(
         'project', 'created_by', 'reviewed_by', 'paid_by', 'entry', 'company_expense'
     )
-    if has_role(user, PURCHASERS | BUSINESS_FINANCE) or getattr(user, 'management_reports', False):
+    if has_role(user, STOCK_VALUE_READERS) or getattr(user, 'management_reports', False):
         return qs
     # 项目经理仅查看归属本人负责或参与项目的快递/物流费（不含公司公共项及他人项目）。
     visible = projects_for(user, Project.objects.all(), PURCHASE_MONEY_READERS)
@@ -198,7 +199,7 @@ def export(user, params):
         for row in rows
     ]
     fmt = str(params.get('file_format') or 'xlsx').lower()
-    return tabular.export_table('logistics-expenses', '快递与物流费', EXPORT_COLUMNS, data, fmt)
+    return tabular.document('logistics-expenses', EXPORT_COLUMNS, data, fmt, numeric={7}, sheet_name='快递与物流费')
 
 
 def _clean_values(user, data):
@@ -224,7 +225,7 @@ def _clean_values(user, data):
     raw_project = data.get('project')
     if raw_project not in (None, ''):
         project = Project.objects.filter(pk=identity(raw_project, 'project')).first()
-        if project is None or not project_allowed(user, project, PURCHASERS):
+        if project is None or not project_allowed(user, project, SUPPLIER_CHECKERS):
             raise ValidationError({'project': '所选项目不存在或无权操作。'})
         if project.is_stock_pool:
             raise ValidationError({'project': '公共备库不能直接挂快递或物流费，留空项目即可归入公司公共费用。'})
@@ -326,7 +327,7 @@ def create(actor, key, data):
         key=key,
         operation='logistics.create',
         payload=data,
-        authorize=lambda user: require_role(user, PURCHASERS),
+        authorize=lambda user: require_role(user, SUPPLIER_CHECKERS),
         execute=execute,
     )
 
@@ -371,7 +372,7 @@ def edit(actor, key, expense_id, data):
         key=key,
         operation='logistics.edit',
         payload={'id': eid, 'data': data},
-        authorize=lambda user: require_role(user, PURCHASERS),
+        authorize=lambda user: require_role(user, SUPPLIER_CHECKERS),
         execute=execute,
     )
 
@@ -533,7 +534,7 @@ def cancel(actor, key, data):
         key=key,
         operation='logistics.cancel',
         payload=data,
-        authorize=lambda user: require_role(user, PURCHASERS | BUSINESS_FINANCE),
+        authorize=lambda user: require_role(user, SUPPLIER_CHECKERS | BUSINESS_FINANCE),
         execute=execute,
     )
 

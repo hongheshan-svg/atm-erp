@@ -30,6 +30,7 @@ from apps.core.permissions import (
     PURCHASERS,
     SALES,
     SALES_ADMINS,
+    SUPPLIER_CHECKERS,
     WAREHOUSE,
     has_role,
     partner_write_kinds,
@@ -228,7 +229,7 @@ LEGACY_SCHEMAS['auxiliary-purchases'] = (
     ],
 )
 LEGACY_SCHEMAS['logistics-expenses'] = (
-    PURCHASERS,
+    SUPPLIER_CHECKERS,
     [
         ('寄件日期', 'ship_date'),
         ('费用类型', 'kind'),
