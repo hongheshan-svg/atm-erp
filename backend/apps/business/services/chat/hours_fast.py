@@ -52,6 +52,11 @@ KIND_WORDS = {
 }
 
 
+def _fmt_hours(value):
+    dec = Decimal(str(value)).normalize()
+    return '0' if dec == 0 else format(dec, 'f')
+
+
 def _today_logged(user, work_date):
     confirmed = TimeEntry.objects.filter(user=user, date=work_date).aggregate(total=Sum('hours'))['total'] or ZERO
     pending = (
@@ -98,12 +103,12 @@ def _quick_card(user):
     if already + default_hours > Decimal('24.00'):
         return f'你今天已登记/待确认 {already} 小时，无法继续快捷填报。'
 
-    lines = [f'日期：{today.isoformat()}（今日已填 {already:g}h，本次快捷填报 {default_hours:g}h）']
+    lines = [f'日期：{today.isoformat()}（今日已填 {_fmt_hours(already)}h，本次快捷填报 {_fmt_hours(default_hours)}h）']
     buttons = []
     shown = tasks[:3]
     for idx, task in enumerate(shown, 1):
         lines.append(f'{idx}. {task.project.code} {task.project.name} · {task.title}')
-        buttons.append([f't:{task.pk}', f'{task.project.code[:6]}记{default_hours:g}h', 1 if idx == 1 else 2])
+        buttons.append([f't:{task.pk}', f'{task.project.code[:6]}记{_fmt_hours(default_hours)}h', 1 if idx == 1 else 2])
     if len(shown) >= 2 and default_hours >= Decimal('1.00'):
         buttons.append(['split', f'前{len(shown)}项平摊', 2])
     buttons.append(['no', '取消', 2])
@@ -120,7 +125,7 @@ def _quick_card(user):
         user,
         'quick_hours',
         key,
-        f'今日快捷报工（{default_hours:g} 小时）',
+        f'今日快捷报工（{_fmt_hours(default_hours)} 小时）',
         '\n'.join(lines),
         buttons=buttons[:6],
         payload=payload,
@@ -267,14 +272,15 @@ def _try_multi_segment(user, words):
     confirmed, pending = _today_logged(user, work_date)
     if confirmed + pending + total_hours > Decimal('24'):
         return (
-            f'{work_date.isoformat()} 已有工时 {confirmed + pending:g} 小时，'
-            f'加上本次 {total_hours:g} 小时超过每日 24 小时上限。'
+            f'{work_date.isoformat()} 已有工时 {_fmt_hours(confirmed + pending)} 小时，'
+            f'加上本次 {_fmt_hours(total_hours)} 小时超过每日 24 小时上限。'
         )
 
-    lines = [f'日期：{work_date.isoformat()}（共 {len(parsed_rows)} 项，合计 {total_hours:g} 小时）']
+    lines = [f'日期：{work_date.isoformat()}（共 {len(parsed_rows)} 项，合计 {_fmt_hours(total_hours)} 小时）']
     for idx, row in enumerate(parsed_rows, 1):
-        hrs_disp = Decimal(row['hours'])
-        lines.append(f'{idx}. {row["project_code"]} {row["project_name"]} · {row["task_title"]}：{hrs_disp:g}h')
+        lines.append(
+            f'{idx}. {row["project_code"]} {row["project_name"]} · {row["task_title"]}：{_fmt_hours(row["hours"])}h'
+        )
     if _zero_rate_hint(user):
         lines.append('注意：档案时薪未配置（0 元/小时）')
 
@@ -283,7 +289,7 @@ def _try_multi_segment(user, words):
         user,
         'hours_batch',
         f'hours_batch:{user.pk}:{work_date.isoformat()}:{sig}',
-        f'批量报工确认（共 {total_hours:g} 小时）',
+        f'批量报工确认（共 {_fmt_hours(total_hours)} 小时）',
         '\n'.join(lines),
         buttons=CONFIRM,
         payload={'date': work_date.isoformat(), 'items': parsed_rows},
@@ -314,7 +320,10 @@ def _run_quick_hours(user, item, button, words, key):
         task = get_object_or_404(Task.objects.select_related('project'), pk=int(button[2:]))
         mode = _save_task_hours(user, key, task, day_str, f'{total:.2f}', '快捷报工')
         suffix = '已直接入账。' if mode == 'confirmed' else '等主管确认。'
-        return f'已填报 {day_str} {task.project.code}「{task.title}」{total:g} 小时，{suffix}{_zero_rate_hint(user)}'
+        return (
+            f'已填报 {day_str} {task.project.code}「{task.title}」{_fmt_hours(total)} 小时，'
+            f'{suffix}{_zero_rate_hint(user)}'
+        )
     if button == 'split':
         task_ids = [int(pk) for pk in item.payload['tasks']]
         tasks = [get_object_or_404(Task.objects.select_related('project'), pk=pk) for pk in task_ids]
@@ -329,7 +338,7 @@ def _run_quick_hours(user, item, button, words, key):
                 modes.append(_save_task_hours(user, child_key(key, idx), task, day_str, f'{share:.2f}', '快捷平摊报工'))
         draft_cnt = sum(1 for m in modes if m == 'draft')
         note = f'（其中 {draft_cnt} 条待主管确认）' if draft_cnt else '（已全部入账）'
-        return f'已平摊填报 {day_str} 共 {len(modes)} 项、合计 {total:g} 小时{note}。{_zero_rate_hint(user)}'
+        return f'已平摊填报 {day_str} 共 {len(modes)} 项、合计 {_fmt_hours(total)} 小时{note}。{_zero_rate_hint(user)}'
     raise ValidationError('未知的报工按钮操作。')
 
 
@@ -360,4 +369,4 @@ def _run_hours_batch(user, item, button, words, key):
             )
     draft_cnt = sum(1 for m in modes if m == 'draft')
     note = f'（{draft_cnt} 条待主管确认）' if draft_cnt else '（已直接入账）'
-    return f'已批量填报 {day_str} 共 {len(modes)} 项、合计 {total:g} 小时{note}。{_zero_rate_hint(user)}'
+    return f'已批量填报 {day_str} 共 {len(modes)} 项、合计 {_fmt_hours(total)} 小时{note}。{_zero_rate_hint(user)}'

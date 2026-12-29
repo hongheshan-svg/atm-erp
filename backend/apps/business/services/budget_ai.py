@@ -75,7 +75,7 @@ def _bom_estimate(actor, project):
     priced_lines = 0
     for row in lines:
         info = ref_map.get(row['item_id']) or {}
-        unit_str = info.get('agreement_price') or info.get('latest_price') or info.get('avg_price')
+        unit_str = info.get('agreement_price') or info.get('last_price') or info.get('avg_price')
         if unit_str:
             total += rounded(Decimal(str(row['quantity'])) * Decimal(str(unit_str)))
             priced_lines += 1
