@@ -62,7 +62,7 @@ def smart_split(actor, project_id):
 
     today = timezone.localdate()
     item_ids = sorted({int(row['item']) for row in shortage_rows})
-    agreements = active_agreements(item_ids, today)  # {(supplier_id, item_id): PriceAgreement}
+    agreements = active_agreements(item_ids, on=today)  # {(supplier_id, item_id): PriceAgreement}
     agr_by_item = defaultdict(list)
     for (_, iid), agr in agreements.items():
         if agr.supplier.is_active:

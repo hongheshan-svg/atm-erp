@@ -64,6 +64,8 @@ def _parse_text_quote(actor, supplier_hint, content, inquiry_lines):
         purpose='supplier-quote',
     )[0]
     head = {k: str(ans.get(k) or '').strip() for k in quote_reading.HEAD}
+    if head.get('currency', '').upper() in {'CNY', 'RMB', '人民币', '元', '￥', '¥'}:
+        head['currency'] = ''
     if supplier_hint and not head.get('supplier'):
         head['supplier'] = supplier_hint
     rows = [

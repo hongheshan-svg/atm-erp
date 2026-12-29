@@ -260,7 +260,7 @@ def reference_prices(user, item_ids):
     if can_money:
         limited_kind = buy_kinds.limited(user)
         item_map = Item.objects.filter(pk__in=ids).in_bulk() if limited_kind else {}
-        for (_, iid), agr in active_agreements(ids, timezone.localdate()).items():
+        for (_, iid), agr in active_agreements(ids, on=timezone.localdate()).items():
             if not agr.supplier.is_active:
                 continue
             if limited_kind and iid in item_map and buy_kinds.item_kind(item_map[iid]) != limited_kind:

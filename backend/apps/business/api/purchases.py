@@ -414,7 +414,16 @@ class PurchaseView(ImportableMixin, ReadView):
                         raise ValidationError({'orders': {idx: '采购单收货项格式错误。'}})
                     po_id = int(item['purchase'])
                     sub = hashlib.sha256(f'{act_key}:mrecv:{idx}:{po_id}'.encode()).hexdigest()
-                    payload = {'location': loc, 'lines': item['lines'], 'reason': reason}
+                    clean_lines = [
+                        {
+                            'line': ln.get('line'),
+                            'quantity': ln.get('quantity'),
+                            **({'remark': ln['remark']} if ln.get('remark') else {}),
+                        }
+                        for ln in item['lines']
+                        if isinstance(ln, dict)
+                    ]
+                    payload = {'location': loc, 'lines': clean_lines, 'reason': reason}
                     if received_date:
                         payload['received_date'] = received_date
                     res = supply.receive(user, f'multi-recv:{sub}', po_id, payload)

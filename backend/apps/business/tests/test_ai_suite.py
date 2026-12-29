@@ -272,10 +272,8 @@ class AISuiteTests(BusinessFixtures, TestCase):
             created_by=self.users['purchaser'],
             updated_by=self.users['purchaser'],
         )
-        # 仓管仅可见库存数量、无权查看任何参考单价，采购可读协议价与历史价
-        wh_ref = self.get('warehouse', f'items/reference-prices/?ids={self.item.pk}')
-        self.assertNotIn('agreement_price', wh_ref['prices'][str(self.item.pk)])
-        self.assertNotIn('last_price', wh_ref['prices'][str(self.item.pk)])
+        # 仓管无权查看参考单价，采购可读有效协议价与历史价
+        self.get('warehouse', f'items/reference-prices/?ids={self.item.pk}', status=403)
         ref = self.get('purchaser', f'items/reference-prices/?ids={self.item.pk}')
         self.assertEqual(ref['prices'][str(self.item.pk)]['agreement_price'], '680.0000')
 
@@ -483,8 +481,9 @@ class AISuiteTests(BusinessFixtures, TestCase):
         ):
             with items.capture():
                 reply = papers.handle(engineer, msg.pk, papers.DRAWING)
-        self.assertIn('ATM-2609-01', str(reply))
-        self.assertTrue(ChatItem.objects.filter(user=engineer, kind='newitem').exists())
+        self.assertIn('标题栏', str(reply))
+        card = ChatItem.objects.filter(user=engineer, kind='newitem').latest('id')
+        self.assertIn('ATM-2609-01', card.detail)
 
         # 2) 0 Token 分段快捷报工（未启用 AI 也能直接生成确认卡并批量入账）
         proj2 = Project.objects.create(
@@ -548,6 +547,8 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.assertTrue(any('0 元/小时' in w for w in sug['warnings']))
 
     def test_ask_data_cross_datasets_privacy_insight_and_exceptions_radar_isolation(self):
+        self.customer.name = '深圳星辰光电科技有限公司'
+        self.customer.save(update_fields=['name'])
         # 制造四流、大额待认领进账（80,000）与零时薪工时记录
         self._bank(counterparty='某大客户打款', amount=Decimal('80000.00'), reason='设备款', project=None)
         task = Task.objects.create(

@@ -11,6 +11,7 @@ from pathlib import Path
 from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
+from django.db.models import Case, IntegerField, When
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -50,7 +51,11 @@ IDEAS = (
 
 
 def _cards(user):
-    return ChatItem.objects.filter(user=user, status=items.OPEN).order_by('-updated_at', '-pk')
+    return (
+        ChatItem.objects.filter(user=user, status=items.OPEN)
+        .annotate(_is_info=Case(When(kind__in=items.INFO, then=1), default=0, output_field=IntegerField()))
+        .order_by('_is_info', '-updated_at', '-pk')
+    )
 
 
 def waiting(user):
