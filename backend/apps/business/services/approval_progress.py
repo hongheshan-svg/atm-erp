@@ -1095,11 +1095,11 @@ def _sale_record_steps(sale, people):
     if latest is not None:
         steps.append(_decision(latest, people))
         waiting_boss = latest.status == Status.PENDING
-    if sale.status == SalesOrder.Status.CANCELLED:
+    if sale.status == 'cancelled':
         steps.append(_step('已取消', 'no', [sale.updated_by or sale.manager], sale.updated_at, role_hint='销售'))
-    elif sale.status == SalesOrder.Status.SIGNED:
+    elif sale.status == 'signed':
         steps.append(_step('签约执行', 'done', [sale.manager], sale.updated_at, role_hint='销售经理'))
-    elif sale.status == SalesOrder.Status.QUOTED and not waiting_boss:
+    elif sale.status == 'quoted' and not waiting_boss:
         steps.append(_step('签约执行', 'now', [sale.manager], role_hint='销售经理'))
     else:
         steps.append(_step('签约执行', 'todo', [sale.manager], role_hint='销售经理', hide_who=True))
@@ -1110,16 +1110,17 @@ def for_record(request, resource_value):
     """单张单据的实时审批流：严格复用 business.api.resources 的详情读取范围，绝不越权泄露。"""
     from apps.core.views import resource_key
 
-    from ..api.resources import RESOURCES, resource_object
+    from ..api.resources import RESOURCES, reader_request, resource_object
 
     parsed = resource_key(resource_value)
     if not parsed:
         raise ValidationError({'resource': '请提供有效的对象标识（例如 purchaseorder:12）。'})
     model_name, pk = parsed
-    obj = resource_object(request, model_name, pk)
+    read_req = reader_request(request.user)
+    obj = resource_object(read_req, model_name, pk)
     if obj is None:
         raise PermissionDenied('无权查看该单据。')
-    money_visible = bool(RESOURCES[model_name].money(request, obj))
+    money_visible = bool(RESOURCES[model_name].money(read_req, obj))
     user = request.user
     people = _People()
     canonical = f'{model_name}:{pk}'

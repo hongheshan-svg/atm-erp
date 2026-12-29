@@ -678,6 +678,55 @@ class ProgressTests(BossFixtures, TestCase):
         self.assertFalse(item_flow['has_flow'])
         self.get('purchaser', 'approval-progress/', {'resource': 'bad'}, status=400)
 
+        # 5) 销售单（已签约、草稿、已报价、已取消）及无关岗位 403。
+        signed_sale_flow = self.get(
+            'general_manager', 'approval-progress/', {'resource': f'salesorder:{project.sale.pk}'}
+        )
+        self.assertTrue(signed_sale_flow['has_flow'])
+        self.assertEqual(signed_sale_flow['current_step'], '已完成')
+        self.get('warehouse', 'approval-progress/', {'resource': f'salesorder:{project.sale.pk}'}, status=403)
+        draft_sale = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                'name': '流程验证商机',
+                'customer': self.customer.pk,
+                'manager': self.users['sales_manager'].pk,
+                'equipment_quantity': 1,
+                'warranty_months': 12,
+            },
+            status=201,
+        )
+        draft_flow = self.get('sales_manager', 'approval-progress/', {'resource': f'salesorder:{draft_sale["id"]}'})
+        self.assertEqual(draft_flow['steps'][-1]['state'], 'todo')
+        self.post('sales_manager', f'sales/{draft_sale["id"]}/quote/', {'amount': '5000'})
+        quoted_flow = self.get('sales_manager', 'approval-progress/', {'resource': f'salesorder:{draft_sale["id"]}'})
+        self.assertEqual(quoted_flow['current_step'], '签约执行')
+        self.post('sales_manager', f'sales/{draft_sale["id"]}/cancel/', {'reason': '客户暂缓'})
+        cancelled_flow = self.get('sales_manager', 'approval-progress/', {'resource': f'salesorder:{draft_sale["id"]}'})
+        self.assertEqual(cancelled_flow['current_step'], '未通过')
+
+        # 6) 请假出差申请审批流与权限范围。
+        hr_req = self.post(
+            'member',
+            'hr-requests/',
+            {
+                'category': 'leave',
+                'leave_type': 'annual',
+                'start_date': TODAY,
+                'start_half': 'am',
+                'end_date': TODAY,
+                'end_half': 'pm',
+                'reason': '审批流测试',
+                'submit': True,
+            },
+            status=201,
+        )
+        hr_flow = self.get('member', 'approval-progress/', {'resource': f'hrrequest:{hr_req["id"]}'})
+        self.assertTrue(hr_flow['has_flow'])
+        self.assertEqual(hr_flow['current_step'], '审批')
+        self.get('warehouse', 'approval-progress/', {'resource': f'hrrequest:{hr_req["id"]}'}, status=403)
+
 
 class ChatTests(ChatFixtures, TestCase):
     def setUp(self):
