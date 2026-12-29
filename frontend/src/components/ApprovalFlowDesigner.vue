@@ -237,15 +237,14 @@ function previewPeopleText(step: FlowStepConfig): string {
       </div>
     </div>
 
-    <div class="flow-tabs" role="tablist" aria-label="业务审批流分类">
+    <div class="flow-tabs" role="group" aria-label="业务审批流分类">
       <button
         v-for="item in meta"
         :key="item.key"
         type="button"
-        role="tab"
         class="flow-tab"
         :class="{ 'is-active': item.key === activeKey, 'is-custom': Boolean(modelValue[item.key]) }"
-        :aria-selected="item.key === activeKey"
+        :aria-pressed="item.key === activeKey"
         @click="activeKey = item.key"
       >
         <span class="flow-tab-label">{{ item.label }}</span>
