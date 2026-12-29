@@ -713,6 +713,7 @@ class ProgressTests(BossFixtures, TestCase):
             {
                 'category': 'leave',
                 'leave_type': 'annual',
+                'approver': self.users['hr_admin'].pk,
                 'start_date': TODAY,
                 'start_half': 'am',
                 'end_date': TODAY,
@@ -725,6 +726,7 @@ class ProgressTests(BossFixtures, TestCase):
         hr_flow = self.get('member', 'approval-progress/', {'resource': f'hrrequest:{hr_req["id"]}'})
         self.assertTrue(hr_flow['has_flow'])
         self.assertEqual(hr_flow['current_step'], '审批')
+        self.assertEqual(hr_flow['current_actors'][0]['username'], 'hr_admin')
         self.get('warehouse', 'approval-progress/', {'resource': f'hrrequest:{hr_req["id"]}'}, status=403)
 
 
