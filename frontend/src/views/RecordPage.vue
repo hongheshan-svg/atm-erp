@@ -13,6 +13,7 @@ import ActionDialog from '../components/ActionDialog.vue'
 import AttachmentDialog from '../components/AttachmentDialog.vue'
 import CommentThread from '../components/CommentThread.vue'
 import FormFields from '../components/FormFields.vue'
+import ApprovalFlowCard from '../components/ApprovalFlowCard.vue'
 import ProcessSteps from '../components/ProcessSteps.vue'
 import RequirementReader from '../components/RequirementReader.vue'
 import RecordContext from '../components/RecordContext.vue'
@@ -119,6 +120,7 @@ watch(() => [route.path], () => { if (route.params.id) void load() }, { immediat
         </div>
         <dl class="record-facts"><div v-for="item in facts" :key="item.key"><dt>{{ item.label }}</dt><dd :class="{ 'amount-text': item.value.startsWith('¥') }">{{ item.value }}</dd></div></dl>
         <ProcessSteps v-if="processFlow" class="record-flow" :flow="processFlow" />
+        <ApprovalFlowCard :resource="`${config.model}:${row.id}`" :revision="row.updated_at || row.status" class="record-flow" />
       </header>
       <RequirementReader v-if="resource === 'sales'" :key="row.id" :sale="row" @saved="saved" />
       <section class="panel record-body">

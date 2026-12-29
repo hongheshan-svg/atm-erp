@@ -213,11 +213,44 @@ function projectSource(row: Row) {
 
 const duplicateText = (row: Row) => `发票可能重复报销：${row.duplicate_tickets.map((item: Row) => `${item.number} 已在报销单 ${item.code} 里出现`).join('；')}。请核对原票。`
 
+function openFlow(row: Row) {
+  command.value = {
+    title: `报销单详情 · ${row.code}`,
+    path: '',
+    readonly: true,
+    subject: `${row.applicant_name} · ${row.title} · ¥ ${money(row.amount)}`,
+    approvalResource: `expenseclaim:${row.id}`,
+    initial: {
+      code: row.code,
+      applicant_name: row.applicant_name,
+      category_label: row.category_label,
+      expense_date: row.expense_date,
+      project: row.project_code ? `${row.project_code} · ${row.project_name}` : '公司日常费用',
+      amount: `${money(row.amount)} 元`,
+      status_label: row.status_label,
+      title: row.title,
+      detail: row.detail || '—',
+    },
+    fields: [
+      { key: 'code', label: '单号' },
+      { key: 'applicant_name', label: '报销人' },
+      { key: 'category_label', label: '类别' },
+      { key: 'expense_date', label: '发生日期' },
+      { key: 'project', label: '归属项目' },
+      { key: 'amount', label: '金额' },
+      { key: 'status_label', label: '当前状态' },
+      { key: 'title', label: '事由', wide: true },
+      { key: 'detail', label: '说明', type: 'textarea', wide: true },
+    ],
+  }
+}
+
 function openApprove(row: Row) {
   command.value = {
     title: `审核通过报销 · ${row.code}`,
     path: `/business/expense-claims/${row.id}/approve/`,
     subject: `${row.applicant_name} · ${row.project_name}（${projectSource(row)}） · ${row.title} · ¥ ${money(row.amount)}`,
+    approvalResource: `expenseclaim:${row.id}`,
     fields: [
       {
         key: 'reason',
@@ -240,6 +273,7 @@ function openReject(row: Row) {
     title: `${back ? '退回修改' : '驳回报销'} · ${row.code}`,
     path: `/business/expense-claims/${row.id}/reject/`,
     subject: `${row.applicant_name} · ${row.title} · ¥ ${money(row.amount)}`,
+    approvalResource: `expenseclaim:${row.id}`,
     fields: [{ key: 'reason', label: back ? '退回原因（必填）' : '驳回原因（必填）', type: 'textarea', placeholder: '如：缺发票附件或归属项目有误' }],
     ...(back ? { notice: { type: 'info' as const, text: '退回后报销单回到申请人，可修改金额、事由等后重新提交审核。' } } : {}),
   }
@@ -269,6 +303,7 @@ function openPay(row: Row) {
     title: `财务核付入账 · ${row.code}`,
     path: `/business/expense-claims/${row.id}/pay/`,
     subject: `${row.applicant_name} · ${row.project_name} · ${row.title} · ¥ ${money(row.amount)}`,
+    approvalResource: `expenseclaim:${row.id}`,
     fields: [
       { key: 'pay_date', label: '付款日期', type: 'date', initial: today() },
       {
@@ -412,6 +447,7 @@ void load()
       <el-table-column label="操作" min-width="195" fixed="right">
         <template #default="{ row }">
           <div class="claim-actions">
+            <el-button size="small" link type="primary" @click="openFlow(row)">详情</el-button>
             <el-button v-if="row.can_approve" size="small" type="primary" @click="openApprove(row)">审批通过</el-button>
             <el-button v-if="row.can_pay" size="small" type="success" @click="openPay(row)">核付入账</el-button>
             <el-button v-if="row.can_approve || row.can_pay" size="small" type="danger" text @click="openReject(row)">{{ row.status === 'approved' ? '退回修改' : '驳回' }}</el-button>
@@ -434,6 +470,7 @@ void load()
         <p class="record-secondary">{{ row.code }} · {{ row.applicant_name }} · {{ row.expense_date }} · <strong>¥ {{ money(row.amount) }}</strong></p>
         <p class="record-secondary">{{ row.project_code ? `${row.project_code} ${row.project_name}` : '公司日常费用' }}<template v-if="row.task_title"> · {{ row.task_title }}</template> · {{ projectSource(row) }}</p>
         <div class="claim-actions">
+          <el-button size="small" plain @click="openFlow(row)">详情</el-button>
           <el-button size="small" plain @click="attachmentRow = row">票据附件 ({{ row.document_count || 0 }})</el-button>
           <el-button v-if="row.can_approve" size="small" type="primary" @click="openApprove(row)">审批通过</el-button>
           <el-button v-if="row.can_pay" size="small" type="success" @click="openPay(row)">核付入账</el-button>

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { read, write } from '../api'
+import ApprovalFlowCard from './ApprovalFlowCard.vue'
 import type { Row } from '../types'
 import { dateTimeText } from '../utils/datetime'
 import { money } from '../utils/money'
@@ -84,6 +85,7 @@ const sweep = () => send('/business/boss-approvals/', {}, result => result.creat
       <p v-if="row.detail">{{ row.detail }}</p>
       <p v-if="row.decided_by">{{ row.decided_by }} {{ dateTimeText(row.decided_at) }}{{ row.note ? `：${row.note}` : '' }}</p>
       <p v-else-if="row.note">{{ row.note }}</p>
+      <ApprovalFlowCard v-if="row.approval_flow" :progress="row.approval_flow" compact />
       <template v-if="row.can_decide || row.can_resubmit || row.can_revoke">
         <label>{{ row.can_revoke ? '批错了？写明原因可以撤回' : row.can_resubmit ? '处理情况' : row.reason_required ? '审批或不批准的原因' : '说明（不批准时必填）' }}<input v-model="notes[row.id]" maxlength="500" :disabled="busy" /></label>
         <div v-if="row.can_decide" class="toolbar"><el-button type="primary" :loading="busy" @click="decide(row, 'approve', row.kind === 'change' ? '已批准，已通知申请人。' : '已批准，已通知经办人。')">批准</el-button><el-button :disabled="busy" @click="decide(row, 'reject', '已回复不批准，已通知经办人。')">不批准</el-button></div>

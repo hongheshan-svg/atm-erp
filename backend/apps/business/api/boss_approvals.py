@@ -33,10 +33,13 @@ class BossApprovalView(PermissionMixin, APIView):
 
 
 class ApprovalProgressView(PermissionMixin, APIView):
-    """自己提交的、自己批过的单据走到哪一步、现在等谁。"""
+    """自己提交的、自己批过的单据走到哪一步、现在等谁；带 ?resource=model:id 时返回该单据的实时审批流。"""
 
     read_roles = ALL_ROLES
     write_roles = set()
 
     def get(self, request):
+        resource = str(request.query_params.get('resource') or '').strip()
+        if resource:
+            return Response(approval_progress.for_record(request, resource))
         return Response(approval_progress.mine(request.user))

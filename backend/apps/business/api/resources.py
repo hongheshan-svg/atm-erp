@@ -75,6 +75,15 @@ def stocktakes_scope(request):
     return StocktakeBatch.objects.all()
 
 
+def logistics_scope(request):
+    from apps.core.permissions import PURCHASE_MONEY_READERS
+
+    from ..services import logistics
+
+    require_role(request.user, PURCHASE_MONEY_READERS)
+    return logistics._visible_queryset(request.user)
+
+
 def always(request, obj):
     """读者本身就是看金额的岗位或单据当事人（如财务单据、报销申请人与审批人）。"""
     return True
@@ -127,6 +136,7 @@ RESOURCES = {
     'invoice': Resource(invoices_scope, always),
     'companyexpense': Resource(company_expenses_scope, always),
     'expenseclaim': Resource(claims_scope, always),
+    'logisticsexpense': Resource(logistics_scope, always),
     'hrrequest': Resource(view_scope('apps.business.api.hr.HRRequestView'), always),
     'stock': Resource(view_scope('apps.business.api.inventory.StockView'), stock_value),
     'stockmove': Resource(view_scope('apps.business.api.inventory.MoveView'), move_money),
