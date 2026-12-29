@@ -291,6 +291,8 @@ def summary(request):
         'reconciliations',
         'pm_reconciliations',
         'pm_monthly_statements',
+        'pm_logistics',
+        'finance_logistics',
         'bank_records',
         'acceptance_bills',
         'inbox_files',
@@ -672,6 +674,19 @@ def summary(request):
             ]
             if stmt_rows:
                 result['pm_monthly_statements'] = bucket(stmt_rows, Plain, 'pm_monthly_statements')
+        if wanted('pm_logistics'):
+            from ..models import LogisticsExpense
+            from . import logistics as logistics_service
+
+            pm_logs = list(
+                LogisticsExpense.objects.filter(status=LogisticsExpense.Status.PM_REVIEW)
+                .select_related('project', 'created_by', 'reviewed_by', 'paid_by')
+                .order_by('-ship_date', 'id')
+            )
+            if pm_logs:
+                result['pm_logistics'] = bucket(
+                    [logistics_service.serialize(r) for r in pm_logs], Plain, 'pm_logistics'
+                )
     if has_role(user, FINANCE | MANAGERS):
         from ..api.reconciliation import BankSerializer, ReconciliationSerializer, bank_list
         from ..models import BankRecord, Reconciliation
@@ -691,6 +706,19 @@ def summary(request):
             statements = pending.exclude(kind='prepayment').filter(entry__project__in=projects)
             if wanted('reconciliations') and statements.exists():
                 result['reconciliations'] = bucket(statements, ReconciliationSerializer, 'reconciliations')
+            if wanted('finance_logistics'):
+                from ..models import LogisticsExpense
+                from . import logistics as logistics_service
+
+                fin_logs = list(
+                    LogisticsExpense.objects.filter(status=LogisticsExpense.Status.APPROVED)
+                    .select_related('project', 'created_by', 'reviewed_by', 'paid_by')
+                    .order_by('-ship_date', 'id')
+                )
+                if fin_logs:
+                    result['finance_logistics'] = bucket(
+                        [logistics_service.serialize(r) for r in fin_logs], Plain, 'finance_logistics'
+                    )
             from . import partner_bank_changes
 
             if wanted('partner_bank_changes'):

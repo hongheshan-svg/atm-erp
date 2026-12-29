@@ -14,6 +14,7 @@ import InquiryPanel from '../components/InquiryPanel.vue'
 import SupplierScorePanel from '../components/SupplierScorePanel.vue'
 import PriceAgreementPanel from '../components/PriceAgreementPanel.vue'
 import AuxiliaryPanel from '../components/AuxiliaryPanel.vue'
+import LogisticsExpensePanel from '../components/LogisticsExpensePanel.vue'
 import PurchaseExpeditePanel from '../components/PurchaseExpeditePanel.vue'
 import ConsolidatedPurchasePanel from '../components/ConsolidatedPurchasePanel.vue'
 
@@ -59,6 +60,7 @@ const tabs = computed(() => [
     { key: 'scorecard', label: '供应商评价' },
     { key: 'agreements', label: '协议价' },
     { key: 'auxiliary', label: '生产辅料' },
+    { key: 'logistics', label: '快递与物流费' },
   ] : []),
 ])
 </script>
@@ -100,6 +102,7 @@ const tabs = computed(() => [
       <template #inquiries><InquiryPanel :project-id="projectId" :revision="revision" @changed="refresh" /></template>
       <template #scorecard><SupplierScorePanel :revision="revision" /></template>
       <template #auxiliary><AuxiliaryPanel :revision="revision" /></template>
+      <template #logistics><LogisticsExpensePanel :project-id="projectId" :revision="revision" @changed="refresh" /></template>
       <template #agreements><PriceAgreementPanel :revision="revision" /></template>
     </ModuleTabs>
   </ModulePage>

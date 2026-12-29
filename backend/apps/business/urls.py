@@ -104,6 +104,7 @@ from .api.invoices import (
     InvoiceView,
     InvoiceVoidView,
 )
+from .api.logistics import LogisticsExpenseView
 from .api.mailroom import MailActionView, MailAttachmentView, MailFetchView, MailView
 from .api.masterdata import ItemView, PartnerBankChangeView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
@@ -180,6 +181,7 @@ router.register('entries', EntryView)
 router.register('payments', PaymentView)
 router.register('reconciliations', ReconciliationView)
 router.register('auxiliary-purchases', AuxiliaryPurchaseView, basename='auxiliary-purchases')
+router.register('logistics-expenses', LogisticsExpenseView, basename='logistics-expenses')
 router.register('invoices', InvoiceImportView, basename='invoice-import')
 router.register('bank-accounts', BankAccountView)
 router.register('bank-records', BankView)

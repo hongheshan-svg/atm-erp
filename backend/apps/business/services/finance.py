@@ -309,6 +309,8 @@ def cancel_expense(actor, key, entry_id, data):
         fields(data, {'reason'})
         if entry.kind != 'expense' or entry.cancelled or entry.project.status == 'closed':
             raise Conflict('此费用当前不能取消。')
+        if hasattr(entry, 'logistics_expense'):
+            raise Conflict('该费用由「快递与物流费」单据生成，请前往「采购 → 快递与物流费」办理作废。')
         reason = text(data, 'reason')
         entry.cancelled = True
         entry.credit_amount = entry.amount

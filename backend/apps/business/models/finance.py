@@ -616,3 +616,69 @@ class BossApprovalLine(ImmutableLedger):
                 condition=Q(amount__gt=0, limit__gte=F('amount')), name='lean_boss_apr_line_positive'
             ),
         ]
+
+
+class LogisticsExpense(StatusFlow, BaseModel):
+    """采购登记的快递费与物流费：支持单笔挂项目或月结账单批量导入（留空项目归入公司公共物流费）。
+
+    流程：采购员录入（待采购经理复核）→ 采购经理复核通过（自动生成唯一的项目费用 Entry 或公司日常费用 CompanyExpense）
+    → 财务对公付款并核销银行流水（绝不重复计入项目成本或公司费用）。
+    采购经理本人录入视为已过采购经理节点，直接生效进入待财务付款。
+    """
+
+    STATUS_FLOW_LABEL = '快递与物流费'
+    STATUS_FLOW = {
+        'pm_review': {'approved', 'rejected', 'cancelled'},
+        'rejected': {'pm_review', 'approved', 'cancelled'},
+        'approved': {'paid', 'cancelled'},
+        'paid': set(),
+        'cancelled': set(),
+    }
+
+    class Kind(models.TextChoices):
+        COURIER = 'courier', '快递费'
+        FREIGHT = 'freight', '物流货运'
+
+    class Status(models.TextChoices):
+        PM_REVIEW = 'pm_review', '待采购经理复核'
+        APPROVED = 'approved', '待财务付款'
+        PAID = 'paid', '已付款入账'
+        REJECTED = 'rejected', '采购经理已退回'
+        CANCELLED = 'cancelled', '已作废'
+
+    kind = models.CharField(max_length=20, choices=Kind.choices, default=Kind.COURIER)
+    ship_date = models.DateField()
+    billing_month = models.CharField(max_length=7)
+    carrier = models.CharField(max_length=120)
+    waybill_no = models.CharField(max_length=80, blank=True, default='')
+    project = models.ForeignKey('Project', models.PROTECT, null=True, blank=True, related_name='logistics_expenses')
+    amount = money()
+    description = models.CharField(max_length=200)
+    note = models.CharField(max_length=500, blank=True, default='')
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PM_REVIEW)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_note = models.CharField(max_length=500, blank=True, default='')
+    paid_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    paid_at = models.DateTimeField(null=True, blank=True)
+    pay_note = models.CharField(max_length=500, blank=True, default='')
+    cancel_reason = models.CharField(max_length=500, blank=True, default='')
+    entry = models.OneToOneField(Entry, models.PROTECT, null=True, blank=True, related_name='logistics_expense')
+    company_expense = models.OneToOneField(
+        CompanyExpense, models.PROTECT, null=True, blank=True, related_name='logistics_expense'
+    )
+    payment = models.ForeignKey(Payment, models.PROTECT, null=True, blank=True, related_name='logistics_expenses')
+    bank_record = models.ForeignKey(
+        BankRecord, models.PROTECT, null=True, blank=True, related_name='logistics_expenses'
+    )
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_logistics_expense'
+        indexes = [
+            models.Index(fields=['billing_month', 'status'], name='lean_logexp_month_status'),
+            models.Index(fields=['carrier', 'billing_month'], name='lean_logexp_carrier_month'),
+            models.Index(fields=['waybill_no'], name='lean_logexp_waybill'),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name='lean_logexp_positive'),
+        ]

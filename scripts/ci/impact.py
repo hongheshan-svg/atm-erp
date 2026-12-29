@@ -159,6 +159,8 @@ MODULE_FILES = {
         'PriceAgreementPanel',
         'auxiliary',
         'AuxiliaryPanel',
+        'logistics',
+        'LogisticsExpensePanel',
         'ProcurementRulesPanel',
         'UnitBudgetPanel',
         'progress',

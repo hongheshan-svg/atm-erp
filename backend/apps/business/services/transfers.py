@@ -60,6 +60,7 @@ from . import (
     inventory,
     invoices,
     layouts,
+    logistics,
     masterdata,
     material_match,
     projects,
@@ -223,6 +224,20 @@ LEGACY_SCHEMAS['auxiliary-purchases'] = (
         ('单位', 'unit'),
         ('含税金额', 'amount'),
         ('供应商', 'vendor'),
+        ('备注', 'note'),
+    ],
+)
+LEGACY_SCHEMAS['logistics-expenses'] = (
+    PURCHASERS,
+    [
+        ('寄件日期', 'ship_date'),
+        ('费用类型', 'kind'),
+        ('快递/物流公司', 'carrier'),
+        ('运单号', 'waybill_no'),
+        ('项目编号', 'project'),
+        ('含税金额', 'amount'),
+        ('事由', 'description'),
+        ('账期月份', 'billing_month'),
         ('备注', 'note'),
     ],
 )
@@ -839,6 +854,7 @@ def execute_row(actor, resource, raw, key, people=None, *, line_rows=None, expli
         'stocks': inventory.opening,
         'entries': finance.expense,
         'auxiliary-purchases': auxiliary.create,
+        'logistics-expenses': logistics.create,
         'reconciliations': reconciliation.create,
         'moves': inventory.issue,
     }
@@ -937,6 +953,14 @@ def executable_records(resource, records):
         )
         if resource == 'reconciliations':
             kinds = {'普通结算': 'settlement', '预付款核准': 'prepayment', '退款对账': 'refund'}
+        if resource == 'logistics-expenses':
+            kinds = {
+                '快递费': 'courier',
+                '快递': 'courier',
+                '物流货运': 'freight',
+                '物流费': 'freight',
+                '物流': 'freight',
+            }
         if resource == 'tasks' and data.get('milestone'):
             node_codes = {title: code for code, _, title, _ in NODES}
             data['milestone'] = node_codes.get(data['milestone'], data['milestone'])
