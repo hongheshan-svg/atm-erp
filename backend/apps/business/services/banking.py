@@ -1,6 +1,7 @@
 """Bank evidence and allocation reuse Payment; bank records do not post a second cash ledger."""
 
 import hashlib
+import re
 from contextlib import contextmanager
 
 from django.core.exceptions import ValidationError as DjangoValidationError

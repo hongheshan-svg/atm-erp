@@ -136,7 +136,9 @@ def _candidate_tasks_for_user(user):
             user,
             Project.objects.filter(is_stock_pool=False, status__in=['active', 'delivering', 'warranty']),
             OPERATION_ROLES,
-        ).filter(Q(manager=user) | Q(members=user)).distinct()
+        )
+        .filter(Q(manager=user) | Q(members=user))
+        .distinct()
     )
     if not projects:
         return []

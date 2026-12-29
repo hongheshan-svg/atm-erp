@@ -518,9 +518,7 @@ def settings_snapshot(company=None):
         'document': {**saved['document'], 'key_configured': bool(_key(company, document=True))}
         if saved.get('document')
         else None,
-        'fast': {**saved['fast'], 'key_configured': bool(_key(company, fast=True))}
-        if saved.get('fast')
-        else None,
+        'fast': {**saved['fast'], 'key_configured': bool(_key(company, fast=True))} if saved.get('fast') else None,
         'providers': [
             {
                 'key': provider.key,
@@ -575,9 +573,7 @@ def _sub_model(data, saved, field_key='document', label='文件识别模型'):
         )
     except ValidationError as exc:
         reason = next(iter(exc.detail.values()))
-        raise ValidationError(
-            {field_key: f'{label}：{reason[0] if isinstance(reason, list) else reason}'}
-        ) from exc
+        raise ValidationError({field_key: f'{label}：{reason[0] if isinstance(reason, list) else reason}'}) from exc
 
 
 def _document(data, saved):
@@ -650,9 +646,7 @@ def update_settings(actor, key, data):
                 and (_place(document or {}), (document or {}).get('model')) == (_place(before), before.get('model'))
             )
         if 'fast' in data:
-            fast, fast_key, fast_same = (
-                _fast_model(data['fast'], fast or {}) if data['fast'] else (None, '', False)
-            )
+            fast, fast_key, fast_same = _fast_model(data['fast'], fast or {}) if data['fast'] else (None, '', False)
             if fast_key:
                 fast_key_encrypted = encrypt_secret(fast_key, 'ai')
             elif not fast_same:
@@ -661,8 +655,7 @@ def update_settings(actor, key, data):
             unchanged = (
                 unchanged
                 and not fast_key
-                and (_place(fast or {}), (fast or {}).get('model'))
-                == (_place(before_fast), before_fast.get('model'))
+                and (_place(fast or {}), (fast or {}).get('model')) == (_place(before_fast), before_fast.get('model'))
             )
         preserved_mappings = saved.get('learned_mappings')
         company.ai_settings = {
@@ -681,9 +674,7 @@ def update_settings(actor, key, data):
             'tested': saved.get('tested') if unchanged else None,
         }
         if company.ai_settings['monthly_limit'] and not _priced(company.ai_settings):
-            extra_notes = [
-                label for flag, label in ((document, '文件识别模型'), (fast, '快速轻任务模型')) if flag
-            ]
+            extra_notes = [label for flag, label in ((document, '文件识别模型'), (fast, '快速轻任务模型')) if flag]
             suffix = f'（{"、".join(extra_notes)}的也要填）' if extra_notes else ''
             raise ValidationError({'monthly_limit': f'设每月上限前，请先填写输入和输出单价{suffix}，否则算不出费用。'})
         if company.ai_settings['enabled'] and not _configured(company):

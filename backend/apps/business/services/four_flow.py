@@ -79,9 +79,7 @@ def _build_project_rows(projects):
     output_inv_by_project = {pk: ZERO for pk in project_ids}
     input_inv_by_project = {pk: ZERO for pk in project_ids}
     inv_cond = (
-        Q(project_id__in=project_ids)
-        | Q(purchase__project_id__in=project_ids)
-        | Q(entry__project_id__in=project_ids)
+        Q(project_id__in=project_ids) | Q(purchase__project_id__in=project_ids) | Q(entry__project_id__in=project_ids)
     )
     if sale_to_project:
         inv_cond |= Q(sale_id__in=list(sale_to_project))
@@ -92,9 +90,7 @@ def _build_project_rows(projects):
         .annotate(_has_alloc=has_alloc)
         .filter(_has_alloc=False)
         .filter(inv_cond)
-        .values_list(
-            'pk', 'direction', 'amount', 'project_id', 'sale_id', 'purchase__project_id', 'entry__project_id'
-        )
+        .values_list('pk', 'direction', 'amount', 'project_id', 'sale_id', 'purchase__project_id', 'entry__project_id')
     ):
         if inv_id in seen_invoices:
             continue

@@ -528,9 +528,7 @@ def _load_four_flow(user):
     projects = list(
         projects_for(
             user,
-            Project.objects.filter(is_stock_pool=False)
-            .exclude(status='cancelled')
-            .select_related('customer', 'sale'),
+            Project.objects.filter(is_stock_pool=False).exclude(status='cancelled').select_related('customer', 'sale'),
             MONEY_READERS,
         ).order_by('code', 'pk')
     )
@@ -568,9 +566,7 @@ def _load_budget_variances(user):
     projects = list(
         projects_for(
             user,
-            Project.objects.filter(is_stock_pool=False)
-            .exclude(status='cancelled')
-            .select_related('sale', 'manager'),
+            Project.objects.filter(is_stock_pool=False).exclude(status='cancelled').select_related('sale', 'manager'),
             MONEY_READERS,
         ).order_by('code', 'pk')
     )
@@ -888,7 +884,18 @@ def current_reader(user):
 INSIGHT_RULES = """你是制造企业经营分析助手。程序已经按用户权限查出真实汇总与脱敏样本行。
 请仅依据给出的数字，用 2~3 句简洁中文（120字内）提炼核心异动、集中度或风险点；严禁编造输入中不存在的数字或公司名。"""
 INSIGHT_SCHEMA = _object({'insight': STRING})
-SAFE_TEXT_LABELS = {'项目编号', '采购单号', '销售单号', '物料编码', '状态', '类别', '方向', '票据类型', '发票类型', '单位'}
+SAFE_TEXT_LABELS = {
+    '项目编号',
+    '采购单号',
+    '销售单号',
+    '物料编码',
+    '状态',
+    '类别',
+    '方向',
+    '票据类型',
+    '发票类型',
+    '单位',
+}
 
 
 def _summarize_result(user, question, payload):

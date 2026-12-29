@@ -364,9 +364,7 @@ def _unbudgeted_project_items(user):
     items = []
     for p in projects:
         sale = getattr(p, 'sale', None)
-        contract = (
-            sale.contract_amount if (sale and not sale.is_deleted and sale.status == 'signed') else ZERO
-        )
+        contract = sale.contract_amount if (sale and not sale.is_deleted and sale.status == 'signed') else ZERO
         contract_note = f'已签合同 ¥{contract:,.2f}，' if contract > ZERO else ''
         items.append(
             {

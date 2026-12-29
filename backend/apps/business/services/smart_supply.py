@@ -98,7 +98,9 @@ def smart_split(actor, project_id):
         warnings = []
         if row.get('stale_stock'):
             st = row['stale_stock']
-            warnings.append(f'库房有呆滞库存 {st.get("quantity")} {row.get("unit") or ""}（闲置 {st.get("idle_days")} 天），建议先确认领用')
+            warnings.append(
+                f'库房有呆滞库存 {st.get("quantity")} {row.get("unit") or ""}（闲置 {st.get("idle_days")} 天），建议先确认领用'
+            )
         if row.get('cancelled_orders'):
             warnings.append('该物料曾取消过采购，再次下单请核对需求')
 

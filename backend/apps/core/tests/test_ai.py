@@ -556,4 +556,3 @@ class AIConnectionTestTests(AIFixtures):
             self.assertIsNone(off.data['fast'])
             ai.ask('系统', ['再问'], SCHEMA, actor=self.admin, purpose='chat')
             self.assertEqual(len(main_srv.requests), 2)
-

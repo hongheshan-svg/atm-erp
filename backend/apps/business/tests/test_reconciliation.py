@@ -1516,7 +1516,9 @@ class DataCheckTests(BusinessFixtures, TestCase):
             counterparty='客户',
             project=self.project,
         )
-        BillMatch.objects.create(bill=bill, payment=self.pay(self.entry('超核销'), '120'), amount='120', reason='历史异常')
+        BillMatch.objects.create(
+            bill=bill, payment=self.pay(self.entry('超核销'), '120'), amount='120', reason='历史异常'
+        )
         b_rows = [r for r in self.rows('unmatched-bills') if r['record_id'] == bill.pk]
         self.assertEqual(len(b_rows), 1)
         self.assertIn('超出票面 20.00 元', b_rows[0]['problem'])

@@ -116,9 +116,7 @@ def _start_multi(user, message_id, combined, number, notices):
     first_po = PurchaseOrder.objects.get(pk=orders[0]['id'])
     loc = _location(first_po)
     all_line_ids = [ln['line'] for o in orders for ln in o['lines']]
-    line_map = {
-        pl.pk: pl for pl in PurchaseLine.objects.filter(pk__in=all_line_ids).select_related('item', 'purchase')
-    }
+    line_map = {pl.pk: pl for pl in PurchaseLine.objects.filter(pk__in=all_line_ids).select_related('item', 'purchase')}
     facts = [
         f'供应商：{combined["supplier"]}',
         f'跨单收货：共 {len(orders)} 张采购单，放到库位 {loc}',

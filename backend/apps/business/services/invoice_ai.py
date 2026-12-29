@@ -112,9 +112,7 @@ def _partner_candidates(unlinked_invoices):
 
     sales_by_partner = {}
     if out_partners:
-        sales = list(
-            SalesOrder.objects.filter(customer_id__in=out_partners, status='signed').select_related('project')
-        )
+        sales = list(SalesOrder.objects.filter(customer_id__in=out_partners, status='signed').select_related('project'))
         invoiced_map = dict(
             Invoice.objects.filter(direction='output', void_reason='', sale__in=sales)
             .values('sale_id')

@@ -148,9 +148,7 @@ def _select_benchmarks(actor, project, contract_amount):
             )
             score += float(closeness) * 25.0
 
-        margin_pct = (
-            float(rounded((c_contract - eff_total) * HUNDRED / c_contract)) if c_contract > ZERO else None
-        )
+        margin_pct = float(rounded((c_contract - eff_total) * HUNDRED / c_contract)) if c_contract > ZERO else None
         scored.append(
             (
                 score,
@@ -243,9 +241,7 @@ def suggest_budget(actor, project_id, *, use_ai=False):
     sug_exp = _round_baseline(raw_exp, exp_floor)
     sug_total = rounded(sug_mat + sug_lab + sug_exp)
     proj_margin = (
-        float(rounded((contract_amount - sug_total) * HUNDRED / contract_amount))
-        if contract_amount > ZERO
-        else None
+        float(rounded((contract_amount - sug_total) * HUNDRED / contract_amount)) if contract_amount > ZERO else None
     )
 
     # 检测项目干系人与已记工时成员是否存在 0 时薪（呼应生产环境 26/26 人时薪为 0 的痛点）
@@ -270,11 +266,11 @@ def suggest_budget(actor, project_id, *, use_ai=False):
             '材料预算请预留非标加工件询价浮动空间。'
         )
     if proj_margin is not None and proj_margin < 15.0:
-        warnings.append(f'按推荐总预算测算预计毛利率仅 {proj_margin:.1f}%（低于 15% 警戒线），请重点核查材料选型与外包边界。')
+        warnings.append(
+            f'按推荐总预算测算预计毛利率仅 {proj_margin:.1f}%（低于 15% 警戒线），请重点核查材料选型与外包边界。'
+        )
 
-    benchmarks_public = [
-        {k: v for k, v in row.items() if not k.startswith('_')} for row in raw_benchmarks
-    ]
+    benchmarks_public = [{k: v for k, v in row.items() if not k.startswith('_')} for row in raw_benchmarks]
 
     rationale = f'{basis}；已确保各项不低于当前已发生+在途与 BOM 估算底线。'
     risks = list(warnings)

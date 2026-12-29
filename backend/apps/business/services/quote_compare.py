@@ -124,7 +124,9 @@ def compare_sources(actor, inquiry_id, uploads=(), text_quotes=(), supplier_ids=
         if lead_days is None:
             row_days = [
                 d
-                for d, _ in (quote_reading._lead(r.get('lead_time'), head.get('lead_header', '')) for r in read_res.rows)
+                for d, _ in (
+                    quote_reading._lead(r.get('lead_time'), head.get('lead_header', '')) for r in read_res.rows
+                )
                 if d is not None
             ]
             lead_days = max(row_days, default=None)

@@ -408,9 +408,7 @@ class PurchaseView(ImportableMixin, ReadView):
             with transaction.atomic():
                 for idx, item in enumerate(orders):
                     valid_row = (
-                        isinstance(item, dict)
-                        and bool(item.get('purchase'))
-                        and isinstance(item.get('lines'), list)
+                        isinstance(item, dict) and bool(item.get('purchase')) and isinstance(item.get('lines'), list)
                     )
                     if not valid_row:
                         raise ValidationError({'orders': {idx: '采购单收货项格式错误。'}})

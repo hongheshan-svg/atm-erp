@@ -124,10 +124,7 @@ def amend(actor, key, sale_id, data):
             if total != -delta:
                 raise ValidationError('原合同款抵减合计必须等于合同减少金额。')
             # 与合同更正同一口径：合同金额不能低于已开出的销项发票，须先红冲多开的发票。
-            invoiced = (
-                Invoice.objects.filter(sale=sale, void_reason='').aggregate(total=Sum('amount'))['total']
-                or ZERO
-            )
+            invoiced = Invoice.objects.filter(sale=sale, void_reason='').aggregate(total=Sum('amount'))['total'] or ZERO
             if invoiced > amount:
                 raise Conflict(
                     f'本合同已开票 {invoiced:.2f} 元，补充协议后的合同金额不能低于已开票金额；请先红冲或作废多开的发票。'

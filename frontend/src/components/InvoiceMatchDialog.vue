@@ -136,7 +136,7 @@ async function submit() {
       </BusinessTable>
     </template>
     <details v-if="unmatched.length" class="match-rest">
-      <summary>另有 {{ unmatched.length }} 张无法仅凭单条精确规则确定（可点下方「AI 智能归属 / 拆单 / 转费用」研判）</summary>
+      <summary>另有 {{ unmatched.length }} 张无法唯一确定（可点下方「AI 智能归属 / 拆单 / 转费用」研判，或在发票台账逐张点「关联单据」）</summary>
       <p v-for="row in unmatched" :key="row.invoice">{{ row.invoice_number }} · {{ row.partner_name }} · ¥ {{ money(row.amount) }}<template v-if="row.reason">：{{ row.reason }}</template></p>
     </details>
     <div v-if="aiRows.length" class="match-rest">
