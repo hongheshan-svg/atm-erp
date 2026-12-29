@@ -16,6 +16,8 @@ const busy = ref(false)
 const error = ref('')
 const note = ref<Row | null>(null)
 const done = ref<number[]>([])
+const multiDone = ref(false)
+const multiLocation = ref('主仓')
 const command = ref<Command | null>(null)
 let original: File | null = null
 let opened: Row | null = null
@@ -38,6 +40,7 @@ async function recognise(file: File) {
   error.value = ''
   note.value = null
   done.value = []
+  multiDone.value = false
   original = file
   try {
     const body = new FormData()
@@ -93,6 +96,45 @@ async function saved() {
     ElMessage.success('已收货，送货单已存为采购单附件。')
   } catch (e) { error.value = `收货已保存，但送货单没有存成附件：${message(e)}` }
 }
+
+async function receiveCombined() {
+  const combined = note.value?.combined as Row | undefined
+  if (!combined?.orders?.length || busy.value) return
+  const loc = multiLocation.value.trim() || '主仓'
+  busy.value = true
+  error.value = ''
+  try {
+    const orders = (combined.orders as Row[]).map(o => ({
+      purchase: o.id,
+      lines: ((o.lines || []) as Row[]).map(ln => ({ line: ln.line, quantity: ln.quantity })),
+    }))
+    await write(
+      '/business/purchases/receive-multi/',
+      {
+        location: loc,
+        orders,
+        reason: note.value?.number ? `送货单 ${note.value.number} 跨单合并收货` : '送货单跨单合并收货',
+      },
+      requestKey(),
+    )
+    multiDone.value = true
+    for (const o of combined.orders as Row[]) done.value.push(Number(o.id))
+    emit('changed')
+    void finish()
+    if (original && combined.orders[0]?.id) {
+      const body = new FormData()
+      body.append('purchase', String(combined.orders[0].id))
+      body.append('category', 'other')
+      body.append('file', original)
+      await write('/business/documents/', body, requestKey())
+    }
+    ElMessage.success(`已完成跨单合并收货（共 ${combined.orders.length} 张采购单）。`)
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    busy.value = false
+  }
+}
 </script>
 
 <template>
@@ -104,6 +146,17 @@ async function saved() {
     <div v-if="note" class="delivery-result" role="status">
       <p><strong>{{ note.supplier || '没有读出送货单位' }}</strong><template v-if="note.number"> · 送货单号 {{ note.number }}</template><template v-if="note.date"> · {{ note.date }}</template> · 共 {{ note.rows.length }} 行</p>
       <ul v-if="note.notices.length" class="delivery-warn"><li v-for="text in note.notices" :key="text">{{ text }}</li></ul>
+      <div v-if="note.combined?.orders?.length > 1" class="delivery-combined">
+        <div>
+          <strong>跨单送货智能拆分（共覆盖 {{ note.combined.orders.length }} 张采购单，按交期先后 FIFO 分配）</strong>
+          <small>{{ (note.combined.orders || []).map((o: Row) => `${o.code}（${(o.lines || []).length} 行）`).join('、') }}</small>
+        </div>
+        <div class="delivery-combined-actions">
+          <input v-model="multiLocation" aria-label="跨单收货库位" placeholder="收货库位" :disabled="busy || multiDone" style="width:110px" />
+          <span v-if="multiDone">已合并收货</span>
+          <el-button v-else type="success" :loading="busy" @click="receiveCombined">一键跨单合并收货</el-button>
+        </div>
+      </div>
       <ul class="delivery-orders">
         <li v-for="purchase in note.purchases" :key="purchase.id">
           <div>
@@ -129,5 +182,8 @@ async function saved() {
 .delivery-orders { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .delivery-orders > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--surface-border); border-radius: 8px; background: #fff; }
 .delivery-orders small { display: block; color: var(--ink-4); }
+.delivery-combined { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; padding: 10px 12px; border: 1px solid var(--el-color-success); border-radius: 8px; background: var(--el-color-success-light-9, #f0f9eb); }
+.delivery-combined small { display: block; color: var(--ink-3); }
+.delivery-combined-actions { display: inline-flex; align-items: center; gap: 8px; }
 @media (max-width: 600px) { .delivery-note > .muted { display: block; margin: 6px 0 0; } .delivery-orders > li { flex-direction: column; align-items: stretch; } }
 </style>

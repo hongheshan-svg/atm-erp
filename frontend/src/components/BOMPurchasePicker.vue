@@ -51,6 +51,72 @@ function staleWarningText(row: Row): string {
 // 结果被筛过却看不见条件会造成漏采，凡有生效的筛选项就默认展开「更多筛选」。
 watch(activeFilters, count => { if (count) moreFilters.value = true }, { immediate: true })
 const recovery = ref<{ label: string; path: string }[]>([])
+const splitOpen = ref(false)
+const splitBusy = ref(false)
+const splitApplying = ref(false)
+const splitPlan = ref<Row | null>(null)
+const splitChosenSuppliers = ref<number[]>([])
+const splitCreateInquiry = ref(true)
+async function openSmartSplit() {
+  const id = Number(project.value)
+  if (!id || splitBusy.value) return
+  splitOpen.value = true
+  splitBusy.value = true
+  error.value = ''
+  try {
+    const data = await read(`/business/projects/${id}/smart-split/`)
+    splitPlan.value = data
+    splitChosenSuppliers.value = ((data.buckets || []) as Row[]).map(b => Number(b.supplier))
+    splitCreateInquiry.value = Boolean(data.unassigned?.length)
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    splitBusy.value = false
+  }
+}
+async function applySmartSplit() {
+  const id = Number(project.value)
+  if (!id || !splitPlan.value || splitApplying.value) return
+  const chosenSet = new Set(splitChosenSuppliers.value)
+  const buckets = ((splitPlan.value.buckets || []) as Row[])
+    .filter(b => chosenSet.has(Number(b.supplier)))
+    .map(b => ({
+      supplier: b.supplier,
+      due_date: b.due_date,
+      note: 'BOM 缺口智能分包草稿',
+      lines: ((b.lines || []) as Row[]).map(ln => ({
+        item: ln.item,
+        bom_line: ln.bom_line,
+        quantity: ln.quantity,
+        unit_price: ln.unit_price || '0',
+        ...(ln.due_date ? { due_date: ln.due_date } : {}),
+      })),
+    }))
+  const unassigned = (splitPlan.value.unassigned || []) as Row[]
+  const inquiry = splitCreateInquiry.value && unassigned.length
+    ? {
+        title: `${splitPlan.value.project_code} 待询价缺料`,
+        note: '智能分包无历史价缺料转询价',
+        lines: unassigned.map(ln => ({ item: ln.item, bom_line: ln.bom_line, quantity: ln.quantity })),
+      }
+    : undefined
+  if (!buckets.length && !inquiry) return
+  splitApplying.value = true
+  try {
+    const res = await write(`/business/projects/${id}/smart-split/`, { buckets, ...(inquiry ? { inquiry } : {}) }, requestKey())
+    const parts: string[] = []
+    if (res.purchase_count) parts.push(`已生成 ${res.purchase_count} 张采购草稿`)
+    if (res.inquiry) parts.push(`已创建待询价单 ${res.inquiry.code || ''}`)
+    ElMessage.success(`${parts.join('，')}。`)
+    splitOpen.value = false
+    await load()
+    emit('saved', res)
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    splitApplying.value = false
+  }
+}
 const heading = ref<HTMLElement>()
 const draftPane = ref<HTMLElement>()
 const materialsPane = ref<HTMLElement>()
@@ -294,7 +360,7 @@ async function save(submit = false) {
   <section v-if="buyer()" class="panel bom-purchase-workspace" aria-label="从 BOM 多选下单">
     <header class="panel-heading purchase-heading">
       <div><h2 ref="heading" tabindex="-1">从 BOM 多选下单</h2><p v-if="projectInfo" class="muted">{{ projectInfo.code }} · {{ projectInfo.name }}</p></div>
-      <div class="toolbar"><router-link v-if="project" :to="`/projects/${project}`">查看项目</router-link><el-button :disabled="saving" @click="emit('close')">返回列表</el-button></div>
+      <div class="toolbar"><el-button v-if="project && lines.some(eligible)" type="primary" plain :disabled="disabled" @click="openSmartSplit">智能分包</el-button><router-link v-if="project" :to="`/projects/${project}`">查看项目</router-link><el-button :disabled="saving" @click="emit('close')">返回列表</el-button></div>
     </header>
     <details v-if="!projectId" class="purchase-project" :open="!project"><summary>{{ project ? '更换采购项目' : '选择采购项目' }}</summary><label>采购项目<RemoteSelect v-model="project" path="/business/projects/" label="采购项目" :disabled="disabled" :accept="row => ['active', 'delivering', 'warranty'].includes(row.status)" /></label><p class="muted">一张采购单对应一个项目和一个供应商；切换项目会清空当前草稿。</p></details>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
@@ -373,6 +439,39 @@ async function save(submit = false) {
         </form>
       </section>
     </div>
+    <el-dialog v-if="splitOpen" v-model="splitOpen" title="BOM 缺口智能分包与价格异常预警" width="min(940px, 95vw)" append-to-body>
+      <p class="muted" style="margin-top:0">按有效协议价优先、其次历史成交供应商与准时率评级自动分组待采缺料；保留 BOM 单元行关联，生成后仍作为采购草稿进入预算审批。</p>
+      <p v-if="splitBusy" role="status">正在计算智能分包方案…</p>
+      <template v-else-if="splitPlan">
+        <p v-if="!splitPlan.buckets?.length && !splitPlan.unassigned?.length" role="status">当前项目没有可分包的待采缺料。</p>
+        <div v-for="b in (splitPlan.buckets || [])" :key="b.supplier" style="padding:10px 12px;margin-bottom:10px;border:1px solid var(--surface-border);border-radius:8px">
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600">
+            <span><input v-model="splitChosenSuppliers" type="checkbox" :value="b.supplier" /> {{ b.supplier_code }} · {{ b.supplier_name }} <small v-if="b.grade" class="muted">（评级 {{ b.grade }}）</small></span>
+            <span>{{ b.line_count }} 行 · 预估 ¥{{ b.estimated_total }} · 交期 {{ b.due_date }}</span>
+          </label>
+          <ul style="margin:6px 0 0;padding-left:20px;font-size:12px">
+            <li v-for="ln in b.lines" :key="ln.bom_line">
+              {{ ln.item_code }} {{ ln.item_name }}（{{ ln.assembly_unit || '未分单元' }}）× {{ ln.quantity }} · 单价 ¥{{ ln.unit_price }}（{{ ln.price_source_label || ln.price_source }}）
+              <span v-for="(w, wi) in (ln.warnings || [])" :key="wi" style="color:var(--el-color-warning);margin-left:6px">⚠ {{ w }}</span>
+            </li>
+          </ul>
+        </div>
+        <div v-if="splitPlan.unassigned?.length" style="padding:10px 12px;border:1px dashed var(--surface-border);border-radius:8px">
+          <label style="font-weight:600"><input v-model="splitCreateInquiry" type="checkbox" /> 另有 {{ splitPlan.unassigned.length }} 行无协议价/历史成交记录，同步生成一张待询价单</label>
+        </div>
+      </template>
+      <template #footer>
+        <el-button :disabled="splitApplying" @click="splitOpen = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="splitApplying"
+          :disabled="!splitChosenSuppliers.length && !(splitCreateInquiry && splitPlan?.unassigned?.length)"
+          @click="applySmartSplit"
+        >
+          一键生成分组草稿
+        </el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>
 <style scoped>

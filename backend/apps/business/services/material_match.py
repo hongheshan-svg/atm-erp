@@ -16,15 +16,17 @@ from rest_framework.exceptions import ValidationError
 from apps.core import ai
 from apps.core.permissions import (
     ENGINEERS,
+    MONEY_READERS,
     OPERATION_ROLES,
     PRODUCTION_MANAGERS,
+    PURCHASE_MONEY_READERS,
     PURCHASE_READERS,
     has_role,
     projects_for,
 )
 
 from ..models import BOMLine, Item, Project, PurchaseLine, Stock
-from . import buy_kinds
+from . import ai_memory, buy_kinds
 from .bom_material_import import CHANNEL_BRANDS
 from .masterdata import candidates, comparison_key
 from .paper_reading import _object
@@ -173,7 +175,15 @@ def _matches(target, items, exclude=None, limit=ASKED):
 
 
 def find(data, exclude=None):
-    """新增一个物料时找“可能已有”：先按最长的数字（没有数字按名称）在库里缩小范围，再逐个核对。"""
+    """新增一个物料时找“可能已有”：先查闭环记忆库（0 Token），再按最长数字或名称缩小范围核对。"""
+    learned = ai_memory.recall_item_aliases([(data.get('name', ''), data.get('specification', ''))])
+    alias_key = ai_memory.item_alias_key(data.get('name', ''), data.get('specification', ''))
+    remembered = learned.get(alias_key)
+    results = []
+    seen = set()
+    if remembered and remembered.pk != exclude:
+        results.append(brief(remembered, SAME, '已学习的历史物料写法映射'))
+        seen.add(remembered.pk)
     target = features(data)
     numbers = [token for token in target.tokens if token[0].isdigit()]
     if numbers:
@@ -182,31 +192,118 @@ def find(data, exclude=None):
     elif target.words:
         query = Q(comparison_name=comparison_key(data.get('name', '')))
     else:
-        return []
-    return [brief(*row) for row in _matches(target, candidates().filter(query).iterator(), exclude)]
+        return results
+    for row in _matches(target, candidates().filter(query).iterator(), exclude):
+        if row[0].pk not in seen:
+            results.append(brief(*row))
+            seen.add(row[0].pk)
+    return results[:ASKED]
 
 
 def hints(rows):
-    """导入预览：rows 为 [(行号, 物料字段)]，全库只读一遍。"""
+    """导入预览：rows 为 [(行号, 物料字段)]，优先命中已学习写法映射，全库只读一遍。"""
     rows = list(rows)
     if not rows:
         return []
+    learned = ai_memory.recall_item_aliases([(d.get('name', ''), d.get('specification', '')) for _, d in rows])
     index = defaultdict(list)
     for item in Item.objects.all().iterator():
         index[features(_values(item)).key].append(item)
     result = []
     for row, data in rows:
+        alias_hit = learned.get(ai_memory.item_alias_key(data.get('name', ''), data.get('specification', '')))
         target = features(data)
-        found = _matches(target, index.get(target.key, ()))
-        if found:
+        found = list(_matches(target, index.get(target.key, ())))
+        cands = []
+        seen = set()
+        if alias_hit:
+            cands.append(brief(alias_hit, SAME, '已学习的历史物料写法映射'))
+            seen.add(alias_hit.pk)
+        for match in found:
+            if match[0].pk not in seen:
+                cands.append(brief(*match))
+                seen.add(match[0].pk)
+        if cands:
             result.append(
                 {
                     'row': row,
                     'target': {name: str(data.get(name) or '') for name in FIELDS},
-                    'candidates': [brief(*match) for match in found],
+                    'candidates': cands[:ASKED],
                 }
             )
     return result[:100]
+
+
+def reference_prices(user, item_ids):
+    """批量返回物料现存库存量及（仅对有采购金额权限岗位）有效协议价、历史成交单价区间与最近供应商。"""
+    from django.utils import timezone
+
+    from .procurement_rules import active_agreements
+
+    ids = [int(pk) for pk in item_ids if pk]
+    if not ids:
+        return {}
+    can_stock = has_role(user, PURCHASE_READERS | ENGINEERS | PRODUCTION_MANAGERS)
+    can_money = has_role(user, PURCHASE_MONEY_READERS | MONEY_READERS)
+    stock_map = (
+        dict(
+            Stock.objects.filter(item_id__in=ids)
+            .values('item_id')
+            .annotate(t=Sum('quantity'))
+            .values_list('item_id', 't')
+        )
+        if can_stock
+        else {}
+    )
+    price_info = {}
+    agr_info = {}
+    if can_money:
+        limited_kind = buy_kinds.limited(user)
+        item_map = Item.objects.filter(pk__in=ids).in_bulk() if limited_kind else {}
+        for (_, iid), agr in active_agreements(ids, on=timezone.localdate()).items():
+            if not agr.supplier.is_active:
+                continue
+            if limited_kind and iid in item_map and buy_kinds.item_kind(item_map[iid]) != limited_kind:
+                continue
+            prev = agr_info.get(iid)
+            if prev is None or (agr.unit_price, agr.pk) < (prev.unit_price, prev.pk):
+                agr_info[iid] = agr
+        lines = (
+            buy_kinds.scope(user, PurchaseLine.objects.all(), 'purchase__')
+            .filter(
+                item_id__in=ids,
+                purchase__is_deleted=False,
+                purchase__status__in=['approved', 'partial', 'received'],
+            )
+            .select_related('purchase__supplier')
+            .order_by('-purchase__order_date', '-pk')
+        )
+        by_item = defaultdict(list)
+        for pl in lines:
+            if len(by_item[pl.item_id]) < 10:
+                by_item[pl.item_id].append(pl)
+        for iid, pls in by_item.items():
+            prices = [pl.unit_price for pl in pls]
+            avg_p = sum(prices) / len(prices)
+            price_info[iid] = {
+                'last_price': f'{pls[0].unit_price:.2f}',
+                'min_price': f'{min(prices):.2f}',
+                'max_price': f'{max(prices):.2f}',
+                'avg_price': f'{avg_p:.2f}',
+                'last_supplier': pls[0].purchase.supplier.name,
+                'sample_count': len(pls),
+            }
+    out = {}
+    for iid in ids:
+        row = {'stock_quantity': str(stock_map.get(iid) or 0) if can_stock else None}
+        if can_money:
+            if iid in agr_info:
+                row['agreement_price'] = f'{agr_info[iid].unit_price:.4f}'
+                row['agreement_supplier'] = agr_info[iid].supplier.name
+            if iid in price_info:
+                row.update(price_info[iid])
+        out[iid] = row
+    return out
 
 
 def _split(members, attribute):

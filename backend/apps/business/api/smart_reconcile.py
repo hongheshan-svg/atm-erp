@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 
 from apps.core.permissions import FINANCE, PermissionMixin
 
-from ..services import smart_reconcile
+from ..services import bank_triage, smart_reconcile
 from ..services.common import identity
 from .common import key
 
@@ -38,3 +38,20 @@ class SmartReconcileAIApplyView(PermissionMixin, APIView):
 
     def post(self, request):
         return Response(smart_reconcile.apply_ai(request.user, key(request), request.data))
+
+
+class BankTriageAnalyzeView(PermissionMixin, APIView):
+    read_roles = write_roles = FINANCE
+
+    def get(self, request):
+        return Response(bank_triage.analyze(request.user, {'use_ai': False}))
+
+    def post(self, request):
+        return Response(bank_triage.analyze(request.user, request.data))
+
+
+class BankTriageApplyView(PermissionMixin, APIView):
+    read_roles = write_roles = FINANCE
+
+    def post(self, request):
+        return Response(bank_triage.apply(request.user, key(request), request.data))

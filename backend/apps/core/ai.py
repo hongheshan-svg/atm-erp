@@ -293,22 +293,28 @@ def _company():
     return Company.objects.filter(pk=1).first() or Company()
 
 
-def _key(company, document=False):
-    stored = company.ai_document_key_encrypted if document else company.ai_key_encrypted
+def _key(company, document=False, fast=False):
+    if fast:
+        stored = (company.ai_settings or {}).get('fast_key_encrypted', '')
+    elif document:
+        stored = company.ai_document_key_encrypted
+    else:
+        stored = company.ai_key_encrypted
     return decrypt_secret(stored, 'ai', 'AI 服务商密钥')
 
 
-def _configured(company, document=False):
+def _configured(company, document=False, fast=False):
     """填写完整时返回调用配置；没有启用也可以拿来测试。
 
-    document：整页文件（PDF、照片、Word、OFD）用的配置。没有另选时和其他识别用同一个；
+    document：整页文件（PDF、照片、Word、OFD）用的配置。
+    fast：高频轻任务（对话意图、问数据转查询、填表单、认表头）用的快速模型；未另选时回退主模型。
     另选的地址和主设置相同时可以不填密钥，沿用主设置的，密钥仍只发往原来的地址。
     """
     main = company.ai_settings or {}
-    own = main.get('document') if document else None
+    own = main.get('document') if document else (main.get('fast') if fast else None)
     saved = own or main
     provider = PROVIDERS.get(saved.get('provider'))
-    key = _key(company, document=bool(own))
+    key = _key(company, document=bool(own and document), fast=bool(own and fast))
     if own and not key and _place(own) == _place(main):
         key = _key(company)
     if not provider or not saved.get('base_url') or not saved.get('model') or not (key or provider.key == 'custom'):
@@ -320,9 +326,9 @@ def _place(saved):
     return saved.get('provider'), saved.get('base_url')
 
 
-def current(company=None, document=False):
+def current(company=None, document=False, fast=False):
     company = company or _company()
-    return _configured(company, document) if (company.ai_settings or {}).get('enabled') else None
+    return _configured(company, document=document, fast=fast) if (company.ai_settings or {}).get('enabled') else None
 
 
 def status(company=None):
@@ -363,8 +369,14 @@ PURPOSES = {
     'guide': '按使用手册回答操作问题',
     'forms': '按一句话填表单',
     'skills': '把公司制度整理成技能',
+    'bank-triage': '银行流水批量归类',
+    'invoice-match': '发票智能关联',
+    'budget-draft': '生成项目预算草案',
+    'data-insight': '数据异动归因',
     'test': '连接测试',
 }
+# 高频短文本任务：优先路由到管理员配置的轻量快速模型（fast），未配置时自动回退主模型。
+FAST_PURPOSES = frozenset({'chat', 'data-question', 'data-insight', 'forms', 'guide', 'columns'})
 MILLION = Decimal(1_000_000)
 PRICES = ('price_in', 'price_out')
 AMOUNTS = {'price_in': '输入单价', 'price_out': '输出单价', 'monthly_limit': '每月上限'}
@@ -388,8 +400,9 @@ def _cost(saved, tokens_in, tokens_out):
 
 
 def _priced(saved):
-    """主设置和另选的文件识别模型都填了单价，费用才算得全。"""
-    return all(part.get(name) for part in (saved, saved.get('document') or saved) for name in PRICES)
+    """主设置和另选的文件识别/快速模型都填了单价，费用才算得全。"""
+    parts = (saved, saved.get('document') or saved, saved.get('fast') or saved)
+    return all(part.get(name) for part in parts for name in PRICES)
 
 
 def _month_logs(day=None):
@@ -499,10 +512,11 @@ def settings_snapshot(company=None):
         **{name: saved.get(name, '') for name in AMOUNTS},
         'tested': saved.get('tested'),
         'key_configured': bool(_key(company)),
-        # 没有另选时为 None：整页文件和其他识别用同一个模型。
+        # 没有另选时为 None：整页文件或快速轻任务与主设置用同一个模型。
         'document': {**saved['document'], 'key_configured': bool(_key(company, document=True))}
         if saved.get('document')
         else None,
+        'fast': {**saved['fast'], 'key_configured': bool(_key(company, fast=True))} if saved.get('fast') else None,
         'providers': [
             {
                 'key': provider.key,
@@ -536,10 +550,10 @@ def _text_field(data, name, label, limit):
     return value
 
 
-def _document(data, saved):
-    """整页文件另选的模型；返回 (设置, 新密钥, 原密钥还能不能用)。"""
+def _sub_model(data, saved, field_key='document', label='文件识别模型'):
+    """另选的子模型（文件识别或快速轻任务）；返回 (设置, 新密钥, 原密钥还能不能用)。"""
     if not isinstance(data, dict) or set(data) - {'provider', 'base_url', 'model', 'api_key', *PRICES}:
-        raise ValidationError({'document': '文件识别模型的设置格式不对。'})
+        raise ValidationError({field_key: f'{label}的设置格式不对。'})
     try:
         provider, base_url, same_place = _choice(data, saved)
         model = _text_field(data, 'model', '模型名称', 200)
@@ -557,9 +571,15 @@ def _document(data, saved):
         )
     except ValidationError as exc:
         reason = next(iter(exc.detail.values()))
-        raise ValidationError(
-            {'document': f'文件识别模型：{reason[0] if isinstance(reason, list) else reason}'}
-        ) from exc
+        raise ValidationError({field_key: f'{label}：{reason[0] if isinstance(reason, list) else reason}'}) from exc
+
+
+def _document(data, saved):
+    return _sub_model(data, saved, 'document', '文件识别模型')
+
+
+def _fast_model(data, saved):
+    return _sub_model(data, saved, 'fast', '快速轻任务模型')
 
 
 def update_settings(actor, key, data):
@@ -575,6 +595,7 @@ def update_settings(actor, key, data):
         'api_key',
         'clear_key',
         'document',
+        'fast',
         *AMOUNTS,
     }
     unknown = set(data) - allowed
@@ -588,6 +609,8 @@ def update_settings(actor, key, data):
     payload = {**receipt_data(data), **({'api_key': '<updated>'} if api_key else {})}
     if isinstance(data.get('document'), dict) and data['document'].get('api_key'):
         payload['document'] = {**payload['document'], 'api_key': '<updated>'}
+    if isinstance(data.get('fast'), dict) and data['fast'].get('api_key'):
+        payload['fast'] = {**payload['fast'], 'api_key': '<updated>'}
 
     def execute(user):
         company = Company.objects.select_for_update().filter(pk=1).first()
@@ -602,6 +625,8 @@ def update_settings(actor, key, data):
             company.ai_key_encrypted = ''
         unchanged = same_place and model == saved.get('model') and not api_key
         document = saved.get('document')
+        fast = saved.get('fast')
+        fast_key_encrypted = '' if data.get('clear_key') else saved.get('fast_key_encrypted', '')
         if data.get('clear_key'):
             company.ai_document_key_encrypted = ''
         if 'document' in data:
@@ -618,6 +643,19 @@ def update_settings(actor, key, data):
                 and not document_key
                 and (_place(document or {}), (document or {}).get('model')) == (_place(before), before.get('model'))
             )
+        if 'fast' in data:
+            fast, fast_key, fast_same = _fast_model(data['fast'], fast or {}) if data['fast'] else (None, '', False)
+            if fast_key:
+                fast_key_encrypted = encrypt_secret(fast_key, 'ai')
+            elif not fast_same:
+                fast_key_encrypted = ''
+            before_fast = saved.get('fast') or {}
+            unchanged = (
+                unchanged
+                and not fast_key
+                and (_place(fast or {}), (fast or {}).get('model')) == (_place(before_fast), before_fast.get('model'))
+            )
+        preserved_mappings = saved.get('learned_mappings')
         company.ai_settings = {
             'enabled': data.get('enabled', bool(saved.get('enabled'))),
             'provider': provider.key,
@@ -628,16 +666,15 @@ def update_settings(actor, key, data):
             'report_polish': data.get('report_polish', bool(saved.get('report_polish'))),
             **{name: _amount(data.get(name, saved.get(name)), name) for name in AMOUNTS},
             'document': document,
+            'fast': fast,
+            **({'fast_key_encrypted': fast_key_encrypted} if fast_key_encrypted else {}),
+            **({'learned_mappings': preserved_mappings} if preserved_mappings else {}),
             'tested': saved.get('tested') if unchanged else None,
         }
         if company.ai_settings['monthly_limit'] and not _priced(company.ai_settings):
-            raise ValidationError(
-                {
-                    'monthly_limit': '设每月上限前，请先填写输入和输出单价'
-                    + ('（文件识别模型的也要填）' if document else '')
-                    + '，否则算不出费用。'
-                }
-            )
+            extra_notes = [label for flag, label in ((document, '文件识别模型'), (fast, '快速轻任务模型')) if flag]
+            suffix = f'（{"、".join(extra_notes)}的也要填）' if extra_notes else ''
+            raise ValidationError({'monthly_limit': f'设每月上限前，请先填写输入和输出单价{suffix}，否则算不出费用。'})
         if company.ai_settings['enabled'] and not _configured(company):
             raise ValidationError(
                 '启用前请填写模型名称和密钥。'
@@ -648,6 +685,10 @@ def update_settings(actor, key, data):
             raise ValidationError(
                 {'document': '文件识别模型：请填写密钥。只有服务商和地址都与上面相同时，才能沿用上面的密钥。'}
             )
+        if company.ai_settings['enabled'] and fast and not _configured(company, fast=True):
+            raise ValidationError(
+                {'fast': '快速轻任务模型：请填写密钥。只有服务商和地址都与主模型相同时，才能沿用主模型的密钥。'}
+            )
         company.save(update_fields=['ai_settings', 'ai_key_encrypted', 'ai_document_key_encrypted'])
         AuditLog.objects.create(
             actor=user,
@@ -656,8 +697,17 @@ def update_settings(actor, key, data):
             detail={
                 'fields': sorted(set(data)),
                 **{
-                    name: company.ai_settings[name]
-                    for name in ('enabled', 'provider', 'model', 'documents', 'report_polish', 'document', *AMOUNTS)
+                    name: company.ai_settings.get(name)
+                    for name in (
+                        'enabled',
+                        'provider',
+                        'model',
+                        'documents',
+                        'report_polish',
+                        'document',
+                        'fast',
+                        *AMOUNTS,
+                    )
                 },
             },
         )
@@ -969,19 +1019,24 @@ def ask(
 ):
     """问一次或同时问多次，按顺序返回结果；contents 为文字列表，images 为与之对应的图片列表。
 
-    带图片或 document=True（整份文件的文字）时，用管理员为文件识别选的模型。
+    带图片或 document=True（整份文件的文字）时，用管理员为文件识别选的模型；
+    高频短文本任务（purpose 属于 FAST_PURPOSES）优先路由到快速轻任务模型（fast），未配置时自动回退主模型。
     每次提问都写审计：谁、为哪个文件、发给哪家、用了多少。不记录发送的内容。
     """
-    config = config or current(document=document or any(images or ()))
+    use_doc = document or any(images or ())
+    use_fast = not use_doc and purpose in FAST_PURPOSES
+    saved = _company().ai_settings or {}
+    config = config or current(document=use_doc, fast=use_fast)
     if not config:
         raise AIError('还没有启用 AI 识别，请管理员在“设置 → AI 识别”里选择服务商。')
     images = images or [()] * len(contents)
-    saved = _company().ai_settings or {}
     _require_budget(saved)
     started = time.monotonic()
+    tier = 'document' if use_doc else ('fast' if use_fast and saved.get('fast') else 'main')
     detail = {
         'provider': config.provider.key,
         'model': config.model,
+        'tier': tier,
         'file': source,
         'images': sum(len(group) for group in images),
     }
@@ -1138,11 +1193,13 @@ class AIModelsView(PermissionMixin, APIView):
         data = request.data if isinstance(request.data, dict) else {}
         company = _company()
         saved = company.ai_settings or {}
-        own = (saved.get('document') or {}) if data.get('document') is True else saved
+        is_doc = data.get('document') is True
+        is_fast = data.get('fast') is True and not is_doc
+        own = (saved.get('document') or {}) if is_doc else ((saved.get('fast') or {}) if is_fast else saved)
         provider, base_url, same_place = _choice(data, own)
         key = _text_field(data, 'api_key', '密钥', 1000)
         if not key and same_place:
-            key = _key(company, document=own is not saved)
+            key = _key(company, document=is_doc, fast=is_fast)
         if not key and (provider.key, base_url) == _place(saved):
             key = _key(company)
         if not key and provider.key != 'custom':

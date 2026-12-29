@@ -112,6 +112,10 @@ class ProjectView(ImportableMixin, ReadView):
             self.write_roles = MANAGERS
         elif self.action == 'cost_reasons':
             self.read_roles = self.write_roles = PURCHASERS
+        elif self.action == 'smart_split':
+            self.read_roles = self.write_roles = PURCHASERS
+        elif self.action == 'budget_suggestion':
+            self.read_roles = self.write_roles = MANAGERS | MONEY_READERS
         return super().get_permissions()
 
     # BOM 项目入口在分页前分组，保留原始状态和项目读取范围。
@@ -422,6 +426,25 @@ class ProjectView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'], url_path='budget')
     def budget(self, request, pk=None):
         return Response(budgets.revise(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get', 'post'], url_path='budget-suggestion')
+    def budget_suggestion(self, request, pk=None):
+        from ..services import budget_ai
+
+        if request.method == 'POST':
+            use_ai = bool(request.data.get('use_ai', True))
+        else:
+            use_ai = str(request.query_params.get('use_ai') or '').lower() in {'1', 'true'}
+        return Response(budget_ai.suggest_budget(request.user, self.get_object().pk, use_ai=use_ai))
+
+    @action(detail=True, methods=['get', 'post'], url_path='smart-split')
+    def smart_split(self, request, pk=None):
+        from ..services import smart_supply
+
+        project_id = self.get_object().pk
+        if request.method == 'POST':
+            return Response(smart_supply.apply_smart_split(request.user, key(request), project_id, request.data))
+        return Response(smart_supply.smart_split(request.user, project_id))
 
     @action(detail=True, methods=['post'])
     def forecast(self, request, pk=None):

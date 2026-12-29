@@ -68,6 +68,22 @@ def data_health(today):
     add('opening', '账户未填有效期初', len(missing), 'bank')
     add('accounts', '未设置启用的银行账户', int(not balances and not missing), 'bank')
     add('unlisted', '流水账户未启用或未建档', unknown, 'bank')
+    conflicts = [record for row in balances for record in row.get('conflicts', ())]
+    add(
+        'bank_conflict',
+        '手工银行流水与对账单余额冲突',
+        len(conflicts),
+        'bank',
+        sum((abs(record.amount) for record in conflicts), ZERO),
+    )
+    drift_rows = [row for row in balances if row.get('drift') and not row.get('conflicts')]
+    add(
+        'bank_drift',
+        '账户期初推算与银行对账单余额不一致',
+        len(drift_rows),
+        'bank',
+        sum((abs(row['drift']) for row in drift_rows), ZERO),
+    )
     add('coverage', '账户余额依据早于昨天', stale, 'bank')
     if not last or last < today.replace(day=1):
         add('currency', '本月尚无有效银行流水', 1, 'bank')
@@ -236,12 +252,28 @@ def company_overview(today=None):
         key = e_date.strftime('%Y-%m')
         comp_exp_by_m[key] = comp_exp_by_m.get(key, ZERO) + amt
 
+    from .banking import with_remaining
+
+    bank_in_by_m = {}
+    bank_out_by_m = {}
+    bank_unmatched_by_m = {}
+    for bank_row in with_remaining(BankRecord.objects.filter(void_reason='', date__gte=range_start, date__lte=today)):
+        key = bank_row.date.strftime('%Y-%m')
+        if bank_row.amount > ZERO:
+            bank_in_by_m[key] = bank_in_by_m.get(key, ZERO) + bank_row.amount
+        else:
+            bank_out_by_m[key] = bank_out_by_m.get(key, ZERO) + (-bank_row.amount)
+        if bank_row.net_remaining > ZERO:
+            bank_unmatched_by_m[key] = bank_unmatched_by_m.get(key, ZERO) + bank_row.net_remaining
+
     trend = []
     for m_key, _, _ in months:
         inflow = receipts_by_m.get(m_key, ZERO)
         out_biz = payments_by_m.get(m_key, ZERO)
         out_pay = payroll_net_by_m.get(m_key, ZERO)
         out_comp = comp_exp_by_m.get(m_key, ZERO)
+        bank_in = bank_in_by_m.get(m_key, ZERO)
+        bank_out = bank_out_by_m.get(m_key, ZERO)
         trend.append(
             {
                 'month': m_key,
@@ -252,6 +284,10 @@ def company_overview(today=None):
                 'payroll_employer': str(rounded(payroll_emp_by_m.get(m_key, ZERO))),
                 'company_expenses': str(rounded(out_comp)),
                 'net_cashflow': str(rounded(inflow - out_biz - out_pay - out_comp)),
+                'bank_inflow': str(rounded(bank_in)),
+                'bank_outflow': str(rounded(bank_out)),
+                'bank_net': str(rounded(bank_in - bank_out)),
+                'bank_unmatched': str(rounded(bank_unmatched_by_m.get(m_key, ZERO))),
             }
         )
 
@@ -388,9 +424,12 @@ def summary(params, *, export=False):
         ]
     }
     total_contract = Decimal(totals['contract_amount'])
-    # 项目成本合计保留内部投入，销售毛利率只使用已计入合同额的项目成本。
+    # 项目成本合计保留内部投入，销售毛利率只使用已计入合同额的项目成本；拆出合同项目成本与内部投入，避免“合同额-实际成本≠毛利”的误解。
     total_actual = total_contract - Decimal(totals['gross_profit'])
+    internal_actual = Decimal(totals['actual_cost']) - total_actual
     totals.update(
+        contract_actual_cost=str(rounded(total_actual)),
+        internal_actual_cost=str(rounded(internal_actual)),
         gross_margin_pct=_margin_pct(total_contract, total_actual),
         projects=len(rows),
         active_projects=sum(row['status'] in ['active', 'delivering', 'warranty'] for row in rows),

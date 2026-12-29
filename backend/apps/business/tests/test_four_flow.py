@@ -160,3 +160,66 @@ class FourFlowTests(BusinessFixtures, TestCase):
         mgr_portfolio = self.clients['manager'].get('/api/business/entries/four-flow/')
         self.assertEqual(mgr_portfolio.status_code, 200)
         self.assertEqual(mgr_portfolio.data['project_count'], 1)
+
+    def test_four_flow_entry_only_and_allocated_invoices_no_double_count(self):
+        from apps.business.models import InvoiceAllocation
+        from apps.business.services import sales as sales_service
+
+        po = PurchaseOrder.objects.create(
+            code='PO-FF-ALLOC',
+            project=self.project,
+            supplier=self.supplier,
+            status='approved',
+            due_date=date.fromisoformat(TODAY),
+        )
+        PurchaseLine.objects.create(
+            purchase=po,
+            item=self.item,
+            quantity=Decimal('10.000'),
+            unit_price=Decimal('1000.00'),
+        )
+        pay_entry = Entry.objects.create(
+            project=self.project,
+            purchase=po,
+            kind='payable',
+            title='采购应付',
+            amount=Decimal('10000.00'),
+            due_date=date.fromisoformat(TODAY),
+        )
+        # 1. 仅挂 entry_id（未填 project/purchase）的进项发票也能被四流合一统计
+        Invoice.objects.create(
+            direction=Invoice.Direction.INPUT,
+            invoice_number='IN-ENTRY-ONLY',
+            invoice_date=date.fromisoformat(TODAY),
+            amount=Decimal('2000.00'),
+            tax_amount=Decimal('230.09'),
+            partner=self.supplier,
+            entry=pay_entry,
+        )
+        # 2. 有分摊明细的发票即使同时挂了 project 也不会被重复计入
+        alloc_inv = Invoice.objects.create(
+            direction=Invoice.Direction.INPUT,
+            invoice_number='IN-ALLOC-1',
+            invoice_date=date.fromisoformat(TODAY),
+            amount=Decimal('3000.00'),
+            tax_amount=Decimal('345.13'),
+            partner=self.supplier,
+            project=self.project,
+        )
+        InvoiceAllocation.objects.create(invoice=alloc_inv, entry=pay_entry, amount=Decimal('3000.00'))
+
+        resp = self.clients['finance'].get(f'/api/business/projects/{self.project.pk}/four-flow/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['purchase']['invoiced_amount'], '5000.00')
+
+        # 3. entry_facts（合同更正与采购改价下限共用）也能统计仅挂 purchase 的单张发票且不重复计分摊
+        Invoice.objects.create(
+            direction=Invoice.Direction.INPUT,
+            invoice_number='IN-PO-ONLY',
+            invoice_date=date.fromisoformat(TODAY),
+            amount=Decimal('1000.00'),
+            tax_amount=Decimal('115.04'),
+            partner=self.supplier,
+            purchase=po,
+        )
+        self.assertEqual(sales_service.entry_facts(pay_entry)['invoiced'], Decimal('6000.00'))

@@ -53,6 +53,45 @@ def _upgrade_lines(user, item):
     ]
 
 
+def read_upload(actor, upload):
+    """直接从上传的图纸 PDF/照片抄录标题栏，并比对现有物料库（用于助手/全局拖入建料或核图）。"""
+    suffix = Path(getattr(upload, 'name', '') or '').suffix.lower()
+    if suffix in {'.dwg', '.dxf'}:
+        raise ValidationError({'file': '不支持识别 DWG、DXF。请在绘图软件里另存为 PDF 后上传。'})
+    if suffix not in {'.pdf', '.png', '.jpg', '.jpeg'}:
+        raise ValidationError({'file': '只能识别 PDF、JPG、PNG 图纸。'})
+    parts, answers = ai_documents._ask(_source(upload), RULES, SCHEMA, actor=actor, purpose='title-block')
+    extracted = {}
+    notices = []
+    for name, _, label, _ in FIELDS:
+        found = [(page, a[name].strip()[:200]) for page, a in zip(parts, answers, strict=True) if a[name].strip()]
+        value = found[0][1] if found else ''
+        if found and (doubt := ai_documents._doubt(found[0][0], [value])):
+            notices.append(f'{label}：{doubt}')
+        extracted[name] = value
+    if not (extracted.get('drawing_number') or extracted.get('name')):
+        raise ValidationError({'file': '没有读出标题栏图号或零件名称，请确认是带标题栏的清晰图纸。'})
+    unit = extracted.get('unit') or ''
+    if _key('unit', unit) in LENGTHS or not unit:
+        unit = '件'
+    spec_parts = [p for p in (extracted.get('material'), extracted.get('surface_treatment')) if p and '?' not in p]
+    spec = ' / '.join(spec_parts)[:200]
+    existing = None
+    if extracted.get('drawing_number') and '?' not in extracted['drawing_number']:
+        qs = Item.objects.filter(drawing_number__iexact=extracted['drawing_number'].strip())
+        rev = (extracted.get('drawing_revision') or '').strip()
+        if rev and '?' not in rev:
+            qs = qs.filter(drawing_revision__iexact=rev)
+        existing = qs.order_by('-is_active', 'pk').first()
+    return {
+        'fields': extracted,
+        'suggested_unit': unit[:20],
+        'suggested_spec': spec,
+        'existing': {'id': existing.pk, 'code': existing.code, 'name': existing.name} if existing else None,
+        'notices': notices,
+    }
+
+
 def read(actor, item_id, data):
     item = get_object_or_404(Item.objects, pk=item_id)
     if set(data) != {'document'} or type(data['document']) is not int or not 0 < data['document'] < 2**63:

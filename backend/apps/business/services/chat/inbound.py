@@ -29,6 +29,7 @@ from . import (
     dues,
     files_ops,
     finance_ops,
+    hours_fast,
     hr_self,
     items,
     longtail,
@@ -51,6 +52,7 @@ assert (
     and dues
     and files_ops
     and finance_ops
+    and hours_fast
     and hr_self
     and longtail
     and materials
@@ -326,6 +328,9 @@ def respond(user, message):
         return _report(user, *REPORTS[short])
     if short in YES | NO:
         return _short(user, short)
+    fast_hours = hours_fast.try_handle(user, short, words)
+    if fast_hours is not None:
+        return fast_hours
     recent = list(
         ChatMessage.objects.filter(user=user, created_at__gte=timezone.now() - FOLLOW, pk__lt=message.pk)
         .exclude(text='')

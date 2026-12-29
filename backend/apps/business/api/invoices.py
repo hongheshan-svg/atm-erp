@@ -7,7 +7,7 @@ from rest_framework.views import APIView
 
 from apps.core.permissions import FINANCE, PermissionMixin
 
-from ..services import invoices
+from ..services import invoice_ai, invoices
 from .common import ImportableMixin, key
 
 
@@ -70,3 +70,21 @@ class InvoiceImportView(PermissionMixin, ImportableMixin, viewsets.GenericViewSe
     parser_classes = [JSONParser]
     read_roles = FINANCE
     write_roles = FINANCE
+
+
+class InvoiceAIMatchView(PermissionMixin, APIView):
+    """进销项发票规则+记忆+AI 智能归属、拆单分摊与转公司费用分析（POST）。"""
+
+    read_roles = write_roles = FINANCE
+
+    def post(self, request):
+        return Response(invoice_ai.analyze(request.user, request.data))
+
+
+class InvoiceAIApplyView(PermissionMixin, APIView):
+    """确认发票智能关联或转公司费用（POST）。"""
+
+    read_roles = write_roles = FINANCE
+
+    def post(self, request):
+        return Response(invoice_ai.apply(request.user, key(request), request.data))

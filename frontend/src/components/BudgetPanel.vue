@@ -2,9 +2,9 @@
 import BusinessTable from './BusinessTable.vue'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { budgetOption } from '../utils/project-charts'
-import { read } from '../api'
+import { read, write } from '../api'
 import { manager } from '../session'
-import { message } from '../utils/request'
+import { message, requestKey } from '../utils/request'
 import { money } from '../utils/money'
 import { costReasonCommand } from '../modules/purchases'
 import type { Command, Row } from '../types'
@@ -22,6 +22,7 @@ const EChart = defineAsyncComponent(() => import('./EChart.vue'))
 const chart = computed(() => (report.value?.rows?.length ? budgetOption(report.value.rows, Boolean(report.value.configured)) : null))
 const perf = computed(() => report.value?.performance as Row | undefined)
 const error = ref('')
+const aiBudgetBusy = ref(false)
 const command = ref<Command | null>(null)
 // 材料一行下面按变更原因列出各部分；预算按材料整体控制，所以子行没有预算和余量。
 const tableRows = computed(() => (report.value?.rows || []).flatMap((row: Row) => (row.key === 'materials' && report.value?.materials_split ? [row, ...report.value.materials_split.rows.map((part: Row) => ({ ...part, part: true }))] : [row])))
@@ -84,6 +85,47 @@ function edit() {
     prepare: data => ({ ...data, expected_revision: version }),
   }
 }
+async function suggestBudget() {
+  if (!report.value || aiBudgetBusy.value) return
+  aiBudgetBusy.value = true
+  error.value = ''
+  try {
+    const data = await write(`/business/projects/${props.projectId}/budget-suggestion/`, { use_ai: true }, requestKey())
+    const version = report.value.budget_revision
+    const sug = data.suggested || {}
+    const benchText = Array.isArray(data.benchmarks) && data.benchmarks.length
+      ? `对标项目：${data.benchmarks.slice(0, 3).map((b: Row) => `${b.code}（总成本 ¥${money(b.total_cost)}）`).join('、')}。`
+      : ''
+    const warnText = Array.isArray(data.warnings) && data.warnings.length ? ` 风险提示：${data.warnings.join('；')}` : ''
+    command.value = {
+      title: 'AI 历史对标预算草案',
+      path: `/business/projects/${props.projectId}/budget/`,
+      fields: [
+        { key: 'materials', label: '材料预算（元）', initial: sug.materials ?? '0.00' },
+        { key: 'labor', label: '人工预算（元）', initial: sug.labor ?? '0.00' },
+        { key: 'expenses', label: '费用预算（元）', initial: sug.expenses ?? '0.00' },
+        report.value.configured
+          ? { key: 'reason', label: '调整原因', type: 'textarea' }
+          : { key: 'reason', label: '说明', type: 'textarea', optional: true },
+      ],
+      initial: {
+        materials: sug.materials ?? '0.00',
+        labor: sug.labor ?? '0.00',
+        expenses: sug.expenses ?? '0.00',
+        reason: data.rationale || 'AI 历史对标预算基线',
+      },
+      notice: {
+        type: data.warnings?.length ? 'warning' : 'info',
+        text: `${data.rationale || ''} ${benchText}${warnText} 核对或修改后点击提交即正式保存预算。`.trim(),
+      },
+      prepare: form => ({ ...form, expected_revision: version }),
+    }
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    aiBudgetBusy.value = false
+  }
+}
 function estimate() {
   if (!report.value) return
   const version = report.value.forecast_revision
@@ -96,7 +138,7 @@ function estimate() {
   <section class="panel" aria-label="项目预算与成本管控">
     <header class="panel-heading">
       <h2>预算与成本管控</h2>
-      <div class="toolbar"><el-button @click="showSources = true">追溯成本明细</el-button><el-button @click="load">刷新</el-button><el-button v-if="manager() && canManage !== false && ['active', 'delivering', 'warranty'].includes(status)" @click="edit" :disabled="!report || Boolean(error)">设置预算</el-button></div>
+      <div class="toolbar"><el-button @click="showSources = true">追溯成本明细</el-button><el-button @click="load">刷新</el-button><template v-if="manager() && canManage !== false && ['active', 'delivering', 'warranty'].includes(status)"><el-button type="primary" plain :loading="aiBudgetBusy" :disabled="!report || Boolean(error)" @click="suggestBudget">AI 预算草案</el-button><el-button :disabled="!report || Boolean(error)" @click="edit">设置预算</el-button></template></div>
     </header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <template v-if="report">

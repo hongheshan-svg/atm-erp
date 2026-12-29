@@ -40,9 +40,38 @@ class ReportTests(BusinessFixtures, TestCase):
         )
         summary = self.report()['summary']
         self.assertEqual(summary['actual_cost'], '500.00')
+        self.assertEqual(summary['contract_actual_cost'], '0.00')
+        self.assertEqual(summary['internal_actual_cost'], '500.00')
         for key in ['gross_margin_pct', 'contract_amount', 'gross_profit']:
             self.assertEqual(summary[key], previous[key])
         self.assertEqual(reports.company_overview()['backlog_count'], 1)
+
+    def test_company_overview_trend_includes_bank_actuals_and_unmatched(self):
+        from apps.business.models import BankRecord
+
+        today = timezone.localdate()
+        BankRecord.objects.create(
+            account='4000091109100670379',
+            date=today,
+            amount='5000.00',
+            reference='TREND-IN-1',
+            counterparty='客户A',
+            reason='货款',
+        )
+        BankRecord.objects.create(
+            account='4000091109100670379',
+            date=today,
+            amount='-1200.00',
+            reference='TREND-OUT-1',
+            counterparty='供应商A',
+            reason='材料费',
+        )
+        trend = reports.company_overview(today)['monthly_trend']
+        current = next(row for row in trend if row['month'] == today.strftime('%Y-%m'))
+        self.assertEqual(current['bank_inflow'], '5000.00')
+        self.assertEqual(current['bank_outflow'], '1200.00')
+        self.assertEqual(current['bank_net'], '3800.00')
+        self.assertEqual(current['bank_unmatched'], '6200.00')
 
     def test_role_boundaries(self):
         for role in ['manager', 'finance', 'purchaser', 'warehouse', 'member']:

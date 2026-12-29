@@ -17,6 +17,9 @@ const models = ref<string[]>([])
 // 整页文件（PDF、照片、Word、OFD）可以另选一个模型；不选就和上面用同一个。
 const other = ref({ on: false, provider: '', base_url: '', model: '', price_in: '', price_out: '', api_key: '' })
 const otherModels = ref<string[]>([])
+// 高频轻任务（小岗对话意图、问数据转查询、填表单、认表头）可另选便宜快速的模型；不选就沿用主模型。
+const fast = ref({ on: false, provider: '', base_url: '', model: '', price_in: '', price_out: '', api_key: '' })
+const fastModels = ref<string[]>([])
 const busy = ref('')
 const error = ref('')
 const note = ref('')
@@ -40,8 +43,17 @@ const otherDirty = computed(() => {
   if (other.value.on !== !!before) return true
   return other.value.on && (!!other.value.api_key || ['provider', 'base_url', 'model', 'price_in', 'price_out'].some(name => (other.value as Row)[name] !== (before[name] || '')))
 })
+const fastProvider = computed(() => providers.value.find(item => item.key === fast.value.provider))
+const fastKeyKept = computed(() => !!saved.value?.fast?.key_configured && fast.value.provider === saved.value.fast.provider && fast.value.base_url.trim() === saved.value.fast.base_url)
+const fastKeyShared = computed(() => !!fast.value.provider && fast.value.provider === form.value.provider && fast.value.base_url.trim() === form.value.base_url.trim())
+const fastSuggestions = computed(() => fastModels.value.length ? fastModels.value : fastProvider.value?.models || [])
+const fastDirty = computed(() => {
+  const before = saved.value?.fast
+  if (fast.value.on !== !!before) return true
+  return fast.value.on && (!!fast.value.api_key || ['provider', 'base_url', 'model', 'price_in', 'price_out'].some(name => (fast.value as Row)[name] !== (before[name] || '')))
+})
 const suggestions = computed(() => models.value.length ? models.value : provider.value?.models || [])
-const dirty = computed(() => !!saved.value && (otherDirty.value || !samePlace.value || !!form.value.api_key || ['enabled', 'model', 'documents', 'report_polish', 'price_in', 'price_out', 'monthly_limit'].some(name => ((form.value as Row)[name] || '') !== (saved.value![name] || ''))))
+const dirty = computed(() => !!saved.value && (otherDirty.value || fastDirty.value || !samePlace.value || !!form.value.api_key || ['enabled', 'model', 'documents', 'report_polish', 'price_in', 'price_out', 'monthly_limit'].some(name => ((form.value as Row)[name] || '') !== (saved.value![name] || ''))))
 const tested = computed(() => saved.value?.tested)
 
 const connected = computed(() => !!saved.value?.provider && (saved.value.key_configured || saved.value.provider === 'custom'))
@@ -54,13 +66,23 @@ function apply(data: Row) {
   form.value = { enabled: data.enabled, provider: data.provider, base_url: data.base_url, model: data.model, documents: data.documents, report_polish: !!data.report_polish, price_in: data.price_in || '', price_out: data.price_out || '', monthly_limit: data.monthly_limit || '', api_key: '' }
   const whole = data.document
   other.value = { on: !!whole, provider: whole?.provider || '', base_url: whole?.base_url || '', model: whole?.model || '', price_in: whole?.price_in || '', price_out: whole?.price_out || '', api_key: '' }
+  const quick = data.fast
+  fast.value = { on: !!quick, provider: quick?.provider || '', base_url: quick?.base_url || '', model: quick?.model || '', price_in: quick?.price_in || '', price_out: quick?.price_out || '', api_key: '' }
 }
 function chooseOther() {
   Object.assign(other.value, { base_url: otherProvider.value?.base_url || '', model: '', price_in: '', price_out: '', api_key: '' })
   otherModels.value = []
 }
+function chooseFast() {
+  Object.assign(fast.value, { base_url: fastProvider.value?.base_url || '', model: fastProvider.value?.models[0] || '', price_in: '', price_out: '', api_key: '' })
+  fastModels.value = []
+}
 function documentBody() {
   const { on, api_key, ...body } = other.value
+  return on ? { ...body, base_url: body.base_url.trim(), model: body.model.trim(), ...(api_key.trim() ? { api_key: api_key.trim() } : {}) } : null
+}
+function fastBody() {
+  const { on, api_key, ...body } = fast.value
   return on ? { ...body, base_url: body.base_url.trim(), model: body.model.trim(), ...(api_key.trim() ? { api_key: api_key.trim() } : {}) } : null
 }
 function choose() {
@@ -78,7 +100,8 @@ async function run(name: string, work: () => Promise<void>) {
 const load = () => run('load', async () => apply(await read('/core/ai/settings/')))
 const save = () => run('save', async () => {
   const { api_key, ...body } = form.value
-  apply(await write('/core/ai/settings/', { ...body, base_url: body.base_url.trim(), model: body.model.trim(), document: documentBody(), ...(api_key.trim() ? { api_key: api_key.trim() } : {}) }, requestKey()))
+  const fastPatch = fast.value.on ? { fast: fastBody() } : saved.value?.fast ? { fast: null } : {}
+  apply(await write('/core/ai/settings/', { ...body, base_url: body.base_url.trim(), model: body.model.trim(), document: documentBody(), ...fastPatch, ...(api_key.trim() ? { api_key: api_key.trim() } : {}) }, requestKey()))
   ElMessage.success('AI 识别设置已保存。')
 })
 const undo = () => apply(saved.value!)
@@ -95,6 +118,11 @@ const fetchOtherModels = () => run('other-models', async () => {
   const { provider, base_url, api_key } = documentBody()!
   otherModels.value = (await write('/core/ai/models/', { document: true, provider, base_url, ...(api_key ? { api_key } : {}) }, requestKey())).models
   note.value = `取到 ${otherModels.value.length} 个模型，请选能看图的模型。`
+})
+const fetchFastModels = () => run('fast-models', async () => {
+  const { provider, base_url, api_key } = fastBody()!
+  fastModels.value = (await write('/core/ai/models/', { fast: true, provider, base_url, ...(api_key ? { api_key } : {}) }, requestKey())).models
+  note.value = `取到 ${fastModels.value.length} 个模型，建议选择响应快、价格低的轻量模型。`
 })
 const test = () => run('test', async () => {
   const result = await write('/core/ai/test/', {}, requestKey())
@@ -173,6 +201,22 @@ onMounted(() => { void load(); void loadUsage() })
             <p v-if="otherProvider?.note || otherProvider?.docs" class="settings-lead">{{ otherProvider.note }} <a v-if="otherProvider.docs" :href="otherProvider.docs" target="_blank" rel="noopener noreferrer">查看该服务商的接口说明</a></p>
           </template>
         </SettingRow>
+        <SettingRow title="快速轻任务另用一个模型" note="小岗对话意图、问数据转查询、填表单、认表头改走轻量模型，响应更快、成本更低" help="打开后，高频短文本任务优先发给下面的快速模型；财务对账研判、预算草案与跨单复杂推理仍走上面的主模型。">
+          <input v-model="fast.on" class="switch" type="checkbox" role="switch" aria-label="快速轻任务另选模型" :disabled="!!busy" />
+          <template v-if="fast.on" #below>
+            <div class="ai-grid">
+              <label class="field"><span>服务商</span>
+                <select v-model="fast.provider" aria-label="快速模型服务商" required :disabled="!!busy" @change="chooseFast">
+                  <option value="" disabled>请选择</option>
+                  <optgroup v-for="group in groups" :key="group.label" :label="group.label"><option v-for="item in group.items" :key="item.key" :value="item.key">{{ item.name }}</option></optgroup>
+                </select>
+              </label>
+              <label class="field"><span>密钥（API Key）{{ fastKeyKept ? '：已加密保存，留空不修改' : fastKeyShared ? '：留空就沿用上面的' : '' }}</span><input v-model="fast.api_key" type="password" aria-label="快速模型密钥" autocomplete="new-password" :placeholder="fastKeyKept ? '••••••••' : ''" :disabled="!!busy || !fast.provider" /></label>
+              <label class="field"><span>快速模型</span><span class="ai-model"><input v-model="fast.model" aria-label="快速模型名称" list="ai-fast-models" required placeholder="例如轻量 Flash / Mini 模型" :disabled="!!busy || !fast.provider" /><el-button :loading="busy === 'fast-models'" :disabled="!!busy || !fast.provider" @click.prevent="fetchFastModels">获取列表</el-button></span><datalist id="ai-fast-models"><option v-for="name in fastSuggestions" :key="name" :value="name" /></datalist></label>
+              <label class="field"><span>接口地址<small v-if="fast.provider !== 'custom'">（一般不用改）</small></span><input v-model="fast.base_url" aria-label="快速模型接口地址" placeholder="https://" :disabled="!!busy || !fast.provider" /></label>
+            </div>
+          </template>
+        </SettingRow>
       </section>
 
       <section class="panel">
@@ -205,6 +249,9 @@ onMounted(() => { void load(); void loadUsage() })
           </SettingRow>
           <SettingRow v-if="other.on" title="PDF 和照片模型的单价" note="元／每百万 token">
             <span>输入</span><input v-model.trim="other.price_in" aria-label="文件识别输入单价" inputmode="decimal" placeholder="选填" :disabled="!!busy" /><span>输出</span><input v-model.trim="other.price_out" aria-label="文件识别输出单价" inputmode="decimal" placeholder="选填" :disabled="!!busy" />
+          </SettingRow>
+          <SettingRow v-if="fast.on" title="快速轻任务模型的单价" note="元／每百万 token">
+            <span>输入</span><input v-model.trim="fast.price_in" aria-label="快速模型输入单价" inputmode="decimal" placeholder="选填" :disabled="!!busy" /><span>输出</span><input v-model.trim="fast.price_out" aria-label="快速模型输出单价" inputmode="decimal" placeholder="选填" :disabled="!!busy" />
           </SettingRow>
           <template v-if="usage">
             <p class="settings-lead">输入 {{ count(usage.total.tokens_in) }}、输出 {{ count(usage.total.tokens_out) }} token。<template v-if="usage.unpriced_calls">其中 {{ count(usage.unpriced_calls) }} 次调用时还没填单价，没有计入费用。</template></p>

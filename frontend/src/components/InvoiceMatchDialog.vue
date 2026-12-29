@@ -12,10 +12,14 @@ const emit = defineEmits<{ saved: [] }>()
 const rows = ref<Row[]>([])
 const unmatched = ref<Row[]>([])
 const chosen = ref<number[]>([])
+const aiRows = ref<Row[]>([])
+const aiChosen = ref<number[]>([])
+const aiBusy = ref(false)
 const busy = ref(false)
 const error = ref('')
 let generation = 0
 let confirmationKey = ''
+let aiConfirmKey = ''
 const allChosen = computed(() => !!rows.value.length && chosen.value.length === rows.value.length)
 
 watch(opened, async value => {
@@ -24,9 +28,12 @@ watch(opened, async value => {
   rows.value = []
   unmatched.value = []
   chosen.value = []
+  aiRows.value = []
+  aiChosen.value = []
   error.value = ''
   busy.value = true
   confirmationKey = requestKey()
+  aiConfirmKey = requestKey()
   try {
     const data = await read('/business/invoices/match/')
     if (id !== generation) return
@@ -37,9 +44,54 @@ watch(opened, async value => {
 }, { immediate: true })
 // 勾选变化后是另一次提交，换新的幂等键；同一选择因网络问题重试仍沿用原键。
 watch(chosen, () => { confirmationKey = requestKey() })
+watch(aiChosen, () => { aiConfirmKey = requestKey() })
 
 function toggleAll() {
   chosen.value = allChosen.value ? [] : rows.value.map(row => row.invoice)
+}
+
+async function runAiMatch() {
+  if (aiBusy.value || busy.value) return
+  aiBusy.value = true
+  error.value = ''
+  try {
+    const data = await write('/business/invoices/ai-match/', { use_ai: true }, requestKey())
+    const existingIds = new Set(rows.value.map(r => Number(r.invoice)))
+    aiRows.value = ((data.results || []) as Row[]).filter(r => !existingIds.has(Number(r.invoice)))
+    aiChosen.value = aiRows.value.filter(r => r.default_checked).map(r => Number(r.invoice))
+    unmatched.value = data.unmatched || unmatched.value
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    aiBusy.value = false
+  }
+}
+
+async function submitAi() {
+  if (aiBusy.value || busy.value || !aiChosen.value.length) return
+  aiBusy.value = true
+  error.value = ''
+  const selectedSet = new Set(aiChosen.value)
+  const items = aiRows.value
+    .filter(r => selectedSet.has(Number(r.invoice)))
+    .map(r => ({
+      invoice: r.invoice,
+      action: r.action,
+      target: r.target ?? null,
+      entry: r.entry ?? null,
+      allocations: r.allocations || [],
+      expense_category: r.expense_category || '',
+    }))
+  try {
+    const data = await write('/business/invoices/ai-apply/', { items }, aiConfirmKey)
+    ElMessage.success(`已处理 ${data.count} 张发票（关联单据 ${data.linked_count || 0} 张，转公司费用 ${data.expense_count || 0} 张）。`)
+    opened.value = false
+    emit('saved')
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    aiBusy.value = false
+  }
 }
 
 async function submit() {
@@ -84,12 +136,31 @@ async function submit() {
       </BusinessTable>
     </template>
     <details v-if="unmatched.length" class="match-rest">
-      <summary>另有 {{ unmatched.length }} 张无法唯一确定，请在发票台账逐张点「关联单据」</summary>
+      <summary>另有 {{ unmatched.length }} 张无法唯一确定（可点下方「AI 智能归属 / 拆单 / 转费用」研判，或在发票台账逐张点「关联单据」）</summary>
       <p v-for="row in unmatched" :key="row.invoice">{{ row.invoice_number }} · {{ row.partner_name }} · ¥ {{ money(row.amount) }}<template v-if="row.reason">：{{ row.reason }}</template></p>
     </details>
+    <div v-if="aiRows.length" class="match-rest">
+      <h4>AI 智能归属、跨单分摊与转公司日常费用建议（已选 {{ aiChosen.length }} / {{ aiRows.length }} 张）</h4>
+      <BusinessTable label="AI 发票归属建议" :data="aiRows" max-height="320">
+        <el-table-column label="选" width="46">
+          <template #default="{ row }"><input v-model="aiChosen" type="checkbox" :value="row.invoice" :disabled="aiBusy || busy" :aria-label="`勾选 AI 发票建议 ${row.invoice_number}`" /></template>
+        </el-table-column>
+        <el-table-column label="发票" min-width="180">
+          <template #default="{ row }">{{ row.invoice_number }}<small class="record-secondary">{{ row.direction_label }} · {{ row.invoice_date }}</small></template>
+        </el-table-column>
+        <el-table-column prop="partner_name" label="往来单位" min-width="150" />
+        <el-table-column label="含税金额" width="115" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
+        <el-table-column label="建议处理" min-width="185">
+          <template #default="{ row }">{{ row.target_code }} · {{ row.target_name }}</template>
+        </el-table-column>
+        <el-table-column prop="basis" label="判断依据" min-width="175" />
+      </BusinessTable>
+    </div>
     <template #footer>
-      <el-button :disabled="busy" @click="opened = false">关闭</el-button>
-      <el-button type="primary" :loading="busy" :disabled="!chosen.length" @click="submit">关联所选 {{ chosen.length }} 张</el-button>
+      <el-button :disabled="busy || aiBusy" @click="opened = false">关闭</el-button>
+      <el-button v-if="unmatched.length" type="warning" plain :loading="aiBusy" :disabled="busy" @click="runAiMatch">AI 智能归属 / 拆单 / 转费用</el-button>
+      <el-button v-if="aiRows.length" type="success" :loading="aiBusy" :disabled="busy || !aiChosen.length" @click="submitAi">执行 AI 建议 {{ aiChosen.length }} 张</el-button>
+      <el-button type="primary" :loading="busy" :disabled="aiBusy || !chosen.length" @click="submit">关联所选 {{ chosen.length }} 张</el-button>
     </template>
   </el-dialog>
 </template>

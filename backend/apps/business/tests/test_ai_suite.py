@@ -1,0 +1,626 @@
+"""三期全系统 AI 能力集成与权限边界测试套件。
+
+覆盖：
+1. 一期（财务积压清淤与防呆）：手工录入 30 位电票拦截、银行流水聚类清淤（公户互转对冲 / 公司费用 / 非经营往来 + 闭环记忆）、
+   发票智能归属 / 跨单分摊 / 转日常公司费用；
+2. 二期（工程、采购、仓库与现场效率）：物料别名闭环学习与岗位历史参考价、BOM 缺口智能分包、多源报价（文件+微信文字）横向比价、
+   跨单送货 FIFO 合并收货、图纸标题栏万能投递、10 秒快捷报工与多项目分段报工、历史对标 AI 预算草案与 0 时薪预警；
+3. 三期（经营洞察与异常雷达）：ask_data 新增四流/预算偏差/单价波动数据集与脱敏归因摘要、
+   exceptions_radar 大额待认领进账 / 未设预算项目 / 零时薪工时入账及非金额岗位早报隔离。
+"""
+
+import uuid
+from datetime import date
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+
+from apps.business.models import (
+    BankAccount,
+    BankMatch,
+    BankOffset,
+    BankRecord,
+    BOMLine,
+    ChatItem,
+    ChatMessage,
+    CompanyExpense,
+    Inquiry,
+    InquiryLine,
+    Invoice,
+    InvoiceAllocation,
+    Item,
+    Partner,
+    PriceAgreement,
+    Project,
+    Task,
+    TimeDraft,
+    TimeEntry,
+)
+from apps.business.services import ai_documents, ai_memory, ask_data, exceptions_radar, material_match, paper_reading
+from apps.business.services.chat import inbound, items, papers
+from apps.core import ai
+from apps.core.models import Company
+
+from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
+
+
+class AISuiteTests(BusinessFixtures, TestCase):
+    def setUp(self):
+        self.enterContext(freeze_today(TODAY))
+        self.setup_business()
+        Company.objects.update_or_create(pk=1, defaults={'name': '深圳市奥特迈智能装备有限公司'})
+        self.project = self.active_project()
+
+    def _bank(self, **kwargs):
+        defaults = {
+            'date': date.fromisoformat(TODAY),
+            'account': '622200018888',
+            'reference': f'REF-{uuid.uuid4().hex[:12]}',
+            'counterparty': '中国工商银行',
+            'amount': Decimal('-15.00'),
+            'reason': '网银转账手续费',
+            'created_by': self.users['finance'],
+            'updated_by': self.users['finance'],
+        }
+        defaults.update(kwargs)
+        return BankRecord.objects.create(**defaults)
+
+    def test_manual_bank_record_blocks_30_digit_electronic_acceptance_bill(self):
+        bill_30 = '131000510000202609091234567890'
+        resp = self.post(
+            'finance',
+            'bank-records/',
+            {
+                'date': TODAY,
+                'account': '622200018888',
+                'reference': bill_30,
+                'counterparty': self.customer.name,
+                'amount': '34000.00',
+                'reason': '货款',
+            },
+            status=400,
+        )
+        self.assertIn('承兑汇票', str(resp))
+
+        resp2 = self.post(
+            'finance',
+            'bank-records/',
+            {
+                'date': TODAY,
+                'account': '622200018888',
+                'reference': 'REF-NORMAL-1',
+                'counterparty': self.customer.name,
+                'amount': '34000.00',
+                'reason': '电子承兑汇票背书转让',
+            },
+            status=400,
+        )
+        self.assertIn('承兑汇票', str(resp2))
+
+    def test_bank_triage_clusters_internal_offset_company_expense_non_op_and_learns(self):
+        BankAccount.objects.create(alias='工行基本户', account='622200018888', is_active=True)
+        BankAccount.objects.create(alias='招行一般户', account='755900029999', is_active=True)
+
+        # 1) 公户互转一出一入
+        b_out = self._bank(
+            account='622200018888',
+            counterparty='深圳市奥特迈智能装备有限公司',
+            amount=Decimal('-50000.00'),
+            reason='公户资金调拨',
+        )
+        b_in = self._bank(
+            account='755900029999',
+            counterparty='深圳市奥特迈智能装备有限公司',
+            amount=Decimal('50000.00'),
+            reason='公户资金调拨',
+        )
+        # 2) 银行手续费（非经营）与供电局电费（公司日常费用）
+        b_fee = self._bank(counterparty='中国工商银行深圳分行', amount=Decimal('-25.00'), reason='短信服务手续费')
+        b_elec = self._bank(counterparty='深圳供电局有限公司', amount=Decimal('-3200.00'), reason='厂房8月电费')
+        # 3) 在办供应商流水必须被保护为 skip，绝不误归非经营
+        self.purchase(self.project, price='100', qty='5')
+        self._bank(counterparty=self.supplier.name, amount=Decimal('-500.00'), reason='采购款')
+
+        # 非财务角色禁止访问
+        self.post('purchaser', 'smart-reconcile/triage/', {}, status=403)
+
+        report = self.post('finance', 'smart-reconcile/triage/', {'use_ai': False})
+        by_action = {c['action']: c for c in report['clusters'] if c['executable']}
+        self.assertIn('internal_offset', by_action)
+        self.assertIn('non_operating', by_action)
+        self.assertIn('company_expense', by_action)
+        protected = [c for c in report['clusters'] if c['counterparty'] == self.supplier.name]
+        self.assertTrue(protected and not protected[0]['executable'])
+
+        apply_items = [
+            {
+                'action': c['action'],
+                'category': c.get('category', ''),
+                'counterparty': c['counterparty'],
+                'reason': c['reason'],
+                **({'pairs': c['pairs']} if c['action'] == 'internal_offset' else {'bank_ids': c['bank_ids']}),
+            }
+            for c in report['clusters']
+            if c['executable']
+        ]
+        done = self.post('finance', 'smart-reconcile/triage-apply/', {'items': apply_items})
+        self.assertEqual(done['applied_rows'], 4)
+        self.assertTrue(BankMatch.objects.filter(bank=b_fee, non_operating_kind='bank_fee').exists())
+        self.assertTrue(CompanyExpense.objects.filter(category='utilities', amount=Decimal('3200.00')).exists())
+        self.assertTrue(BankOffset.objects.filter(source=b_in, returned=b_out, kind=BankOffset.Kind.TRANSFER).exists())
+        # 闭环记忆已沉淀对手方
+        recalled = ai_memory.recall_bank_dispositions()
+        self.assertIn(ai_memory.norm_text('深圳供电局有限公司'), recalled)
+
+    def test_invoice_ai_splits_multi_purchase_and_converts_utility_invoice_to_expense(self):
+        po1 = self.purchase(self.project, price='100', qty='2')  # 200
+        po2 = self.purchase(self.project, price='150', qty='2')  # 300
+        for po in (po1, po2):
+            self.post(
+                'warehouse',
+                f'purchases/{po.pk}/receive/',
+                {'lines': [{'line': po.lines.get().pk, 'quantity': '2'}], 'reason': '收货'},
+            )
+            rec = self.post(
+                'finance',
+                'reconciliations/',
+                {
+                    'entry': po.entry.pk,
+                    'kind': 'settlement',
+                    'counterparty_balance': str(po.entry.amount),
+                    'approved_amount': str(po.entry.amount),
+                    'basis': '对账',
+                    'reason': '核对',
+                },
+                status=201,
+            )
+            self.post('finance', f'reconciliations/{rec["id"]}/confirm/', {'reason': '确认'})
+
+        # 合开一张 500 元进项发票
+        inv_combo = Invoice.objects.create(
+            direction='input',
+            invoice_type='vat_special',
+            invoice_number='INV-COMBO-500',
+            invoice_date=date.fromisoformat(TODAY),
+            partner=self.supplier,
+            amount=Decimal('500.00'),
+            tax_amount=Decimal('57.52'),
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        # 物业水电进项发票（无采购单）
+        utility_partner = Partner.objects.create(code='S-ELEC', name='园区物业供电服务部', kind='supplier')
+        inv_util = Invoice.objects.create(
+            direction='input',
+            invoice_type='vat_normal',
+            invoice_number='INV-UTIL-880',
+            invoice_date=date.fromisoformat(TODAY),
+            partner=utility_partner,
+            amount=Decimal('880.00'),
+            tax_amount=Decimal('25.63'),
+            note='8月园区物业电费',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+
+        with (
+            patch('apps.core.ai.status', return_value={'ready': True, 'name': 'FakeAI'}),
+            patch(
+                'apps.core.ai.ask',
+                return_value=[
+                    {
+                        'results': [
+                            {
+                                'invoice_id': inv_combo.pk,
+                                'action': 'allocate_purchases',
+                                'target_id': None,
+                                'entry_id': None,
+                                'allocations': [
+                                    {'purchase': po1.pk, 'amount': '200.00'},
+                                    {'purchase': po2.pk, 'amount': '300.00'},
+                                ],
+                                'expense_category': '',
+                                'confidence': 'high',
+                                'reason': '两张已对账采购单合计 500 元',
+                            }
+                        ]
+                    }
+                ],
+            ),
+        ):
+            analyzed = self.post('finance', 'invoices/ai-match/', {'use_ai': True})
+
+        by_inv = {r['invoice']: r for r in analyzed['results']}
+        self.assertEqual(by_inv[inv_util.pk]['action'], 'company_expense')
+        self.assertEqual(by_inv[inv_combo.pk]['action'], 'allocate_purchases')
+
+        applied = self.post(
+            'finance',
+            'invoices/ai-apply/',
+            {
+                'items': [
+                    {
+                        'invoice': r['invoice'],
+                        'action': r['action'],
+                        'target': r['target'],
+                        'entry': r['entry'],
+                        'allocations': r['allocations'],
+                        'expense_category': r['expense_category'],
+                    }
+                    for r in analyzed['results']
+                ]
+            },
+        )
+        self.assertEqual((applied['linked_count'], applied['expense_count']), (1, 1))
+        self.assertEqual(InvoiceAllocation.objects.filter(invoice=inv_combo).count(), 2)
+        self.assertTrue(CompanyExpense.objects.filter(amount=Decimal('880.00')).exists())
+
+    def test_item_alias_memory_reference_prices_and_smart_bom_split(self):
+        item_new = Item.objects.create(code='I-UNPRICED', name='非标夹爪固定块', part_type='custom')
+        # 闭环记住别名后，material_match.find 直接 0 Token 命中
+        self.post('purchaser', f'items/{self.item.pk}/learn-alias/', {'alias': '松下A6伺服马达400W'})
+        found = material_match.find({'name': '松下A6伺服马达400W'})
+        self.assertTrue(any(m['id'] == self.item.pk and m['verdict'] == 'same' for m in found))
+
+        PriceAgreement.objects.create(
+            supplier=self.supplier,
+            item=self.item,
+            unit_price=Decimal('680.00'),
+            valid_from=date.fromisoformat(TODAY),
+            created_by=self.users['purchaser'],
+            updated_by=self.users['purchaser'],
+        )
+        # 仓管无权查看参考单价，采购可读有效协议价与历史价
+        self.get('warehouse', f'items/reference-prices/?ids={self.item.pk}', status=403)
+        ref = self.get('purchaser', f'items/reference-prices/?ids={self.item.pk}')
+        self.assertEqual(ref['prices'][str(self.item.pk)]['agreement_price'], '680.0000')
+
+        b1 = BOMLine.objects.create(
+            project=self.project,
+            assembly_unit='上料单元',
+            item=self.item,
+            quantity=Decimal('3'),
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        b2 = BOMLine.objects.create(
+            project=self.project,
+            assembly_unit='夹紧单元',
+            item=item_new,
+            quantity=Decimal('2'),
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        plan = self.get('purchaser', f'projects/{self.project.pk}/smart-split/')
+        self.assertEqual(len(plan['buckets']), 1)
+        self.assertEqual(plan['buckets'][0]['supplier'], self.supplier.pk)
+        self.assertEqual(len(plan['unassigned']), 1)
+
+        created = self.post(
+            'purchaser',
+            f'projects/{self.project.pk}/smart-split/',
+            {
+                'buckets': [
+                    {
+                        'supplier': self.supplier.pk,
+                        'due_date': TODAY,
+                        'lines': [
+                            {
+                                'item': self.item.pk,
+                                'bom_line': b1.pk,
+                                'quantity': '3',
+                                'unit_price': '680.00',
+                            }
+                        ],
+                    }
+                ],
+                'inquiry': {
+                    'title': '非标待询价件',
+                    'lines': [{'item': item_new.pk, 'bom_line': b2.pk, 'quantity': '2'}],
+                },
+            },
+        )
+        self.assertEqual(created['purchase_count'], 1)
+        self.assertIsNotNone(created['inquiry'])
+
+    def test_multi_source_quote_ai_compare_and_batch_register(self):
+        sup2 = Partner.objects.create(code='S2', name='华南精密机加厂', kind='supplier')
+        inq = Inquiry.objects.create(
+            project=self.project,
+            title='伺服采购比价',
+            kind='standard',
+            status='open',
+            created_by=self.users['purchaser'],
+            updated_by=self.users['purchaser'],
+        )
+        InquiryLine.objects.create(
+            inquiry=inq,
+            item=self.item,
+            quantity=Decimal('4'),
+            created_by=self.users['purchaser'],
+            updated_by=self.users['purchaser'],
+        )
+
+        def fake_ask(system, contents, schema, **kwargs):
+            text = contents[0]
+            price = '520' if '华南' in text else '560'
+            days = '3天' if '华南' in text else '7天'
+            return [
+                {
+                    'supplier': '华南精密机加厂' if '华南' in text else self.supplier.name,
+                    'currency': 'CNY',
+                    'tax_text': '以上价格含13%增值税',
+                    'price_header': '含税单价',
+                    'tax_rate': '13%',
+                    'valid_until': '',
+                    'payment_terms': '',
+                    'lead_time': days,
+                    'lines': [
+                        {
+                            'code': self.item.code,
+                            'name': self.item.name,
+                            'specification': self.item.specification,
+                            'brand': self.item.brand,
+                            'unit': self.item.unit,
+                            'quantity': '4',
+                            'unit_price': price,
+                            'tax_rate': '13%',
+                            'lead_time': days,
+                        }
+                    ],
+                }
+            ]
+
+        with (
+            patch('apps.core.ai.status', return_value={'ready': True, 'name': 'FakeAI'}),
+            patch('apps.core.ai.ask', side_effect=fake_ask),
+        ):
+            cmp_res = self.post(
+                'purchaser',
+                f'inquiries/{inq.pk}/ai-compare/',
+                {
+                    'text_quotes': [
+                        {'supplier': self.supplier.pk, 'content': '伺服电机 4台 单价560含税 7天交货'},
+                        {'supplier': sup2.pk, 'content': '华南报价：伺服电机 4台 520含13税 3天到'},
+                    ]
+                },
+            )
+        self.assertEqual(cmp_res['recommendation']['best_overall_supplier'], sup2.name)
+        saved = self.post(
+            'purchaser',
+            f'inquiries/{inq.pk}/ai-register-quotes/',
+            {
+                'quotes': [
+                    {'supplier': s['supplier'], 'lead_days': s['lead_days'], 'lines': s['lines']}
+                    for s in cmp_res['suppliers']
+                ]
+            },
+        )
+        self.assertEqual(saved['saved_count'], 2)
+        self.assertEqual(inq.quotes.count(), 2)
+
+    def test_cross_po_delivery_fifo_split_and_atomic_multi_receive(self):
+        po1 = self.purchase(self.project, price='100', qty='3')
+        po2 = self.purchase(self.project, price='100', qty='4')
+        fake_read = {
+            'supplier': self.supplier.name,
+            'number': 'DN-20260909',
+            'date': TODAY,
+            'order': '',
+            'lines': [
+                {
+                    'code': self.item.code,
+                    'name': self.item.name,
+                    'specification': self.item.specification,
+                    'unit': self.item.unit,
+                    'quantity': '5',
+                }
+            ],
+        }
+        upload = SimpleUploadedFile('delivery.png', ai.VISION_SAMPLE, content_type='image/png')
+        fake_page = ai_documents.Page(ai.VISION_SAMPLE, 'image/png', '')
+        with patch('apps.business.services.ai_documents._ask', return_value=([fake_page], [fake_read])):
+            parsed = paper_reading.read_delivery(self.users['warehouse'], upload)
+
+        self.assertIsNotNone(parsed.get('combined'))
+        orders = parsed['combined']['orders']
+        self.assertEqual(len(orders), 2)
+        self.assertEqual((orders[0]['lines'][0]['quantity'], orders[1]['lines'][0]['quantity']), ('3', '2'))
+
+        # 采购员不能执行仓库跨单收货，仓管可以一次原子合并收货
+        self.post(
+            'purchaser',
+            'purchases/receive-multi/',
+            {
+                'location': '主仓',
+                'orders': [{'purchase': o['id'], 'lines': o['lines']} for o in orders],
+            },
+            status=403,
+        )
+        recv = self.post(
+            'warehouse',
+            'purchases/receive-multi/',
+            {
+                'location': '主仓',
+                'orders': [{'purchase': o['id'], 'lines': o['lines']} for o in orders],
+            },
+        )
+        self.assertEqual(recv['count'], 2)
+        po1.refresh_from_db()
+        po2.refresh_from_db()
+        self.assertEqual((po1.status, po2.status), ('received', 'partial'))
+
+    def test_drawing_omnidrop_fast_time_logging_and_budget_suggestion(self):
+        # 1) 图纸万能投递识别标题栏并给出新建物料卡片
+        engineer = self.users['mechanical_engineer']
+        msg = ChatMessage.objects.create(
+            msgid='web-dwg-1',
+            user=engineer,
+            filename='夹爪底座图纸.pdf',
+            created_by=engineer,
+            updated_by=engineer,
+        )
+        msg.file.save('dwg.pdf', SimpleUploadedFile('dwg.pdf', b'%PDF-1.4 fake', content_type='application/pdf'))
+        with patch(
+            'apps.business.services.title_block.read_upload',
+            return_value={
+                'fields': {
+                    'drawing_number': 'ATM-2609-01',
+                    'drawing_revision': 'A',
+                    'name': '夹爪底座',
+                    'material': '6061铝合金',
+                    'surface_treatment': '本色阳极',
+                },
+                'suggested_unit': '件',
+                'suggested_spec': '6061铝合金 / 本色阳极',
+                'existing': None,
+                'notices': [],
+            },
+        ):
+            with items.capture():
+                reply = papers.handle(engineer, msg.pk, papers.DRAWING)
+        self.assertIn('标题栏', str(reply))
+        card = ChatItem.objects.filter(user=engineer, kind='newitem').latest('id')
+        self.assertIn('ATM-2609-01', card.detail)
+
+        # 2) 0 Token 分段快捷报工（未启用 AI 也能直接生成确认卡并批量入账）
+        proj2 = Project.objects.create(
+            code='A2618',
+            name='焊接工作站',
+            customer=self.customer,
+            manager=self.users['manager'],
+            status='active',
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        member = self.users['member']
+        self.project.members.add(member)
+        proj2.members.add(member)
+        t1 = Task.objects.create(
+            project=self.project,
+            kind='assembly',
+            title='机架总装',
+            assignee=member,
+            status='open',
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        t2 = Task.objects.create(
+            project=proj2,
+            kind='test',
+            title='视觉联调',
+            assignee=member,
+            status='open',
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        said = ChatMessage.objects.create(
+            msgid='web-hrs-1',
+            user=member,
+            text=f'报工 {self.project.code} 装配 4h，A2618 调试 4h',
+            created_by=member,
+            updated_by=member,
+        )
+        with items.capture():
+            ans = inbound.respond(member, said)
+        self.assertIn('分段工时卡片', str(ans))
+        batch_card = ChatItem.objects.filter(user=member, kind='hours_batch', status='open').latest('id')
+        _, done_txt, finished = items.press(member, batch_card.pk, 'ok')
+        self.assertTrue(finished)
+        self.assertIn('8 小时', done_txt)
+        self.assertEqual(TimeDraft.objects.filter(user=member, task__in=[t1, t2]).count(), 2)
+
+        # 3) 历史对标预算草案自动检测 0 时薪干系人且不低于 BOM 底线
+        BOMLine.objects.create(
+            project=self.project,
+            assembly_unit='主机构',
+            item=self.item,
+            quantity=Decimal('5'),
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        sug = self.get('manager', f'projects/{self.project.pk}/budget-suggestion/')
+        self.assertGreater(Decimal(sug['suggested']['total']), Decimal('0'))
+        self.assertTrue(len(sug['zero_rate_members']) >= 1)
+        self.assertTrue(any('0 元/小时' in w for w in sug['warnings']))
+
+    def test_ask_data_cross_datasets_privacy_insight_and_exceptions_radar_isolation(self):
+        self.customer.name = '深圳星辰光电科技有限公司'
+        self.customer.save(update_fields=['name'])
+        # 制造四流、大额待认领进账（80,000）与零时薪工时记录
+        self._bank(counterparty='某大客户打款', amount=Decimal('80000.00'), reason='设备款', project=None)
+        task = Task.objects.create(
+            project=self.project,
+            kind='design',
+            title='机构设计',
+            assignee=self.users['manager'],
+            status='open',
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        TimeEntry.objects.create(
+            task=task,
+            user=self.users['manager'],
+            date=date.fromisoformat(TODAY),
+            hours=Decimal('16.00'),
+            hourly_cost=Decimal('0.00'),
+            cost=Decimal('0.00'),
+            reason='设计出图',
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+
+        # 1) ask_data 权限隔离：仓管看不到 four_flow / budget_variances / price_changes；财务全可见
+        wh_avail = ask_data._available(self.users['warehouse'])
+        for secret_ds in ('four_flow', 'budget_variances', 'price_changes'):
+            self.assertNotIn(secret_ds, wh_avail)
+        fin_avail = ask_data._available(self.users['finance'])
+        for ds in ('four_flow', 'budget_variances', 'price_changes'):
+            self.assertIn(ds, fin_avail)
+
+        # 验证 summarize=True 时发给 AI 的 top_rows 已把客户名称替换为脱敏代号，绝不外发真实客户名
+        captured_prompts = []
+
+        def fake_ai_ask(system, contents, schema, **kwargs):
+            purpose = kwargs.get('purpose')
+            if purpose == 'data-question':
+                return [
+                    {
+                        'answerable': True,
+                        'reason': '',
+                        'title': '四流合一缺口',
+                        'dataset': 'four_flow',
+                        'filters': [],
+                        'columns': ['project_code', 'customer_name', 'contract_amount', 'gap_total'],
+                        'group_by': [],
+                        'measures': [],
+                        'sort_by': 'gap_total',
+                        'descending': True,
+                        'limit': 20,
+                    }
+                ]
+            captured_prompts.append(contents[0])
+            return [{'insight': '当前共 1 个在执行项目，建议及时跟进开票与回款闭环。'}]
+
+        with (
+            patch('apps.core.ai.status', return_value={'ready': True, 'name': 'FakeAI'}),
+            patch('apps.core.ai.ask', side_effect=fake_ai_ask),
+        ):
+            res = self.post('finance', 'ask/', {'question': '查看各项目四流缺口', 'summarize': True})
+
+        self.assertTrue(res['answered'])
+        self.assertIn('闭环', res['insight'])
+        self.assertEqual(len(captured_prompts), 1)
+        self.assertNotIn(self.customer.name, captured_prompts[0])
+        self.assertIn('客户名称#1', captured_prompts[0])
+
+        # 2) exceptions_radar 新分类及每日早报非金额岗位隔离
+        fin_radar = exceptions_radar.radar(self.users['finance'])
+        fin_cats = {c['key'] for c in fin_radar['categories']}
+        self.assertTrue({'unclaimed_bank_inflow', 'unbudgeted_project', 'zero_rate_labor'} <= fin_cats)
+
+        pur_radar = exceptions_radar.radar(self.users['purchaser'])
+        pur_cats = {c['key'] for c in pur_radar['categories']}
+        self.assertFalse(pur_cats & {'unclaimed_bank_inflow', 'unbudgeted_project', 'zero_rate_labor'})

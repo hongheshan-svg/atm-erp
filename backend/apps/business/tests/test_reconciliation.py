@@ -20,6 +20,7 @@ from apps.business.models import (
     AcceptanceBill,
     BankMatch,
     BankRecord,
+    BillMatch,
     Delivery,
     Document,
     Entry,
@@ -1134,6 +1135,7 @@ class DataCheckTests(BusinessFixtures, TestCase):
         'claim-manual',
         'duplicate-banks',
         'bank-aliases',
+        'bank-balance-drift',
         'unmatched-bills',
         'warranty-links',
         'deleted-open',
@@ -1302,6 +1304,7 @@ class DataCheckTests(BusinessFixtures, TestCase):
                 'claim-manual': 1,
                 'duplicate-banks': 2,
                 'bank-aliases': 2,
+                'bank-balance-drift': 0,
                 'unmatched-bills': 1,
                 'warranty-links': 2,
                 'deleted-open': 7,
@@ -1453,6 +1456,72 @@ class DataCheckTests(BusinessFixtures, TestCase):
         # In progress but never deleted.
         self.entry('未删除未结款项', amount='100')
         self.assertEqual(self.counts(), dict.fromkeys(self.CATEGORIES, 0))
+
+    def test_bank_balance_drift_warranty_and_overmatched_bill_checks(self):
+        d1 = self.today - timedelta(days=2)
+        d2 = self.today
+        self.bank(
+            'IMP-DRIFT-1',
+            '200',
+            account='4000091109100670379',
+            date=d1,
+            source={'bank': 'ICBC', 'balance': '1200.00', 'timestamp': f'{d1.isoformat()} 10:00:00'},
+        )
+        self.bank(
+            'IMP-DRIFT-2',
+            '-50',
+            account='4000091109100670379',
+            date=d2,
+            source={'bank': 'ICBC', 'balance': '1150.00', 'timestamp': f'{d2.isoformat()} 16:00:00'},
+        )
+        stray = self.bank(
+            '5 307331002517 20260828 001783764',
+            '34000',
+            account='4000091109100670379',
+            date=self.today - timedelta(days=1),
+        )
+        drift_rows = self.rows('bank-balance-drift')
+        self.assertEqual([r['record_id'] for r in drift_rows], [stray.pk])
+        self.assertIn('余额链已连贯不含此笔', drift_rows[0]['problem'])
+
+        # 质保关联了已取消费用或已反审冲回收货时，也能被 warranty-links 检出
+        _, receipt = self.receipt('PO-DC-EXT')
+        cancelled_exp = self.entry('已取消质保费', kind='expense', amount='80')
+        cancelled_exp.cancelled = True
+        cancelled_exp.credit_amount = Decimal('80')
+        cancelled_exp.save(update_fields=['cancelled', 'credit_amount'])
+        StockMove.objects.create(
+            stock=self.stock,
+            project=self.project,
+            purchase_line=receipt.purchase_line,
+            source=receipt,
+            kind='receipt_reversal',
+            quantity=-Decimal('5'),
+            value=-Decimal('500'),
+            reason='反审冲回',
+        )
+        w = self.warranty(receipt, '1', expense=cancelled_exp)
+        w_rows = [r for r in self.rows('warranty-links') if r['record_id'] == w.pk]
+        self.assertEqual(len(w_rows), 1)
+        self.assertIn('已被反审冲回', w_rows[0]['problem'])
+        self.assertIn('已取消', w_rows[0]['problem'])
+
+        # 超额核销承兑汇票（net_remaining < 0）也会被 unmatched-bills 检出
+        bill = AcceptanceBill.objects.create(
+            bill_type=AcceptanceBill.BillType.BANK,
+            direction=AcceptanceBill.Direction.IN,
+            bill_no='539000000000000000000000999999',
+            amount='100',
+            trade_date=self.today,
+            counterparty='客户',
+            project=self.project,
+        )
+        BillMatch.objects.create(
+            bill=bill, payment=self.pay(self.entry('超核销'), '120'), amount='120', reason='历史异常'
+        )
+        b_rows = [r for r in self.rows('unmatched-bills') if r['record_id'] == bill.pk]
+        self.assertEqual(len(b_rows), 1)
+        self.assertIn('超出票面 20.00 元', b_rows[0]['problem'])
 
     def test_only_administrators_can_read_or_export(self):
         self.group(1)

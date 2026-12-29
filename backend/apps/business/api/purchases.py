@@ -1,10 +1,15 @@
+import hashlib
+
+from django.db import transaction
 from django.db.models import Exists, OuterRef, Prefetch
 from django.utils import timezone
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from apps.core import ai
+from apps.core.actions import perform
 from apps.core.models import AuditLog
 from apps.core.permissions import (
     ENGINEERS,
@@ -14,8 +19,10 @@ from apps.core.permissions import (
     PURCHASE_MONEY_READERS,
     PURCHASE_READERS,
     PURCHASERS,
+    WAREHOUSE,
     project_read_allowed,
     require_project,
+    require_role,
 )
 from apps.core.views import company_header
 
@@ -83,6 +90,8 @@ class PurchaseView(ImportableMixin, ReadView):
             self.read_roles = PURCHASERS | PURCHASE_MONEY_READERS
         elif self.action in {'batch_create', 'expedite_note'}:
             self.write_roles = PURCHASERS
+        elif self.action == 'receive_multi':
+            self.write_roles = WAREHOUSE
         return super().get_permissions()
 
     def get_queryset(self):
@@ -379,6 +388,58 @@ class PurchaseView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'])
     def receive(self, request, pk=None):
         return Response(supply.receive(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=False, methods=['post'], url_path='receive-multi')
+    def receive_multi(self, request):
+        """跨单送货单 FIFO 一次合并收货（同事务原子写入多张采购单收货）。"""
+        data = request.data if isinstance(request.data, dict) else {}
+        orders = data.get('orders')
+        if not isinstance(orders, list) or not 1 <= len(orders) <= 20:
+            raise ValidationError({'orders': '请提交 1 至 20 张待收货采购单明细。'})
+        loc = str(data.get('location') or '').strip()
+        if not loc:
+            raise ValidationError({'location': '请填写收货库位。'})
+        reason = str(data.get('reason') or '').strip()[:200] or '送货单跨单合并收货'
+        received_date = data.get('received_date')
+        act_key = key(request)
+
+        def execute(user):
+            results = []
+            with transaction.atomic():
+                for idx, item in enumerate(orders):
+                    valid_row = (
+                        isinstance(item, dict) and bool(item.get('purchase')) and isinstance(item.get('lines'), list)
+                    )
+                    if not valid_row:
+                        raise ValidationError({'orders': {idx: '采购单收货项格式错误。'}})
+                    po_id = int(item['purchase'])
+                    sub = hashlib.sha256(f'{act_key}:mrecv:{idx}:{po_id}'.encode()).hexdigest()
+                    clean_lines = [
+                        {
+                            'line': ln.get('line'),
+                            'quantity': ln.get('quantity'),
+                            **({'remark': ln['remark']} if ln.get('remark') else {}),
+                        }
+                        for ln in item['lines']
+                        if isinstance(ln, dict)
+                    ]
+                    payload = {'location': loc, 'lines': clean_lines, 'reason': reason}
+                    if received_date:
+                        payload['received_date'] = received_date
+                    res = supply.receive(user, f'multi-recv:{sub}', po_id, payload)
+                    results.append({'purchase': po_id, **res})
+            return {'count': len(results), 'results': results}
+
+        return Response(
+            perform(
+                actor=request.user,
+                key=act_key,
+                operation='purchase.receive_multi',
+                payload=data,
+                authorize=lambda u: require_role(u, WAREHOUSE),
+                execute=execute,
+            )
+        )
 
     @action(detail=True, methods=['post'], url_path='revision-review')
     def revision_review(self, request, pk=None):

@@ -6,10 +6,11 @@ import { ElMessage } from 'element-plus'
 import BusinessTable from './BusinessTable.vue'
 import ActionDialog from './ActionDialog.vue'
 import QuoteReader from './QuoteReader.vue'
-import { read } from '../api'
+import RemoteSelect from './RemoteSelect.vue'
+import { read, write } from '../api'
 import { purchasing } from '../session'
 import { money } from '../utils/money'
-import { message } from '../utils/request'
+import { message, requestKey } from '../utils/request'
 import { date, item, project, qty, remote, rows, t } from '../modules/shared'
 import type { Command, Row } from '../types'
 
@@ -23,6 +24,13 @@ const error = ref('')
 const command = ref<Command | null>(null)
 const detail = ref<Row | null>(null)
 const reader = ref<InstanceType<typeof QuoteReader> | null>(null)
+const compareOpen = ref(false)
+const compareBusy = ref(false)
+const compareSaving = ref(false)
+const compareFiles = ref<File[]>([])
+const compareTexts = ref<{ supplier: number | string | undefined; supplier_name: string; content: string }[]>([{ supplier: undefined, supplier_name: '', content: '' }])
+const compareResult = ref<Row | null>(null)
+const compareError = ref('')
 let recognised = false
 const route = useRoute()
 const supplierField = (key = 'supplier', label = '供应商') => remote(key, label, '/business/partners/', {
@@ -102,6 +110,72 @@ async function saved(result: Row) {
 }
 const suppliers = computed(() => (detail.value?.suppliers || []) as Row[])
 const priceOf = (supplier: Row, line: Row) => supplier.prices?.[String(line.id)]
+function openAiCompare() {
+  compareOpen.value = true
+  compareError.value = ''
+  compareResult.value = null
+  compareFiles.value = []
+  compareTexts.value = [{ supplier: undefined, supplier_name: '', content: '' }]
+}
+function pickCompareFiles(event: Event) {
+  const input = event.target as HTMLInputElement
+  compareFiles.value = [...(input.files || [])].slice(0, 6)
+  input.value = ''
+}
+async function runAiCompare() {
+  if (!detail.value || compareBusy.value) return
+  const validTexts = compareTexts.value
+    .filter(row => row.content.trim())
+    .map(row => ({
+      ...(row.supplier ? { supplier: Number(row.supplier) } : {}),
+      supplier_name: row.supplier_name.trim(),
+      content: row.content.trim(),
+    }))
+  if (!compareFiles.value.length && !validTexts.length) {
+    compareError.value = '请上传至少一份报价单，或粘贴一段微信/邮件报价文字。'
+    return
+  }
+  compareBusy.value = true
+  compareError.value = ''
+  try {
+    const body = new FormData()
+    for (const f of compareFiles.value) body.append('files', f)
+    if (validTexts.length) body.append('text_quotes', JSON.stringify(validTexts))
+    compareResult.value = await write(`/business/inquiries/${detail.value.id}/ai-compare/`, body, requestKey())
+  } catch (e) {
+    compareError.value = message(e)
+  } finally {
+    compareBusy.value = false
+  }
+}
+async function saveComparedQuotes() {
+  if (!detail.value || !compareResult.value || compareSaving.value) return
+  const ready = ((compareResult.value.suppliers || []) as Row[]).filter(s => s.supplier && (s.lines || []).length)
+  if (!ready.length) {
+    compareError.value = '请先为识别出的报价选择已建档供应商。'
+    return
+  }
+  compareSaving.value = true
+  compareError.value = ''
+  try {
+    const quotes = ready.map(s => ({
+      supplier: Number(s.supplier),
+      ...(s.lead_days != null && s.lead_days !== '' ? { lead_days: Number(s.lead_days) } : {}),
+      note: s.note || 'AI 多源横向比价登记',
+      lines: s.lines,
+    }))
+    const res = await write(`/business/inquiries/${detail.value.id}/ai-register-quotes/`, { quotes }, requestKey())
+    ElMessage.success(`已批量登记 ${res.saved_count} 家供应商报价。`)
+    compareOpen.value = false
+    emit('changed')
+    await load()
+    await open(Number(detail.value.id))
+  } catch (e) {
+    compareError.value = message(e)
+  } finally {
+    compareSaving.value = false
+  }
+}
 watch(() => [props.projectId, props.revision], load)
 watch(status, load)
 onMounted(load)
@@ -161,7 +235,46 @@ watch(() => route?.query.inquiry, id => { if (Number(id)) void open(Number(id)) 
       </template>
       <template #footer>
         <el-button @click="detail = null">关闭</el-button>
-        <template v-if="detail?.can_edit"><el-button @click="cancel">取消询价</el-button><el-button type="primary" @click="quote()">登记报价</el-button></template>
+        <template v-if="detail?.can_edit"><el-button @click="cancel">取消询价</el-button><el-button type="warning" plain @click="openAiCompare">多份报价 / 微信文字 AI 比价</el-button><el-button type="primary" @click="quote()">登记报价</el-button></template>
+      </template>
+    </el-dialog>
+    <el-dialog v-if="compareOpen" v-model="compareOpen" title="多份报价单与微信报价文字 AI 横向比价" width="min(980px, 96vw)" append-to-body>
+      <p class="muted" style="margin-top:0">一次拖选多家供应商 PDF / Excel / 照片报价单，或直接粘贴微信里的供应商文字报价，自动统一含税口径并生成横向比价矩阵。</p>
+      <el-alert v-if="compareError" :title="compareError" type="error" :closable="false" role="alert" />
+      <div style="display:grid;gap:10px;margin:10px 0">
+        <label style="font-size:13px">上传报价文件（最多 6 份 PDF / Excel / 图片）
+          <input type="file" multiple accept=".pdf,.xlsx,.xls,.csv,.docx,.ofd,image/*" :disabled="compareBusy" @change="pickCompareFiles" />
+          <small v-if="compareFiles.length" class="muted">已选 {{ compareFiles.length }} 份：{{ compareFiles.map(f => f.name).join('、') }}</small>
+        </label>
+        <div v-for="(item, idx) in compareTexts" :key="idx" style="display:grid;gap:6px;padding:8px 10px;border:1px solid var(--surface-border);border-radius:8px">
+          <div style="display:grid;grid-template-columns:minmax(200px,1fr) minmax(160px,1fr);gap:8px">
+            <RemoteSelect v-model="item.supplier" path="/business/partners/" :params="{ is_active: true }" :accept="p => p.kind !== 'customer'" label="指定供应商（选填）" />
+            <input v-model="item.supplier_name" placeholder="或填供应商简称提示（选填）" aria-label="供应商简称提示" />
+          </div>
+          <textarea v-model="item.content" rows="2" placeholder="粘贴微信/邮件报价文字，例如：气缸 3个 单价180 含13%税 交期5天…" aria-label="粘贴报价文字" />
+        </div>
+        <div>
+          <el-button v-if="compareTexts.length < 4" size="small" text @click="compareTexts.push({ supplier: undefined, supplier_name: '', content: '' })">+ 再加一段文字报价</el-button>
+          <el-button size="small" type="primary" :loading="compareBusy" @click="runAiCompare">AI 解析并生成比价矩阵</el-button>
+        </div>
+      </div>
+      <div v-if="compareResult" style="margin-top:12px">
+        <el-alert
+          :title="`最优整单：${compareResult.recommendation?.best_overall_supplier || '暂无完整报价'}${compareResult.recommendation?.best_overall_total ? `（¥${money(compareResult.recommendation.best_overall_total)}）` : ''}${compareResult.recommendation?.fastest_supplier ? `；最快交期：${compareResult.recommendation.fastest_supplier}（${compareResult.recommendation.fastest_lead_days} 天）` : ''}${compareResult.recommendation?.split_savings ? `；按最低单价拆分授标还可再省 ¥${money(compareResult.recommendation.split_savings)}` : ''}`"
+          type="success"
+          :closable="false"
+        />
+        <div v-for="(sup, sIdx) in (compareResult.suppliers || [])" :key="sIdx" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;font-size:13px">
+          <strong>来源 {{ Number(sIdx) + 1 }}：{{ sup.source_label }}</strong>
+          <div style="min-width:240px">
+            <RemoteSelect v-model="sup.supplier" path="/business/partners/" :params="{ is_active: true }" :accept="p => p.kind !== 'customer'" label="对应供应商" />
+          </div>
+          <span>匹配 {{ (sup.lines || []).length }} 行 · 合计 ¥{{ money(sup.total_amount) }}</span>
+        </div>
+      </div>
+      <template #footer>
+        <el-button :disabled="compareSaving" @click="compareOpen = false">关闭</el-button>
+        <el-button v-if="compareResult" type="primary" :loading="compareSaving" @click="saveComparedQuotes">一键批量登记报价</el-button>
       </template>
     </el-dialog>
     <ActionDialog :command="command" @close="command = null" @saved="saved" />

@@ -33,3 +33,34 @@ it('结果和查询条件一起显示，接着问时带上一次的条件', asyn
   await send('只看甲的')
   expect(vi.mocked(write).mock.calls[1]![1]).toEqual({ question: '只看甲的', previous: plan })
 })
+
+it('可按需点击 AI 提炼异动要点并展示脱敏归因结论', async () => {
+  const wrapper = await open(true)
+  const plan = { question: '四流缺口', query: { dataset: 'four_flow' } }
+  const baseAnswer = {
+    answered: true,
+    title: '四流缺口',
+    dataset: '四流合一进度与缺口',
+    conditions: [],
+    matched: 2,
+    count: 2,
+    plan,
+    insight: '',
+    notices: [],
+    columns: [{ label: '项目编号', kind: 'text' }, { label: '四流缺口合计', kind: 'm' }],
+    rows: [['A2610', '50000.00']],
+    totals: [],
+  }
+  vi.mocked(write)
+    .mockResolvedValueOnce(baseAnswer)
+    .mockResolvedValueOnce({ ...baseAnswer, insight: '缺口集中在 A2610，建议优先催收供应商欠票。' })
+  await wrapper.get('input').setValue('四流缺口')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  const btn = wrapper.findAll('button').find(b => b.text().includes('AI 提炼异动要点'))
+  expect(btn).toBeTruthy()
+  await btn!.trigger('click')
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls[1]![1]).toEqual({ question: '四流缺口', previous: plan, summarize: true })
+  expect(wrapper.text()).toContain('建议优先催收供应商欠票')
+})

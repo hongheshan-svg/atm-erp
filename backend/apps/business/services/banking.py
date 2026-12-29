@@ -1,6 +1,7 @@
 """Bank evidence and allocation reuse Payment; bank records do not post a second cash ledger."""
 
 import hashlib
+import re
 from contextlib import contextmanager
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -212,6 +213,20 @@ def insert_record(user, data, *, import_evidence=None, suggest_ctx=None):
         raise Conflict('银行金额不能为零，收入填正数，支出填负数。')
     account = text(data, 'account', maximum=100)
     reference = text(data, 'reference', maximum=100)
+    reason_val = text(data, 'reason', default='') or '登记银行流水'
+    if not import_evidence:
+        compact_ref = re.sub(r'[\s-]', '', reference)
+        if re.fullmatch(r'\d{28,32}(?::\d+-\d+)?', compact_ref) or re.search(
+            r'承兑汇票|电票背书|银承背书|商承背书', f'{reference} {reason_val}'
+        ):
+            raise ValidationError(
+                {
+                    'reference': (
+                        '检测到电子承兑汇票票据号或承兑背书记录，请到「收付款 → 承兑汇票」登记，'
+                        '切勿混入银行流水以免造成银行账户推算余额偏差。'
+                    )
+                }
+            )
     date = event_date(data)
     bank_identity.lock_accounts([account])
     if BankRecord.objects.filter(account=account, reference=reference, void_reason='').exists():

@@ -349,6 +349,84 @@ def read_signed(actor, upload):
     return {**head, 'rows': rows}
 
 
+def _match_across_purchases(purchases, rows):
+    """同一供应商一张送货单跨多张采购单时，按交期先后（FIFO）将送货数量拆分到各单未收明细，不重复占用。"""
+    if len(purchases) < 2:
+        return None
+    supplier_ids = {p.supplier_id for p in purchases}
+    if len(supplier_ids) != 1:
+        return None
+    ordered_pos = sorted(purchases, key=lambda p: (str(p.due_date or '9999-12-31'), p.order_date, p.pk))
+    all_lines = [(po, line) for po in ordered_pos for line in po.lines.all() if _remaining(line) > 0]
+    if not all_lines:
+        return None
+    flat_lines = [line for _, line in all_lines]
+    line_to_po = {line.pk: po for po, line in all_lines}
+    left = {line.pk: _remaining(line) for line in flat_lines}
+    filled, notes, unmatched = {}, {}, []
+    for index, row in enumerate(rows):
+        label = ' '.join(part for part in (row['code'], row['name'], row['specification']) if part)
+        found, reason = _candidates(row, flat_lines)
+        if not found:
+            unmatched.append({'index': index, 'label': label, 'quantity': row['quantity'], 'reason': reason})
+            continue
+        quantity, unit = _decimal(row['quantity']), found[0].item.unit
+        if '?' in row['quantity'] or quantity is None or quantity <= 0 or quantity != round(quantity, 3):
+            unmatched.append({'index': index, 'label': label, 'quantity': row['quantity'], 'reason': '数量未读清'})
+            continue
+        if row['unit'] and unit and _key(row['unit']) != _key(unit):
+            unmatched.append(
+                {
+                    'index': index,
+                    'label': label,
+                    'quantity': row['quantity'],
+                    'reason': f'单位不一致（送货单 {row["unit"]} vs 系统 {unit}）',
+                }
+            )
+            continue
+        rest = quantity
+        for line in found:
+            take = min(rest, left[line.pk])
+            if take > 0:
+                left[line.pk] -= take
+                rest -= take
+                filled[line.pk] = filled.get(line.pk, Decimal(0)) + take
+                if reason or row.get('doubt'):
+                    notes.setdefault(line.pk, []).append(reason or row['doubt'])
+        if rest > 0:
+            notes.setdefault(found[0].pk, []).append(f'超出全部采购单待收余量 {rest.normalize():f}')
+
+    by_po = {}
+    for line_pk, qty in filled.items():
+        if qty <= 0:
+            continue
+        po = line_to_po[line_pk]
+        bucket = by_po.setdefault(
+            po.pk,
+            {
+                'id': po.pk,
+                'code': po.original_po,
+                'project': f'{po.project.code} · {po.project.name}',
+                'lines': [],
+            },
+        )
+        bucket['lines'].append(
+            {
+                'line': line_pk,
+                'quantity': f'{qty.normalize():f}',
+                'note': '；'.join(dict.fromkeys(notes.get(line_pk, []))),
+            }
+        )
+    if len(by_po) < 2:
+        return None
+    return {
+        'supplier': ordered_pos[0].supplier.name,
+        'orders': list(by_po.values()),
+        'matched_line_count': sum(len(o['lines']) for o in by_po.values()),
+        'unmatched': unmatched,
+    }
+
+
 def read_delivery(actor, upload):
     require_role(actor, WAREHOUSE)
     parts, answers = ai_documents._ask(
@@ -358,7 +436,7 @@ def read_delivery(actor, upload):
     rows = _lines(parts, answers)
     if not rows:
         raise ValidationError({'file': '没有在文件里找到送货明细，请拍清楚后重试，或直接在采购单上点“收货”。'})
-    order, found = _key(head['order']), []
+    order, found, matched_pos = _key(head['order']), [], []
     for purchase in _open_purchases(actor):
         by_order = bool(order) and order in {_key(purchase.code), _key(purchase.source_po)}
         by_supplier = _same_supplier(head['supplier'], purchase.supplier.name)
@@ -366,6 +444,7 @@ def read_delivery(actor, upload):
             continue
         matched = _match(purchase, rows)
         if by_order or matched['lines']:
+            matched_pos.append(purchase)
             found.append(
                 {
                     'id': purchase.pk,
@@ -378,6 +457,7 @@ def read_delivery(actor, upload):
                 }
             )
     found.sort(key=lambda row: (not row['by_order'], len(row['unmatched'])))
+    combined = None if any(r['by_order'] for r in found) else _match_across_purchases(matched_pos, rows)
     notices = []
     number = head['number']
     if len(number) >= 4 and '?' not in number:
@@ -401,5 +481,6 @@ def read_delivery(actor, upload):
         **head,
         'rows': [{k: v for k, v in row.items() if k != 'doubt'} for row in rows],
         'purchases': found[:20],
+        'combined': combined,
         'notices': notices,
     }
