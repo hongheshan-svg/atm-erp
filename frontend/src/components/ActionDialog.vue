@@ -16,6 +16,7 @@ import type { SharedConflict } from '../modules/warehouse-lines'
 import FormFields from './FormFields.vue'
 import SimilarHints from './SimilarHints.vue'
 import StatusBadge from './StatusBadge.vue'
+import ApprovalFlowCard from './ApprovalFlowCard.vue'
 import ProcessSteps from './ProcessSteps.vue'
 import ProjectProgress from './ProjectProgress.vue'
 import { quantityText as qty } from '../utils/quantity'
@@ -424,6 +425,7 @@ async function submit() {
       <el-steps v-if="steps.length" class="form-steps" :active="step" finish-status="success" simple aria-label="填写步骤"><el-step v-for="(item, index) in steps" :key="item.title" :title="item.title" :class="{ 'is-clickable': index < step }" @click="index < step && (step = index)" /></el-steps>
       <div v-if="command.subject" class="record-headline"><strong>{{ command.subject }}</strong><StatusBadge v-if="command.initial?.status" :value="command.initial.status" /></div>
       <details v-if="command.flow" class="compact-flow"><summary>{{ command.flow.label }} · {{ command.flow.nodes[command.flow.current]?.label || command.flow.aborted?.label }} · 查看完整流程</summary><ProcessSteps class="record-flow" :flow="command.flow" /></details>
+      <ApprovalFlowCard v-if="command.approvalResource" :resource="command.approvalResource" />
       <el-alert v-if="command.notice" :title="command.notice.text" :type="command.notice.type" :closable="false" show-icon />
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
       <p v-for="action in recovery" :key="action.path" class="recovery-action"><el-button link type="primary" @click="follow(action.path)">{{ action.label }} →</el-button></p>

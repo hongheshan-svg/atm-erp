@@ -229,6 +229,16 @@ watch(preferencesReady, ready => {
   const view = defaultView()
   if (ready && view && !defaultApplied && !routeDriven() && !appliedSearch.value) { defaultApplied = true; applyView(view) }
 })
+const approvalModelMap: Record<string, string> = {
+  purchases: 'purchaseorder',
+  reconciliations: 'reconciliation',
+  'hr-requests': 'hrrequest',
+  sales: 'salesorder',
+}
+const approvalResourceFor = (row: Row) => {
+  const model = approvalModelMap[props.resource]
+  return model && row.id ? `${model}:${row.id}` : undefined
+}
 const sidePanel = computed(() => sidePanelResources.includes(props.resource))
 const compactList = computed(() => sidePanel.value && Boolean(command.value) && !wide.value && !mobile.value)
 const selectedId = ref<number | null>(null)
@@ -665,6 +675,7 @@ async function action(row: Row, name: string) {
       // 库存、流水等没有单号的记录用物料编码和名称作标题，不显示「#2」这类内部序号。
       next.subject = row.code || row.title || row.reference || [row.item_code, row.item_name].filter(Boolean).join(' · ') || row.name || `#${row.id}`
       next.flow = flowFor(props.resource, row)
+      next.approvalResource = approvalResourceFor(row)
       command.value = next
     }
   } catch (e) {
@@ -790,7 +801,7 @@ async function inspect(row: Row) {
   if (['users', 'items', 'partners', 'company', 'codes'].includes(props.resource) && names.includes('编辑')) return action(row, '编辑')
   selectedId.value = row.id
   selectedRow.value = row
-  command.value = { title: `${props.title}详情`, path: '', readonly: true, subject: row.code || row.name || row.title, flow: flowFor(props.resource, row),
+  command.value = { title: `${props.title}详情`, path: '', readonly: true, subject: row.code || row.name || row.title, flow: flowFor(props.resource, row), approvalResource: approvalResourceFor(row),
     initial: Object.fromEntries((columns[props.resource] || []).map(col => [col.key, col.format ? col.format(row) : cell(row, col.key)])),
     fields: (columns[props.resource] || []).map(col => ({ key: col.key, label: col.label, wide: props.resource === 'audit' && col.key === 'detail' })),
     actions: names.map(label => ({ label, run: () => action(row, label) })),

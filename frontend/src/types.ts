@@ -74,6 +74,7 @@ export type Command = {
   actions?: { label: string; run: () => void | Promise<void> }[]
   previewPath?: string
   flow?: Flow | null
+  approvalResource?: string
   progressProject?: number
   // 分步填写：长表单按步骤分组（keys 为本步字段；未列入任何一步的字段归入最后一步）。
   steps?: { title: string; keys: string[] }[]

@@ -696,9 +696,9 @@ def _paid(approval):
     return all(spent(line.entry) >= line.limit for line in approval.lines.all())
 
 
-def row(user, approval):
+def row(user, approval, *, flow=None):
     pending = approval.status == Status.PENDING
-    return {
+    data = {
         'id': approval.pk,
         'kind': approval.kind,
         'kind_label': approval.get_kind_display(),
@@ -730,6 +730,9 @@ def row(user, approval):
         'can_revoke': approval.status == Status.APPROVED and approval.kind != Kind.CHANGE and has_role(user, DECIDERS) and not finished(approval),
         'can_resubmit': approval.status == Status.REJECTED and approval.kind in ENTRY_KINDS and has_role(user, FINANCE) and _open(approval),
     }  # fmt: skip
+    if flow is not None:
+        data['approval_flow'] = flow
+    return data
 
 
 ENTRY_KINDS = {Kind.SUPPLIER, Kind.REFUND, Kind.PROJECT}
@@ -747,12 +750,14 @@ def _open(approval):
 
 
 def _rows(queryset):
-    return queryset.select_related('created_by', 'decided_by', 'claim', 'company_expense').prefetch_related(
-        'lines__entry__project', 'lines__entry__purchase'
-    )
+    return queryset.select_related(
+        'created_by', 'decided_by', 'claim', 'company_expense', 'sale__manager', 'project__manager'
+    ).prefetch_related('lines__entry__project', 'lines__entry__purchase')
 
 
 def listed(user, params):
+    from . import approval_progress
+
     require_role(user, READERS)
     status = str(params.get('status') or Status.PENDING)
     approvals = _rows(BossApproval.objects.order_by('-pk'))
@@ -764,11 +769,15 @@ def listed(user, params):
             raise ValidationError({'status': '请选择有效的审批状态。'})
         approvals = approvals.filter(status=status)
     current = rules()
+    people = approval_progress._People()
+    items = list(approvals[:200])
     return {
         'line': current['boss_payment_amount'],
         'enabled': any(current[name] not in (None, '', False) for name in SWITCHES),
         'can_sweep': bool(current['boss_payment_amount']) and has_role(user, FINANCE),
-        'results': [row(user, approval) for approval in approvals[:200]],
+        'results': [
+            row(user, approval, flow=approval_progress.boss_approval_flow(user, approval, people)) for approval in items
+        ],
     }
 
 
@@ -776,8 +785,12 @@ def waiting(user):
     """等总经理本人审批的事项；纯管理员不再看到或代批审批队列。"""
     if not is_boss(user):
         return []
+    from . import approval_progress
+
+    people = approval_progress._People()
     return [
-        row(user, approval) for approval in _rows(BossApproval.objects.filter(status=Status.PENDING).order_by('pk'))
+        row(user, approval, flow=approval_progress.boss_approval_flow(user, approval, people))
+        for approval in _rows(BossApproval.objects.filter(status=Status.PENDING).order_by('pk'))
     ]
 
 

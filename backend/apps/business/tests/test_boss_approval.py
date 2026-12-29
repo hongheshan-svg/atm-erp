@@ -579,6 +579,156 @@ class ProgressTests(BossFixtures, TestCase):
         self.approve()
         self.assertEqual([state for _, state, _ in self.steps('purchaser')[0]], ['done', 'done', 'now'])
 
+    def test_record_approval_flow_covers_all_models_and_enforces_detail_scope(self):
+        self.turn_on(boss_purchase_amount='2000')
+        project = self.active_project()
+
+        # 1) 采购单：草稿 -> 待批准 -> 已批准；仓管可读流程但看不到金额；无关岗位 403；纯管理员不出现在审批人中。
+        purchase = self.purchase(project, price='500', approve=False)
+        res_key = f'purchaseorder:{purchase.pk}'
+        flow = self.get('purchaser', 'approval-progress/', {'resource': res_key})
+        self.assertTrue(flow['has_flow'])
+        self.assertEqual(flow['current_step'], '经理审批')
+        self.assertTrue(any(a['username'] == 'manager' and a['roles'] for a in flow['current_actors']))
+        self.assertFalse(any(a['username'] == 'admin' for step in flow['steps'] for a in step['actors']))
+        wh_flow = self.get('warehouse', 'approval-progress/', {'resource': res_key})
+        self.assertEqual(wh_flow['amount'], '')
+        self.assertTrue(wh_flow['steps'])
+        self.get('sales_manager', 'approval-progress/', {'resource': res_key}, status=403)
+        self.post('manager', f'purchases/{purchase.pk}/approve/')
+        self.post('general_manager', f'purchases/{purchase.pk}/approve/')
+        done_flow = self.get('purchaser', 'approval-progress/', {'resource': res_key})
+        self.assertEqual(done_flow['current_step'], '已完成')
+        self.assertEqual(done_flow['steps'][1]['actors'][0]['username'], 'manager')
+        self.assertEqual(done_flow['steps'][2]['actors'][0]['username'], 'general_manager')
+
+        # 2) 供应商对账与客户对账：采购不能读客户对账详情审批流。
+        self.post(
+            'warehouse',
+            f'purchases/{purchase.pk}/receive/',
+            {'lines': [{'line': purchase.lines.get().pk, 'quantity': '5'}]},
+        )
+        sup_rec = self.post(
+            'purchaser',
+            'reconciliations/',
+            {
+                'entry': purchase.entry.pk,
+                'kind': 'settlement',
+                'counterparty_balance': '2500.00',
+                'approved_amount': '2500.00',
+                'reason': '对账测试',
+            },
+            status=201,
+        )
+        sup_flow = self.get('purchase_manager', 'approval-progress/', {'resource': f'reconciliation:{sup_rec["id"]}'})
+        self.assertEqual(sup_flow['current_step'], '采购经理复核')
+        self.assertTrue(sup_flow['waiting_on_me'])
+        receivable = project.entries.get(kind='receivable')
+        cust_rec = self.post(
+            'finance',
+            'reconciliations/',
+            {
+                'entry': receivable.pk,
+                'kind': 'settlement',
+                'counterparty_balance': '10000.00',
+                'approved_amount': '1000.00',
+                'reason': '客户收款对账',
+            },
+            status=201,
+        )
+        self.get('purchaser', 'approval-progress/', {'resource': f'reconciliation:{cust_rec["id"]}'}, status=403)
+        cust_flow = self.get('finance', 'approval-progress/', {'resource': f'reconciliation:{cust_rec["id"]}'})
+        self.assertEqual(cust_flow['current_step'], '财务确认')
+
+        # 3) 快递与物流费：采购登记 -> 采购经理复核；他人项目经理 403。
+        log_rec = self.post(
+            'purchaser',
+            'logistics-expenses/',
+            {
+                'kind': 'courier',
+                'ship_date': TODAY,
+                'carrier': '顺丰速运',
+                'project': project.pk,
+                'amount': '38.00',
+                'description': '寄送样品',
+            },
+            status=201,
+        )
+        log_flow = self.get('purchase_manager', 'approval-progress/', {'resource': f'logisticsexpense:{log_rec["id"]}'})
+        self.assertEqual(log_flow['current_step'], '采购经理复核')
+        self.assertTrue(log_flow['waiting_on_me'])
+        self.get('sales_manager', 'approval-progress/', {'resource': f'logisticsexpense:{log_rec["id"]}'}, status=403)
+
+        # 4) 报销单、总经理审批卡片内嵌 approval_flow、无审批流单据（物料）与非法参数校验。
+        claim_id = self.post(
+            'member',
+            'expense-claims/',
+            {'category': 'travel', 'title': '差旅', 'amount': '2600', 'expense_date': TODAY, 'submit': True},
+            status=201,
+        )['id']
+        claim_flow = self.get('member', 'approval-progress/', {'resource': f'expenseclaim:{claim_id}'})
+        self.assertEqual(claim_flow['current_step'], '审核')
+        self.get('warehouse', 'approval-progress/', {'resource': f'expenseclaim:{claim_id}'}, status=403)
+        self.post('hr_admin', f'expense-claims/{claim_id}/approve/')
+        boss_rows = self.get('general_manager', 'boss-approvals/')['results']
+        self.assertTrue(boss_rows[0]['approval_flow']['steps'])
+        self.assertEqual(boss_rows[0]['approval_flow']['current_step'], '总经理审批')
+
+        item_flow = self.get('purchaser', 'approval-progress/', {'resource': f'item:{self.item.pk}'})
+        self.assertFalse(item_flow['has_flow'])
+        self.get('purchaser', 'approval-progress/', {'resource': 'bad'}, status=400)
+
+        # 5) 销售单（已签约、草稿、已报价、已取消）及无关岗位 403。
+        signed_sale_flow = self.get(
+            'general_manager', 'approval-progress/', {'resource': f'salesorder:{project.sale.pk}'}
+        )
+        self.assertTrue(signed_sale_flow['has_flow'])
+        self.assertEqual(signed_sale_flow['current_step'], '已完成')
+        self.get('warehouse', 'approval-progress/', {'resource': f'salesorder:{project.sale.pk}'}, status=403)
+        draft_sale = self.post(
+            'sales_manager',
+            'sales/',
+            {
+                'name': '流程验证商机',
+                'customer': self.customer.pk,
+                'manager': self.users['sales_manager'].pk,
+                'equipment_quantity': 1,
+                'warranty_months': 12,
+            },
+            status=201,
+        )
+        draft_flow = self.get('sales_manager', 'approval-progress/', {'resource': f'salesorder:{draft_sale["id"]}'})
+        self.assertEqual(draft_flow['steps'][-1]['state'], 'todo')
+        self.post('sales_manager', f'sales/{draft_sale["id"]}/quote/', {'amount': '5000'})
+        quoted_flow = self.get('sales_manager', 'approval-progress/', {'resource': f'salesorder:{draft_sale["id"]}'})
+        self.assertEqual(quoted_flow['current_step'], '签约执行')
+        self.post('sales_manager', f'sales/{draft_sale["id"]}/cancel/', {'reason': '客户暂缓'})
+        cancelled_flow = self.get('sales_manager', 'approval-progress/', {'resource': f'salesorder:{draft_sale["id"]}'})
+        self.assertEqual(cancelled_flow['current_step'], '未通过')
+
+        # 6) 请假出差申请审批流与权限范围。
+        hr_req = self.post(
+            'member',
+            'hr-requests/',
+            {
+                'category': 'leave',
+                'leave_type': 'annual',
+                'approver': self.users['hr_admin'].pk,
+                'start_date': TODAY,
+                'start_half': 'am',
+                'end_date': TODAY,
+                'end_half': 'pm',
+                'reason': '审批流测试',
+                'submit': True,
+            },
+            status=201,
+        )
+        hr_flow = self.get('member', 'approval-progress/', {'resource': f'hrrequest:{hr_req["id"]}'})
+        self.assertTrue(hr_flow['has_flow'])
+        self.assertEqual(hr_flow['current_step'], '审批')
+        self.assertEqual(hr_flow['current_actors'][0]['username'], 'hr_admin')
+        self.get('warehouse', 'approval-progress/', {'resource': f'hrrequest:{hr_req["id"]}'}, status=403)
+
 
 class ChatTests(ChatFixtures, TestCase):
     def setUp(self):

@@ -191,11 +191,46 @@ function openEdit(row: Row) {
   }
 }
 
+function openFlow(row: Row) {
+  command.value = {
+    title: `快递 / 物流费详情 · #${row.id}`,
+    path: '',
+    readonly: true,
+    subject: `${row.carrier} · ${row.description} · ¥${money(row.amount)}`,
+    approvalResource: `logisticsexpense:${row.id}`,
+    initial: {
+      kind_label: row.kind_label,
+      ship_date: row.ship_date,
+      billing_month: row.billing_month,
+      carrier: row.carrier,
+      waybill_no: row.waybill_no || '—',
+      scope_label: row.scope_label,
+      amount: `${money(row.amount)} 元`,
+      status_label: row.status_label,
+      description: row.description,
+      note: row.note || '—',
+    },
+    fields: [
+      { key: 'kind_label', label: '费用类型' },
+      { key: 'ship_date', label: '寄件日期' },
+      { key: 'billing_month', label: '账期月份' },
+      { key: 'carrier', label: '承运商' },
+      { key: 'waybill_no', label: '运单号' },
+      { key: 'scope_label', label: '归属' },
+      { key: 'amount', label: '含税金额' },
+      { key: 'status_label', label: '状态' },
+      { key: 'description', label: '事由', wide: true },
+      { key: 'note', label: '备注', type: 'textarea', wide: true },
+    ],
+  }
+}
+
 function openReview(ids: number[], totalText: string) {
   command.value = {
     title: ids.length > 1 ? `批量复核通过（${ids.length} 条）` : '采购经理复核通过',
     subject: `合计 ¥${totalText}`,
     path: `${PATH}review/`,
+    ...(ids.length === 1 ? { approvalResource: `logisticsexpense:${ids[0]}` } : {}),
     submitLabel: '复核通过，转财务付款',
     notice: {
       type: 'info',
@@ -211,6 +246,7 @@ function openReject(ids: number[], totalText: string) {
     title: ids.length > 1 ? `批量退回（${ids.length} 条）` : '退回快递 / 物流费',
     subject: `合计 ¥${totalText}`,
     path: `${PATH}reject/`,
+    ...(ids.length === 1 ? { approvalResource: `logisticsexpense:${ids[0]}` } : {}),
     submitLabel: '退回采购修改',
     notice: { type: 'warning', text: '退回后不计入项目成本，由采购修改核对后重新提交复核。' },
     fields: [{ key: 'reason', label: '退回原因', type: 'textarea', placeholder: '请写明金额、项目或运单号核对问题' }],
@@ -224,6 +260,7 @@ async function openPay(ids: number[], totalText: string) {
     title: ids.length > 1 ? `合并付款 / 核销银行流水（${ids.length} 条）` : '付款 / 核销银行流水',
     subject: `合计 ¥${totalText}`,
     path: `${PATH}pay/`,
+    ...(ids.length === 1 ? { approvalResource: `logisticsexpense:${ids[0]}` } : {}),
     submitLabel: '确认付款入账',
     notice: {
       type: 'info',
@@ -451,8 +488,9 @@ void load()
           <small v-if="row.cancel_reason" class="record-secondary">作废：{{ row.cancel_reason }}</small>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="210" fixed="right">
+      <el-table-column label="操作" width="235" fixed="right">
         <template #default="{ row }">
+          <el-button link @click="openFlow(row)">详情</el-button>
           <el-button v-if="canPmReview && row.status === 'pm_review'" link type="primary" @click="openReview([row.id], row.amount)">复核通过</el-button>
           <el-button v-if="canPmReview && row.status === 'pm_review'" link type="danger" @click="openReject([row.id], row.amount)">退回</el-button>
           <el-button v-if="canFinancePay && row.status === 'approved'" link type="primary" @click="openPay([row.id], row.amount)">付款</el-button>
