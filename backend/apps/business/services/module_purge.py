@@ -46,6 +46,7 @@ DERIVED_MODELS = (
     models.AgentSuggestion,
     models.AgentRun,
     models.AutoRecord,
+    models.ApprovalInstance,
     models.ChatItem,
     models.ChatMessage,
     models.ChatReminder,

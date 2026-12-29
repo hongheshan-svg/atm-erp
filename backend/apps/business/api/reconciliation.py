@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 from apps.core import ai
 from apps.core.permissions import (
     BUSINESS_FINANCE,
+    BUSINESS_MANAGERS,
     BUSINESS_PURCHASE_MANAGER,
     FINANCE,
     MANAGERS,
@@ -221,6 +222,15 @@ class SupplierMonthlyReviewView(PermissionMixin, APIView):
 
     read_roles = write_roles = BUSINESS_PURCHASE_MANAGER
 
+    def get_permissions(self):
+        from ..services import approval_flows
+
+        if approval_flows.is_configured('supplier_reconciliation'):
+            self.write_roles = BUSINESS_PURCHASE_MANAGER | BUSINESS_MANAGERS | BUSINESS_FINANCE
+        else:
+            self.write_roles = BUSINESS_PURCHASE_MANAGER
+        return super().get_permissions()
+
     def post(self, request):
         from ..services import monthly
 
@@ -231,6 +241,15 @@ class SupplierMonthlyRejectView(PermissionMixin, APIView):
     """采购经理退回待复核的供应商月度对账单，由采购重新核对后再次提交。"""
 
     read_roles = write_roles = BUSINESS_PURCHASE_MANAGER
+
+    def get_permissions(self):
+        from ..services import approval_flows
+
+        if approval_flows.is_configured('supplier_reconciliation'):
+            self.write_roles = BUSINESS_PURCHASE_MANAGER | BUSINESS_MANAGERS | BUSINESS_FINANCE
+        else:
+            self.write_roles = BUSINESS_PURCHASE_MANAGER
+        return super().get_permissions()
 
     def post(self, request):
         from ..services import monthly

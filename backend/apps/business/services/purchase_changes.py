@@ -78,6 +78,10 @@ def review_change(actor, key, purchase_id, data):
         if decision == 'approve':
             purchase.status = 'draft'
         save(purchase, user)
+        if decision == 'approve':
+            from . import approval_flows
+
+            approval_flows.close(user, f'purchaseorder:{purchase.pk}', status='cancelled', note=reason)
         return audit(
             user,
             REVIEW,

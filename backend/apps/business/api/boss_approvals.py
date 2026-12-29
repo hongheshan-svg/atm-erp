@@ -13,6 +13,17 @@ class BossApprovalView(PermissionMixin, APIView):
     read_roles = boss_approval.READERS
     write_roles = boss_approval.READERS | boss_approval.MANAGERS
 
+    def get_permissions(self):
+        from ..services import approval_flows
+
+        if approval_flows.is_configured('boss_approval'):
+            self.read_roles = boss_approval.READERS | boss_approval.MANAGERS | {'purchase_manager'}
+            self.write_roles = boss_approval.READERS | boss_approval.MANAGERS | {'purchase_manager'}
+        else:
+            self.read_roles = boss_approval.READERS
+            self.write_roles = boss_approval.READERS | boss_approval.MANAGERS
+        return super().get_permissions()
+
     def get(self, request):
         return Response(boss_approval.listed(request.user, request.query_params))
 

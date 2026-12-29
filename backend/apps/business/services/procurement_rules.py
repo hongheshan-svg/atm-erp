@@ -72,6 +72,7 @@ DEFAULTS = {
         'housing_fund': ['公积金'],
         'income_tax': ['个税', '个人所得税', '税务'],
     },
+    'approval_flows': {},
 }
 MATCH_MODES = {'off': '不校验', 'warn': '只提示', 'block': '超出已开票金额不能付款'}
 READERS = PURCHASERS | MONEY_READERS
@@ -84,8 +85,15 @@ def rules():
 
 
 def settings_view(user):
+    from . import approval_flows
+
     require_role(user, READERS)
-    return {**rules(), 'match_modes': MATCH_MODES, 'editable': has_role(user, EDITORS)}
+    return {
+        **rules(),
+        'match_modes': MATCH_MODES,
+        'editable': has_role(user, EDITORS),
+        'flow_meta': approval_flows.settings_metadata(),
+    }
 
 
 def decimal_value(data, key, *, allow_blank):
@@ -151,6 +159,13 @@ def save_settings(user, data):
             raise ValidationError({name: '必须为布尔值。'})
     since = (current['boss_payment_since'] or str(timezone.localdate())) if boss['boss_payment_amount'] else None
     keywords = remittance_keywords(data.get('remittance_keywords', DEFAULTS['remittance_keywords']))
+    from . import approval_flows
+
+    flows = (
+        approval_flows.validate_flows(data.get('approval_flows'))
+        if 'approval_flows' in data
+        else current.get('approval_flows', {})
+    )
     configured = {
         'second_approval_amount': None if amount is None else str(amount),
         **boss,
@@ -160,6 +175,7 @@ def save_settings(user, data):
         'reserve_lead_days': days,
         'payment_separation_amount': None if separation is None else str(separation),
         'remittance_keywords': keywords,
+        'approval_flows': flows,
     }
     from . import boss_approval, change_approval
 
@@ -170,6 +186,8 @@ def save_settings(user, data):
         for name, label in boss_approval.LABELS.items()
         if configured[name] != current[name]
     ]
+    if configured['approval_flows'] != current.get('approval_flows', {}):
+        changed.append('自定义审批流程已更新')
     if changed:
         change_approval.review(
             user, 'company.procurement_rules', data, 'boss_admin', '修改审批规则', f'改动：{"、".join(changed)}。'

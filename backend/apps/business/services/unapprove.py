@@ -20,6 +20,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import BUSINESS_PURCHASE_APPROVERS, require_project
 
 from ..models import Entry, Invoice, Project, PurchaseWarranty, Stock, StockMove
+from . import approval_flows
 from .approval import independent_approval
 from .bom import claimed_by_others
 from .common import RECEIPT_REVERSAL, ZERO, audit, fields, live_receipts, lock_items, save, state, text
@@ -228,6 +229,7 @@ def unapprove(actor, key, purchase_id, data):
             save(entry, user)
         purchase.status = 'draft'
         save(purchase, user)
+        approval_flows.close(user, f'purchaseorder:{purchase.pk}', status='cancelled', note=reason)
         return audit(
             user,
             'purchase.unapprove',

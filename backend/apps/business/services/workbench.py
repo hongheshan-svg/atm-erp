@@ -32,7 +32,7 @@ from apps.core.permissions import (
 
 from ..models import BOMLine, Entry, Project, PurchaseLine, PurchaseOrder, Task
 from ..serializers import EntrySerializer, PurchaseSerializer, TaskSerializer
-from . import boss_approval, buy_kinds
+from . import approval_flows, boss_approval, buy_kinds
 from .bom import allocations, line_supply, shortage
 from .common import ZERO
 from .execution import with_task_flags
@@ -53,30 +53,72 @@ class Plain:
 
 def approvable_purchases(user, purchases):
     """等本人批准的采购；工作台与批量审批共用，不含纯管理员。"""
-    approvals = purchases.filter(
-        status='submitted', project__in=projects_for(user, Project.objects.all(), BUSINESS_PURCHASE_APPROVERS)
+    allowed_roles = (
+        (BUSINESS_PURCHASE_APPROVERS | BUSINESS_FINANCE)
+        if approval_flows.is_configured('purchase')
+        else BUSINESS_PURCHASE_APPROVERS
     )
-    # 已过一级审批、待终审的单子只给能终审的人：本项目经理岗位，且不是一级审批人本人。
-    final = Q(first_approved_by__isnull=False)
-    if has_role(user, BUSINESS_MANAGERS):
-        approvals = approvals.exclude(
-            final & ~Q(project__in=projects_for(user, Project.objects.all(), BUSINESS_MANAGERS, stock_pool=True))
-        )
-    else:
-        approvals = approvals.exclude(final)
-    if not has_role(user, boss_approval.DECIDERS):
-        # 超过总经理审批金额的，一级批过以后只留给总经理。
-        for_boss = [
-            row.pk
-            for row in approvals.filter(final)
-            if boss_approval.purchase_line(row, purchase_total(row)) is not None
-        ]
-        approvals = approvals.exclude(pk__in=for_boss)
-    approvals = approvals.exclude(final & Q(first_approved_by=user))
-    # 后端禁止申请人（创建、最近提交或改过数量/单价的人）审批自己的采购。
-    mine = {pk for pk, applicants in applicants_by_purchase(approvals).items() if user.pk in applicants}
-    approvals = approvals.exclude(pk__in=mine)
-    return approvals, mine
+    base = purchases.filter(status='submitted', project__in=projects_for(user, Project.objects.all(), allowed_roles))
+    submitted_rows = list(base.select_related('project').prefetch_related('project__members'))
+    if not submitted_rows:
+        return base.none(), set()
+    inst_map = approval_flows.active_instances(f'purchaseorder:{row.pk}' for row in submitted_rows)
+    if not inst_map:
+        approvals = base
+        # 已过一级审批、待终审的单子只给能终审的人：本项目经理岗位，且不是一级审批人本人。
+        final = Q(first_approved_by__isnull=False)
+        if has_role(user, BUSINESS_MANAGERS):
+            approvals = approvals.exclude(
+                final & ~Q(project__in=projects_for(user, Project.objects.all(), BUSINESS_MANAGERS, stock_pool=True))
+            )
+        else:
+            approvals = approvals.exclude(final)
+        if not has_role(user, boss_approval.DECIDERS):
+            # 超过总经理审批金额的，一级批过以后只留给总经理。
+            for_boss = [
+                row.pk
+                for row in approvals.filter(final)
+                if boss_approval.purchase_line(row, purchase_total(row)) is not None
+            ]
+            approvals = approvals.exclude(pk__in=for_boss)
+        approvals = approvals.exclude(final & Q(first_approved_by=user))
+        # 后端禁止申请人（创建、最近提交或改过数量/单价的人）审批自己的采购。
+        mine = {pk for pk, applicants in applicants_by_purchase(approvals).items() if user.pk in applicants}
+        approvals = approvals.exclude(pk__in=mine)
+        return approvals, mine
+
+    all_applicants = applicants_by_purchase(submitted_rows)
+    mine = {pk for pk, applicants in all_applicants.items() if user.pk in applicants}
+    custom_ids = {row.pk for row in submitted_rows if f'purchaseorder:{row.pk}' in inst_map}
+    legacy_ids = {row.pk for row in submitted_rows} - custom_ids
+    keep_ids = set()
+    for row in submitted_rows:
+        inst = inst_map.get(f'purchaseorder:{row.pk}')
+        if inst is not None:
+            ok, _ = approval_flows.can_approve(
+                user, inst, project=row.project, exclude_user_ids=all_applicants.get(row.pk, set())
+            )
+            if ok:
+                keep_ids.add(row.pk)
+    if legacy_ids and has_role(user, BUSINESS_PURCHASE_APPROVERS):
+        legacy_qs = base.filter(pk__in=legacy_ids)
+        final = Q(first_approved_by__isnull=False)
+        if has_role(user, BUSINESS_MANAGERS):
+            legacy_qs = legacy_qs.exclude(
+                final & ~Q(project__in=projects_for(user, Project.objects.all(), BUSINESS_MANAGERS, stock_pool=True))
+            )
+        else:
+            legacy_qs = legacy_qs.exclude(final)
+        if not has_role(user, boss_approval.DECIDERS):
+            for_boss = [
+                row.pk
+                for row in legacy_qs.filter(final)
+                if boss_approval.purchase_line(row, purchase_total(row)) is not None
+            ]
+            legacy_qs = legacy_qs.exclude(pk__in=for_boss)
+        legacy_qs = legacy_qs.exclude(final & Q(first_approved_by=user)).exclude(pk__in=mine)
+        keep_ids.update(legacy_qs.values_list('pk', flat=True))
+    return base.filter(pk__in=keep_ids), mine
 
 
 def handover_projects(user):

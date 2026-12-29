@@ -682,3 +682,40 @@ class LogisticsExpense(StatusFlow, BaseModel):
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name='lean_logexp_positive'),
         ]
+
+
+class ApprovalInstance(BaseModel):
+    """单据提交时固化的审批流程快照与逐级审批进度。
+
+    在「设置 → 审批与管控」修改自定义审批流后，仅对后续新提交的单据生效；
+    在途待审单据严格按本表保存的 steps 快照走完，避免中途改规则导致流程错乱。
+    """
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', '审批中'
+        APPROVED = 'approved', '已通过'
+        REJECTED = 'rejected', '已驳回'
+        CANCELLED = 'cancelled', '已取消'
+
+    flow_key = models.CharField(max_length=40)
+    resource = models.CharField(max_length=80)
+    revision = models.PositiveIntegerField(default=1)
+    active = models.BooleanField(default=True)
+    strict_order = models.BooleanField(default=True)
+    steps = models.JSONField(default=list, blank=True)
+    current_index = models.PositiveSmallIntegerField(default=0)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_approval_instance'
+        indexes = [
+            models.Index(fields=['resource', 'active'], name='lean_apr_inst_res_act'),
+            models.Index(fields=['flow_key', 'status'], name='lean_apr_inst_flow_st'),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['resource'],
+                condition=Q(active=True, is_deleted=False),
+                name='lean_apr_inst_active_resource',
+            ),
+        ]

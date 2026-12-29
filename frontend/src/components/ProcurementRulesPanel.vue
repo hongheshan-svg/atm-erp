@@ -5,6 +5,7 @@ import { read, write } from '../api'
 import { message, requestKey } from '../utils/request'
 import type { Row } from '../types'
 import AmountSwitch from './AmountSwitch.vue'
+import ApprovalFlowDesigner, { type FlowConfig, type FlowMeta } from './ApprovalFlowDesigner.vue'
 import SettingRow from './SettingRow.vue'
 
 // 审批与管控规则：总经理审批金额、二级审批金额线、付款前发票校验、长周期件预留、审付分离、重要改动、代缴流水识别关键词。管理员和总经理修改，采购和财务可查看。
@@ -30,8 +31,10 @@ const parts = [
   { key: 'housing_fund', label: '公积金' },
   { key: 'income_tax', label: '个税' },
 ]
+const flowMeta = ref<FlowMeta[]>([])
 function toForm(data: Row): Row {
   const words = (data.remittance_keywords || {}) as Record<string, string[]>
+  const flows = (data.approval_flows || {}) as Record<string, FlowConfig>
   return {
     ...data,
     second_approval_amount: data.second_approval_amount ?? '',
@@ -41,10 +44,12 @@ function toForm(data: Row): Row {
     boss_sale_margin: data.boss_sale_margin ?? '',
     stock_review_amount: data.stock_review_amount ?? '',
     payment_separation_amount: data.payment_separation_amount ?? '',
+    approval_flows: JSON.parse(JSON.stringify(flows)),
     keywords: Object.fromEntries(parts.map(part => [part.key, (words[part.key] || []).join('、')])),
   }
 }
 function show(data: Row) {
+  flowMeta.value = Array.isArray(data.flow_meta) ? (data.flow_meta as FlowMeta[]) : []
   form.value = toForm(data)
   before.value = JSON.stringify(form.value)
   version.value++
@@ -64,9 +69,9 @@ async function save() {
   if (!form.value) return
   saving.value = true
   try {
-    const { boss_purchase_amount, boss_purchase_days, boss_payment_amount, boss_sale_amount, boss_sale_margin, boss_overdue_ship, stock_review_amount, verify_new_accounts, second_approval_amount, invoice_match, invoice_tolerance, reserve_lead_days, payment_separation_amount, keywords } = form.value
+    const { boss_purchase_amount, boss_purchase_days, boss_payment_amount, boss_sale_amount, boss_sale_margin, boss_overdue_ship, stock_review_amount, verify_new_accounts, second_approval_amount, invoice_match, invoice_tolerance, reserve_lead_days, payment_separation_amount, keywords, approval_flows } = form.value
     const switches = Object.fromEntries(changes.map(([key]) => [key, Boolean(form.value![key])]))
-    const saved = await write('/business/procurement-rules/', { boss_purchase_amount, boss_purchase_days, boss_payment_amount, boss_sale_amount, boss_sale_margin, boss_overdue_ship, stock_review_amount, verify_new_accounts, ...switches, second_approval_amount, invoice_match, invoice_tolerance, reserve_lead_days, payment_separation_amount, remittance_keywords: keywords }, requestKey())
+    const saved = await write('/business/procurement-rules/', { boss_purchase_amount, boss_purchase_days, boss_payment_amount, boss_sale_amount, boss_sale_margin, boss_overdue_ship, stock_review_amount, verify_new_accounts, ...switches, second_approval_amount, invoice_match, invoice_tolerance, reserve_lead_days, payment_separation_amount, remittance_keywords: keywords, approval_flows }, requestKey())
     show(saved)
     ElMessage.success('规则已保存。')
   } catch (e) { ElMessage.error(message(e)) }
@@ -81,6 +86,13 @@ onMounted(load)
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <form v-if="form" :key="version" class="settings-page" @submit.prevent="save">
       <p class="muted rules-lead">打开要用的，填上金额，保存后对新的单据生效。{{ form.editable ? '' : '仅管理员和总经理可修改。' }}</p>
+
+      <ApprovalFlowDesigner
+        v-if="flowMeta.length"
+        v-model="form.approval_flows"
+        :meta="flowMeta"
+        :editable="Boolean(form.editable)"
+      />
 
       <section class="panel">
         <h2>要总经理批准</h2>

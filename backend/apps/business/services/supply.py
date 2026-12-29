@@ -15,6 +15,7 @@ from apps.core.api import Conflict
 from apps.core.models import AuditLog, CodeRule
 from apps.core.periods import check_dates
 from apps.core.permissions import (
+    BUSINESS_FINANCE,
     BUSINESS_MANAGERS,
     BUSINESS_PURCHASE_APPROVERS,
     PURCHASE_APPROVERS,
@@ -27,10 +28,10 @@ from apps.core.permissions import (
 )
 
 from ..models import BOMLine, Entry, Partner, Project, PurchaseLine, PurchaseOrder, StockMove
-from . import buy_kinds
+from . import approval_flows, buy_kinds
 from .approval import independent_approval
 from .bom import ItemSupply, allocation, check_line_limit, demand, issued, shortage
-from .boss_approval import BOSS, exceeded, purchase_line, purchase_reason, stand_in
+from .boss_approval import BOSS, exceeded, nearby, purchase_line, purchase_reason, stand_in
 from .common import (
     ZERO,
     audit,
@@ -707,11 +708,37 @@ def submit(actor, key, purchase_id, data, *, notify=True):
         purchase.status = 'submitted'
         purchase.first_approved_by, purchase.first_approved_at = None, None
         save(purchase, user)
-        approvers = wecom.users_with_roles(BUSINESS_PURCHASE_APPROVERS, exclude_ids={user.pk}) if notify else []
+        amount = total(purchase)
+        boss_line = purchase_line(purchase, amount)
+        nearby_sum = amount + sum((val for _, val in nearby(purchase)), ZERO)
+        applicants = purchase_applicants(purchase)
+        inst = approval_flows.start(
+            user,
+            'purchase',
+            f'purchaseorder:{purchase.pk}',
+            amount=amount,
+            nearby_amount=nearby_sum,
+            project=purchase.project,
+            exclude_user_ids=applicants,
+            force_boss=boss_line is not None,
+        )
+        if inst is not None:
+            approvers = (
+                [
+                    u.pk
+                    for u in approval_flows.current_step_users(
+                        inst, project=purchase.project, exclude_user_ids=applicants
+                    )
+                ]
+                if notify
+                else []
+            )
+        else:
+            approvers = wecom.users_with_roles(BUSINESS_PURCHASE_APPROVERS, exclude_ids={user.pk}) if notify else []
         wecom.notify_on_commit(
             approvers,
             f'待审批采购单：{purchase.code}',
-            f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{total(purchase):.2f}\n提交人：{user.display_name or user.username}',
+            f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{amount:.2f}\n提交人：{user.display_name or user.username}',
             f'/purchases?focus={purchase.pk}',
             in_chat=True,
         )
@@ -768,39 +795,78 @@ def approve(actor, key, purchase_id, data, *, override=False):
         amount = total(purchase)
         tier = second_approval_line(amount)
         second_exception = False
-        # 超过总经理审批金额：总经理（或写明原因的管理员）批过才算批准，其他审批人批的只算一级审批。
-        boss_line = purchase_line(purchase, amount)
-        agreed = boss_line is None or stand_in(user, reason)
-        first = purchase.first_approved_by_id is None
-        if not first and not agreed:
-            raise PermissionDenied(f'{purchase_reason(purchase, amount, boss_line)}，须由总经理批准。')
-        if first and (tier is not None or not agreed):
-            # 第一位审批人只做一级审批，单据仍待批准，交总经理或经理终审。
-            purchase.first_approved_by, purchase.first_approved_at = user, timezone.now()
-            save(purchase, user)
-            finals = wecom.users_with_roles(BUSINESS_MANAGERS if agreed else BOSS, exclude_ids={user.pk})
-            line, label = (tier, '达到二级审批线') if agreed else (boss_line, '超过总经理审批金额')
-            wecom.notify_on_commit(
-                finals,
-                f'采购单待终审：{purchase.code}',
-                f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{amount:.2f}（{label} ¥{line:.2f}）\n一级审批：{user.display_name or user.username}',
-                f'/purchases?focus={purchase.pk}',
-            )
-            return audit(
+        inst = approval_flows.active_instance(f'purchaseorder:{purchase.pk}')
+        if inst is not None and inst.status == 'pending':
+            applicants = purchase_applicants(purchase)
+            ok, err = approval_flows.can_approve(user, inst, project=purchase.project, exclude_user_ids=applicants)
+            if not ok:
+                raise PermissionDenied(err)
+            all_done, _, nxt, next_user_ids = approval_flows.advance(
                 user,
-                'purchase.approve_first',
-                purchase,
-                reason=reason or '一级审批',
-                tier=None if tier is None else str(tier),
-                amount=str(amount),
-                boss_approved=agreed and (boss_line is not None or None),
-                over_budget=override,
-                self_approval=self_approval,
-                price_overruns=overruns,
-                budget_check=report,
+                inst,
+                note=reason or '批准采购',
+                project=purchase.project,
+                exclude_user_ids=applicants,
             )
-        if tier is not None:
-            second_exception = check_second_approver(user, purchase, reason)
+            if not all_done:
+                if purchase.first_approved_by_id is None:
+                    purchase.first_approved_by, purchase.first_approved_at = user, timezone.now()
+                    save(purchase, user)
+                step_label = nxt['label'] if nxt else '下一级审批'
+                wecom.notify_on_commit(
+                    next_user_ids,
+                    f'采购单待「{step_label}」：{purchase.code}',
+                    f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{amount:.2f}\n前序审批：{user.display_name or user.username}',
+                    f'/purchases?focus={purchase.pk}',
+                    in_chat=True,
+                )
+                return audit(
+                    user,
+                    'purchase.approve_first',
+                    purchase,
+                    reason=reason or f'审批通过，转交{step_label}',
+                    tier=None if tier is None else str(tier),
+                    amount=str(amount),
+                    boss_approved=stand_in(user, reason) and (purchase_line(purchase, amount) is not None or None),
+                    over_budget=override,
+                    self_approval=self_approval,
+                    price_overruns=overruns,
+                    budget_check=report,
+                )
+        else:
+            # 超过总经理审批金额：总经理（或写明原因的管理员）批过才算批准，其他审批人批的只算一级审批。
+            boss_line = purchase_line(purchase, amount)
+            agreed = boss_line is None or stand_in(user, reason)
+            first = purchase.first_approved_by_id is None
+            if not first and not agreed:
+                raise PermissionDenied(f'{purchase_reason(purchase, amount, boss_line)}，须由总经理批准。')
+            if first and (tier is not None or not agreed):
+                # 第一位审批人只做一级审批，单据仍待批准，交总经理或经理终审。
+                purchase.first_approved_by, purchase.first_approved_at = user, timezone.now()
+                save(purchase, user)
+                finals = wecom.users_with_roles(BUSINESS_MANAGERS if agreed else BOSS, exclude_ids={user.pk})
+                line, label = (tier, '达到二级审批线') if agreed else (boss_line, '超过总经理审批金额')
+                wecom.notify_on_commit(
+                    finals,
+                    f'采购单待终审：{purchase.code}',
+                    f'项目：{purchase.project.name}\n供应商：{purchase.supplier.name}\n含税合计：¥{amount:.2f}（{label} ¥{line:.2f}）\n一级审批：{user.display_name or user.username}',
+                    f'/purchases?focus={purchase.pk}',
+                )
+                return audit(
+                    user,
+                    'purchase.approve_first',
+                    purchase,
+                    reason=reason or '一级审批',
+                    tier=None if tier is None else str(tier),
+                    amount=str(amount),
+                    boss_approved=agreed and (boss_line is not None or None),
+                    over_budget=override,
+                    self_approval=self_approval,
+                    price_overruns=overruns,
+                    budget_check=report,
+                )
+            if tier is not None:
+                second_exception = check_second_approver(user, purchase, reason)
         reason = reason or '批准采购'
         # 反审过的采购单已有一条作废的应付（一单一条）：重新批准时沿用它，按新金额重新起算。
         entry = Entry.objects.select_for_update().filter(purchase=purchase).first()
@@ -844,7 +910,9 @@ def approve(actor, key, purchase_id, data, *, override=False):
         )
 
     operation = 'purchase.approve_over_budget' if override else 'purchase.approve'
-    return purchase_action(actor, key, operation, purchase_id, data, BUSINESS_PURCHASE_APPROVERS, execute)
+    has_custom = approval_flows.active_instance(f'purchaseorder:{purchase_id}') is not None
+    allowed_roles = (BUSINESS_PURCHASE_APPROVERS | BUSINESS_FINANCE) if has_custom else BUSINESS_PURCHASE_APPROVERS
+    return purchase_action(actor, key, operation, purchase_id, data, allowed_roles, execute)
 
 
 def _cancel_requested(data):
@@ -1174,9 +1242,16 @@ def reject(actor, key, purchase_id, data):
         state(purchase, {'submitted'})
         require_no_request(purchase)
         reason = text(data, 'reason')
-        self_approval = independent_approval(user, purchase_applicants(purchase), reason)
+        applicants = purchase_applicants(purchase)
+        self_approval = independent_approval(user, applicants, reason)
+        inst = approval_flows.active_instance(f'purchaseorder:{purchase.pk}')
+        if inst is not None and inst.status == 'pending':
+            ok, err = approval_flows.can_approve(user, inst, project=purchase.project, exclude_user_ids=applicants)
+            if not ok:
+                raise PermissionDenied(err)
         purchase.status = 'draft'
         save(purchase, user)
+        approval_flows.close(user, f'purchaseorder:{purchase.pk}', status='rejected', note=reason)
         if purchase.created_by_id and purchase.created_by_id != user.pk:
             wecom.notify_on_commit(
                 [purchase.created_by_id],
@@ -1186,7 +1261,9 @@ def reject(actor, key, purchase_id, data):
             )
         return audit(user, 'purchase.reject', purchase, reason=reason, self_approval=self_approval)
 
-    return purchase_action(actor, key, 'purchase.reject', purchase_id, data, BUSINESS_PURCHASE_APPROVERS, execute)
+    has_custom = approval_flows.active_instance(f'purchaseorder:{purchase_id}') is not None
+    allowed_roles = (BUSINESS_PURCHASE_APPROVERS | BUSINESS_FINANCE) if has_custom else BUSINESS_PURCHASE_APPROVERS
+    return purchase_action(actor, key, 'purchase.reject', purchase_id, data, allowed_roles, execute)
 
 
 def locked_lines(purchase):
