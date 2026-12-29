@@ -87,14 +87,15 @@ class BusinessFixtures:
         return fixture
 
     def reconciliation_data(self, entry, *, prepayment=False):
-        """Explicitly prepare authorization through the same API used by finance."""
+        """Explicitly prepare authorization through the same API: purchase entries go through purchasing first."""
         from apps.business.services.finance import balance
 
         entry = Entry.objects.get(pk=entry.pk if isinstance(entry, Entry) else entry)
         remaining = balance(entry)
         kind = 'refund' if remaining < 0 else 'prepayment' if prepayment else 'settlement'
+        creator = 'purchase_manager' if entry.purchase_id else 'finance'
         result = self.post(
-            'finance',
+            creator,
             'reconciliations/',
             {
                 'entry': entry.pk,
@@ -143,11 +144,16 @@ class BusinessFixtures:
         return response.data
 
     def check_month(self, month, supplier=None):
-        """采购完成供应商月度对账：财务确认月结的前提。"""
+        """采购发起供应商月度对账并经采购经理复核通过：财务确认月结的前提。"""
         path, pk = 'reconciliations/supplier-monthly/', (supplier or self.supplier).pk
         row = next(row for row in self.get('purchaser', path, {'month': month})['rows'] if row['supplier'] == pk)
         data = {'supplier': pk, 'month': month, 'expected_snapshot': row['check_hash'], 'reason': '发票次月开具'}
-        return self.post('purchaser', path + 'check/', data)
+        self.post('purchaser', path + 'check/', data)
+        return self.post(
+            'purchase_manager',
+            path + 'review/',
+            {'supplier': pk, 'month': month, 'expected_snapshot': row['check_hash'], 'reason': '采购经理复核通过'},
+        )
 
     def active_project(self, amount='10000.00', equipment=1, warranty=12):
         # 销售单由总经理建立并签约，签约时指定项目经理负责执行项目；项目经理不经手销售单。

@@ -356,7 +356,7 @@ class ReconcileChatTests(Fixtures, TestCase):
             {'lines': [{'line': po.lines.get().pk, 'quantity': '2'}]},
         )
         rec = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': po.entry.pk,

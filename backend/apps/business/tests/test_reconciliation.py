@@ -207,8 +207,9 @@ class ReconciliationTests(BusinessFixtures, TestCase):
         self.assertTrue(reconciliation.current(statement))
 
     def statement(self, entry, amount='500', kind='settlement', counterparty=None, confirm=True):
+        creator = 'purchase_manager' if entry.purchase_id else 'finance'
         result = self.request(
-            'finance',
+            creator,
             'reconciliations/',
             {
                 'entry': entry.pk,
@@ -304,7 +305,7 @@ class ReconciliationTests(BusinessFixtures, TestCase):
     def test_prepayment_requires_contract_basis_and_manager_confirmation(self):
         entry = self.purchase_entry(receive=False)
         self.request(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,
@@ -316,7 +317,7 @@ class ReconciliationTests(BusinessFixtures, TestCase):
             409,
         )
         self.request(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,
@@ -333,6 +334,108 @@ class ReconciliationTests(BusinessFixtures, TestCase):
         self.pay(entry, '201', statement, status=409)
         self.pay(entry, '200', statement)
 
+    def test_supplier_reconciliation_requires_purchase_manager_review_before_finance_or_manager(self):
+        from apps.business.services import approval_progress
+        from apps.business.services.chat import approvals as chat_approvals
+
+        entry = self.purchase_entry()
+        customer_entry = self.project.entries.get(kind='receivable')
+        customer_rec = self.statement(customer_entry, amount='100', confirm=False)
+
+        # 财务与纯管理员不能直接发起供应商对账。
+        payload = {
+            'entry': entry.pk,
+            'kind': 'settlement',
+            'approved_amount': '500',
+            'counterparty_balance': '500',
+            'basis': '到货结算',
+            'reason': '采购发起对账',
+        }
+        for bad_role in ('finance', 'admin'):
+            self.request(bad_role, 'reconciliations/', payload, 403)
+
+        # 采购员读取本单对账信息并由采购员发起对账，进入 pm_review；仓管与财务不可读采购侧专用入口。
+        self.assertEqual(
+            self.clients['warehouse']
+            .get(f'/api/business/purchases/{entry.purchase_id}/reconciliation-info/')
+            .status_code,
+            403,
+        )
+        self.assertEqual(
+            self.clients['finance']
+            .get(f'/api/business/purchases/{entry.purchase_id}/reconciliation-info/')
+            .status_code,
+            403,
+        )
+        info = self.clients['purchaser'].get(f'/api/business/purchases/{entry.purchase_id}/reconciliation-info/').data
+        self.assertEqual((info['id'], info['balance']), (entry.pk, '500.00'))
+
+        created = self.request('purchaser', 'reconciliations/', payload, 201)
+        self.assertEqual(created['status'], 'pm_review')
+        self.assertTrue(created['is_supplier'])
+        # 采购角色列表仅见供应商对账，绝不泄露客户对账。
+        for role in ('purchaser', 'purchase_manager'):
+            ids = {row['id'] for row in self.clients[role].get('/api/business/reconciliations/').data['results']}
+            self.assertIn(created['id'], ids)
+            self.assertNotIn(customer_rec, ids)
+            self.assertEqual(self.clients[role].get(f'/api/business/reconciliations/{customer_rec}/').status_code, 404)
+
+        # 待采购经理复核阶段：财务不可确认、非采购经理不可复核、工作台/审批进度/企微卡片仅向采购经理推送。
+        self.request('finance', f'reconciliations/{created["id"]}/confirm/', {'reason': '越过采购经理'}, 409)
+        for bad_role in ('purchaser', 'finance', 'admin', 'manager'):
+            self.request(bad_role, f'reconciliations/{created["id"]}/pm-review/', {'reason': '越权复核'}, 403)
+        pm_wb = self.clients['purchase_manager'].get('/api/business/workbench/').data
+        self.assertIn(created['id'], [row['id'] for row in pm_wb['pm_reconciliations']['results']])
+        self.assertNotIn('pm_reconciliations', self.clients['admin'].get('/api/business/workbench/').data)
+        fin_recs = (
+            self.clients['finance'].get('/api/business/workbench/').data.get('reconciliations', {}).get('results', [])
+        )
+        self.assertNotIn(created['id'], [row['id'] for row in fin_recs])
+
+        progress = approval_progress.mine(self.users['purchase_manager'])['results']
+        rec_progress = next(row for row in progress if row['key'] == f'reconciliation:{created["id"]}')
+        self.assertTrue(rec_progress['waiting_on_me'])
+        self.assertEqual(rec_progress['current_step'], '采购经理复核')
+        self.assertTrue(rec_progress['current_actors'])
+
+        chat_approvals.ready(self.users['purchase_manager'], timezone.localtime())
+        from apps.business.models import ChatItem
+
+        self.assertTrue(
+            ChatItem.objects.filter(
+                user=self.users['purchase_manager'], kind='pm_reconcile', key=f'pm_reconcile:{created["id"]}'
+            ).exists()
+        )
+
+        # 采购经理复核通过后进入 draft，财务才能最终确认并付款。
+        reviewed = self.request(
+            'purchase_manager', f'reconciliations/{created["id"]}/pm-review/', {'reason': '核对无误'}
+        )
+        self.assertEqual(reviewed['status'], 'draft')
+        self.assertEqual(reviewed['pm_review_note'], '核对无误')
+        self.request('finance', f'reconciliations/{created["id"]}/confirm/', {'reason': '财务终确'})
+        self.pay(entry, '500', created['id'])
+
+        # 预付款核准同样必经采购经理复核再交项目经理确认。
+        prep_entry = self.purchase_entry(receive=False)
+        prep = self.request(
+            'purchaser',
+            'reconciliations/',
+            {
+                'entry': prep_entry.pk,
+                'kind': 'prepayment',
+                'approved_amount': '100',
+                'counterparty_balance': '500',
+                'basis': '合同预付20%',
+                'reason': '采购申请预付',
+            },
+            201,
+        )
+        self.assertEqual(prep['status'], 'pm_review')
+        self.request('manager', f'reconciliations/{prep["id"]}/confirm/', {'reason': '未复核不能核准'}, 409)
+        self.request('purchase_manager', f'reconciliations/{prep["id"]}/pm-review/', {'reason': '同意预付'})
+        self.request('manager', f'reconciliations/{prep["id"]}/confirm/', {'reason': '经理核准预付'})
+
     def test_partial_receipt_allowance_is_checked_on_application_without_side_effects(self):
         entry = self.purchase_entry(receive=False)
         self.post(
@@ -343,7 +446,7 @@ class ReconciliationTests(BusinessFixtures, TestCase):
         counts = (ActionReceipt.objects.count(), AuditLog.objects.count())
         counters = list(CodeRule.objects.order_by('pk').values('key', 'counter'))
         result = self.request(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,
@@ -382,7 +485,7 @@ class ReconciliationTests(BusinessFixtures, TestCase):
         for month in ['2026-13', '9999-01']:
             with self.subTest(month=month):
                 result = self.request(
-                    'finance',
+                    'purchase_manager',
                     'reconciliations/',
                     {
                         'entry': entry.pk,
@@ -810,10 +913,8 @@ class ReconciliationTests(BusinessFixtures, TestCase):
             self.assertEqual(self.clients[role].get('/api/business/bank-records/').status_code, 403)
         for role in [
             'sales_manager',
-            'purchaser',
             'warehouse',
             'member',
-            'purchase_manager',
             'mechanical_engineer',
             'electrical_engineer',
         ]:
@@ -1664,7 +1765,8 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
                 HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
             )
             self.assertEqual(confirm_resp.status_code, 403)
-            self.assertEqual(client.get('/api/business/reconciliations/').status_code, 403)
+            # 采购岗位仅可见供应商对账单，不可见客户应收对账单。
+            self.assertEqual(client.get('/api/business/reconciliations/').status_code, 200)
 
         # 仓管、销售经理、普通成员均不可读供应商月度对账
         for role in ('warehouse', 'sales_manager', 'member'):
@@ -1852,7 +1954,7 @@ class DomainReconciliationTests(BusinessFixtures, TestCase):
         )
         po_adv = self.purchase(project, price='100', qty='5')
         prep = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': po_adv.entry.pk,
@@ -2046,7 +2148,7 @@ class BankAutoMatchTests(BusinessFixtures, TestCase):
             {'received_date': TODAY, 'lines': [{'line': po.lines.get().pk, 'quantity': '3'}]},
         )
         rec = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': po.entry.pk,

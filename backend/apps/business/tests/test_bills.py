@@ -196,7 +196,7 @@ class AcceptanceBillTests(BusinessFixtures, TestCase):
         )
         entry = Entry.objects.get(purchase_id=po['id'], kind='payable')
         rec = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,

@@ -5,13 +5,22 @@ from decimal import Decimal
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
-from apps.core.permissions import BUSINESS_FINANCE, BUSINESS_MANAGERS, FINANCE, require_role
+from apps.core.permissions import (
+    BUSINESS_FINANCE,
+    BUSINESS_MANAGERS,
+    BUSINESS_PURCHASE_MANAGER,
+    FINANCE,
+    PURCHASE_ROLES,
+    has_role,
+    require_role,
+)
 
 from ..models import Document, Entry, Reconciliation
+from . import buy_kinds
 from .approval import independent_approval
 from .common import ZERO, audit, fields, lookup, number, price_text, project_action, rounded, save, text
 from .procurement_rules import invoice_match
@@ -25,7 +34,12 @@ def signed_number(value, key):
 
 def with_snapshot_sources(queryset):
     return queryset.select_related(
-        'entry__project__customer', 'entry__project__sale', 'entry__purchase__supplier', 'confirmed_by'
+        'entry__project__customer',
+        'entry__project__sale',
+        'entry__purchase__supplier',
+        'created_by',
+        'pm_reviewed_by',
+        'confirmed_by',
     ).prefetch_related(
         'payments',
         'entry__payments',
@@ -216,9 +230,13 @@ def require_purchasing_check(purchase, month):
         )
 
 
-def create(actor, key, data, *, prepared=None):
-    """prepared: a snapshot the caller already took for this entry's settlement under the same locks."""
+def create(actor, key, data, *, prepared=None, from_monthly=None):
+    """prepared: a snapshot the caller already took for this entry's settlement under the same locks.
+    from_monthly: already PM-reviewed SupplierStatement passed internally by monthly.confirm.
+    """
     entry = lookup(Entry, data.get('entry'), 'entry')
+    is_supplier = bool(entry.purchase_id)
+    create_roles = FINANCE if (not is_supplier or from_monthly is not None) else PURCHASE_ROLES
 
     def execute(user, project):
         fields(
@@ -238,6 +256,8 @@ def create(actor, key, data, *, prepared=None):
         if project.status == 'closed':
             raise Conflict('项目已结项，请先重新打开。')
         source = Entry.objects.select_for_update().get(pk=entry.pk)
+        if is_supplier and from_monthly is None:
+            buy_kinds.require_purchase(user, source.purchase)
         kind = data.get('kind', 'settlement')
         month = text(data, 'settlement_month', default='', maximum=7)
         if month:
@@ -269,16 +289,41 @@ def create(actor, key, data, *, prepared=None):
         if kind == 'prepayment' and not basis:
             raise ValidationError({'basis': '请填写合同编号、预付条款及比例或金额依据。'})
         CodeRule.objects.get_or_create(key='reconciliation', defaults={'prefix': 'DZ'})
+        if is_supplier:
+            if from_monthly is not None:
+                init_status = 'draft'
+                pm_by = from_monthly.reviewed_by or from_monthly.created_by
+                pm_at = from_monthly.reviewed_at or from_monthly.created_at
+                pm_note = from_monthly.review_note or '月度对账已由采购经理复核'
+            elif has_role(user, BUSINESS_PURCHASE_MANAGER):
+                init_status = 'draft'
+                pm_by = user
+                pm_at = timezone.now()
+                pm_note = '采购经理发起并复核'
+            else:
+                init_status = 'pm_review'
+                pm_by = None
+                pm_at = None
+                pm_note = ''
+        else:
+            init_status = 'draft'
+            pm_by = None
+            pm_at = None
+            pm_note = ''
         statement = Reconciliation(
             code=CodeRule.generate_code('reconciliation', custom=text(data, 'code', default='', maximum=30)),
             entry=source,
             kind=kind,
+            status=init_status,
             settlement_month=month,
             counterparty_balance=signed_number(data.get('counterparty_balance'), 'counterparty_balance'),
             approved_amount=number(data.get('approved_amount'), 'approved_amount', positive=True),
             basis=basis,
             document=doc,
             reason=text(data, 'reason', default='') or '发起对账',
+            pm_reviewed_by=pm_by,
+            pm_reviewed_at=pm_at,
+            pm_review_note=pm_note,
         )
         # snapshot() reads only the entry facts and this statement's kind/month; a new statement owns no payments
         # yet, so taking it before the insert gives the same result and avoids a second full_clean and UPDATE.
@@ -294,9 +339,65 @@ def create(actor, key, data, *, prepared=None):
         if (kind == 'refund') != (remaining < 0) or remaining == 0:
             raise Conflict('请按当前待收付或待退款余额选择对账类型。')
         check_allowance(statement)
-        return audit(user, 'reconciliation.create', statement)
+        return {
+            **audit(user, 'reconciliation.create', statement, status=statement.status),
+            'status': statement.status,
+            'is_supplier': bool(statement.entry.purchase_id),
+        }
 
-    return project_action(actor, key, 'reconciliation.create', entry.project_id, data, FINANCE, execute)
+    if is_supplier and from_monthly is None and not has_role(actor, PURCHASE_ROLES):
+        raise PermissionDenied(
+            '供应商对账（含结算、退款与预付款申请）须由采购员或采购经理发起，先经采购经理复核后再流转至财务/经理确认。'
+        )
+    return project_action(actor, key, 'reconciliation.create', entry.project_id, data, create_roles, execute)
+
+
+def pm_review(actor, key, statement_id, data):
+    """采购经理前置复核采购员发起的供应商对账单（结算、退款、预付款核准），通过后才流转至财务/经理确认。"""
+    initial = lookup(Reconciliation, statement_id)
+
+    def execute(user, project):
+        fields(data, {'reason'})
+        Entry.objects.select_for_update().get(pk=initial.entry_id)
+        statement = (
+            Reconciliation.objects.select_for_update(of=('self',))
+            .select_related('entry__project', 'entry__purchase')
+            .get(pk=initial.pk)
+        )
+        if not statement.entry.purchase_id:
+            raise Conflict('仅供应商对账单需要采购经理复核。')
+        if statement.status != 'pm_review':
+            raise Conflict('此对账单不处于待采购经理复核状态，请刷新。')
+        if statement.kind == 'settlement':
+            require_purchasing_check(statement.entry.purchase, statement.settlement_month)
+        if not current(statement):
+            raise Conflict('原单据、收退货或资金流水已变化，请作废后重新生成对账单。')
+        if difference(statement) != 0:
+            raise Conflict('对账差异未解决，请先更正原业务或对方账单后重新生成。')
+        check_allowance(statement)
+        if project.status == 'closed':
+            raise Conflict('项目已结项，请先重新打开。')
+        note = text(data, 'reason', default='') or '采购经理复核通过'
+        statement.status = 'draft'
+        statement.pm_reviewed_by = user
+        statement.pm_reviewed_at = timezone.now()
+        statement.pm_review_note = note
+        save(statement, user)
+        return {
+            **audit(user, 'reconciliation.pm_review', statement, reason=note),
+            'status': statement.status,
+            'pm_review_note': statement.pm_review_note,
+        }
+
+    return project_action(
+        actor,
+        key,
+        'reconciliation.pm_review',
+        initial.entry.project_id,
+        {'id': initial.pk, 'data': data},
+        BUSINESS_PURCHASE_MANAGER,
+        execute,
+    )
 
 
 def action(actor, key, statement_id, data, *, void=False, checked=False):
@@ -311,13 +412,23 @@ def action(actor, key, statement_id, data, *, void=False, checked=False):
             .select_related('entry__project', 'entry__purchase')
             .get(pk=initial.pk)
         )
-        # 作废是纠错动作，原因必填；确认对账说明选填，但管理员确认本人发起的预付款核准仍须写明例外原因。
+        # 作废是纠错动作，原因必填；确认对账说明选填，但预付款核准仍遵守申请人分离。
         reason = text(data, 'reason') if void else text(data, 'reason', default='')
         self_approval = False
-        if statement.status == 'void' or (not void and statement.status != 'draft'):
+        if statement.status == 'void':
+            raise Conflict('此对账单已处理，请刷新。')
+        if not void and statement.status == 'pm_review':
+            raise Conflict('该供应商对账单尚待采购经理复核，请先由采购经理复核通过后再确认。')
+        if not void and statement.status != 'draft':
             raise Conflict('此对账单已处理，请刷新。')
         if void:
-            require_role(user, FINANCE)
+            if statement.status == 'pm_review':
+                is_pm = has_role(user, BUSINESS_PURCHASE_MANAGER)
+                is_owner = has_role(user, PURCHASE_ROLES) and statement.created_by_id == user.pk
+                if not (is_pm or is_owner):
+                    raise PermissionDenied('待采购经理复核的供应商对账单仅限采购经理退回或发起采购员撤回。')
+            else:
+                require_role(user, FINANCE)
             statement.status, statement.void_reason = 'void', reason
         else:
             require_role(user, BUSINESS_MANAGERS if statement.kind == 'prepayment' else BUSINESS_FINANCE)
@@ -349,13 +460,14 @@ def action(actor, key, statement_id, data, *, void=False, checked=False):
             self_approval=self_approval,
         )
 
+    void_roles = (FINANCE | PURCHASE_ROLES) if initial.status == 'pm_review' else FINANCE
     return project_action(
         actor,
         key,
         'reconciliation.void' if void else 'reconciliation.confirm',
         initial.entry.project_id,
         {'id': initial.pk, 'data': data},
-        BUSINESS_MANAGERS if initial.kind == 'prepayment' and not void else (FINANCE if void else BUSINESS_FINANCE),
+        BUSINESS_MANAGERS if initial.kind == 'prepayment' and not void else (void_roles if void else BUSINESS_FINANCE),
         execute,
         # 补库采购的预付款核准属于采购业务：经理可在公共备库项目办理，不借此维护备库项目或读取其成本。
         stock_pool=True if initial.kind == 'prepayment' and not void else None,

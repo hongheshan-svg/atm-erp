@@ -369,7 +369,7 @@ class ProgressTests(BusinessFixtures, TestCase):
         purchase = BusinessFixtures.purchase(self, self.project)
         entry = Entry.objects.get(purchase=purchase)
         statement = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,

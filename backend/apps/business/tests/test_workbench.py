@@ -166,7 +166,7 @@ class WorkbenchTests(BusinessFixtures, TestCase):
 
         entry = self.purchase(self.project).entry
         statement = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,

@@ -90,7 +90,7 @@ describe('列表创建入口', () => {
     vi.mocked(actionNames).mockClear()
     const first = view()
     expect(first).toEqual({ width: 180, rows: [
-      ['登记收付款', undefined, ['advance:生成对账单/申请预付款核准', reference]],
+      ['登记收付款', undefined, [reference]],
       [undefined, undefined, ['correct:取消费用', reference]],
     ] })
     expect(view()).toEqual(first)

@@ -1,6 +1,7 @@
 import { codeField } from './shared'
 import { documentReverser, requestReversalCommand, reverseReceiptsCommand, reviewCommand } from './document-reversal'
 import { flowCommand } from './doc-flow'
+import { reconciliationCommand } from './settlement'
 import { materialDetails, warehouseLines } from './warehouse-lines'
 import { item } from './shared'
 import { project } from './shared'
@@ -56,7 +57,7 @@ export const purchaseFields = (): Field[] => [
   rows('lines', '采购明细', [item(), { ...qty, numeric: { scale: 3, min: 0.001 } }, price, { ...date('due_date', '明细交期'), optional: true }, t('remark', '备注', true), costReason()]),
 ]
 import { all, read } from '../api'
-import { purchaseApprover } from '../session'
+import { BUYER_ROLES, can, purchaseApprover } from '../session'
 import { contractReader, money } from '../session'
 import { money as formatMoney } from '../utils/money'
 import { quantityText } from '../utils/quantity'
@@ -151,6 +152,8 @@ export async function createCommand(resource: string, projectId?: number): Promi
   }
 }
 const canEditPurchase = (r: Row) => buyer() && r.can_edit_purchase !== false
+// 供应商单笔对账与预付款核准限采购业务岗位（标准/非标/通用采购员、采购经理），不含纯系统管理员。
+const canSupplierReconcile = (r: Row) => can([...BUYER_ROLES, 'purchase_manager']) && r.can_edit_purchase !== false
 // 草稿、待审批单的修改、提交、整单作废只给建单人和采购审批岗位；其他采购员只能查看。
 const canEditDraft = (r: Row) => canEditPurchase(r) && r.can_edit_draft !== false
 const canReadContract = (r: Row) => contractReader() && r.can_read_contract !== false
@@ -193,6 +196,7 @@ export function actionNames(resource: string, r: Row): string[] {
     // 已批准采购改单价（只限尚未收货的明细）和补充说明不用反审：前者同步应付、调高由审批人办理，后者不影响金额。
     if (editable && readableMoney && ['approved', 'partial'].includes(r.status)) a.push('变更单价')
     if (editable && ['approved', 'partial', 'received'].includes(r.status)) a.push('补充说明')
+    if (canSupplierReconcile(r) && ['approved', 'partial', 'received'].includes(r.status)) a.push('发起供应商对账', '申请预付款核准')
     if (editable && r.project && r.status !== 'cancelled') a.push('变更原因')
     if (warehouse() && r.lines?.some((l: Row) => Number(l.pending_quantity) > 0)) a.push('隔离品合格入库', '隔离品退回供应商')
     if (canEditDraft(r) && r.status === 'draft') a.push('作废采购')
@@ -251,6 +255,14 @@ export async function contractInfoCommand(id: string | number): Promise<Command>
   }
 }
 export async function actionCommand(resource: string, r: Row, name: string): Promise<Command> {
+  if (name === '发起供应商对账' || name === '申请预付款核准') {
+    const prepayment = name === '申请预付款核准'
+    const info = await read(`${endpoint(resource)}${r.id}/reconciliation-info/`)
+    if (!info?.id) return { title: name, subject: r.code, path: '/business/reconciliations/', fields: [], blocked: '该采购单尚未生成有效应付，请刷新。' }
+    if (!prepayment && Number(info.balance) === 0) return { title: name, subject: r.code, path: '/business/reconciliations/', fields: [], blocked: '该采购单当前待结算余额为 0，无需发起对账。' }
+    if (prepayment && Number(info.balance) <= 0) return { title: name, subject: r.code, path: '/business/reconciliations/', fields: [], blocked: '该采购单当前没有可申请预付的待付余额。' }
+    return reconciliationCommand(info, prepayment)
+  }
   if (name === '修改合同信息') return contractInfoCommand(r.id)
   if (['申请修改', '处理修改申请', '查看修改申请'].includes(name)) {
     const detail = await read(`${endpoint(resource)}${r.id}/`)

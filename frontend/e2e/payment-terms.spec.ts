@@ -100,13 +100,30 @@ test('供应商月结默认值带入采购，跨月收货显示各自到期金�
   } else await month.fill('2026-08')
   await page.getByRole('button', { name: '查询月度对账', exact: true }).click()
   await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('期初 200.00')
-  // 采购先完成对账（不用等发票），财务才有「确认月度对账」。
+  // 纯管理员无权代做供应商对账或确认月度对账；采购经理提交对账并复核通过后，财务确认月度对账。
+  await expect(page.getByRole('button', { name: '对账', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: '对账', exact: true }).click()
-  await submitDialog(page, 'business/reconciliations/supplier-monthly/check/')
-  await expect(page.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('对账金额已确认，还有 500.00 元没有收到发票')
-  // 纯管理员无权确认月度对账，切财务账号确认月度对账。
-  await expect(page.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
+  const pmUser = `paypm_${Date.now()}`, pmPass = 'PayTerms-PM-2026!'
+  await api(page, 'auth/users/', { username: pmUser, display_name: '月结验收采购经理', roles: ['purchase_manager'], password: pmPass }, 201)
+  const pmPage = await session(pmUser, pmPass)
+  await pmPage.goto('/erp/purchases?section=monthly')
+  await selectRemoteOption(pmPage.getByLabel('对账供应商', { exact: true }), { id: supplier.id, text: supplier.name })
+  const pmMonth = pmPage.getByLabel('对账月份', { exact: true })
+  if (info.project.name === 'mobile') {
+    await pmMonth.click()
+    const picker = pmPage.getByRole('dialog').filter({ has: pmPage.getByRole('grid', { name: '使用方向键与 Enter 键可选择月份' }) })
+    const year = picker.getByRole('button', { name: /^\d{4} 年$/ })
+    for (let shown = parseInt((await year.textContent())!); shown !== 2026; shown = parseInt((await year.textContent())!)) {
+      await picker.getByRole('button', { name: shown > 2026 ? '前一年' : '后一年', exact: true }).click()
+      await expect(year).toHaveText(`${shown > 2026 ? shown - 1 : shown + 1} 年`)
+    }
+    await picker.getByRole('gridcell', { name: '8 月', exact: true }).click()
+    await expect(picker).toBeHidden()
+  } else await pmMonth.fill('2026-08')
+  await pmPage.getByRole('button', { name: '查询月度对账', exact: true }).click()
+  await pmPage.getByRole('button', { name: '对账', exact: true }).click()
+  await submitDialog(pmPage, 'business/reconciliations/supplier-monthly/check/')
+  await expect(pmPage.getByRole('region', { name: '供应商月度对账', exact: true })).toContainText('对账金额已复核确认，还有 500.00 元没有收到发票')
   const adminToken = await page.evaluate(() => localStorage.getItem('access_token'))
   await approverTokens(page.request, adminToken!)
   const finPage = await session(E2E_APPROVER.username, E2E_APPROVER.password)

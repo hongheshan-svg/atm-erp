@@ -14,8 +14,10 @@ from apps.core.api import Conflict
 from apps.core.models import AuditLog
 from apps.core.permissions import (
     BUSINESS_FINANCE,
+    BUSINESS_PURCHASE_MANAGER,
     PURCHASE_MONEY_READERS,
-    SUPPLIER_CHECKERS,
+    PURCHASE_ROLES,
+    has_role,
     projects_for,
     require_role,
     scoped_project_ids,
@@ -90,7 +92,13 @@ def entry_totals(entry, month, *, excluded_statement=None):
 FACTS = ('opening', 'received', 'returned', 'paid')
 INVOICING = ('invoiced', 'uninvoiced')
 STATEMENT_MONTHS = 24
-STATEMENT_LABELS = {'pending': '未对账', 'confirmed': '已对账', 'changed': '对账后有变动'}
+STATEMENT_LABELS = {
+    'pending': '未对账',
+    'pending_review': '待采购经理复核',
+    'rejected': '采购经理已退回',
+    'confirmed': '已对账',
+    'changed': '对账后有变动',
+}
 
 
 def invoiced_totals(purchases):
@@ -210,13 +218,17 @@ def purchase_facts(month, supplier=None, kind=''):
 
 
 def confirmed_uninvoiced(supplier):
-    """[(月份, {采购单: 金额})]，从早到晚：采购已对账、供应商还没开票的金额，供应商据此开票，发票据此关联采购单。
+    """[(月份, {采购单: 金额})]，从早到晚：采购已对账且经采购经理复核、供应商还没开票的金额，供应商据此开票，发票据此关联采购单。
 
     对账后收退货有变动的月份不算；之后又退了货的，以现在还没收票的净收货为限。
     """
     statements = list(
-        SupplierStatement.objects.filter(supplier_id=supplier, void_reason='')
-        .select_related('created_by')
+        SupplierStatement.objects.filter(
+            supplier_id=supplier,
+            void_reason='',
+            review_status=SupplierStatement.ReviewStatus.APPROVED,
+        )
+        .select_related('created_by', 'reviewed_by')
         .order_by('-month')[:STATEMENT_MONTHS]
     )
     if not statements:
@@ -271,6 +283,12 @@ def statement_state(statement, totals):
             **snapshot,
             'status': 'pending',
             'status_label': STATEMENT_LABELS['pending'],
+            'review_status': '',
+            'submitted_by': '',
+            'submitted_at': None,
+            'reviewed_by': '',
+            'reviewed_at': None,
+            'review_note': '',
             'confirmed_by': '',
             'confirmed_at': None,
             'check_reason': '',
@@ -281,21 +299,35 @@ def statement_state(statement, totals):
         for key in ('opening', 'received', 'returned', 'paid_outside')
     )
     # 发票在对账之后才开，登记、作废或重开都不改变已确认的金额。
-    status = 'confirmed' if unchanged else 'changed'
-    actor = statement.created_by
+    if statement.review_status == SupplierStatement.ReviewStatus.REJECTED:
+        status = 'rejected'
+    elif statement.review_status == SupplierStatement.ReviewStatus.PENDING_REVIEW:
+        status = 'pending_review' if unchanged else 'changed'
+    else:
+        status = 'confirmed' if unchanged else 'changed'
+    submitter = statement.created_by
+    reviewer = statement.reviewed_by
+    submitted_name = (submitter.display_name or submitter.username) if submitter else ''
+    reviewed_name = (reviewer.display_name or reviewer.username) if reviewer else ''
     return {
         **snapshot,
         'status': status,
         'status_label': STATEMENT_LABELS[status],
-        'confirmed_by': (actor.display_name or actor.username) if actor else '',
-        'confirmed_at': statement.created_at.isoformat(),
+        'review_status': statement.review_status,
+        'submitted_by': submitted_name,
+        'submitted_at': statement.created_at.isoformat(),
+        'reviewed_by': reviewed_name,
+        'reviewed_at': statement.reviewed_at.isoformat() if statement.reviewed_at else None,
+        'review_note': statement.review_note,
+        'confirmed_by': reviewed_name or submitted_name,
+        'confirmed_at': (statement.reviewed_at or statement.created_at).isoformat(),
         'check_reason': statement.reason,
         'checked_uninvoiced': None if statement.uninvoiced is None else format(statement.uninvoiced, '.2f'),
     }
 
 
 def live_statements(month):
-    return SupplierStatement.objects.filter(month=month, void_reason='').select_related('created_by')
+    return SupplierStatement.objects.filter(month=month, void_reason='').select_related('created_by', 'reviewed_by')
 
 
 def order_hash(row):
@@ -313,6 +345,26 @@ def valid_orders(statement, facts):
 def _state(statement, own, both, facts, *, visible=None):
     if statement and statement.order_checks:
         valid = valid_orders(statement, facts)
+        if statement.review_status == SupplierStatement.ReviewStatus.REJECTED:
+            result = {
+                **statement_state(statement, own),
+                'status': 'rejected',
+                'status_label': STATEMENT_LABELS['rejected'],
+            }
+            if visible is not None:
+                result['checked_purchases'] = []
+            return result
+        if statement.review_status == SupplierStatement.ReviewStatus.PENDING_REVIEW:
+            status = 'changed' if len(valid) != len(statement.order_checks) else 'pending_review'
+            result = {
+                **statement_state(statement, own),
+                'status': status,
+                'status_label': STATEMENT_LABELS[status],
+            }
+            if visible is not None:
+                result['checked_purchases'] = []
+                result['pending_review_purchases'] = sorted(valid & visible)
+            return result
         status = 'confirmed' if own and len(valid) == own['orders'] else 'partial'
         if len(valid) != len(statement.order_checks):
             status = 'changed'
@@ -362,21 +414,29 @@ def kind_for(user, supplier, month, value, *, strict=False):
 
 
 def require_checked(supplier, month, kind, purchases=None):
-    """月结付款依据以采购完成对账为前提；调用前须已锁定相关项目。"""
+    """月结付款依据以采购完成对账并经采购经理复核为前提；调用前须已锁定相关项目。"""
     state = statement_of(supplier, month, kind, visible=purchases)
     status = state['status']
+    if status == 'pending_review':
+        raise Conflict(
+            f'该供应商 {month} {buy_kinds.LABELS[kind]}对账单尚待采购经理复核，请先由采购经理复核通过后再由财务确认。'
+        )
+    if status == 'rejected':
+        raise Conflict(
+            f'该供应商 {month} {buy_kinds.LABELS[kind]}对账单已被采购经理退回，请采购重新核对并经采购经理复核后再确认。'
+        )
     if purchases and 'checked_purchases' in state:
         if set(state['checked_purchases']) == purchases:
             return
-        raise Conflict('所选采购单尚未对账或对账后有变动，请采购先核对这些 PO。')
+        raise Conflict('所选采购单尚未对账或对账后有变动，请采购先核对并经采购经理复核这些 PO。')
     if status == 'partial':
         raise Conflict('本月仅部分对账，请勾选已对账的 PO 或等待采购完成其余对账。')
     if status == 'pending':
         raise Conflict(
-            f'采购尚未完成该供应商 {month} {buy_kinds.LABELS[kind]}的对账，请采购核对收货、退货并点「对账」后再确认。'
+            f'采购尚未完成该供应商 {month} {buy_kinds.LABELS[kind]}的对账，请采购核对收货、退货并经采购经理复核后再确认。'
         )
     if status == 'changed':
-        raise Conflict(f'该供应商 {month} 对账后收退货或付款有变动，请采购重新对账后再确认。')
+        raise Conflict(f'该供应商 {month} 对账后收退货或付款有变动，请采购重新对账并经采购经理复核后再确认。')
 
 
 def overview(user, month):
@@ -823,8 +883,8 @@ def selected_orders(data, report):
     return chosen
 
 
-def mark(user, supplier, month, kind, totals, reason, checks=None):
-    """登记已对账；同月同类原有标记（含分类以前合对的）作废留痕，以本次核对的金额为准。"""
+def mark(user, supplier, month, kind, totals, reason, checks=None, *, approved=False):
+    """登记对账；采购员提交后待采购经理复核，采购经理本人提交直接复核生效。同月同类原有标记作废留痕。"""
     SupplierStatement.objects.filter(supplier_id=supplier, month=month, kind__in=[kind, ''], void_reason='').update(
         void_reason='重新对账', updated_by=user, updated_at=timezone.now()
     )
@@ -836,15 +896,21 @@ def mark(user, supplier, month, kind, totals, reason, checks=None):
             order_checks=checks or {},
             **{field: totals[field] for field in (*FACTS, 'closing', 'paid_outside', 'uninvoiced')},
             reason=reason,
+            review_status=(
+                SupplierStatement.ReviewStatus.APPROVED if approved else SupplierStatement.ReviewStatus.PENDING_REVIEW
+            ),
+            reviewed_by=user if approved else None,
+            reviewed_at=timezone.now() if approved else None,
+            review_note='采购经理对账并复核' if approved else '',
         ),
         user,
     )
 
 
 def check(actor, key, data):
-    """采购核对收货、退货与供应商账单一致后完成对账，确认的金额就是供应商开票的依据。
-
-    先对账后开票，所以不看发票收没收齐。已经先到的发票在这里自动关联采购单；本身不产生付款依据。
+    """采购核对收货、退货与供应商账单一致后提交对账：
+    - 采购员提交后进入「待采购经理复核」，经采购经理复核通过后才可关联先到发票并由财务确认；
+    - 采购经理本人提交视为已过采购经理节点，直接生效并流转至财务确认。
     """
 
     def execute(user):
@@ -856,16 +922,27 @@ def check(actor, key, data):
         kind = kind_for(user, supplier, month, data.get('kind'), strict=True)
         facts = purchase_facts(month, supplier, kind)
         chosen, checks = None, {}
+        prior = live_statements(month).filter(supplier_id=supplier, kind__in=[kind, '']).order_by('-kind').first()
         if 'purchases' in data:
             report = summary(user, supplier, month, kind)
             if data.get('expected_snapshot') != report['snapshot_hash']:
                 raise Conflict('采购单明细或金额已变化，请刷新后重新勾选。')
             chosen = selected_orders(data, report)
-            prior = live_statements(month).filter(supplier_id=supplier, kind__in=[kind, '']).order_by('-kind').first()
             if prior and not prior.kind:
                 raise Conflict('旧版合并对账请先由采购经理撤销，再分批对账。')
-            valid = valid_orders(prior, facts) if prior and prior.order_checks else set()
-            if prior and not prior.order_checks and statement_of(supplier, month, kind)['status'] == 'confirmed':
+            if prior and prior.review_status == SupplierStatement.ReviewStatus.PENDING_REVIEW:
+                raise Conflict('本月已有待采购经理复核的对账单，请等待采购经理复核或先撤销后再提交。')
+            valid = (
+                valid_orders(prior, facts)
+                if prior and prior.order_checks and prior.review_status == SupplierStatement.ReviewStatus.APPROVED
+                else set()
+            )
+            if (
+                prior
+                and not prior.order_checks
+                and prior.review_status == SupplierStatement.ReviewStatus.APPROVED
+                and statement_of(supplier, month, kind)['status'] == 'confirmed'
+            ):
                 raise Conflict('本月已经完成整月对账，请刷新。')
             if valid & chosen:
                 raise Conflict('所选 PO 已有对账记录，请刷新后只勾选待对账的 PO。')
@@ -881,8 +958,11 @@ def check(actor, key, data):
         if chosen:
             cumulative = supplier_totals(facts[int(pk)] for pk in checks)[supplier]
             totals = supplier_totals(facts[pk] for pk in chosen)[supplier]
-        statement = mark(user, supplier, month, kind, cumulative if chosen else totals, reason, checks)
-        linked = link_waiting(user, supplier)
+        approved = has_role(user, BUSINESS_PURCHASE_MANAGER)
+        statement = mark(
+            user, supplier, month, kind, cumulative if chosen else totals, reason, checks, approved=approved
+        )
+        linked = link_waiting(user, supplier) if approved else 0
         after = purchase_facts(month, supplier, kind) if linked else facts
         left = sum((r['uninvoiced'] for pk, r in after.items() if chosen is None or pk in chosen), ZERO)
         done = audit(
@@ -896,16 +976,131 @@ def check(actor, key, data):
             uninvoiced=str(totals['uninvoiced']),
             linked_invoices=linked,
             purchases=sorted(chosen or []),
+            review_status=statement.review_status,
             reason=reason,
         )
-        return {**done, 'linked': linked, 'to_invoice': f'{left:.2f}'}
+        return {
+            **done,
+            'linked': linked,
+            'to_invoice': f'{left:.2f}',
+            'review_status': statement.review_status,
+            'needs_pm_review': not approved,
+        }
 
     return perform(
         actor=actor,
         key=key,
         operation='supplier.monthly_check',
         payload=data,
-        authorize=lambda user: require_role(user, SUPPLIER_CHECKERS),
+        authorize=lambda user: require_role(user, PURCHASE_ROLES),
+        execute=execute,
+    )
+
+
+def review(actor, key, data):
+    """采购经理复核通过采购员提交的月度对账单，通过后自动关联先到发票并开放财务确认。"""
+
+    def execute(user):
+        fields(data, {'supplier', 'month', 'kind', 'expected_snapshot', 'reason'})
+        reason = text(data, 'reason', default='') or '采购经理复核通过'
+        supplier = identity(data.get('supplier'), 'supplier')
+        month = text(data, 'month', maximum=7)
+        lock_projects(supplier)
+        kind = kind_for(user, supplier, month, data.get('kind'), strict=True)
+        statement = (
+            SupplierStatement.objects.select_for_update()
+            .filter(supplier_id=supplier, month=month, kind__in=[kind, ''], void_reason='')
+            .order_by('-kind')
+            .first()
+        )
+        if statement is None or statement.review_status != SupplierStatement.ReviewStatus.PENDING_REVIEW:
+            raise Conflict('该供应商本月没有待采购经理复核的对账单，请刷新。')
+        facts = purchase_facts(month, supplier, statement.kind or kind)
+        own = supplier_totals(facts.values()).get(supplier)
+        if own is None:
+            raise Conflict('该供应商本月没有可复核的收退货或资金记录。')
+        if statement.order_checks:
+            valid = valid_orders(statement, facts)
+            if len(valid) != len(statement.order_checks):
+                raise Conflict('采购提交后收退货或付款有变动，请退回由采购重新核对。')
+            chosen = {int(pk) for pk in statement.order_checks}
+        else:
+            if not all(getattr(statement, k) == own[k] for k in ('opening', 'received', 'returned', 'paid_outside')):
+                raise Conflict('采购提交后收退货或付款有变动，请退回由采购重新核对。')
+            if data.get('expected_snapshot') and data.get('expected_snapshot') != check_hash(own):
+                raise Conflict('收退货或付款已变化，请刷新后重新复核。')
+            chosen = None
+        statement.review_status = SupplierStatement.ReviewStatus.APPROVED
+        statement.reviewed_by = user
+        statement.reviewed_at = timezone.now()
+        statement.review_note = reason
+        save(statement, user)
+        from .invoices import link_waiting
+
+        linked = link_waiting(user, supplier)
+        after = purchase_facts(month, supplier, statement.kind or kind) if linked else facts
+        left = sum((r['uninvoiced'] for pk, r in after.items() if chosen is None or pk in chosen), ZERO)
+        done = audit(
+            user,
+            'supplier.monthly_review',
+            statement,
+            supplier=supplier,
+            month=month,
+            kind=statement.kind or kind,
+            linked_invoices=linked,
+            reason=reason,
+        )
+        return {**done, 'linked': linked, 'to_invoice': f'{left:.2f}', 'review_status': statement.review_status}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='supplier.monthly_review',
+        payload=data,
+        authorize=lambda user: require_role(user, BUSINESS_PURCHASE_MANAGER),
+        execute=execute,
+    )
+
+
+def reject(actor, key, data):
+    """采购经理退回待复核的供应商月度对账单，由采购重新核对后再次提交。"""
+
+    def execute(user):
+        fields(data, {'supplier', 'month', 'kind', 'reason'})
+        reason = text(data, 'reason')
+        supplier = identity(data.get('supplier'), 'supplier')
+        month = text(data, 'month', maximum=7)
+        lock_projects(supplier)
+        kind = kind_for(user, supplier, month, data.get('kind'), strict=True)
+        statement = (
+            SupplierStatement.objects.select_for_update()
+            .filter(supplier_id=supplier, month=month, kind__in=[kind, ''], void_reason='')
+            .order_by('-kind')
+            .first()
+        )
+        if statement is None or statement.review_status != SupplierStatement.ReviewStatus.PENDING_REVIEW:
+            raise Conflict('该供应商本月没有待采购经理复核的对账单，请刷新。')
+        statement.review_status = SupplierStatement.ReviewStatus.REJECTED
+        statement.reviewed_by = user
+        statement.reviewed_at = timezone.now()
+        statement.review_note = reason
+        save(statement, user)
+        return audit(
+            user,
+            'supplier.monthly_reject',
+            statement,
+            supplier=supplier,
+            month=month,
+            kind=statement.kind or kind,
+            reason=reason,
+        )
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='supplier.monthly_reject',
+        payload=data,
+        authorize=lambda user: require_role(user, BUSINESS_PURCHASE_MANAGER),
         execute=execute,
     )
 
@@ -927,6 +1122,10 @@ def uncheck(actor, key, data):
             raise Conflict('该供应商本月尚未对账或已撤销，请刷新。')
         if not statement.kind and buy_kinds.limited(user):
             raise Conflict('这个月是标准件、非标件合在一起对的账，请采购经理撤销后各自重新对账。')
+        if statement.review_status == SupplierStatement.ReviewStatus.APPROVED and not has_role(
+            user, BUSINESS_PURCHASE_MANAGER
+        ):
+            raise PermissionDenied('该月度对账单已由采购经理复核通过，须由采购经理撤销。')
         authorized = list(
             Reconciliation.objects.filter(
                 entry__purchase__supplier_id=supplier,
@@ -951,7 +1150,7 @@ def uncheck(actor, key, data):
         key=key,
         operation='supplier.monthly_uncheck',
         payload=data,
-        authorize=lambda user: require_role(user, SUPPLIER_CHECKERS),
+        authorize=lambda user: require_role(user, PURCHASE_ROLES),
         execute=execute,
     )
 
@@ -986,6 +1185,16 @@ def confirm(actor, key, data):
         if not report['rows']:
             raise Conflict('该供应商本月没有收退货、付款或期初余额可核对。')
         require_checked(supplier, report['month'], kind, chosen)
+        stmt = (
+            live_statements(report['month'])
+            .filter(
+                supplier_id=supplier,
+                kind__in=[kind, ''],
+                review_status=SupplierStatement.ReviewStatus.APPROVED,
+            )
+            .order_by('-kind')
+            .first()
+        )
         has_advances = any(Decimal(row['closing']) < 0 for row in report['rows'])
         advance_count = sum(1 for row in report['rows'] if Decimal(row['closing']) < 0)
         for row in report['rows']:
@@ -1017,6 +1226,7 @@ def confirm(actor, key, data):
                 },
                 # Same entry, kind and month under the locks held since the provisional snapshot above.
                 prepared=snap,
+                from_monthly=stmt,
             )
             reconciliation.action(
                 user,

@@ -173,6 +173,9 @@ class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
         [row] = self.get('purchaser', path, {'month': month})['rows']
         data = {'supplier': self.supplier.pk, 'month': month, 'expected_snapshot': row['check_hash']}
         self.post('purchaser', path + 'check/', data)
+        # 采购员提交后待采购经理复核，尚未复核通过前仍不向供应商催票。
+        self.assertEqual(self.chase(), [])
+        self.post('purchase_manager', path + 'review/', data)
         [sent] = self.chase()
         self.assertIn(f'采购单 {self.order_.code}｜已对账 400.00 元', sent.body)
 

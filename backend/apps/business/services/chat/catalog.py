@@ -138,7 +138,7 @@ SKILLS = (
     Skill('改款项到期日、登记费用', '调整到期日、查看到期明细、登记费用、取消费用、项目费用', ('日常操作', '重要改动'), MONEY, say='登记 A 项目运费 800 元', does='do', link='/finance?section=entries'),
     Skill('申请预付款', '申请预付款核准、预付、定金', ('总经理审批', '供应商月度对账'), MONEY + BUY, does='do', link='/finance?section=entries'),
     Skill('付款凭证和冲销', '查看凭证、预览凭证、下载凭证、补录凭证、冲销付款、付错了', ('重要改动', '日常操作'), MONEY, say='那笔付款付错了，要冲销', does='do', link='/finance?section=payments'),
-    Skill('做对账单', '生成对账单、查看对账明细、确认对账、作废对账', ('供应商月度对账', '比对供应商对账单'), MONEY + BUY, say='确认这个月的对账单', does='do', link='/finance?section=reconciliations'),
+    Skill('做对账单', '生成对账单、发起供应商对账、采购经理复核通过、退回对账、撤回对账、查看对账明细、确认对账、作废对账', ('供应商月度对账', '比对供应商对账单'), MONEY + BUY, say='确认这个月的对账单', does='do', link='/finance?section=reconciliations'),
     Skill('历史接续', '已导入的往来、负结余、补登记历史收付款、核对旧账、避免重复入账', ('接续已导入的往来并核实负结余',), MONEY, link='/finance?section=history'),
     Skill('认领到账、核销银行流水', '认领到账、确认匹配建议、匹配已有收付款、按原 PO 付款核销、批量核销多笔应付、调整归属项目、核实对方户名', ('银行流水、承兑汇票自动对到合同、采购单和项目', '日常操作'), MONEY, say='那笔 5 万的到账是 A 项目的', does='do', link='/finance?section=bank'),
     Skill('核销工资、公司费用和内部转账', '核销月度工资、核销公司费用、内部账户互转、非经营 / 往来核销、关联未认领款退回', ('银行流水、承兑汇票自动对到合同、采购单和项目', '本公司银行账户'), MONEY, does='do', link='/finance?section=bank'),
@@ -154,5 +154,6 @@ SKILLS = (
     Skill('找和管理附件', '预览附件、删除附件、下载、上传图纸、上传附件', ('工程资料与协作', '关联单据（上查 / 下查）'), does='do'),
     Skill('教助手公司的规定和叫法', 'AI 与助手、助手技能、公司制度、作业指导、让 AI 学、叫法、简称', ('助手技能',), ('admin',), link='/settings?section=ai&sub=skills'),
     Skill('上传生产辅料、分摊到项目', '辅料、扎带、胶水、耗材、分摊、摊到项目', ('生产辅料分摊到项目',), BUY + MONEY, link='/purchases?section=auxiliary'),
+    Skill('登记快递和物流费', '快递费、物流费、运费、顺丰月结、德邦、货运、寄件', ('自动化设备 ERP 岗位职责',), BUY + MONEY, link='/purchases?section=logistics'),
     Skill('导入模板怎么填', '填写说明、模板在哪、必填、下拉、红色表头', ('导入模板填写说明', '说明在哪里', '提交前检查')),
 )  # fmt: skip

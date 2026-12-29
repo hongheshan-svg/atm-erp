@@ -269,7 +269,7 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
     def test_concurrent_payments_cannot_overrun_confirmed_limit(self):
         entry = self.purchase(self.project).entry
         statement = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,

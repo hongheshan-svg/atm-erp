@@ -71,6 +71,7 @@ class HardeningTests(BusinessFixtures, TestCase):
             'reconciliations',
             'invoices',
             'auxiliary-purchases',
+            'logistics-expenses',
             'acceptance-bills',
         }
         exposed = {
@@ -472,10 +473,10 @@ class HardeningTests(BusinessFixtures, TestCase):
     def test_prepayment_applicant_cannot_confirm_own_request(self):
         project = self.active_project()
         purchase = self.purchase(project)
-        self.users['finance'].additional_roles = ['manager']
-        self.users['finance'].save()
+        self.users['purchase_manager'].additional_roles = ['manager']
+        self.users['purchase_manager'].save()
         result = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': purchase.entry.pk,
@@ -487,7 +488,7 @@ class HardeningTests(BusinessFixtures, TestCase):
             },
             status=201,
         )
-        self.post('finance', f'reconciliations/{result["id"]}/confirm/', {'reason': '兼任经理'}, status=403)
+        self.post('purchase_manager', f'reconciliations/{result["id"]}/confirm/', {'reason': '兼任经理'}, status=403)
         self.post('manager', f'reconciliations/{result["id"]}/confirm/', {'reason': '独立审核合同预付条款'})
 
 
@@ -680,7 +681,6 @@ class RoleResponsibilityTests(BusinessFixtures, TestCase):
             'entries/export/',
             'payments/',
             'payments/export/',
-            'reconciliations/',
             'bank-records/',
             'reports/',
             'reports/?view=aging',
@@ -730,7 +730,7 @@ class RoleResponsibilityTests(BusinessFixtures, TestCase):
         self.assertFalse(StockMove.objects.exists())
         self.assertFalse(Payment.objects.exists())
         statement = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': purchase.entry.pk,
@@ -738,7 +738,7 @@ class RoleResponsibilityTests(BusinessFixtures, TestCase):
                 'counterparty_balance': '500',
                 'approved_amount': '100',
                 'basis': '合同预付20%',
-                'reason': '财务申请',
+                'reason': '采购经理发起预付',
             },
             status=201,
         )

@@ -165,6 +165,8 @@ def cancel_company_expense(actor, key, expense_id, data):
         exp = get_object_or_404(CompanyExpense.objects.select_for_update(), pk=eid)
         if exp.cancelled:
             raise Conflict('该费用已取消。')
+        if hasattr(exp, 'logistics_expense'):
+            raise Conflict('该费用由「快递与物流费」单据生成，请前往「采购 → 快递与物流费」办理作废。')
         if exp.bank_matches.filter(reversal_of__isnull=True, reversal__isnull=True).exists():
             raise Conflict('该费用已与银行流水核销，请先撤销银行匹配后再取消。')
         exp.cancelled = True

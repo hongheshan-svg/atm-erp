@@ -36,6 +36,16 @@ class ConfirmedMonth:
                 'reason': '次月开票',
             },
         )
+        self.post(
+            'purchase_manager',
+            PATH + 'review/',
+            {
+                'supplier': self.supplier.pk,
+                'month': self.month,
+                'expected_snapshot': row['check_hash'],
+                'reason': '采购经理复核通过',
+            },
+        )
         report = self.report()
         self.post(
             'finance',

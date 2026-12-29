@@ -104,6 +104,7 @@ from .api.invoices import (
     InvoiceView,
     InvoiceVoidView,
 )
+from .api.logistics import LogisticsExpenseView
 from .api.mailroom import MailActionView, MailAttachmentView, MailFetchView, MailView
 from .api.masterdata import ItemView, PartnerBankChangeView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
@@ -129,6 +130,8 @@ from .api.reconciliation import (
     ReconciliationView,
     SupplierMonthlyCheckView,
     SupplierMonthlyPaymentView,
+    SupplierMonthlyRejectView,
+    SupplierMonthlyReviewView,
     SupplierMonthlyUncheckView,
     SupplierMonthlyView,
     SupplierPaymentVoucherView,
@@ -178,6 +181,7 @@ router.register('entries', EntryView)
 router.register('payments', PaymentView)
 router.register('reconciliations', ReconciliationView)
 router.register('auxiliary-purchases', AuxiliaryPurchaseView, basename='auxiliary-purchases')
+router.register('logistics-expenses', LogisticsExpenseView, basename='logistics-expenses')
 router.register('invoices', InvoiceImportView, basename='invoice-import')
 router.register('bank-accounts', BankAccountView)
 router.register('bank-records', BankView)
@@ -227,6 +231,8 @@ urlpatterns = [
     path('price-agreements/<int:pk>/remove/', PriceAgreementRemoveView.as_view()),
     path('reconciliations/supplier-monthly/', SupplierMonthlyView.as_view()),
     path('reconciliations/supplier-monthly/check/', SupplierMonthlyCheckView.as_view()),
+    path('reconciliations/supplier-monthly/review/', SupplierMonthlyReviewView.as_view()),
+    path('reconciliations/supplier-monthly/reject/', SupplierMonthlyRejectView.as_view()),
     path('reconciliations/supplier-monthly/uncheck/', SupplierMonthlyUncheckView.as_view()),
     path('reconciliations/supplier-monthly/payment/', SupplierMonthlyPaymentView.as_view()),
     path('reconciliations/supplier-monthly/payment/read/', SupplierPaymentVoucherView.as_view()),

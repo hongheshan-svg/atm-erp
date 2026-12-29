@@ -11,6 +11,7 @@ from django.utils import timezone
 from apps.core.permissions import (
     BUSINESS_FINANCE,
     BUSINESS_PURCHASE_APPROVERS,
+    BUSINESS_PURCHASE_MANAGER,
     PURCHASERS,
     WAREHOUSE,
     has_role,
@@ -18,14 +19,24 @@ from apps.core.permissions import (
     projects_for,
 )
 
-from ...models import PartnerBankChange, Project, PurchaseLine, PurchaseOrder, Reconciliation
+from ...models import (
+    LogisticsExpense,
+    PartnerBankChange,
+    Project,
+    PurchaseLine,
+    PurchaseOrder,
+    Reconciliation,
+    SupplierStatement,
+)
 from .. import (
     buy_kinds,
     document_reversal,
+    logistics,
     monthly,
     partner_bank_changes,
     purchase_changes,
     purchase_reversals,
+    reconciliation,
     revisions,
     supply,
     unapprove,
@@ -34,7 +45,17 @@ from ..common import ZERO
 from .items import offer, register
 
 WHY = '请回复原因。'
-KINDS = ('pochange', 'poreversal', 'bomrev', 'monthly', 'bankverify', 'quarantine')
+KINDS = (
+    'pochange',
+    'poreversal',
+    'bomrev',
+    'pm_monthly',
+    'pm_reconcile',
+    'pm_logistics',
+    'monthly',
+    'bankverify',
+    'quarantine',
+)
 
 
 def _default_location(order):
@@ -278,6 +299,195 @@ def _offer_bomrev(user):
         )
 
 
+# ---- 4a. 采购经理复核供应商月度对账单 ----
+
+
+def _pending_pm_monthly(user, item):
+    if not has_role(user, BUSINESS_PURCHASE_MANAGER):
+        return False
+    return SupplierStatement.objects.filter(
+        pk=item.payload['id'],
+        void_reason='',
+        review_status=SupplierStatement.ReviewStatus.PENDING_REVIEW,
+    ).exists()
+
+
+@register('pm_monthly', waiting=_pending_pm_monthly, asks={'no': '请回复退回重对的原因。'})
+def _pm_monthly(user, item, button, words, key):
+    if button == 'no':
+        monthly.reject(
+            user,
+            key,
+            {
+                'supplier': item.payload['supplier'],
+                'month': item.payload['month'],
+                'kind': item.payload['kind'],
+                'reason': words[:300],
+            },
+        )
+        return f'已退回 {item.payload["supplier_name"]} {item.payload["month"]} 月度对账单，由采购重新核对。'
+    result = monthly.review(
+        user,
+        key,
+        {
+            'supplier': item.payload['supplier'],
+            'month': item.payload['month'],
+            'kind': item.payload['kind'],
+            'reason': '企业微信采购经理复核通过',
+        },
+    )
+    linked = result.get('linked') or 0
+    extra = f'，已自动关联 {linked} 张先到发票' if linked else ''
+    return f'已复核通过 {item.payload["supplier_name"]} {item.payload["month"]} 月度对账单{extra}，已流转至财务确认。'
+
+
+def _offer_pm_monthly(user):
+    if not has_role(user, BUSINESS_PURCHASE_MANAGER):
+        return
+    statements = (
+        SupplierStatement.objects.filter(
+            void_reason='',
+            review_status=SupplierStatement.ReviewStatus.PENDING_REVIEW,
+        )
+        .select_related('supplier', 'created_by')
+        .order_by('-month', 'id')[:20]
+    )
+    for stmt in statements:
+        kind = stmt.kind or 'standard'
+        kind_label = buy_kinds.LABELS.get(stmt.kind, '全部') if stmt.kind else '全部'
+        submitter = (stmt.created_by.display_name or stmt.created_by.username) if stmt.created_by else '采购'
+        facts = [
+            f'供应商：{stmt.supplier.name}（{kind_label}）',
+            f'账期：{stmt.month}　提交人：{submitter}',
+            f'期初：{stmt.opening:.2f}　收货：{stmt.received:.2f}　退货：{stmt.returned:.2f}',
+            f'期末应付：{stmt.closing:.2f} 元　说明：{stmt.reason or "无"}',
+        ]
+        link = f'/purchases?section=monthly&supplier={stmt.supplier_id}&month={stmt.month}'
+        if stmt.kind:
+            link += f'&kind={stmt.kind}'
+        offer(
+            user,
+            'pm_monthly',
+            f'pm_monthly:{stmt.pk}',
+            f'月度对账待采购经理复核：{stmt.supplier.name} {stmt.closing:.2f} 元',
+            '\n'.join(facts),
+            buttons=[['ok', '复核通过', 1], ['no', '退回重对', 2]],
+            payload={
+                'id': stmt.pk,
+                'supplier': stmt.supplier_id,
+                'supplier_name': stmt.supplier.name,
+                'month': stmt.month,
+                'kind': kind,
+            },
+            link=link,
+        )
+
+
+# ---- 4b. 采购经理复核单笔供应商对账/预付款 ----
+
+
+def _pending_pm_reconcile(user, item):
+    if not has_role(user, BUSINESS_PURCHASE_MANAGER):
+        return False
+    return Reconciliation.objects.filter(
+        pk=item.payload['id'],
+        status='pm_review',
+        entry__purchase__isnull=False,
+    ).exists()
+
+
+@register('pm_reconcile', waiting=_pending_pm_reconcile, asks={'no': '请回复退回原因。'})
+def _pm_reconcile(user, item, button, words, key):
+    if button == 'no':
+        reconciliation.action(user, key, item.payload['id'], {'reason': words[:300]}, void=True)
+        return f'已退回供应商对账单 {item.payload["code"]}。'
+    reconciliation.pm_review(user, key, item.payload['id'], {'reason': '企业微信采购经理复核通过'})
+    next_step = '项目/总经理核准' if item.payload.get('kind') == 'prepayment' else '财务确认'
+    return f'已复核通过供应商对账单 {item.payload["code"]}，已流转至{next_step}。'
+
+
+def _offer_pm_reconcile(user):
+    if not has_role(user, BUSINESS_PURCHASE_MANAGER):
+        return
+    records = (
+        Reconciliation.objects.filter(status='pm_review', entry__purchase__isnull=False)
+        .select_related('entry__project', 'entry__purchase__supplier', 'created_by')
+        .order_by('id')[:20]
+    )
+    for rec in records:
+        po = rec.entry.purchase
+        submitter = (rec.created_by.display_name or rec.created_by.username) if rec.created_by else '采购'
+        kind_label = '采购预付款核准' if rec.kind == 'prepayment' else rec.get_kind_display()
+        facts = [
+            f'对账单：{rec.code}（{kind_label}）',
+            f'采购单：{po.original_po or po.code}（{po.supplier.name}）',
+            f'项目：{rec.entry.project.code} {rec.entry.project.name}',
+            f'本次核定金额：{rec.approved_amount:.2f} 元　发起人：{submitter}',
+            f'依据：{rec.basis or "无"}',
+        ]
+        offer(
+            user,
+            'pm_reconcile',
+            f'pm_reconcile:{rec.pk}',
+            f'供应商对账待复核：{po.supplier.name} {rec.approved_amount:.2f} 元',
+            '\n'.join(facts),
+            buttons=[['ok', '复核通过', 1], ['no', '退回对账', 2]],
+            payload={'id': rec.pk, 'code': rec.code, 'kind': rec.kind},
+            link=f'/purchases?section=reconciliations&project=all&resource=reconciliations&focus={rec.pk}',
+        )
+
+
+# ---- 4c. 采购经理复核快递与物流费 ----
+
+
+def _pending_pm_logistics(user, item):
+    if not has_role(user, BUSINESS_PURCHASE_MANAGER):
+        return False
+    return LogisticsExpense.objects.filter(
+        pk=item.payload['id'],
+        status=LogisticsExpense.Status.PM_REVIEW,
+    ).exists()
+
+
+@register('pm_logistics', waiting=_pending_pm_logistics, asks={'no': '请回复退回原因。'})
+def _pm_logistics(user, item, button, words, key):
+    if button == 'no':
+        logistics.reject(user, key, {'ids': [item.payload['id']], 'reason': words[:300]})
+        return f'已退回快递/物流费 #{item.payload["id"]}（{item.payload["carrier"]}）。'
+    logistics.review(user, key, {'ids': [item.payload['id']], 'reason': '企业微信采购经理复核通过'})
+    return f'已复核通过快递/物流费 #{item.payload["id"]}（{item.payload["carrier"]}），已流转至财务付款。'
+
+
+def _offer_pm_logistics(user):
+    if not has_role(user, BUSINESS_PURCHASE_MANAGER):
+        return
+    records = (
+        LogisticsExpense.objects.filter(status=LogisticsExpense.Status.PM_REVIEW)
+        .select_related('project', 'created_by')
+        .order_by('-ship_date', 'id')[:20]
+    )
+    for rec in records:
+        submitter = (rec.created_by.display_name or rec.created_by.username) if rec.created_by else '采购'
+        scope = f'{rec.project.code} {rec.project.name}' if rec.project_id else '公司公共（未指定项目）'
+        facts = [
+            f'类型：{rec.get_kind_display()}　承运商：{rec.carrier}',
+            f'金额：{rec.amount:.2f} 元　日期：{rec.ship_date}（账期 {rec.billing_month}）',
+            f'归属：{scope}　登记人：{submitter}',
+            *([f'运单号：{rec.waybill_no}'] if rec.waybill_no else []),
+            f'事由：{rec.description}',
+        ]
+        offer(
+            user,
+            'pm_logistics',
+            f'pm_logistics:{rec.pk}',
+            f'快递/物流费待复核：{rec.carrier} {rec.amount:.2f} 元',
+            '\n'.join(facts),
+            buttons=[['ok', '复核通过', 1], ['no', '退回修改', 2]],
+            payload={'id': rec.pk, 'carrier': rec.carrier},
+            link='/purchases?section=logistics',
+        )
+
+
 # ---- 4. 供应商月度对账单确认 ----
 
 
@@ -347,7 +557,7 @@ def _offer_monthly(user, now):
                 f'账期：{month}　单据数：{len(report["rows"])} 张',
                 f'期初：{row["opening"]}　收货：{row["received"]}　退货：{row["returned"]}',
                 f'已付：{row["paid"]}　期末应付：{row["closing"]} 元',
-                f'未收票：{row["uninvoiced"]} 元　采购核对人：{row.get("confirmed_by") or "已核对"}',
+                f'未收票：{row["uninvoiced"]} 元　采购经理复核：{row.get("reviewed_by") or row.get("confirmed_by") or "已复核"}',
             ]
             offer(
                 user,
@@ -508,6 +718,9 @@ def ready(user, now):
     _offer_pochange(user)
     _offer_poreversal(user)
     _offer_bomrev(user)
+    _offer_pm_monthly(user)
+    _offer_pm_reconcile(user)
+    _offer_pm_logistics(user)
     _offer_monthly(user, now)
     _offer_bankverify(user)
     _offer_quarantine(user)

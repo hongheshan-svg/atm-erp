@@ -126,6 +126,7 @@ MODULES = (
             ('inquiries', '询价比价单', models.Inquiry),
             ('price_agreements', '供应商协议价', models.PriceAgreement),
             ('auxiliary_purchases', '生产辅料', models.AuxiliaryPurchase),
+            ('logistics_expenses', '快递与物流费', models.LogisticsExpense),
             ('purchase_contracts', '采购合同归档', models.PurchaseContractVersion),
             ('purchase_lines', '采购明细', models.PurchaseLine),
             ('purchases', '采购单', models.PurchaseOrder),
@@ -480,6 +481,18 @@ def purge(actor, key, data):
                 _delete_table(cursor, model)
 
             if 'finance' in cleared:
+                if 'purchases' in cleared:
+                    record_delete('purchases', '快递与物流费', _delete_table(cursor, models.LogisticsExpense))
+                else:
+                    log_table = connection.ops.quote_name(models.LogisticsExpense._meta.db_table)
+                    cursor.execute(
+                        f'UPDATE {log_table} SET entry_id = NULL, company_expense_id = NULL, '
+                        'payment_id = NULL, bank_record_id = NULL '
+                        'WHERE entry_id IS NOT NULL OR company_expense_id IS NOT NULL '
+                        'OR payment_id IS NOT NULL OR bank_record_id IS NOT NULL'
+                    )
+                    if cursor.rowcount > 0:
+                        unlinked['logistics_finance'] = cursor.rowcount
                 docs = _delete_documents(cursor, 'expense_claim_id')
                 deleted_documents += docs
                 record_delete('finance', '报销单附件', docs)

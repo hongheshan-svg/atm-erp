@@ -92,6 +92,7 @@ class PaymentEvidence(ImmutableLedger):
 class Reconciliation(StatusFlow, LedgerModel):
     STATUS_FLOW_LABEL = '对账单'
     STATUS_FLOW = {
+        'pm_review': {'draft', 'void'},
         'draft': {'confirmed', 'void'},
         'confirmed': {'void'},
         'void': set(),
@@ -103,7 +104,14 @@ class Reconciliation(StatusFlow, LedgerModel):
         max_length=20, choices=[('settlement', '业务对账'), ('prepayment', '预付款核准'), ('refund', '退款对账')]
     )
     status = models.CharField(
-        max_length=20, default='draft', choices=[('draft', '待确认'), ('confirmed', '已确认'), ('void', '已作废')]
+        max_length=20,
+        default='draft',
+        choices=[
+            ('pm_review', '待采购经理复核'),
+            ('draft', '待确认'),
+            ('confirmed', '已确认'),
+            ('void', '已作废'),
+        ],
     )
     snapshot = models.JSONField(default=dict, blank=True)
     counterparty_balance = money()
@@ -111,6 +119,11 @@ class Reconciliation(StatusFlow, LedgerModel):
     basis = models.CharField(max_length=500, blank=True)
     document = models.ForeignKey('Document', models.PROTECT, null=True, blank=True, related_name='reconciliations')
     reason = models.CharField(max_length=500)
+    pm_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+'
+    )
+    pm_reviewed_at = models.DateTimeField(null=True, blank=True)
+    pm_review_note = models.CharField(max_length=500, blank=True, default='')
     confirmed_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     confirmed_at = models.DateTimeField(null=True, blank=True)
     void_reason = models.CharField(max_length=500, blank=True)
@@ -121,11 +134,16 @@ class Reconciliation(StatusFlow, LedgerModel):
 
 
 class SupplierStatement(LedgerModel):
-    """供应商某月「已对账」标记：采购核对收货、退货与对方账单后登记。供应商按确认的金额开票，财务据此确认月结；
-    本身不是付款依据（付款依据见 Reconciliation）。
+    """供应商某月「已对账」标记：采购核对收货、退货与对方账单后提交，经采购经理复核通过后生效。
+    供应商按确认的金额开票，财务据此确认月结；本身不是付款依据（付款依据见 Reconciliation）。
 
     金额是核对当时的口径，之后收退货或付款有变化时据此提示重新核对。
     """
+
+    class ReviewStatus(models.TextChoices):
+        PENDING_REVIEW = 'pending_review', '待采购经理复核'
+        APPROVED = 'approved', '已复核'
+        REJECTED = 'rejected', '已退回'
 
     supplier = models.ForeignKey('Partner', models.PROTECT, related_name='monthly_statements')
     # 标准件、非标件由各自的采购员分别对账；为空是分类以前两类合在一起对的账。
@@ -143,6 +161,10 @@ class SupplierStatement(LedgerModel):
     # 对账确认、当时还没开票的金额，即供应商应开票金额；为空表示旧版本登记。
     uninvoiced = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     reason = models.CharField(max_length=500)
+    review_status = models.CharField(max_length=20, choices=ReviewStatus.choices, default=ReviewStatus.APPROVED)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_note = models.CharField(max_length=500, blank=True, default='')
     void_reason = models.CharField(max_length=500, blank=True)
 
     class Meta(LedgerModel.Meta):
@@ -593,4 +615,70 @@ class BossApprovalLine(ImmutableLedger):
             models.CheckConstraint(
                 condition=Q(amount__gt=0, limit__gte=F('amount')), name='lean_boss_apr_line_positive'
             ),
+        ]
+
+
+class LogisticsExpense(StatusFlow, BaseModel):
+    """采购登记的快递费与物流费：支持单笔挂项目或月结账单批量导入（留空项目归入公司公共物流费）。
+
+    流程：采购员录入（待采购经理复核）→ 采购经理复核通过（自动生成唯一的项目费用 Entry 或公司日常费用 CompanyExpense）
+    → 财务对公付款并核销银行流水（绝不重复计入项目成本或公司费用）。
+    采购经理本人录入视为已过采购经理节点，直接生效进入待财务付款。
+    """
+
+    STATUS_FLOW_LABEL = '快递与物流费'
+    STATUS_FLOW = {
+        'pm_review': {'approved', 'rejected', 'cancelled'},
+        'rejected': {'pm_review', 'approved', 'cancelled'},
+        'approved': {'paid', 'cancelled'},
+        'paid': set(),
+        'cancelled': set(),
+    }
+
+    class Kind(models.TextChoices):
+        COURIER = 'courier', '快递费'
+        FREIGHT = 'freight', '物流货运'
+
+    class Status(models.TextChoices):
+        PM_REVIEW = 'pm_review', '待采购经理复核'
+        APPROVED = 'approved', '待财务付款'
+        PAID = 'paid', '已付款入账'
+        REJECTED = 'rejected', '采购经理已退回'
+        CANCELLED = 'cancelled', '已作废'
+
+    kind = models.CharField(max_length=20, choices=Kind.choices, default=Kind.COURIER)
+    ship_date = models.DateField()
+    billing_month = models.CharField(max_length=7)
+    carrier = models.CharField(max_length=120)
+    waybill_no = models.CharField(max_length=80, blank=True, default='')
+    project = models.ForeignKey('Project', models.PROTECT, null=True, blank=True, related_name='logistics_expenses')
+    amount = money()
+    description = models.CharField(max_length=200)
+    note = models.CharField(max_length=500, blank=True, default='')
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PM_REVIEW)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_note = models.CharField(max_length=500, blank=True, default='')
+    paid_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    paid_at = models.DateTimeField(null=True, blank=True)
+    pay_note = models.CharField(max_length=500, blank=True, default='')
+    cancel_reason = models.CharField(max_length=500, blank=True, default='')
+    entry = models.OneToOneField(Entry, models.PROTECT, null=True, blank=True, related_name='logistics_expense')
+    company_expense = models.OneToOneField(
+        CompanyExpense, models.PROTECT, null=True, blank=True, related_name='logistics_expense'
+    )
+    payment = models.ForeignKey(Payment, models.PROTECT, null=True, blank=True, related_name='logistics_expenses')
+    bank_record = models.ForeignKey(
+        BankRecord, models.PROTECT, null=True, blank=True, related_name='logistics_expenses'
+    )
+
+    class Meta(BaseModel.Meta):
+        db_table = 'lean_logistics_expense'
+        indexes = [
+            models.Index(fields=['billing_month', 'status'], name='lean_logexp_month_status'),
+            models.Index(fields=['carrier', 'billing_month'], name='lean_logexp_carrier_month'),
+            models.Index(fields=['waybill_no'], name='lean_logexp_waybill'),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name='lean_logexp_positive'),
         ]

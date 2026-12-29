@@ -32,10 +32,10 @@ const day = ref(today())
 let generation = 0
 // 手机宽度（与列表组件同一判定）：待办表改为「事项 / 状态 / 处理」三列，类型和截止日期并入事项下方的副行。
 const narrow = useNarrow()
-const icons = { handover_projects: List, kitting_projects: Box, expiring_warranties: Box, supervised_tasks: List, sales: Document, quoted_sales: Document, sale_receivables: Wallet, tasks: List, production_tasks: List, approvals: CircleCheck, prepayments: CircleCheck, hr_approvals: CircleCheck, hr_attendance_pending: Document, hr_payroll_tasks: Wallet, hr_lifecycle: Document, expense_claims: Wallet, receipts: Box, drafts: Document, approved_purchases: Document, shortage_projects: Box, low_stock: Box, revision_reviews: Document, contract_updates: Document, obsolete_parts: Box, settlements: Wallet, overdue_purchases: Box, reconciliations: Document, bank_records: Wallet, acceptance_bills: Wallet, inbox_files: Document, partner_bank_changes: CircleCheck, boss_approvals: CircleCheck }
+const icons = { handover_projects: List, kitting_projects: Box, expiring_warranties: Box, supervised_tasks: List, sales: Document, quoted_sales: Document, sale_receivables: Wallet, tasks: List, production_tasks: List, approvals: CircleCheck, pm_monthly_statements: CircleCheck, pm_reconciliations: CircleCheck, pm_logistics: CircleCheck, boss_approvals: CircleCheck, prepayments: CircleCheck, hr_approvals: CircleCheck, hr_attendance_pending: Document, hr_payroll_tasks: Wallet, hr_lifecycle: Document, expense_claims: Wallet, finance_logistics: Wallet, receipts: Box, drafts: Document, approved_purchases: Document, shortage_projects: Box, low_stock: Box, revision_reviews: Document, contract_updates: Document, obsolete_parts: Box, settlements: Wallet, overdue_purchases: Box, reconciliations: Document, bank_records: Wallet, acceptance_bills: Wallet, inbox_files: Document, partner_bank_changes: CircleCheck }
 // 交接待办：签约后待启动的项目、批准后待下单的采购、有缺料的项目、本人合同的逾期应收，各自成类，不再只能逐个项目翻找。
 const labels: Record<string, string> = {
-  handover_projects: '待启动项目', kitting_projects: '物理齐套与交期预警', expiring_warranties: '设备质保即将到期', supervised_tasks: '我负责确认的任务', tasks: '我的待办', production_tasks: '生产与售后派工', overdue_purchases: '采购明细逾期', approvals: '待批准采购', boss_approvals: '待总经理审批', prepayments: '待核准预付款', expense_claims: '待审批 / 核付报销', hr_approvals: '待审批人力行政申请', hr_attendance_pending: '待核销企微月度考勤', hr_payroll_tasks: '待处理月度工资表', hr_lifecycle: '试用期转正 / 合同到期',
+  handover_projects: '待启动项目', kitting_projects: '物理齐套与交期预警', expiring_warranties: '设备质保即将到期', supervised_tasks: '我负责确认的任务', tasks: '我的待办', production_tasks: '生产与售后派工', overdue_purchases: '采购明细逾期', approvals: '待批准采购', pm_monthly_statements: '待复核月度对账', pm_reconciliations: '待复核供应商对账', pm_logistics: '待复核快递与物流费', boss_approvals: '待总经理审批', prepayments: '待核准预付款', expense_claims: '待审批 / 核付报销', finance_logistics: '待付款快递与物流费', hr_approvals: '待审批人力行政申请', hr_attendance_pending: '待核销企微月度考勤', hr_payroll_tasks: '待处理月度工资表', hr_lifecycle: '试用期转正 / 合同到期',
   settlements: '到期收付 / 待退款', reconciliations: '待确认业务对账', bank_records: '银行待认领 / 匹配', acceptance_bills: '承兑汇票待认领 / 核销', inbox_files: '收件目录待处理', partner_bank_changes: '供应商收款账号待核实',
   receipts: '待收货', drafts: '采购草稿', approved_purchases: '已批准待下单', shortage_projects: '缺料待采购项目', low_stock: '安全库存低位预警', revision_reviews: '换版改单待确认', contract_updates: '换版待重签合同', obsolete_parts: '旧版待处理',
   sale_receivables: '我的合同逾期应收', quoted_sales: '已报价待签约', sales: '我的销售订单',
@@ -50,7 +50,7 @@ function kindLabel(key: string, row: Row) {
   return labels[key]
 }
 const notes: Record<string, string> = {
-  handover_projects: '本人负责的新项目，尽快排任务计划、建 BOM、设预算', kitting_projects: '在执行项目的真实物理齐套率（仅计已领+仓库合格在库）与采购交期晚于需求预警', expiring_warranties: '未来 60 天内质保到期的已交付设备，请提前联系客户安排质保巡检或续保', supervised_tasks: '按负责专业确认完成，并按人员和日期登记实际工时', tasks: '按计划推进项目任务', production_tasks: '参与项目的装配、调试、安装与售后任务，安排人员并跟进完成', overdue_purchases: '跟进超出承诺交期的未到货物料', approvals: '确认采购，衔接后续执行',
+  handover_projects: '本人负责的新项目，尽快排任务计划、建 BOM、设预算', kitting_projects: '在执行项目的真实物理齐套率（仅计已领+仓库合格在库）与采购交期晚于需求预警', expiring_warranties: '未来 60 天内质保到期的已交付设备，请提前联系客户安排质保巡检或续保', supervised_tasks: '按负责专业确认完成，并按人员和日期登记实际工时', tasks: '按计划推进项目任务', production_tasks: '参与项目的装配、调试、安装与售后任务，安排人员并跟进完成', overdue_purchases: '跟进超出承诺交期的未到货物料', approvals: '确认采购，衔接后续执行', pm_monthly_statements: '采购员提交的供应商月度对账单，复核通过后流转至财务确认', pm_reconciliations: '采购员发起的单笔供应商对账或预付款核准，复核通过后流转至财务或经理', pm_logistics: '采购员登记或导入的快递与物流费，复核通过后自动计入项目/公司费用并流转至财务付款', finance_logistics: '采购经理已复核通过的快递与物流费，可按承运商与账期合并付款并核销银行流水',
   prepayments: '按合同条款核准预付款', expense_claims: '及时审核员工费用报销或办理财务核付入账', hr_approvals: '及时审批历史人力行政申请', hr_attendance_pending: '完成企业微信月度考勤差异核销并锁账，供当月自动算薪', hr_payroll_tasks: '跟进月度工资表核算、财务个税复核与批准发放', hr_lifecycle: '30 天内到期的员工试用期转正与劳动合同续签提醒，请及时核对处理', settlements: '处理到期款项与退款', reconciliations: '核对差异，确认可结算额度',
   inbox_files: '查看没有自动入账的文件和行，逐项处理', partner_bank_changes: '打档案里的电话核实后，再启用新账号', boss_approvals: '付款、签约、有逾期款时的发货和重要改动，批准后才能办',
   bank_records: '核实户名和用途后认领或匹配', acceptance_bills: '收票认领到项目应收，付票批量核销已确认应付对账单', receipts: '核对到货，及时更新库存', drafts: '完善采购明细后提交',
@@ -76,7 +76,7 @@ const metrics = computed(() => [
     ? [{ label: work.value.overdue_purchases ? '任务 / 到货逾期' : '任务逾期', value: (work.value.tasks?.overdue_total ?? work.value.tasks?.overdue_count ?? 0) + count('overdue_purchases') + (work.value.production_tasks?.overdue_count || 0), note: work.value.production_tasks ? '本人及生产任务分类计数；兼岗任务可能重叠' : work.value.overdue_purchases ? '我的逾期任务与采购到货逾期' : work.value.supervised_tasks ? '我的任务与我负责确认的任务 · 已超过计划完成日期' : '我的任务 · 已超过计划完成日期', tone: 'danger' }] : []),
   ...(work.value.tasks ? [{ label: '我的任务今日截止', value: work.value.tasks.today_count || 0, note: '任务计划完成日期，不含款项到期', tone: 'primary' }] : []),
   ...(work.value.receipts && can(['admin', 'warehouse']) ? [{ label: '待收货采购', value: count('receipts'), note: '已批准，等待到货入库', tone: 'primary' }] : []),
-  ...(work.value.approvals || work.value.boss_approvals || work.value.prepayments || work.value.hr_approvals || work.value.expense_claims ? [{ label: '等待我审批', value: count('approvals') + count('boss_approvals') + count('prepayments') + count('hr_approvals') + count('expense_claims'), note: [work.value.approvals ? '采购审批' : '', work.value.boss_approvals ? '总经理审批' : '', work.value.prepayments ? '预付款核准' : '', work.value.expense_claims ? '报销审批/核付' : '', work.value.hr_approvals ? '人力行政审批' : ''].filter(Boolean).join(' + '), tone: 'warning' }] : []),
+  ...(work.value.approvals || work.value.pm_monthly_statements || work.value.pm_reconciliations || work.value.pm_logistics || work.value.boss_approvals || work.value.prepayments || work.value.hr_approvals || work.value.expense_claims || work.value.finance_logistics ? [{ label: '等待我审批', value: count('approvals') + count('pm_monthly_statements') + count('pm_reconciliations') + count('pm_logistics') + count('boss_approvals') + count('prepayments') + count('hr_approvals') + count('expense_claims') + count('finance_logistics'), note: [work.value.approvals ? '采购审批' : '', work.value.pm_monthly_statements || work.value.pm_reconciliations ? '供应商对账复核' : '', work.value.pm_logistics ? '快递物流复核' : '', work.value.finance_logistics ? '快递物流付款' : '', work.value.boss_approvals ? '总经理审批' : '', work.value.prepayments ? '预付款核准' : '', work.value.expense_claims ? '报销审批/核付' : '', work.value.hr_approvals ? '人力行政审批' : ''].filter(Boolean).join(' + '), tone: 'warning' }] : []),
 ])
 function collection(key: string) {
   if (key === 'hr_attendance_pending') return { path: '/hr', query: { section: 'attendance' } }
@@ -92,6 +92,10 @@ function collection(key: string) {
   if (key === 'partner_bank_changes') return { path: '/masterdata', query: { section: 'partners' } }
   if (key === 'boss_approvals') return { path: '/finance', query: { section: 'approvals' } }
   if (key === 'acceptance_bills') return { path: '/finance', query: { section: 'bills', project: 'all' } }
+  if (key === 'pm_monthly_statements') return { path: '/purchases', query: { section: 'monthly' } }
+  if (key === 'pm_reconciliations') return { path: '/purchases', query: { section: 'reconciliations', project: 'all' } }
+  if (key === 'pm_logistics') return { path: '/purchases', query: { section: 'logistics' } }
+  if (key === 'finance_logistics') return { path: '/finance', query: { section: 'logistics' } }
   if (['prepayments', 'reconciliations'].includes(key)) return { path: '/finance', query: { section: 'reconciliations', project: 'all' } }
   if (key === 'settlements') return { path: '/finance', query: { section: 'entries', project: 'all' } }
   // 销售列表会沿用本人上次的搜索词，工作台进来必须看到完整清单，所以显式清空。
@@ -117,6 +121,10 @@ function target(key: string, row: Row) {
   if (['partner_bank_changes', 'boss_approvals'].includes(key)) return collection(key)
   if (key === 'bank_records') return { path: '/finance', query: { section: 'bank', project: 'all', resource: 'bank-records', focus: row.id } }
   if (key === 'acceptance_bills') return { path: '/finance', query: { section: 'bills', project: 'all', resource: 'acceptance-bills', focus: row.id } }
+  if (key === 'pm_monthly_statements') return { path: '/purchases', query: { section: 'monthly', supplier: String(row.supplier), month: String(row.month), ...(row.kind ? { kind: String(row.kind) } : {}) } }
+  if (key === 'pm_reconciliations') return { path: '/purchases', query: { section: 'reconciliations', project: 'all', resource: 'reconciliations', focus: row.id } }
+  if (key === 'pm_logistics') return { path: '/purchases', query: { section: 'logistics' } }
+  if (key === 'finance_logistics') return { path: '/finance', query: { section: 'logistics' } }
   if (['prepayments', 'reconciliations'].includes(key)) return { path: '/finance', query: { section: 'reconciliations', project: 'all', resource: 'reconciliations', focus: row.id } }
   if (['sales', 'quoted_sales'].includes(key)) return { path: '/sales', query: { search: row.code } }
   // 销售经理看本人合同的逾期应收：落到该销售单，从「交付与回款」查看；收款由财务登记。
@@ -149,6 +157,8 @@ function urgency(key: string, row: Row) {
   if (key === 'overdue_purchases' || (date && date < day.value)) return { text: '已逾期', tone: 'danger', rank: 0 }
   if (date === day.value) return { text: '今日到期', tone: 'warning', rank: 1 }
   if (['approvals', 'boss_approvals', 'prepayments', 'hr_approvals', 'hr_payroll_tasks', 'expense_claims'].includes(key)) return { text: key === 'hr_payroll_tasks' || key === 'expense_claims' ? String(row.status_label || '待处理') : '待审批', tone: 'warning', rank: 2 }
+  if (['pm_monthly_statements', 'pm_reconciliations', 'pm_logistics'].includes(key)) return { text: '待复核', tone: 'warning', rank: 2 }
+  if (key === 'finance_logistics') return { text: '待付款', tone: 'warning', rank: 2 }
   if (key === 'kitting_projects') return { text: Number(row.mismatch_lines) > 0 ? '交期冲突' : `齐套 ${row.kitting_pct}%`, tone: Number(row.mismatch_lines) > 0 ? 'danger' : 'warning', rank: Number(row.mismatch_lines) > 0 ? 1 : 3 }
   if (key === 'hr_attendance_pending') return { text: Number(row.pending_count) > 0 ? '待核销差异' : '待锁账', tone: 'warning', rank: 2 }
   if (key === 'partner_bank_changes') return { text: '待核实', tone: 'warning', rank: 2 }
@@ -193,6 +203,9 @@ function title(key: string, row: Row) {
   if (key === 'hr_approvals') return `${row.code} · ${row.applicant_name} · ${row.category_label}${row.leave_type_label ? `（${row.leave_type_label}）` : ''}`
   if (key === 'expense_claims') return `${row.code} · ${row.applicant_name} · ${row.title}`
   if (key === 'low_stock') return `${row.item_code} · ${row.item_name}`
+  if (key === 'pm_monthly_statements') return `${row.supplier_name} · ${row.month}（${row.kind_label}）`
+  if (key === 'pm_reconciliations') return `${row.code} · ${row.entry_title || '供应商对账'}`
+  if (['pm_logistics', 'finance_logistics'].includes(key)) return `${row.carrier} · ${row.description}`
   if (key === 'partner_bank_changes') return row.partner_name
   if (key === 'acceptance_bills') return row.counterparty || row.bill_no || '承兑汇票'
   return key === 'bank_records' ? row.counterparty || '待核实户名' : row.title || row.code || row.reference || '待处理事项'
@@ -200,6 +213,10 @@ function title(key: string, row: Row) {
 
 function amount(key: string, row: Row) {
   if (key === 'low_stock') return `在库 ${quantityText(row.on_hand)} / 安全库存 ${quantityText(row.safety_stock)}（缺口 ${quantityText(row.deficit)} ${row.unit || ''}）`
+  if (key === 'pm_monthly_statements') return `期末应付 ¥ ${money(row.closing)} · ${row.submitted_by || '采购'}提交`
+  if (key === 'pm_reconciliations') return `核定 ¥ ${money(row.approved_amount)} · ${row.created_by_name || '采购'}发起`
+  if (key === 'pm_logistics') return `¥ ${money(row.amount)} · ${row.scope_label} · ${row.created_by_name || '采购'}登记`
+  if (key === 'finance_logistics') return `¥ ${money(row.amount)} · ${row.scope_label} · ${row.billing_month}`
   if (key === 'boss_approvals') return `${row.amount ? `¥ ${money(row.amount)} · ` : ''}${row.kind_label}${row.payee ? ` · ${row.payee}` : ''}`
   if (key === 'partner_bank_changes') return `新账号 ${row.new_bank_name} ${row.new_bank_account || '（清空）'} · ${row.requested_by}登记`
   if (key === 'inbox_files') return row.message || `已入账 ${row.posted} 行，待确认 ${row.ready} 行，待处理 ${row.waiting} 行`
@@ -228,13 +245,14 @@ function amount(key: string, row: Row) {
   return ''
 }
 function context(key: string, row: Row) {
-  const party = key === 'sale_receivables' ? [row.partner_name, row.project_name].filter(Boolean).join(' · ') : ['handover_projects', 'kitting_projects', 'shortage_projects', 'low_stock', 'obsolete_parts', 'hr_approvals', 'hr_attendance_pending', 'hr_payroll_tasks', 'hr_lifecycle', 'expense_claims'].includes(key) ? (key === 'hr_approvals' ? row.project_name || '' : '') : row.project_name || row.supplier_name || row.customer_name || '—'
+  const party = key === 'sale_receivables' ? [row.partner_name, row.project_name].filter(Boolean).join(' · ') : ['handover_projects', 'kitting_projects', 'shortage_projects', 'low_stock', 'obsolete_parts', 'hr_approvals', 'hr_attendance_pending', 'hr_payroll_tasks', 'hr_lifecycle', 'expense_claims', 'pm_monthly_statements', 'pm_logistics', 'finance_logistics'].includes(key) ? (key === 'hr_approvals' ? row.project_name || '' : '') : row.project_name || row.supplier_name || row.customer_name || '—'
   return [party, amount(key, row)].filter(Boolean).join(' · ')
 }
 // 待办直接办理：审批、提交、完成任务在工作台弹出与列表页同一个操作对话框，不用先跳到模块里再找到这一行。
 // 打开前按 ID 重新读取完整记录并用模块自己的动作规则复核；当前不能办理（状态已变、无权限）就跳到原页面。
 const quickActions: Record<string, { resource: string; action: string; label: string }> = {
   approvals: { resource: 'purchases', action: '批准采购', label: '批准' },
+  pm_reconciliations: { resource: 'reconciliations', action: '采购经理复核通过', label: '复核通过' },
   drafts: { resource: 'purchases', action: '提交采购', label: '提交' },
   tasks: { resource: 'tasks', action: '完成任务', label: '完成' },
   production_tasks: { resource: 'tasks', action: '完成任务', label: '完成' },

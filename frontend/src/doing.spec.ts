@@ -17,7 +17,7 @@ it('列表上有的操作，小岗都办得了：新增按钮时必须同时登�
   const known = new Set([...Object.values(DOING).flatMap(entry => entry.names), ...Object.values(NEW).flat(), '新建销售', '上传附件'])
   const missing: string[] = []
   for (const name of ['projects', 'bom', 'purchases', 'inventory', 'finance', 'masterdata', 'settings', 'documents', 'settlement', 'bills', 'sales']) {
-    const source = readFileSync(`src/modules/${name}.ts`, 'utf8')
+    const source = readFileSync(`src/modules/${name}.ts`, 'utf8').replace(/\r\n/g, '\n')
     const bodies = [...source.matchAll(/function (?:actionNames|salesActions|salesBusinessActions|createLabel)\([\s\S]*?\n}\n/g)]
     expect(bodies.length, name).toBeGreaterThan(0)
     for (const [body] of bodies) for (const [, label] of body.replace(/\/\/.*/g, '').matchAll(/'([^'\n]*[一-龥][^'\n]*)'/g)) if (!known.has(label!)) missing.push(`${name}：${label}`)

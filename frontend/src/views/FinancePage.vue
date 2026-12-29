@@ -12,6 +12,7 @@ import CashflowForecastPanel from '../components/CashflowForecastPanel.vue'
 import InvoicePanel from '../components/InvoicePanel.vue'
 import ExpenseClaimPanel from '../components/ExpenseClaimPanel.vue'
 import CompanyExpensePanel from '../components/CompanyExpensePanel.vue'
+import LogisticsExpensePanel from '../components/LogisticsExpensePanel.vue'
 import BankBatchReviewBar from '../components/BankBatchReviewBar.vue'
 import FinanceAutoMatchBar from '../components/FinanceAutoMatchBar.vue'
 import AcceptanceBillSummary from '../components/AcceptanceBillSummary.vue'
@@ -43,6 +44,7 @@ const tabs = computed(() => [
   { key: 'payments', label: '收付款流水', resources: ['payments'] },
   { key: 'invoices', label: '发票台账' },
   { key: 'expenses', label: '报销与公司费用' },
+  { key: 'logistics', label: '快递与物流费' },
   ...(can(['admin', 'finance']) ? [{ key: 'bank', label: '银行流水与认领', resources: ['bank-records', 'bank-accounts'] }] : []),
   ...(can(['admin', 'finance']) ? [{ key: 'bills', label: '承兑汇票', resources: ['acceptance-bills'] }] : []),
   // 凭证汇总全公司款项，与后端同一口径：财务、管理员或获授权的总经理。
@@ -81,7 +83,7 @@ const tabs = computed(() => [
       </template>
       <template #reconciliations>
         <p class="muted">
-          专管采购单笔结算、预付款核准、退款对账及客户对账确认（支持从款项生成或导入）；先查看明细核对差异再确认，预付款由项目经理或总经理核准。
+          专管供应商单笔结算、预付款核准、退款对账及客户对账确认：供应商对账均须先由采购发起并经采购经理复核通过，再流转至财务确认（预付款由项目经理或总经理核准）。
           供应商月结请到<router-link to="/purchases?section=monthly">采购 → 供应商月度对账</router-link>，客户应收对账明细请到<router-link to="/sales?section=reconciliation">销售 → 客户对账</router-link>。
         </p>
         <ResourcePanel
@@ -112,6 +114,9 @@ const tabs = computed(() => [
       <template #expenses>
         <ExpenseClaimPanel mode="manage" :project-id="projectId" :revision="revision" @changed="refresh" />
         <CompanyExpensePanel v-if="can(['admin', 'finance']) || reports()" :revision="revision" @changed="refresh" />
+      </template>
+      <template #logistics>
+        <LogisticsExpensePanel :project-id="projectId" :revision="revision" @changed="refresh" />
       </template>
       <template #bank>
         <BankBatchReviewBar :project-id="projectId" :revision="revision" @changed="refresh" />

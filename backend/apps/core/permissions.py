@@ -9,7 +9,8 @@ MANAGERS = GENERAL_MANAGERS | {'manager'}
 # 业务审批专用集合（不含纯系统管理员 admin）：审批查看与审批操作只归业务岗位，管理员不参与业务审批。
 BUSINESS_GENERAL_MANAGERS = {'general_manager'}
 BUSINESS_MANAGERS = {'general_manager', 'manager'}
-BUSINESS_PURCHASE_APPROVERS = BUSINESS_MANAGERS | {'purchase_manager'}
+BUSINESS_PURCHASE_MANAGER = {'purchase_manager'}
+BUSINESS_PURCHASE_APPROVERS = BUSINESS_MANAGERS | BUSINESS_PURCHASE_MANAGER
 BUSINESS_FINANCE = {'finance'}
 BUSINESS_HR_ADMINS = {'hr_admin'}
 BUSINESS_HR_APPROVERS = {

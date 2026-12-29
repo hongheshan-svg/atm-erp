@@ -915,8 +915,8 @@ def unmatch(actor, key, match_id, data):
 
 def check_close(project, *, lock=True):
     """结项前的对账与银行款项检查。lock=False 供只读的推进检查使用：不加任何锁，判断与提示相同。"""
-    if Reconciliation.objects.filter(entry__project=project, status='draft').exists():
-        raise Conflict('项目还有待确认或存在差异的对账单，请确认或作废后结项。')
+    if Reconciliation.objects.filter(entry__project=project, status__in=['pm_review', 'draft']).exists():
+        raise Conflict('项目还有待采购经理复核、待确认或存在差异的对账单，请处理或作废后结项。')
     banks = BankRecord.objects.filter(
         Q(project=project) | Q(matches__payment__entry__project=project), void_reason=''
     ).distinct()

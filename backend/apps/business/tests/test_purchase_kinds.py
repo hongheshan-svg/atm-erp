@@ -68,7 +68,7 @@ class PurchaseKindFixtures(AgentFixtures):
     def supplier_rows(self, role):
         return self.get(role, MONTHLY, {'month': self.month})['rows']
 
-    def reconcile(self, role, status=200):
+    def reconcile(self, role, status=200, review=True):
         rows = [row for row in self.supplier_rows(role) if row['supplier'] == self.supplier.pk]
         data = {
             'supplier': self.supplier.pk,
@@ -77,7 +77,20 @@ class PurchaseKindFixtures(AgentFixtures):
             'expected_snapshot': rows[0]['check_hash'],
             'reason': '供应商次月开票',
         }
-        return self.post(role, MONTHLY + 'check/', data, status=status)
+        res = self.post(role, MONTHLY + 'check/', data, status=status)
+        if status == 200 and role != 'purchase_manager' and review:
+            return self.post(
+                'purchase_manager',
+                MONTHLY + 'review/',
+                {
+                    'supplier': self.supplier.pk,
+                    'month': self.month,
+                    'kind': rows[0]['kind'],
+                    'expected_snapshot': rows[0]['check_hash'],
+                    'reason': '采购经理复核通过',
+                },
+            )
+        return res
 
 
 class PurchaseKindTests(PurchaseKindFixtures, TestCase):

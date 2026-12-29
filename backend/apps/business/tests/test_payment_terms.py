@@ -173,7 +173,7 @@ class PaymentTermsTests(BusinessFixtures, TestCase):
         self.assertEqual(detail['payment_schedule'], [])
         self.assert_workbench_maturity(entry, False, date(2026, 8, 1))
         self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,
@@ -191,7 +191,7 @@ class PaymentTermsTests(BusinessFixtures, TestCase):
         self.assertEqual(str(detail['due_date']), '2026-07-01')
         self.assertEqual(detail['due_amount'], '200.00')
         statement = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,
@@ -241,7 +241,7 @@ class PaymentTermsTests(BusinessFixtures, TestCase):
         self.receive(purchase, '5', str(TODAY))
         entry = Entry.objects.get(purchase=purchase)
         statement = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': entry.pk,

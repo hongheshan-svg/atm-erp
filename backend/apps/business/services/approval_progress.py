@@ -10,14 +10,24 @@ from apps.core.permissions import (
     BUSINESS_FINANCE,
     BUSINESS_MANAGERS,
     BUSINESS_PURCHASE_APPROVERS,
+    BUSINESS_PURCHASE_MANAGER,
     has_role,
     project_allowed,
     role,
     roles,
 )
 
-from ..models import BossApproval, ExpenseClaim, HRRequest, PurchaseOrder
+from ..models import (
+    BossApproval,
+    ExpenseClaim,
+    HRRequest,
+    LogisticsExpense,
+    PurchaseOrder,
+    Reconciliation,
+    SupplierStatement,
+)
 from . import boss_approval, buy_kinds
+from .common import ZERO
 from .expenses import can_approve_claim
 
 # 办完以后再留几天，让人看到结果。
@@ -78,6 +88,9 @@ class _People:
 
     def finance_list(self):
         return self.matching(lambda person: has_role(person, BUSINESS_FINANCE))
+
+    def pm_list(self):
+        return self.matching(lambda person: has_role(person, BUSINESS_PURCHASE_MANAGER))
 
 
 def _step(label, state, actors=(), at=None, note='', *, role_hint='', hide_who=False):
@@ -414,10 +427,304 @@ def _hr_requests(user, people):
         )
 
 
+def _reconciliations(user, people):
+    """供应商单笔对账与预付款核准：采购发起 -> 采购经理复核 -> 财务确认 / 经理核准。"""
+    since = timezone.now() - timedelta(days=KEEP_DAYS)
+    records = (
+        Reconciliation.objects.filter(entry__purchase__isnull=False)
+        .filter(Q(status__in=['pm_review', 'draft']) | Q(status__in=['confirmed', 'void'], updated_at__gte=since))
+        .select_related(
+            'entry__project',
+            'entry__purchase__supplier',
+            'created_by',
+            'pm_reviewed_by',
+            'confirmed_by',
+            'updated_by',
+        )
+        .prefetch_related('entry__project__members')
+        .order_by('-pk')[: LIMIT * 2]
+    )
+    pms = people.pm_list()
+    finances = people.finance_list()
+    is_money_side = has_role(user, BUSINESS_FINANCE | BUSINESS_MANAGERS)
+    yielded = 0
+    for rec in records:
+        steps = [_step('采购发起', 'done', [rec.created_by], rec.created_at, role_hint='采购')]
+        if rec.status == 'pm_review':
+            steps.append(_step('采购经理复核', 'now', pms, role_hint='采购经理'))
+        elif rec.status == 'void' and not rec.pm_reviewed_by_id:
+            steps.append(
+                _step(
+                    '采购经理复核',
+                    'no',
+                    [rec.updated_by] if rec.updated_by_id else (),
+                    rec.updated_at,
+                    rec.reason,
+                    role_hint='采购经理',
+                )
+            )
+        else:
+            steps.append(
+                _step(
+                    '采购经理复核',
+                    'done',
+                    [rec.pm_reviewed_by] if rec.pm_reviewed_by_id else (),
+                    rec.pm_reviewed_at or rec.created_at,
+                    rec.pm_review_note,
+                    role_hint='采购经理',
+                )
+            )
+        if not (rec.status == 'void' and not rec.pm_reviewed_by_id):
+            if rec.kind == 'prepayment':
+                label, hint = '经理核准', '项目/总经理'
+                final_actors = people.matching(
+                    lambda person, rec=rec: (
+                        person.pk != rec.created_by_id
+                        and project_allowed(person, rec.entry.project, BUSINESS_MANAGERS, stock_pool=True)
+                    )
+                )
+            else:
+                label, hint = '财务确认', '财务'
+                final_actors = finances
+            if rec.status == 'pm_review':
+                steps.append(_step(label, 'todo', final_actors, role_hint=hint, hide_who=True))
+            elif rec.status == 'draft':
+                steps.append(_step(label, 'now', final_actors, role_hint=hint))
+            elif rec.status == 'confirmed':
+                steps.append(
+                    _step(
+                        label,
+                        'done',
+                        [rec.confirmed_by] if rec.confirmed_by_id else (),
+                        rec.confirmed_at,
+                        role_hint=hint,
+                    )
+                )
+            else:
+                steps.append(
+                    _step(
+                        label,
+                        'no',
+                        [rec.updated_by] if rec.updated_by_id else (),
+                        rec.updated_at,
+                        rec.reason,
+                        role_hint=hint,
+                    )
+                )
+        participants = {
+            uid for step in steps if not (step['state'] == 'todo' and rec.status == 'pm_review') for uid in step['_ids']
+        }
+        if user.pk not in participants:
+            continue
+        po = rec.entry.purchase
+        base = '/finance' if is_money_side else '/purchases'
+        yield _pack(
+            user,
+            f'reconciliation:{rec.pk}',
+            '预付款核准' if rec.kind == 'prepayment' else '供应商对账',
+            f'{rec.code} {po.supplier.name} · {po.original_po or po.code}',
+            f'{rec.approved_amount:.2f}',
+            f'{base}?section=reconciliations&project=all&resource=reconciliations&focus={rec.pk}',
+            steps,
+        )
+        yielded += 1
+        if yielded >= LIMIT:
+            break
+
+
+def _monthly_statements(user, people):
+    """供应商月度对账：采购对账 -> 采购经理复核 -> 财务确认。"""
+    since = timezone.now() - timedelta(days=KEEP_DAYS)
+    statements = (
+        SupplierStatement.objects.filter(void_reason='')
+        .filter(
+            Q(review_status=SupplierStatement.ReviewStatus.PENDING_REVIEW)
+            | Q(
+                review_status__in=[
+                    SupplierStatement.ReviewStatus.APPROVED,
+                    SupplierStatement.ReviewStatus.REJECTED,
+                ],
+                updated_at__gte=since,
+            )
+        )
+        .select_related('supplier', 'created_by', 'reviewed_by')
+        .order_by('-pk')[: LIMIT * 2]
+    )
+    pms = people.pm_list()
+    finances = people.finance_list()
+    yielded = 0
+    for stmt in statements:
+        steps = [_step('采购对账', 'done', [stmt.created_by], stmt.created_at, role_hint='采购')]
+        if stmt.review_status == SupplierStatement.ReviewStatus.PENDING_REVIEW:
+            steps.append(_step('采购经理复核', 'now', pms, role_hint='采购经理'))
+            steps.append(_step('财务确认', 'todo', finances, role_hint='财务', hide_who=True))
+        elif stmt.review_status == SupplierStatement.ReviewStatus.REJECTED:
+            steps.append(
+                _step(
+                    '采购经理复核',
+                    'no',
+                    [stmt.reviewed_by] if stmt.reviewed_by_id else (),
+                    stmt.reviewed_at,
+                    stmt.review_note,
+                    role_hint='采购经理',
+                )
+            )
+        else:
+            steps.append(
+                _step(
+                    '采购经理复核',
+                    'done',
+                    [stmt.reviewed_by] if stmt.reviewed_by_id else (),
+                    stmt.reviewed_at or stmt.created_at,
+                    stmt.review_note,
+                    role_hint='采购经理',
+                )
+            )
+            fin_qs = Reconciliation.objects.filter(
+                entry__purchase__supplier_id=stmt.supplier_id,
+                settlement_month=stmt.month,
+                kind='settlement',
+                status='confirmed',
+            ).select_related('confirmed_by')
+            if stmt.kind:
+                fin_qs = fin_qs.filter(entry__purchase__kind=stmt.kind)
+            fin_rec = fin_qs.order_by('-confirmed_at', '-pk').first()
+            if fin_rec is not None:
+                steps.append(
+                    _step(
+                        '财务确认',
+                        'done',
+                        [fin_rec.confirmed_by] if fin_rec.confirmed_by_id else (),
+                        fin_rec.confirmed_at,
+                        role_hint='财务',
+                    )
+                )
+            elif stmt.closing <= ZERO:
+                steps.append(
+                    _step(
+                        '财务确认',
+                        'done',
+                        (),
+                        stmt.reviewed_at,
+                        note='期末应付为 0，无需生成付款授权',
+                        role_hint='财务',
+                    )
+                )
+            else:
+                steps.append(_step('财务确认', 'now', finances, role_hint='财务'))
+        participants = {
+            uid
+            for step in steps
+            if not (step['state'] == 'todo' and stmt.review_status == SupplierStatement.ReviewStatus.PENDING_REVIEW)
+            for uid in step['_ids']
+        }
+        if user.pk not in participants:
+            continue
+        kind_label = buy_kinds.LABELS.get(stmt.kind, '全部') if stmt.kind else '全部'
+        link = f'/purchases?section=monthly&supplier={stmt.supplier_id}&month={stmt.month}'
+        if stmt.kind:
+            link += f'&kind={stmt.kind}'
+        yield _pack(
+            user,
+            f'monthly:{stmt.pk}',
+            '月度对账',
+            f'{stmt.supplier.name} {stmt.month}（{kind_label}）',
+            f'{stmt.closing:.2f}',
+            link,
+            steps,
+        )
+        yielded += 1
+        if yielded >= LIMIT:
+            break
+
+
+def _logistics(user, people):
+    """快递与物流费：采购登记 -> 采购经理复核 -> 财务对公付款。"""
+    since = timezone.now() - timedelta(days=KEEP_DAYS)
+    rows = (
+        LogisticsExpense.objects.filter(
+            Q(status__in=[LogisticsExpense.Status.PM_REVIEW, LogisticsExpense.Status.APPROVED])
+            | Q(
+                status__in=[LogisticsExpense.Status.PAID, LogisticsExpense.Status.REJECTED],
+                updated_at__gte=since,
+            )
+        )
+        .select_related('project', 'created_by', 'reviewed_by', 'paid_by')
+        .order_by('-pk')[: LIMIT * 2]
+    )
+    pms = people.pm_list()
+    finances = people.finance_list()
+    yielded = 0
+    for rec in rows:
+        steps = [_step('采购登记', 'done', [rec.created_by], rec.created_at, role_hint='采购')]
+        if rec.status == LogisticsExpense.Status.PM_REVIEW:
+            steps.append(_step('采购经理复核', 'now', pms, role_hint='采购经理'))
+            steps.append(_step('财务付款', 'todo', finances, role_hint='财务', hide_who=True))
+        elif rec.status == LogisticsExpense.Status.REJECTED:
+            steps.append(
+                _step(
+                    '采购经理复核',
+                    'no',
+                    [rec.reviewed_by] if rec.reviewed_by_id else (),
+                    rec.reviewed_at,
+                    rec.review_note,
+                    role_hint='采购经理',
+                )
+            )
+        else:
+            steps.append(
+                _step(
+                    '采购经理复核',
+                    'done',
+                    [rec.reviewed_by] if rec.reviewed_by_id else (),
+                    rec.reviewed_at or rec.created_at,
+                    rec.review_note,
+                    role_hint='采购经理',
+                )
+            )
+            if rec.status == LogisticsExpense.Status.PAID:
+                steps.append(
+                    _step(
+                        '财务付款',
+                        'done',
+                        [rec.paid_by] if rec.paid_by_id else (),
+                        rec.paid_at,
+                        rec.pay_note,
+                        role_hint='财务',
+                    )
+                )
+            else:
+                steps.append(_step('财务付款', 'now', finances, role_hint='财务'))
+        participants = {
+            uid
+            for step in steps
+            if not (step['state'] == 'todo' and rec.status == LogisticsExpense.Status.PM_REVIEW)
+            for uid in step['_ids']
+        }
+        if user.pk not in participants:
+            continue
+        scope = rec.project.code if rec.project_id else '公司公共'
+        yield _pack(
+            user,
+            f'logistics:{rec.pk}',
+            rec.get_kind_display(),
+            f'{rec.carrier} · {rec.description}（{scope}）',
+            f'{rec.amount:.2f}',
+            '/purchases?section=logistics',
+            steps,
+        )
+        yielded += 1
+        if yielded >= LIMIT:
+            break
+
+
 def mine(user):
     people = _People()
     rows = [
         *_purchases(user, people),
+        *_reconciliations(user, people),
+        *_monthly_statements(user, people),
+        *_logistics(user, people),
         *_claims(user, people),
         *_others(user, people),
         *_hr_requests(user, people),

@@ -690,6 +690,15 @@ class TransferTests(BusinessFixtures, TestCase):
             '往来单位编码': 'C1',
         }
         samples['auxiliary-purchases'] = {'购买日期': TODAY, '辅料名称': '尼龙扎带', '含税金额': '80'}
+        samples['logistics-expenses'] = {
+            '寄件日期': TODAY,
+            '费用类型': '快递费',
+            '快递/物流公司': '顺丰速运',
+            '运单号': 'SF-TPL-001',
+            '项目编号': project.code,
+            '含税金额': '38.50',
+            '事由': '加急件寄送',
+        }
         self.assertEqual(set(samples), set(transfers.SCHEMAS))
         for resource, row in samples.items():
             for fmt in ['csv', 'xlsx']:
