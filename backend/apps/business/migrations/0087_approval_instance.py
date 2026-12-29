@@ -61,6 +61,7 @@ class Migration(migrations.Migration):
             ],
             options={
                 'db_table': 'lean_approval_instance',
+                'ordering': ['-id'],
                 'abstract': False,
             },
         ),
