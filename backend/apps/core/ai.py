@@ -334,14 +334,12 @@ def current(company=None, document=False, fast=False):
 def status(company=None):
     """给业务页面用：现在能不能识别、能不能交 PDF 和图片、内容会发给谁。"""
     company = company or _company()
-    config, whole, quick = current(company), current(company, document=True), current(company, fast=True)
+    config, whole = current(company), current(company, document=True)
     return {
         'ready': bool(config),
         'documents': bool(config and whole and company.ai_settings.get('documents')),
         'name': config.provider.name if config else '',
         'document_name': whole.provider.name if whole else '',
-        'fast_name': quick.provider.name if quick else '',
-        'fast_model': quick.model if quick else '',
     }
 
 

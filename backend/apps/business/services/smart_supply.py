@@ -43,9 +43,10 @@ def smart_split(actor, project_id):
 
     limited_kind = buy_kinds.limited(actor)
     demand_data = bom.demand(project)
+    demand_rows = demand_data.get('lines', ()) if isinstance(demand_data, dict) else demand_data
     shortage_rows = [
         row
-        for row in demand_data.get('lines', ())
+        for row in demand_rows
         if Decimal(str(row.get('shortage') or '0')) > ZERO
         and row.get('is_active') is not False
         and (not limited_kind or _item_kind_of(row) == limited_kind)

@@ -472,7 +472,12 @@ def apply(actor, key, data):
         elif act == 'link_purchase':
             link_rows.append({'invoice': inv_id, 'purchase': identity(row.get('target'), 'purchase')})
         elif act == 'allocate_purchases':
-            link_rows.append({'invoice': inv_id, 'allocations': row.get('allocations') or []})
+            clean_allocs = [
+                {'purchase': a.get('purchase'), 'amount': a.get('amount')}
+                for a in (row.get('allocations') or [])
+                if isinstance(a, dict)
+            ]
+            link_rows.append({'invoice': inv_id, 'allocations': clean_allocs})
         elif act == 'company_expense':
             cat = text(row, 'expense_category', maximum=30)
             if cat not in EXP_LABELS:

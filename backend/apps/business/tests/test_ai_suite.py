@@ -20,6 +20,7 @@ from django.test import TestCase
 from apps.business.models import (
     BankAccount,
     BankMatch,
+    BankOffset,
     BankRecord,
     BOMLine,
     ChatItem,
@@ -37,8 +38,9 @@ from apps.business.models import (
     TimeDraft,
     TimeEntry,
 )
-from apps.business.services import ai_memory, ask_data, exceptions_radar, material_match, paper_reading
+from apps.business.services import ai_documents, ai_memory, ask_data, exceptions_radar, material_match, paper_reading
 from apps.business.services.chat import inbound, items, papers
+from apps.core import ai
 from apps.core.models import Company
 
 from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
@@ -98,8 +100,8 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.assertIn('承兑汇票', str(resp2))
 
     def test_bank_triage_clusters_internal_offset_company_expense_non_op_and_learns(self):
-        BankAccount.objects.create(alias='工行基本户', account_number='622200018888', is_active=True)
-        BankAccount.objects.create(alias='招行一般户', account_number='755900029999', is_active=True)
+        BankAccount.objects.create(alias='工行基本户', account='622200018888', is_active=True)
+        BankAccount.objects.create(alias='招行一般户', account='755900029999', is_active=True)
 
         # 1) 公户互转一出一入
         b_out = self._bank(
@@ -147,10 +149,10 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.assertEqual(done['applied_rows'], 4)
         self.assertTrue(BankMatch.objects.filter(bank=b_fee, non_operating_kind='bank_fee').exists())
         self.assertTrue(CompanyExpense.objects.filter(category='utilities', amount=Decimal('3200.00')).exists())
-        self.assertTrue(b_out.offsets_out.exists() or b_in.offsets_out.exists())
+        self.assertTrue(BankOffset.objects.filter(source=b_in, returned=b_out, kind=BankOffset.Kind.TRANSFER).exists())
         # 闭环记忆已沉淀对手方
         recalled = ai_memory.recall_bank_dispositions()
-        self.assertIn(('out', ai_memory.norm_text('深圳供电局有限公司')), recalled)
+        self.assertIn(ai_memory.norm_text('深圳供电局有限公司'), recalled)
 
     def test_invoice_ai_splits_multi_purchase_and_converts_utility_invoice_to_expense(self):
         po1 = self.purchase(self.project, price='100', qty='2')  # 200
@@ -185,7 +187,6 @@ class AISuiteTests(BusinessFixtures, TestCase):
             partner=self.supplier,
             amount=Decimal('500.00'),
             tax_amount=Decimal('57.52'),
-            amount_excl_tax=Decimal('442.48'),
             created_by=self.users['finance'],
             updated_by=self.users['finance'],
         )
@@ -199,7 +200,6 @@ class AISuiteTests(BusinessFixtures, TestCase):
             partner=utility_partner,
             amount=Decimal('880.00'),
             tax_amount=Decimal('25.63'),
-            amount_excl_tax=Decimal('854.37'),
             note='8月园区物业电费',
             created_by=self.users['finance'],
             updated_by=self.users['finance'],
@@ -209,13 +209,14 @@ class AISuiteTests(BusinessFixtures, TestCase):
             patch('apps.core.ai.status', return_value={'ready': True, 'name': 'FakeAI'}),
             patch(
                 'apps.core.ai.ask',
-                return_value=(
+                return_value=[
                     {
-                        'items': [
+                        'results': [
                             {
                                 'invoice_id': inv_combo.pk,
                                 'action': 'allocate_purchases',
                                 'target_id': None,
+                                'entry_id': None,
                                 'allocations': [
                                     {'purchase': po1.pk, 'amount': '200.00'},
                                     {'purchase': po2.pk, 'amount': '300.00'},
@@ -225,8 +226,8 @@ class AISuiteTests(BusinessFixtures, TestCase):
                                 'reason': '两张已对账采购单合计 500 元',
                             }
                         ]
-                    },
-                ),
+                    }
+                ],
             ),
         ):
             analyzed = self.post('finance', 'invoices/ai-match/', {'use_ai': True})
@@ -267,11 +268,14 @@ class AISuiteTests(BusinessFixtures, TestCase):
             supplier=self.supplier,
             item=self.item,
             unit_price=Decimal('680.00'),
+            valid_from=date.fromisoformat(TODAY),
             created_by=self.users['purchaser'],
             updated_by=self.users['purchaser'],
         )
-        # 仓管无权查看参考单价，采购可读
-        self.get('warehouse', f'items/reference-prices/?ids={self.item.pk}', status=403)
+        # 仓管仅可见库存数量、无权查看任何参考单价，采购可读协议价与历史价
+        wh_ref = self.get('warehouse', f'items/reference-prices/?ids={self.item.pk}')
+        self.assertNotIn('agreement_price', wh_ref['prices'][str(self.item.pk)])
+        self.assertNotIn('last_price', wh_ref['prices'][str(self.item.pk)])
         ref = self.get('purchaser', f'items/reference-prices/?ids={self.item.pk}')
         self.assertEqual(ref['prices'][str(self.item.pk)]['agreement_price'], '680.0000')
 
@@ -345,24 +349,31 @@ class AISuiteTests(BusinessFixtures, TestCase):
             text = contents[0]
             price = '520' if '华南' in text else '560'
             days = '3天' if '华南' in text else '7天'
-            return (
+            return [
                 {
                     'supplier': '华南精密机加厂' if '华南' in text else self.supplier.name,
-                    'tax_mode': '含税',
+                    'currency': 'CNY',
+                    'tax_text': '以上价格含13%增值税',
+                    'price_header': '含税单价',
                     'tax_rate': '13%',
-                    'delivery': days,
+                    'valid_until': '',
+                    'payment_terms': '',
+                    'lead_time': days,
                     'lines': [
                         {
                             'code': self.item.code,
                             'name': self.item.name,
-                            'specification': '',
+                            'specification': self.item.specification,
+                            'brand': self.item.brand,
+                            'unit': self.item.unit,
                             'quantity': '4',
                             'unit_price': price,
-                            'delivery': days,
+                            'tax_rate': '13%',
+                            'lead_time': days,
                         }
                     ],
-                },
-            )
+                }
+            ]
 
         with (
             patch('apps.core.ai.status', return_value={'ready': True, 'name': 'FakeAI'}),
@@ -399,21 +410,20 @@ class AISuiteTests(BusinessFixtures, TestCase):
             'supplier': self.supplier.name,
             'number': 'DN-20260909',
             'date': TODAY,
-            'purchase_order': '',
+            'order': '',
             'lines': [
                 {
                     'code': self.item.code,
                     'name': self.item.name,
-                    'specification': '',
-                    'unit': '件',
+                    'specification': self.item.specification,
+                    'unit': self.item.unit,
                     'quantity': '5',
                 }
             ],
         }
-        upload = SimpleUploadedFile('delivery.jpg', b'\xff\xd8\xff\xe0fake-jpeg', content_type='image/jpeg')
-        with (
-            patch('apps.business.services.paper_reading.read_document', return_value=(fake_read, [])),
-        ):
+        upload = SimpleUploadedFile('delivery.png', ai.VISION_SAMPLE, content_type='image/png')
+        fake_page = ai_documents.Page(ai.VISION_SAMPLE, 'image/png', '')
+        with patch('apps.business.services.ai_documents._ask', return_value=([fake_page], [fake_read])):
             parsed = paper_reading.read_delivery(self.users['warehouse'], upload)
 
         self.assertIsNotNone(parsed.get('combined'))
@@ -458,11 +468,17 @@ class AISuiteTests(BusinessFixtures, TestCase):
         with patch(
             'apps.business.services.title_block.read_upload',
             return_value={
-                'drawing_number': 'ATM-2609-01',
-                'drawing_revision': 'A',
-                'name': '夹爪底座',
-                'material': '6061铝合金',
-                'surface_treatment': '本色阳极',
+                'fields': {
+                    'drawing_number': 'ATM-2609-01',
+                    'drawing_revision': 'A',
+                    'name': '夹爪底座',
+                    'material': '6061铝合金',
+                    'surface_treatment': '本色阳极',
+                },
+                'suggested_unit': '件',
+                'suggested_spec': '6061铝合金 / 本色阳极',
+                'existing': None,
+                'notices': [],
             },
         ):
             with items.capture():
@@ -569,7 +585,7 @@ class AISuiteTests(BusinessFixtures, TestCase):
         def fake_ai_ask(system, contents, schema, **kwargs):
             purpose = kwargs.get('purpose')
             if purpose == 'data-question':
-                return (
+                return [
                     {
                         'answerable': True,
                         'reason': '',
@@ -582,10 +598,10 @@ class AISuiteTests(BusinessFixtures, TestCase):
                         'sort_by': 'gap_total',
                         'descending': True,
                         'limit': 20,
-                    },
-                )
+                    }
+                ]
             captured_prompts.append(contents[0])
-            return ({'insight': '当前共 1 个在执行项目，建议及时跟进开票与回款闭环。'},)
+            return [{'insight': '当前共 1 个在执行项目，建议及时跟进开票与回款闭环。'}]
 
         with (
             patch('apps.core.ai.status', return_value={'ready': True, 'name': 'FakeAI'}),
@@ -597,7 +613,7 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.assertIn('闭环', res['insight'])
         self.assertEqual(len(captured_prompts), 1)
         self.assertNotIn(self.customer.name, captured_prompts[0])
-        self.assertIn('客户#1', captured_prompts[0])
+        self.assertIn('客户名称#1', captured_prompts[0])
 
         # 2) exceptions_radar 新分类及每日早报非金额岗位隔离
         fin_radar = exceptions_radar.radar(self.users['finance'])

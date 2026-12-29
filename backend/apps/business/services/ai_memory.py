@@ -159,12 +159,19 @@ def item_alias_key(name, specification=''):
     return f'{n_key}||{s_key}'
 
 
-def remember_item_alias(name, specification, item_id):
+def remember_item_alias(name, item_id_or_spec, item_id=None, *, spec='', specification=''):
     """记住工程师/采购确认过的「外来物料名称 + 规格 -> 系统物料 ID」映射。"""
-    key = item_alias_key(name, specification)
-    if len(key.replace('|', '')) < 2 or not item_id:
-        return
-    _save_entry('item_alias', key, {'item_id': int(item_id)})
+    if item_id is None:
+        target_id = item_id_or_spec
+        final_spec = spec or specification
+    else:
+        final_spec = str(item_id_or_spec or '')
+        target_id = item_id
+    key = item_alias_key(name, final_spec)
+    if len(key.replace('|', '')) < 2 or not target_id:
+        return False
+    _save_entry('item_alias', key, {'item_id': int(target_id)})
+    return True
 
 
 def recall_item_aliases(pairs):

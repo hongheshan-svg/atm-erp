@@ -561,7 +561,12 @@ def apply(actor, key, data):
                     if cp:
                         ai_memory.remember_bank_disposition(cp, 'company_expense', category)
                         learned_count += 1
-        return {'applied_count': applied_rows, 'learned_count': learned_count}
+        return {
+            'applied_rows': applied_rows,
+            'learned_counterparties': learned_count,
+            'applied_count': applied_rows,
+            'learned_count': learned_count,
+        }
 
     return perform(
         actor=actor,

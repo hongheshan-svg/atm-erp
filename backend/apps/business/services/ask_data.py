@@ -930,13 +930,13 @@ def _summarize_result(user, question, payload):
         'top_rows': safe_rows,
     }
     try:
-        parsed, _ = ai.ask(
+        parsed = ai.ask(
             INSIGHT_RULES,
             [json.dumps(digest, ensure_ascii=False)],
             INSIGHT_SCHEMA,
             actor=user,
             purpose='data-insight',
-        )
+        )[0]
         return str(parsed.get('insight') or '').strip()[:300]
     except ai.AIError:
         return ''

@@ -235,7 +235,11 @@ def hints(rows):
 
 
 def reference_prices(user, item_ids):
-    """批量返回物料现存库存量及（仅对有采购金额权限岗位）历史成交单价区间与最近供应商。"""
+    """批量返回物料现存库存量及（仅对有采购金额权限岗位）有效协议价、历史成交单价区间与最近供应商。"""
+    from django.utils import timezone
+
+    from .procurement_rules import active_agreements
+
     ids = [int(pk) for pk in item_ids if pk]
     if not ids:
         return {}
@@ -252,7 +256,18 @@ def reference_prices(user, item_ids):
         else {}
     )
     price_info = {}
+    agr_info = {}
     if can_money:
+        limited_kind = buy_kinds.limited(user)
+        item_map = Item.objects.filter(pk__in=ids).in_bulk() if limited_kind else {}
+        for (_, iid), agr in active_agreements(ids, timezone.localdate()).items():
+            if not agr.supplier.is_active:
+                continue
+            if limited_kind and iid in item_map and buy_kinds.item_kind(item_map[iid]) != limited_kind:
+                continue
+            prev = agr_info.get(iid)
+            if prev is None or (agr.unit_price, agr.pk) < (prev.unit_price, prev.pk):
+                agr_info[iid] = agr
         lines = (
             buy_kinds.scope(user, PurchaseLine.objects.all(), 'purchase__')
             .filter(
@@ -281,8 +296,12 @@ def reference_prices(user, item_ids):
     out = {}
     for iid in ids:
         row = {'stock_quantity': str(stock_map.get(iid) or 0) if can_stock else None}
-        if can_money and iid in price_info:
-            row.update(price_info[iid])
+        if can_money:
+            if iid in agr_info:
+                row['agreement_price'] = f'{agr_info[iid].unit_price:.4f}'
+                row['agreement_supplier'] = agr_info[iid].supplier.name
+            if iid in price_info:
+                row.update(price_info[iid])
         out[iid] = row
     return out
 

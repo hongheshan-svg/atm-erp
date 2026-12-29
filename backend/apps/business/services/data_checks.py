@@ -263,9 +263,12 @@ def bank_balance_drift():
     """Live manual bank records dated inside an account's continuous imported statement span."""
     today = timezone.localdate()
     accounts = sorted(
-        BankRecord.objects.filter(void_reason='', source__has_key='balance')
-        .values_list('account', flat=True)
-        .distinct()
+        set(
+            BankRecord.objects.filter(void_reason='', source__has_key='balance')
+            .order_by()
+            .values_list('account', flat=True)
+            .distinct()
+        )
     )
     states = bank_accounts.statement_states(accounts, today)
     rows = []

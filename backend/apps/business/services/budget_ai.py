@@ -305,13 +305,13 @@ def suggest_budget(actor, project_id, *, use_ai=False):
             'zero_rate_member_count': len(zero_rate_members),
         }
         try:
-            parsed, _ = ai.ask(
+            parsed = ai.ask(
                 BUDGET_AI_RULES,
                 [json.dumps(digest, ensure_ascii=False)],
                 BUDGET_AI_SCHEMA,
                 actor=actor,
                 purpose='budget-draft',
-            )
+            )[0]
             if parsed.get('rationale'):
                 rationale = str(parsed['rationale']).strip()[:240]
             ai_risks = [str(r).strip()[:120] for r in (parsed.get('risks') or []) if str(r).strip()]

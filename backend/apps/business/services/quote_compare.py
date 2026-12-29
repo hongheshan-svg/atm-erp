@@ -67,11 +67,11 @@ def _parse_text_quote(actor, supplier_hint, content, inquiry_lines):
     if supplier_hint and not head.get('supplier'):
         head['supplier'] = supplier_hint
     rows = [
-        {k: str(r.get(k) or '').strip() for k in quote_reading.LINE}
-        for r in (ans.get('lines') or [])
+        {**{k: str(r.get(k) or '').strip() for k in quote_reading.LINE}, 'row': idx, 'doubt': ''}
+        for idx, r in enumerate(ans.get('lines') or [], 1)
         if any(str(r.get(k) or '').strip() for k in ('name', 'code', 'specification'))
     ]
-    return sdocs.ReadResult(head=head, rows=rows, scanned=False, by='ai', provider=ai.status()['name'])
+    return sdocs.Read(rows=rows, head=head, by='document', scanned=False, provider=ai.status()['name'])
 
 
 def compare_sources(actor, inquiry_id, uploads=(), text_quotes=(), supplier_ids=()):
@@ -284,6 +284,11 @@ def register_compared_quotes(actor, key, inquiry_id, data):
                 fields(q, {'supplier', 'lead_days', 'note', 'lines'})
                 sup_id = identity(q.get('supplier'), 'supplier')
                 sub_key = hashlib.sha256(f'{key}:q:{idx}:{sup_id}'.encode()).hexdigest()
+                clean_lines = [
+                    {'line': ln.get('line'), 'unit_price': ln.get('unit_price')}
+                    for ln in (q.get('lines') or [])
+                    if isinstance(ln, dict)
+                ]
                 inquiries.quote(
                     user,
                     f'ai-quote:{sub_key}',
@@ -292,7 +297,7 @@ def register_compared_quotes(actor, key, inquiry_id, data):
                         'supplier': sup_id,
                         'lead_days': q.get('lead_days'),
                         'note': text(q, 'note', default='', maximum=500) or 'AI 横向比价登记',
-                        'lines': q.get('lines') or [],
+                        'lines': clean_lines,
                     },
                 )
                 saved_suppliers.append(sup_id)
