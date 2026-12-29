@@ -18,9 +18,11 @@ import { project } from './shared'
 import { endpoint } from './shared'
 import { ledgerStatus } from './shared'
 import { all, download, read } from '../api'
+import { BUYER_ROLES, can } from '../session'
 import { today } from '../forms'
 import { receivableDueText } from './sales'
 import { monthlyCheckLink, monthlyCheckText, reconciliationCommand } from './settlement'
+const canSupplierInitiate = () => can([...BUYER_ROLES, 'purchase_manager'])
 
 // 按绝对值取「分」：待退款余额为负，登记和对账额度都填正数；无法解析时按 0。
 function cents(value: unknown): bigint {
@@ -136,13 +138,19 @@ export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'payments' && r.document) a.push('预览凭证', '下载凭证')
   if (resource === 'payments') a.push('查看凭证')
   if (resource === 'payments' && finance()) a.push('补录凭证')
-  if (resource === 'entries' && finance()) {
-    if (Number(r.balance) !== 0) a.push('生成对账单')
-    if (r.purchase && Number(r.balance) > 0) a.push('申请预付款核准')
-    if (Number(r.balance) > 0) a.push('登记收付款')
-    if (Number(r.balance) < 0) a.push('退款')
-    if (r.kind === 'receivable' && !r.cancelled && Number(r.balance) > 0) a.push('调整到期日')
-    if (r.kind === 'expense' && !r.cancelled) a.push('取消费用')
+  if (resource === 'entries') {
+    if (r.purchase) {
+      if (canSupplierInitiate() && Number(r.balance) !== 0) a.push('生成对账单')
+      if (canSupplierInitiate() && Number(r.balance) > 0) a.push('申请预付款核准')
+    } else if (finance() && Number(r.balance) !== 0) {
+      a.push('生成对账单')
+    }
+    if (finance()) {
+      if (Number(r.balance) > 0) a.push('登记收付款')
+      if (Number(r.balance) < 0) a.push('退款')
+      if (r.kind === 'receivable' && !r.cancelled && Number(r.balance) > 0) a.push('调整到期日')
+      if (r.kind === 'expense' && !r.cancelled) a.push('取消费用')
+    }
   }
   if (resource === 'payments' && finance() && !r.reversal_of && !r.reversed_by) a.push('冲销付款')
   return a
@@ -211,11 +219,18 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     const eligible = statements.filter(s => s.valid && Number(s.remaining_amount) > 0 && (s.kind === 'refund') === (name === '退款'))
     if ((r.purchase || name === '退款') && !eligible.length) return {
       title, path, fields: [], subject: r.title,
-      blocked: name === '退款' ? '尚无可用的已确认退款对账单。请先生成退款对账并确认，再登记退款。' : r.monthly_settled ? `尚无可用的已确认对账或预付款核准。${monthlyCheckText}未收货预付款按合同申请核准。` : '尚无可用的已确认对账或预付款核准。已收货款先对账；未收货预付款按合同申请核准。',
-      alternatives: [...(r.monthly_settled && name !== '退款' ? [] : [{ label: '生成对账单', open: () => entryReconciliationCommand(r) }]), ...(r.purchase && name !== '退款' ? [{ label: '申请预付款核准', open: () => entryReconciliationCommand(r, true) }] : [])],
+      blocked: name === '退款'
+        ? (r.purchase ? '尚无可用的已确认退款对账单。请先由采购发起退款对账并经采购经理复核、财务确认后，再登记退款。' : '尚无可用的已确认退款对账单。请先生成退款对账并确认，再登记退款。')
+        : r.monthly_settled
+          ? `尚无可用的已确认对账或预付款核准。${monthlyCheckText}未收货预付款由采购按合同发起、采购经理复核后交经理核准。`
+          : '尚无可用的已确认对账或预付款核准。供应商付款须先由采购发起对账（或预付款核准）并经采购经理复核、财务/经理确认后再付款。',
+      alternatives: [
+        ...((!r.purchase || canSupplierInitiate()) && !(r.monthly_settled && name !== '退款') ? [{ label: '生成对账单', open: () => entryReconciliationCommand(r) }] : []),
+        ...(r.purchase && canSupplierInitiate() && name !== '退款' ? [{ label: '申请预付款核准', open: () => entryReconciliationCommand(r, true) }] : []),
+      ],
       links: [...(r.monthly_settled && name !== '退款' ? [monthlyCheckLink] : []), { label: '查看已有对账与核准', path: `/projects/${r.project}?tab=finance&section=reconciliations` }],
     }
-    fields.push({ key: 'reconciliation', label: '已确认对账 / 预付款核准', type: 'select', optional: !(r.purchase || name === '退款'), options: eligible.map(s => ({ value: s.id, label: `${s.code} · 可用 ${formatMoney(s.remaining_amount)} · 本次默认 ${formatMoney(cappedAmount(r.balance, s.remaining_amount))}` })), hint: r.purchase || name === '退款' ? '先从款项操作生成对账单，再到业务对账页确认。预付款由项目经理或管理员核准。' : '客户到账可直接登记，不强制先对账。' })
+    fields.push({ key: 'reconciliation', label: '已确认对账 / 预付款核准', type: 'select', optional: !(r.purchase || name === '退款'), options: eligible.map(s => ({ value: s.id, label: `${s.code} · 可用 ${formatMoney(s.remaining_amount)} · 本次默认 ${formatMoney(cappedAmount(r.balance, s.remaining_amount))}` })), hint: r.purchase ? '供应商对账须先由采购发起并经采购经理复核，再由财务确认；预付款由项目经理或总经理核准。' : name === '退款' ? '先生成退款对账单，再到业务对账页确认。' : '客户到账可直接登记，不强制先对账。' })
     if (eligible.length === 1) {
       initial.reconciliation = eligible[0]!.id
       initial.amount = cappedAmount(r.balance, eligible[0]!.remaining_amount)

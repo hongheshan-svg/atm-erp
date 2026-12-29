@@ -13,6 +13,7 @@ from apps.core.permissions import (
     BUSINESS_HR_APPROVERS,
     BUSINESS_MANAGERS,
     BUSINESS_PURCHASE_APPROVERS,
+    BUSINESS_PURCHASE_MANAGER,
     FINANCE,
     HR_ADMINS,
     MANAGERS,
@@ -288,6 +289,8 @@ def summary(request):
         'overdue_purchases',
         'prepayments',
         'reconciliations',
+        'pm_reconciliations',
+        'pm_monthly_statements',
         'bank_records',
         'acceptance_bills',
         'inbox_files',
@@ -621,6 +624,54 @@ def summary(request):
         to_decide = boss_approval.waiting(user)
         if to_decide:
             result['boss_approvals'] = bucket(to_decide, Plain, 'boss_approvals')
+    if has_role(user, BUSINESS_PURCHASE_MANAGER):
+        from ..api.reconciliation import ReconciliationSerializer
+        from ..models import Reconciliation, SupplierStatement
+        from .reconciliation import with_snapshot_sources
+
+        if wanted('pm_reconciliations'):
+            pm_recs = with_snapshot_sources(
+                Reconciliation.objects.filter(
+                    status='pm_review',
+                    entry__purchase__isnull=False,
+                    entry__project__in=projects_for(
+                        user, Project.objects.all(), BUSINESS_PURCHASE_MANAGER, stock_pool=True
+                    ),
+                    entry__purchase__kind__in=buy_kinds.kinds_of(user),
+                )
+            ).order_by('id')
+            if pm_recs.exists():
+                result['pm_reconciliations'] = bucket(pm_recs, ReconciliationSerializer, 'pm_reconciliations')
+        if wanted('pm_monthly_statements'):
+            pm_stmts = list(
+                SupplierStatement.objects.filter(
+                    void_reason='',
+                    review_status=SupplierStatement.ReviewStatus.PENDING_REVIEW,
+                )
+                .filter(Q(kind='') | Q(kind__in=buy_kinds.kinds_of(user)))
+                .select_related('supplier', 'created_by')
+                .order_by('-month', 'id')
+            )
+            stmt_rows = [
+                {
+                    'id': stmt.pk,
+                    'supplier': stmt.supplier_id,
+                    'supplier_name': stmt.supplier.name,
+                    'month': stmt.month,
+                    'kind': stmt.kind,
+                    'kind_label': buy_kinds.LABELS.get(stmt.kind, '全部') if stmt.kind else '全部',
+                    'closing': format(stmt.closing, '.2f'),
+                    'received': format(stmt.received, '.2f'),
+                    'submitted_by': (stmt.created_by.display_name or stmt.created_by.username)
+                    if stmt.created_by
+                    else '',
+                    'submitted_at': stmt.created_at.isoformat(),
+                    'reason': stmt.reason,
+                }
+                for stmt in pm_stmts
+            ]
+            if stmt_rows:
+                result['pm_monthly_statements'] = bucket(stmt_rows, Plain, 'pm_monthly_statements')
     if has_role(user, FINANCE | MANAGERS):
         from ..api.reconciliation import BankSerializer, ReconciliationSerializer, bank_list
         from ..models import BankRecord, Reconciliation

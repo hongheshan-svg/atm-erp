@@ -111,7 +111,7 @@ it('不选供应商列出当月全部供应商，采购核对后完成对账', a
   await flushPromises()
   expect(vi.mocked(read).mock.calls[0]![0]).toBe(PATH)
   expect(vi.mocked(read).mock.calls[0]![1]).not.toHaveProperty('supplier')
-  expect(wrapper.text()).toContain('当月要对的账 3 份，已对账 1 份')
+  expect(wrapper.text()).toContain('当月要对的账 3 份，已复核生效 1 份')
   expect(wrapper.text()).not.toContain('丁供应商')
   await wrapper.get('input[type=checkbox]').setValue(true)
   expect(wrapper.text()).toContain('丁供应商')
@@ -126,9 +126,9 @@ it('不选供应商列出当月全部供应商，采购核对后完成对账', a
   expect(command.notice?.text).toContain('请与供应商对账单核对')
   expect(command.fields[0]).toMatchObject({ key: 'reason', optional: true })
   expect(command.prepare!({ reason: '' })).toMatchObject({ supplier: 1, expected_snapshot: 'h1' })
-  dialog.vm.$emit('saved', { id: 9 })
+  dialog.vm.$emit('saved', { id: 9, needs_pm_review: true })
   await flushPromises()
-  expect(wrapper.text()).toContain('对账已完成')
+  expect(wrapper.text()).toContain('已提交采购经理复核')
   await button(wrapper, '导出 Excel')[0]!.trigger('click')
   expect(vi.mocked(download).mock.calls[0]![2]).not.toHaveProperty('supplier')
   wrapper.unmount()
@@ -194,8 +194,34 @@ it('财务不能代替采购对账，采购完成对账后才能确认付款', a
     await open()
     expect(button(wrapper, '确认月度对账')).toHaveLength(count)
   }
-  expect(wrapper.text()).toContain('对账金额已确认，发票已齐。采购备注：对账单 12 号')
+  expect(wrapper.text()).toContain('对账金额已复核确认，发票已齐。 采购备注：对账单 12 号')
   wrapper.unmount()
+})
+
+it('采购员提交后待采购经理复核，采购经理可复核通过或退回，纯管理员不可对账或复核', async () => {
+  const pendingRow = row(1, '甲供应商', 'pending_review', '待采购经理复核', { submitted_by: '采购甲', submitted_at: '2026-12-16T09:00:00Z' })
+  vi.mocked(read).mockResolvedValue({ ...overview, rows: [pendingRow] })
+
+  user.value = { id: 10, roles: ['admin'] }
+  const adminW = mountPanel()
+  await flushPromises()
+  for (const label of ['对账', '复核通过', '退回', '撤销']) expect(button(adminW, label)).toHaveLength(0)
+  adminW.unmount()
+
+  user.value = { id: 2, roles: ['purchase_manager'] }
+  const pmW = mountPanel()
+  await flushPromises()
+  expect(button(pmW, '复核通过')).toHaveLength(1)
+  expect(button(pmW, '退回')).toHaveLength(1)
+  await button(pmW, '复核通过')[0]!.trigger('click')
+  const reviewCmd = pmW.getComponent(ActionDialog).props('command') as Command
+  expect(reviewCmd.path).toBe(`${PATH}review/`)
+  expect(reviewCmd.prepare!({ reason: '已核对无误' })).toMatchObject({ supplier: 1, kind: 'standard', expected_snapshot: 'h1', reason: '已核对无误' })
+  await button(pmW, '退回')[0]!.trigger('click')
+  const rejectCmd = pmW.getComponent(ActionDialog).props('command') as Command
+  expect(rejectCmd.path).toBe(`${PATH}reject/`)
+  expect(rejectCmd.prepare!({ reason: '差异未清' })).toMatchObject({ supplier: 1, kind: 'standard', reason: '差异未清' })
+  pmW.unmount()
 })
 
 it('两类都供货的供应商按类别分开对账', async () => {

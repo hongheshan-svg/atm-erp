@@ -6,7 +6,7 @@
 from django.db import transaction
 from django.utils import timezone
 
-from apps.core.permissions import SUPPLIER_CHECKERS
+from apps.core.permissions import BUSINESS_PURCHASE_MANAGER, PURCHASE_ROLES, has_role
 
 from ...models import InboxFile, InboxFolder, Partner
 from .. import monthly
@@ -105,11 +105,16 @@ def run(setting):
             except Exception as exc:
                 why = reason_of(exc)
             keys.append(key)
+            ok_text = (
+                '对账单与系统逐笔一致，已登记“已对账”并完成采购经理复核，供应商可以按这个金额开票。'
+                if has_role(setting.actor, BUSINESS_PURCHASE_MANAGER)
+                else '对账单与系统逐笔一致，已提交采购经理复核；复核通过后流转至财务确认。'
+            )
             note(
                 setting,
                 key,
                 title,
-                f'没有自动登记：{why}。' if why else '对账单与系统逐笔一致，已登记“已对账”，供应商可以按这个金额开票。',
+                f'没有自动登记：{why}。' if why else ok_text,
                 done=not why,
                 link=link,
             )
@@ -126,6 +131,6 @@ RULE = Rule(
     brief='对账单和收退货逐笔一致的，自动登记“已对账”',
     about='放进“供应商对账单”目录的文件，和系统的收退货逐笔一致的，月份结束后自动登记“已对账”，不用等发票；供应商再按确认的金额开票。不一致的发邮件请供应商核对。照片、扫描件和没写含税的留给人。只核对当月收退货，不核对对方写的期末欠款；财务确认和付款仍由人办。',
     actor_label='以谁的名义对账',
-    roles=frozenset(SUPPLIER_CHECKERS),
+    roles=frozenset(PURCHASE_ROLES),
     run=run,
 )

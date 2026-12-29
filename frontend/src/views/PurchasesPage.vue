@@ -49,7 +49,10 @@ const tabs = computed(() => [
   { key: 'orders', label: '采购订单', resources: ['purchases'] },
   { key: 'expedite', label: '供应商催货看板' },
   ...(can(['admin', ...BUYER_ROLES, 'purchase_manager']) ? [{ key: 'consolidate', label: '跨项目合单采购' }] : []),
-  ...(can(['admin', 'finance', 'general_manager', 'manager', ...BUYER_ROLES, 'purchase_manager']) ? [{ key: 'monthly', label: '供应商月度对账' }] : []),
+  ...(can(['admin', 'finance', 'general_manager', 'manager', ...BUYER_ROLES, 'purchase_manager']) ? [
+    { key: 'monthly', label: '供应商月度对账' },
+    { key: 'reconciliations', label: '供应商单笔对账与预付', resources: ['reconciliations'] },
+  ] : []),
   // 询价、评价、协议价与后端 PURCHASE_MONEY_READERS 一致：涉及价格，仓管等不可见。
   ...(can(['admin', 'finance', 'general_manager', 'manager', ...BUYER_ROLES, 'purchase_manager']) ? [
     { key: 'inquiries', label: '询价比价' },
@@ -81,6 +84,19 @@ const tabs = computed(() => [
       <template #expedite><PurchaseExpeditePanel :project-id="projectId" :revision="revision" /></template>
       <template #consolidate><ConsolidatedPurchasePanel :project-id="projectId" :revision="revision" @saved="refresh" /></template>
       <template #monthly><SupplierMonthly /></template>
+      <template #reconciliations>
+        <p class="muted">
+          供应商单笔结算、退款及预付款核准：先由采购员发起（在采购订单操作栏或应付操作发起），经采购经理复核通过后，再流转至财务确认（预付款由项目经理或总经理核准）；采购经理本人发起直接进入财务/经理确认。
+        </p>
+        <ResourcePanel
+          resource="reconciliations"
+          title="供应商单笔对账与预付"
+          :params="{ entry__project: projectId, supplier_only: 'true' }"
+          :project-id="projectId"
+          :revision="revision"
+          @changed="refresh"
+        />
+      </template>
       <template #inquiries><InquiryPanel :project-id="projectId" :revision="revision" @changed="refresh" /></template>
       <template #scorecard><SupplierScorePanel :revision="revision" /></template>
       <template #auxiliary><AuxiliaryPanel :revision="revision" /></template>

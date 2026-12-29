@@ -136,7 +136,7 @@ class FinanceAgentTests(AgentFixtures, TestCase):
         received, self.today = self.today, self.today + timedelta(days=45)
         self.enterContext(freeze_today(self.today))
         statement = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': purchase.entry.pk,

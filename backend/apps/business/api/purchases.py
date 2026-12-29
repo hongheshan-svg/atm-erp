@@ -18,6 +18,7 @@ from apps.core.permissions import (
     PURCHASE_APPROVERS,
     PURCHASE_MONEY_READERS,
     PURCHASE_READERS,
+    PURCHASE_ROLES,
     PURCHASERS,
     WAREHOUSE,
     project_read_allowed,
@@ -88,6 +89,8 @@ class PurchaseView(ImportableMixin, ReadView):
             self.read_roles = PURCHASERS | ENGINEERS | MANAGERS
         elif self.action == 'consolidated_demand':
             self.read_roles = PURCHASERS | PURCHASE_MONEY_READERS
+        elif self.action == 'reconciliation_info':
+            self.read_roles = PURCHASE_ROLES
         elif self.action in {'batch_create', 'expedite_note'}:
             self.write_roles = PURCHASERS
         elif self.action == 'receive_multi':
@@ -494,6 +497,36 @@ class PurchaseView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'], url_path='cancel-remainder')
     def cancel_remainder(self, request, pk=None):
         return Response(supply.cancel_remainder(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['get'], url_path='reconciliation-info')
+    def reconciliation_info(self, request, pk=None):
+        """采购发起单笔供应商对账/预付款核准前读取本单应付余额与可用合同附件（不暴露项目其他款项）。"""
+        from django.db.models import Sum
+
+        from ..models import Document
+        from ..services import buy_kinds
+        from ..services.common import ZERO
+
+        require_role(request.user, PURCHASE_ROLES)
+        purchase = self.get_object()
+        buy_kinds.require_purchase(request.user, purchase)
+        entry = getattr(purchase, 'entry', None)
+        if entry is None or entry.is_deleted or entry.cancelled:
+            raise ValidationError('该采购单尚未生成有效应付或已取消，不能发起对账。')
+        paid = entry.payments.aggregate(total=Sum('amount'))['total'] or ZERO
+        balance = entry.amount - entry.credit_amount - paid
+        docs = list(Document.objects.filter(purchase=purchase).order_by('-id').values('id', 'original_name')[:50])
+        return Response(
+            {
+                'id': entry.pk,
+                'title': entry.title,
+                'project': entry.project_id,
+                'purchase': purchase.pk,
+                'monthly_settled': purchase.monthly_settled,
+                'balance': f'{balance:.2f}',
+                'documents': docs,
+            }
+        )
 
     @action(detail=True, methods=['get'], url_path='drawing-bundle')
     def drawing_bundle(self, request, pk=None):

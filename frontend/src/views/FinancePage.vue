@@ -81,7 +81,7 @@ const tabs = computed(() => [
       </template>
       <template #reconciliations>
         <p class="muted">
-          专管采购单笔结算、预付款核准、退款对账及客户对账确认（支持从款项生成或导入）；先查看明细核对差异再确认，预付款由项目经理或总经理核准。
+          专管供应商单笔结算、预付款核准、退款对账及客户对账确认：供应商对账均须先由采购发起并经采购经理复核通过，再流转至财务确认（预付款由项目经理或总经理核准）。
           供应商月结请到<router-link to="/purchases?section=monthly">采购 → 供应商月度对账</router-link>，客户应收对账明细请到<router-link to="/sales?section=reconciliation">销售 → 客户对账</router-link>。
         </p>
         <ResourcePanel

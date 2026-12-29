@@ -1,10 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { all, read } from '../api'
 import { user } from '../session'
-import { actionCommand as paymentCommand } from './finance'
+import { actionCommand as paymentCommand, actionNames as financeActionNames } from './finance'
 import { actionCommand as settlementCommand, actionNames, columns, createCommand, createLabel, reconciliationCommand } from './settlement'
 import { draftKey, loadDraft, saveDraft } from '../form-experience'
-import { purchaseFields } from './purchases'
+import { actionNames as purchaseActionNames, purchaseFields } from './purchases'
 import { defaults, payload } from '../forms'
 import type { Row } from '../types'
 
@@ -104,8 +104,11 @@ it('月结采购不能单张对账付款，引导到供应商月度对账；预�
   const entry = { id: 7, project: 1, purchase: 9, balance: '20', monthly_settled: true }
   const pay = await paymentCommand('entries', entry, '登记收付款')
   expect(pay.blocked).toContain('请采购先在「供应商月度对账」')
-  expect(pay.alternatives?.map(a => a.label)).toEqual(['申请预付款核准'])
+  expect(pay.alternatives).toEqual([])
   expect(pay.links?.[0]?.path).toBe('/purchases?section=monthly')
+  user.value = { id: 1, roles: ['finance', 'purchase_manager'] }
+  const pmPay = await paymentCommand('entries', entry, '登记收付款')
+  expect(pmPay.alternatives?.map(a => a.label)).toEqual(['申请预付款核准'])
   expect((await reconciliationCommand(entry)).blocked).toContain('账期为月结')
   expect((await reconciliationCommand(entry, true)).blocked).toBeUndefined()
   expect((await reconciliationCommand({ ...entry, balance: '-20' })).blocked).toBeUndefined()
@@ -160,18 +163,42 @@ it('银行流水支持内部账户互转、非经营往来智能分类与公司�
   expect(actionNames('bank-records', withTransfer)).not.toContain('撤销退回关联')
 })
 
-it('采购付款缺少核准时先给可执行的处理入口，客户到账保持可直接登记', async () => {
+it('采购付款缺少核准时纯财务只给提示与链接，具备采购岗才给发起入口；客户到账保持可直接登记', async () => {
   const blocked = await paymentCommand('entries', { id: 5, project: 3, purchase: 2, balance: '80' }, '登记收付款')
-  expect(blocked.blocked).toContain('未收货预付款')
+  expect(blocked.blocked).toContain('须先由采购发起对账')
   expect(blocked.fields).toEqual([])
+  expect(blocked.alternatives).toEqual([])
   expect(blocked.links?.[0]?.path).toContain('/projects/3?tab=finance')
-  const next = await blocked.alternatives![1]!.open()
+  user.value = { id: 1, roles: ['finance', 'purchaser'] }
+  const dualBlocked = await paymentCommand('entries', { id: 5, project: 3, purchase: 2, balance: '80' }, '登记收付款')
+  const next = await dualBlocked.alternatives![1]!.open()
   expect(next.prepare?.({}).entry).toBe(5)
   expect(next.prepare?.({}).kind).toBe('prepayment')
   expect(next.fields.find(f => f.key === 'document')?.upload).toEqual({ context: { project: 3 }, category: 'receipt' })
+  user.value = { id: 1, roles: ['finance'] }
   const receipt = await paymentCommand('entries', { id: 6, project: 3, balance: '80' }, '登记收付款')
   expect(receipt.blocked).toBeUndefined()
   expect(receipt.fields.find(f => f.key === 'document')?.upload?.context).toEqual({ project: 3 })
+})
+
+it('供应商对账必经采购经理复核：待复核阶段仅采购经理可复核/退回，纯财务不可发起供应商对账', async () => {
+  const pmRow = { id: 11, code: 'DZ-PM', status: 'pm_review', valid: true, kind: 'settlement', created_by: 5 }
+  user.value = { id: 1, roles: ['finance'] }
+  expect(actionNames('reconciliations', pmRow)).toEqual(['查看对账明细'])
+  expect(financeActionNames('entries', { id: 5, purchase: 2, balance: '100' })).not.toContain('生成对账单')
+  expect(financeActionNames('entries', { id: 5, purchase: 2, balance: '100' })).not.toContain('申请预付款核准')
+  expect(financeActionNames('entries', { id: 6, purchase: null, balance: '100' })).toContain('生成对账单')
+
+  user.value = { id: 5, roles: ['purchaser'] }
+  expect(actionNames('reconciliations', pmRow)).toEqual(['查看对账明细', '撤回对账'])
+  expect(purchaseActionNames('purchases', { id: 2, status: 'received' })).toEqual(expect.arrayContaining(['发起供应商对账', '申请预付款核准']))
+
+  user.value = { id: 8, roles: ['purchase_manager'] }
+  expect(actionNames('reconciliations', pmRow)).toEqual(['查看对账明细', '采购经理复核通过', '退回对账'])
+  const review = await settlementCommand('reconciliations', pmRow, '采购经理复核通过')
+  expect(review.path).toBe('/business/reconciliations/11/pm-review/')
+  const reject = await settlementCommand('reconciliations', pmRow, '退回对账')
+  expect(reject.path).toBe('/business/reconciliations/11/void/')
 })
 
 it('对账附件只按分类读取合同、结算凭证和单据附件，不整批下载图纸；选项顺序与服务端一致', async () => {

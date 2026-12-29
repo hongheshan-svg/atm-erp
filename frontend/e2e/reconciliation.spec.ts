@@ -159,8 +159,10 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   const me = await (await page.request.get('/api/auth/me/', { headers: { Authorization: `Bearer ${token}` } })).json()
   const salesUser = `reconsales${stamp}`
   const buyerUser = `reconbuyer${stamp}`
+  const pmUser = `reconpm${stamp}`
   await post('/api/auth/users/', { username: salesUser, display_name: '客户对账销售', roles: ['sales_manager'], password: userPass })
   await post('/api/auth/users/', { username: buyerUser, display_name: '月结采购员', roles: ['standard_purchaser'], password: userPass })
+  await post('/api/auth/users/', { username: pmUser, display_name: '月结采购经理', roles: ['purchase_manager'], password: userPass })
   const salesToken = (await (await page.request.post('/api/auth/login/', { data: { username: salesUser, password: userPass } })).json()).access as string
   const buyerToken = (await (await page.request.post('/api/auth/login/', { data: { username: buyerUser, password: userPass } })).json()).access as string
 
@@ -226,10 +228,20 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   await expect(buyerPage.getByRole('dialog')).toContainText('按 600.00 元开票')
   await buyerPage.getByRole('dialog').getByLabel('备注', { exact: true }).fill('对账单 12 号')
   await submitDialog(buyerPage, 'business/reconciliations/supplier-monthly/check/')
-  await expect(mPanel).toContainText('已对账')
-  await expect(mPanel).toContainText('还有 600.00 元没有收到发票。采购备注：对账单 12 号')
+  await expect(mPanel).toContainText('待采购经理复核')
   await expect(mPanel.getByRole('button', { name: '确认月度对账', exact: true })).toHaveCount(0)
   await buyerPage.screenshot({ path: info.outputPath('purchases-supplier-monthly-buyer.png'), fullPage: true, animations: 'disabled' })
+
+  // 3b) 采购经理复核通过后才进入「已对账」，供供应商开票和财务确认
+  const pmPage = await session(pmUser, userPass)
+  await pmPage.goto('/erp/purchases?section=monthly')
+  const pmPanel = pmPage.getByRole('region', { name: '供应商月度对账', exact: true })
+  await selectRemoteOption(pmPanel.getByLabel('对账供应商', { exact: true }), { id: supplier.id, text: supplier.name })
+  await pmPanel.getByRole('button', { name: '查询月度对账', exact: true }).click()
+  await pmPanel.getByRole('button', { name: '复核通过', exact: true }).click()
+  await submitDialog(pmPage, 'business/reconciliations/supplier-monthly/review/')
+  await expect(pmPanel).toContainText('已对账')
+  await expect(pmPanel).toContainText('还有 600.00 元没有收到发票。 采购备注：对账单 12 号')
 
   // 4) 供应商按对账金额开票：只填供应商和金额，登记后自动关联采购单
   await page.goto('/erp/finance?section=invoices')
@@ -240,7 +252,7 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   await submitDialog(page, 'business/invoices/')
   await expect(page.getByText(`自动关联 ${poDetail.code}`)).toBeVisible()
   await mPanel.getByRole('button', { name: '查询月度对账', exact: true }).click()
-  await expect(mPanel).toContainText('对账金额已确认，发票已齐')
+  await expect(mPanel).toContainText('对账金额已复核确认，发票已齐')
 })
 
 test('银行流水与承兑汇票支持一键自动匹配确定记录并保留人工核对边界', async ({ page }) => {
@@ -367,14 +379,26 @@ test('三层智能对账：流水+承兑联合结算、待对账指引、AI 建�
   const payableEntries = (await read(page, `entries/?project=${signed.project}&kind=payable`)).results
   const po1Entry = payableEntries.find((row: { purchase: number | null }) => row.purchase === po1.id)
   expect(po1Entry).toBeTruthy()
-  const rec1 = await apiPost('reconciliations/', {
-    entry: po1Entry.id,
-    kind: 'settlement',
-    counterparty_balance: '800.00',
-    approved_amount: '800.00',
-    basis: '结算',
-    reason: '确认对账',
+  const pmUser = `smartpm${stamp}`, pmPass = 'Smart-Recon-PM-2026!'
+  const pmCreate = await page.request.post('/api/auth/users/', {
+    headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': `smart-pm-${stamp}` },
+    data: { username: pmUser, display_name: '智能对账采购经理', roles: ['purchase_manager'], password: pmPass },
   })
+  expect(pmCreate.status(), await pmCreate.text()).toBe(201)
+  const pmToken = (await (await page.request.post('/api/auth/login/', { data: { username: pmUser, password: pmPass } })).json()).access as string
+  const rec1Res = await page.request.post('/api/business/reconciliations/', {
+    headers: { Authorization: `Bearer ${pmToken}`, 'Idempotency-Key': `smart-rec1-${stamp}` },
+    data: {
+      entry: po1Entry.id,
+      kind: 'settlement',
+      counterparty_balance: '800.00',
+      approved_amount: '800.00',
+      basis: '结算',
+      reason: '确认对账',
+    },
+  })
+  expect(rec1Res.status(), await rec1Res.text()).toBe(201)
+  const rec1 = await rec1Res.json()
   await approveApi(page, `business/reconciliations/${rec1.id}/confirm/`, { reason: '财务确认' }, 200)
 
   // 采购单 2：已收货 900 元但未建付款对账单（验证「待先确认付款对账单」指引，且绝不绕过自动入账）

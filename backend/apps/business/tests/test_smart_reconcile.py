@@ -74,7 +74,7 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         )
         total = f'{Decimal(price) * Decimal(qty):.2f}'
         rec = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': po.entry.pk,
@@ -121,7 +121,7 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
             {'lines': [{'line': po_draft.lines.get().pk, 'quantity': '2'}], 'reason': '收货核对'},
         )
         self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': po_draft.entry.pk,

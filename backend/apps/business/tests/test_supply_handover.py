@@ -429,10 +429,14 @@ class OptionalForwardReasonTests(SupplyFixtures, TestCase):
             'approved_amount': '500.00',
             'basis': '合同约定预付',
         }
-        statement = self.post('admin', 'reconciliations/', data, status=201)['id']
+        # 纯管理员不能发起供应商对账，须由采购岗位发起。
+        self.post('admin', 'reconciliations/', data, status=403)
+        statement = self.post('purchase_manager', 'reconciliations/', data, status=201)['id']
         self.assertEqual(Reconciliation.objects.get(pk=statement).reason, '发起对账')
         # 前端据此提前提示“本对账单由你生成”；纯管理员不可确认任何对账单。
-        self.assertEqual(self.get('manager', f'reconciliations/{statement}/')['created_by'], self.users['admin'].pk)
+        self.assertEqual(
+            self.get('manager', f'reconciliations/{statement}/')['created_by'], self.users['purchase_manager'].pk
+        )
         self.post('admin', f'reconciliations/{statement}/confirm/', {}, status=403)
         self.post('manager', f'reconciliations/{statement}/confirm/', {})
         self.assertEqual(AuditLog.objects.get(operation='reconciliation.confirm').detail['reason'], '确认对账')

@@ -12,7 +12,8 @@ async function fixture(page: Page) {
   const me = await admin.get('/api/auth/me/')
   const financeName = `uxfinance_${suffix}`
   const purchaserName = `uxbuyer_${suffix}`
-  for (const [username, role] of [[financeName, 'finance'], [purchaserName, 'standard_purchaser']]) {
+  const pmName = `uxpm_${suffix}`
+  for (const [username, role] of [[financeName, 'finance'], [purchaserName, 'standard_purchaser'], [pmName, 'purchase_manager']]) {
     const user = await admin.post('/api/auth/users/', {
       username, display_name: `易用性${role}-${suffix}`, roles: [role], password: fixturePassword,
     }, 201)
@@ -20,6 +21,7 @@ async function fixture(page: Page) {
   }
   const finance = await authenticate(page.request, financeName, fixturePassword)
   const purchaser = await authenticate(page.request, purchaserName, fixturePassword)
+  const pm = await authenticate(page.request, pmName, fixturePassword)
   const approver = await approverClient(page.request, admin)
   const partner = await admin.post(business + 'partners/', { name: `付款验收单位-${suffix}`, kind: 'both' }, 201)
   const item = await admin.post(business + 'items/', { name: `付款验收物料-${suffix}`, unit: '件' }, 201)
@@ -41,7 +43,7 @@ async function fixture(page: Page) {
   expect(Number(entry.balance)).toBe(500)
   expect(Number(entry.paid_amount)).toBe(0)
   expect(entry.payment_schedule).toEqual([]) // No receipt batches; cannot settle as ordinary received goods.
-  return { admin, approver, finance, purchaser, financeName, project, entry, purchase, suffix }
+  return { admin, approver, finance, purchaser, pm, financeName, pmName, project, entry, purchase, suffix }
 }
 
 async function openPayment(page: Page, entryId: number) {
@@ -61,26 +63,27 @@ async function noPayments(f: Awaited<ReturnType<typeof fixture>>) {
   expect(Number(entry.paid_amount)).toBe(0)
 }
 
-test('U04 未收货付款先说明前置条件，可就近申请核准并查看真实结果，财务不能自行核准', async ({ page }, info) => {
+test('U04 未收货付款先说明前置条件，采购发起预付款核准并走采购经理复核，财务不能绕过发起或自行核准', async ({ page, session }, info) => {
   const f = await fixture(page)
   await login(page, f.financeName, fixturePassword)
-  let form = await openPayment(page, f.entry.id)
-  await expect(form.getByRole('status')).toContainText('未收货预付款按合同申请核准')
+  const form = await openPayment(page, f.entry.id)
+  await expect(form.getByRole('status')).toContainText('未收货预付款由采购按合同发起')
   await expect(form.locator('button[type="submit"]')).toHaveCount(0)
   await expect(form.getByLabel('金额（元）', { exact: true })).toHaveCount(0)
-  await expect(form.getByRole('button', { name: '申请预付款核准', exact: true })).toBeInViewport()
+  await expect(form.getByRole('button', { name: '申请预付款核准', exact: true })).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('payment-prerequisites.png'), animations: 'disabled' })
   await form.getByRole('button', { name: '查看已有对账与核准', exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`/projects/${f.project.id}\\?tab=finance&section=reconciliations`))
 
-  form = await openPayment(page, f.entry.id)
-  await form.getByRole('button', { name: '申请预付款核准', exact: true }).click()
-  const application = page.getByRole('dialog', { name: '申请预付款核准', exact: true })
+  const pmPage = await session(f.pmName, fixturePassword)
+  await pmPage.goto(`/erp/purchases?resource=purchases&focus=${f.purchase.id}`)
+  await detailAction(pmPage, '申请预付款核准')
+  const application = pmPage.getByRole('dialog', { name: '申请预付款核准', exact: true })
   const basis = `合同 UX-${f.suffix}：未收货预付25%，125元`
   await application.getByLabel('本次申请额度（元）', { exact: true }).fill(paymentAmount)
   await application.getByLabel('合同编号及付款条款依据', { exact: true }).fill(basis)
   await application.getByLabel('原因 / 说明', { exact: true }).fill('隔离验收：提交给项目负责人核准')
-  const pending = page.waitForResponse(r => r.url().endsWith('/business/reconciliations/') && r.request().method() === 'POST')
+  const pending = pmPage.waitForResponse(r => r.url().endsWith('/business/reconciliations/') && r.request().method() === 'POST')
   await application.locator('button[type="submit"]').click()
   const response = await pending
   expect(response.status(), await response.text()).toBe(201)
@@ -95,10 +98,7 @@ test('U04 未收货付款先说明前置条件，可就近申请核准并查看�
   await info.attach('prepayment-facts', { body: JSON.stringify({ entry: f.entry.id, reconciliation: saved.id, status: statement.status, approved: statement.approved_amount, payments: 0 }), contentType: 'application/json' })
 
   await expect(application).toBeHidden()
-  await expect(page.locator('.saved-result')).toContainText('申请预付款核准成功')
-  await page.getByRole('button', { name: '查看结果并继续', exact: true }).click()
-  // Compare the actual returned ID: entry and reconciliation are independent sequences.
-  await expect(page).toHaveURL(new RegExp(`section=reconciliations&resource=reconciliations&focus=${saved.id}(?:&|$)`))
+  await page.goto(`/erp/finance?section=reconciliations&resource=reconciliations&focus=${saved.id}`)
   const detail = page.getByRole('dialog', { name: '查看对账明细', exact: true })
   await expect(detail).toContainText(basis)
   await expect(detail.getByRole('button', { name: '确认对账', exact: true })).toHaveCount(0)
@@ -108,10 +108,12 @@ test('U04 未收货付款先说明前置条件，可就近申请核准并查看�
 
 test('U14 有效核准后在付款表单上传并选中凭证，实际付款及重试只记一次，采购无资金权限', async ({ page }, info) => {
   const f = await fixture(page)
-  const statement = await f.finance.post(business + 'reconciliations/', {
+  const statement = await f.purchaser.post(business + 'reconciliations/', {
     entry: f.entry.id, kind: 'prepayment', counterparty_balance: '500.00', approved_amount: paymentAmount,
-    basis: `合同 UX-${f.suffix}：预付25%`, reason: '隔离夹具：财务申请预付款',
+    basis: `合同 UX-${f.suffix}：预付25%`, reason: '隔离夹具：采购员申请预付款',
   }, 201)
+  expect(statement.status).toBe('pm_review')
+  await f.pm.post(business + `reconciliations/${statement.id}/pm-review/`, { reason: '采购经理复核通过' }, 200)
   await f.approver.post(business + `reconciliations/${statement.id}/confirm/`, { reason: '总经理核对合同后核准' }, 200)
   expect(await f.finance.get(business + `reconciliations/${statement.id}/`)).toMatchObject({ status: 'confirmed', valid: true })
 

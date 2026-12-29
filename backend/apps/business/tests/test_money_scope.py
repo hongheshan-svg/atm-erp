@@ -107,7 +107,7 @@ class MoneyScopeFixtures(BusinessFixtures):
         self.own_approved = self.order(self.own, '2.000', '30.00', approver='general_manager')
         self.own_submitted = self.order(self.own, '1.000', '20.00')
         self.statement = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': Entry.objects.get(purchase=self.approved).pk,
@@ -119,9 +119,21 @@ class MoneyScopeFixtures(BusinessFixtures):
             },
             status=201,
         )['id']
+        receivable = Entry.objects.get(project=self.other, kind='receivable')
+        self.customer_statement = self.post(
+            'finance',
+            'reconciliations/',
+            {
+                'entry': receivable.pk,
+                'kind': 'settlement',
+                'counterparty_balance': '20000.00',
+                'approved_amount': '1000.00',
+                'reason': '外部项目客户对账',
+            },
+            status=201,
+        )['id']
         self.receive(self.approved)
         self.receive(self.own_approved)
-        receivable = Entry.objects.get(project=self.other, kind='receivable')
         self.post(
             'finance', f'entries/{receivable.pk}/pay/', {'amount': '1000.00', 'date': self.today, 'reason': '外部回款'}
         )
@@ -271,10 +283,15 @@ class MoneyScopeTests(MoneyScopeFixtures, TestCase):
             leaks.append(f'entries/summary 非零 {summary}')
         if self.fetch('payments/', {'entry__project': other}).data['count']:
             leaks.append('payments 列表含非参与项目收付款')
-        if self.fetch('reconciliations/', {'entry__project': other}).data['count']:
-            leaks.append('对账单列表含非参与项目')
-        if self.fetch(f'reconciliations/{self.statement}/').status_code not in (403, 404):
-            leaks.append('非参与项目对账单详情可读')
+        other_recs = {row['id'] for row in self.fetch('reconciliations/', {'entry__project': other}).data['results']}
+        if self.customer_statement in other_recs:
+            leaks.append('对账单列表含非参与项目客户对账')
+        if self.fetch(f'reconciliations/{self.customer_statement}/').status_code not in (403, 404):
+            leaks.append('非参与项目客户对账单详情可读')
+        if extra == 'warehouse' and other_recs:
+            leaks.append('兼任仓管后对账单列表含非参与项目')
+        if extra == 'warehouse' and self.fetch(f'reconciliations/{self.statement}/').status_code not in (403, 404):
+            leaks.append('兼任仓管后非参与项目对账单详情可读')
         monthly = self.fetch(
             'reconciliations/supplier-monthly/', {'supplier': self.supplier.pk, 'month': self.today[:7]}
         )
@@ -352,7 +369,7 @@ class MoneyScopeTests(MoneyScopeFixtures, TestCase):
                 self.assertEqual(self.fetch('entries/', {'project': other}).data['count'], 2)
                 self.assertIn(self.approved.code.encode(), self.fetch('entries/export/', {'project': other}).content)
                 self.assertEqual(self.fetch('payments/', {'entry__project': other}).data['count'], 1)
-                self.assertEqual(self.fetch('reconciliations/', {'entry__project': other}).data['count'], 1)
+                self.assertEqual(self.fetch('reconciliations/', {'entry__project': other}).data['count'], 2)
                 row = self.fetch('time/', {'task__project': other}).data['results'][0]
                 self.assertEqual((row['hourly_cost'], row['cost']), ('80.00', '160.00'))
                 self.assertEqual(self.fetch(f'documents/{self.contract}/download/').status_code, 200)
@@ -390,7 +407,7 @@ class MoneyScopeTests(MoneyScopeFixtures, TestCase):
                     self.assertEqual(self.fetch(f'projects/{other}/{path}', role=role).status_code, 200, path)
                 self.assertEqual(self.fetch('entries/', {'project': other}, role=role).data['count'], 2)
                 self.assertEqual(self.fetch('payments/', {'entry__project': other}, role=role).data['count'], 1)
-                self.assertEqual(self.fetch('reconciliations/', {'entry__project': other}, role=role).data['count'], 1)
+                self.assertEqual(self.fetch('reconciliations/', {'entry__project': other}, role=role).data['count'], 2)
                 row = self.fetch('time/', {'task__project': other}, role=role).data['results'][0]
                 self.assertEqual(row['cost'], '160.00')
                 self.assertEqual(self.fetch(f'documents/{self.contract}/download/', role=role).status_code, 200)

@@ -120,7 +120,7 @@ class PurchaseContractTests(BusinessFixtures, TestCase):
         )
         entry = Entry.objects.get(purchase=self.purchase_order)
         created = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {'entry': entry.pk, 'counterparty_balance': str(entry.amount), 'approved_amount': '10.00'},
             status=201,

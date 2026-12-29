@@ -92,6 +92,7 @@ class PaymentEvidence(ImmutableLedger):
 class Reconciliation(StatusFlow, LedgerModel):
     STATUS_FLOW_LABEL = '对账单'
     STATUS_FLOW = {
+        'pm_review': {'draft', 'void'},
         'draft': {'confirmed', 'void'},
         'confirmed': {'void'},
         'void': set(),
@@ -103,7 +104,14 @@ class Reconciliation(StatusFlow, LedgerModel):
         max_length=20, choices=[('settlement', '业务对账'), ('prepayment', '预付款核准'), ('refund', '退款对账')]
     )
     status = models.CharField(
-        max_length=20, default='draft', choices=[('draft', '待确认'), ('confirmed', '已确认'), ('void', '已作废')]
+        max_length=20,
+        default='draft',
+        choices=[
+            ('pm_review', '待采购经理复核'),
+            ('draft', '待确认'),
+            ('confirmed', '已确认'),
+            ('void', '已作废'),
+        ],
     )
     snapshot = models.JSONField(default=dict, blank=True)
     counterparty_balance = money()
@@ -111,6 +119,11 @@ class Reconciliation(StatusFlow, LedgerModel):
     basis = models.CharField(max_length=500, blank=True)
     document = models.ForeignKey('Document', models.PROTECT, null=True, blank=True, related_name='reconciliations')
     reason = models.CharField(max_length=500)
+    pm_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+'
+    )
+    pm_reviewed_at = models.DateTimeField(null=True, blank=True)
+    pm_review_note = models.CharField(max_length=500, blank=True, default='')
     confirmed_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     confirmed_at = models.DateTimeField(null=True, blank=True)
     void_reason = models.CharField(max_length=500, blank=True)
@@ -121,11 +134,16 @@ class Reconciliation(StatusFlow, LedgerModel):
 
 
 class SupplierStatement(LedgerModel):
-    """供应商某月「已对账」标记：采购核对收货、退货与对方账单后登记。供应商按确认的金额开票，财务据此确认月结；
-    本身不是付款依据（付款依据见 Reconciliation）。
+    """供应商某月「已对账」标记：采购核对收货、退货与对方账单后提交，经采购经理复核通过后生效。
+    供应商按确认的金额开票，财务据此确认月结；本身不是付款依据（付款依据见 Reconciliation）。
 
     金额是核对当时的口径，之后收退货或付款有变化时据此提示重新核对。
     """
+
+    class ReviewStatus(models.TextChoices):
+        PENDING_REVIEW = 'pending_review', '待采购经理复核'
+        APPROVED = 'approved', '已复核'
+        REJECTED = 'rejected', '已退回'
 
     supplier = models.ForeignKey('Partner', models.PROTECT, related_name='monthly_statements')
     # 标准件、非标件由各自的采购员分别对账；为空是分类以前两类合在一起对的账。
@@ -143,6 +161,10 @@ class SupplierStatement(LedgerModel):
     # 对账确认、当时还没开票的金额，即供应商应开票金额；为空表示旧版本登记。
     uninvoiced = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     reason = models.CharField(max_length=500)
+    review_status = models.CharField(max_length=20, choices=ReviewStatus.choices, default=ReviewStatus.APPROVED)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_note = models.CharField(max_length=500, blank=True, default='')
     void_reason = models.CharField(max_length=500, blank=True)
 
     class Meta(LedgerModel.Meta):

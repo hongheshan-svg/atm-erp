@@ -1,7 +1,7 @@
 import { codeField } from './shared'
 import { previewAction } from '../document-preview'
 import { all, download, read } from '../api'
-import { can, user } from '../session'
+import { BUYER_ROLES, can, user } from '../session'
 import type { Column, Command, Field, Row } from '../types'
 import { C, date, finance, optionalReason, reason, remote, t } from './shared'
 import { termLabel } from './payment-terms'
@@ -10,7 +10,7 @@ import { fromScaled, MONEY_SCALE, toScaled } from '../utils/decimal'
 import { dateTimeText } from '../utils/datetime'
 
 const kinds: Record<string, string> = { settlement: '业务对账', prepayment: '预付款核准', refund: '退款对账' }
-const states: Record<string, string> = { draft: '待确认', confirmed: '已确认', void: '已作废' }
+const states: Record<string, string> = { pm_review: '待采购经理复核', draft: '待确认', confirmed: '已确认', void: '已作废' }
 const nonOperatingOptions = [
   { value: 'interest', label: '银行结息 / 利息收入' },
   { value: 'loan', label: '银行贷款本息 / 融资往来' },
@@ -59,7 +59,7 @@ export const columns: Record<string, Column[]> = {
   reconciliations: [C('code', '对账单号'), C('project_name', '项目'), C('entry_title', '款项'),
     { key: 'kind', label: '类型', format: r => kinds[String(r.kind)] || String(r.kind) },
     { key: 'status', label: '状态', format: r => r.status !== 'void' && !r.valid ? '原业务已变化' : states[String(r.status)] || String(r.status) },
-    { key: 'difference', label: '对账差异', format: r => money(r.difference) }, { key: 'approved_amount', label: '核准金额', format: r => money(r.approved_amount) }, { key: 'remaining_amount', label: '剩余额度', format: r => money(r.remaining_amount) }, C('confirmed_name', '确认人')],
+    { key: 'difference', label: '对账差异', format: r => money(r.difference) }, { key: 'approved_amount', label: '核准金额', format: r => money(r.approved_amount) }, { key: 'remaining_amount', label: '剩余额度', format: r => money(r.remaining_amount) }, C('created_by_name', '发起人'), C('pm_reviewed_name', '采购经理复核'), C('confirmed_name', '确认人')],
   // 本公司银行账户：账号对应开户行，流水按账号显示「中国工商银行 基本户 ****0379」。
   'bank-accounts': [C('account', '银行账号'), C('bank_label', '开户银行'), C('alias', '简称 / 用途'), { key: 'opening_balance', label: '期初余额', format: r => r.opening_balance == null ? '未填' : `${money(r.opening_balance, { currency: true })}（${r.opening_date}）` }, C('is_active', '启用')],
   'bank-records': [C('id', '流水ID'), C('date', '银行日期'), { key: 'account', label: '账户', format: r => String(r.account_label || r.account || '') }, C('reference', '流水号 / 导入标识'), C('counterparty', '对方户名'), C('project_name', '项目'), C('amount', '收入 / 支出'), { key: 'remaining_amount', label: '未匹配金额', format: r => money(r.remaining_amount) },
@@ -100,29 +100,37 @@ async function reconciliationDocuments(project: unknown) {
   const groups = await Promise.all(['contract', 'receipt', 'other'].map(category => all('/business/documents/', { project, category })))
   return groups.flat().filter(d => d.sale || d.purchase || ['contract', 'receipt'].includes(d.category)).sort((a, b) => Number(b.id) - Number(a.id))
 }
-// 月结采购以采购对账为准：结算付款只能在采购完成月度对账后，由财务在同一页确认。
-export const monthlyCheckText = '该采购单账期为月结：请采购先在「供应商月度对账」核对收货、退货并完成对账，再由财务「确认月度对账」后付款。'
+// 月结采购以采购对账并经采购经理复核为准：结算付款只能在采购完成月度对账并由采购经理复核后，由财务在同一页确认。
+export const monthlyCheckText = '该采购单账期为月结：请采购先在「供应商月度对账」核对收货、退货并经采购经理复核通过，再由财务「确认月度对账」后付款。'
 export const monthlyCheckLink = { label: '前往供应商月度对账', path: '/purchases?section=monthly' }
 export async function reconciliationCommand(entry: Row, prepayment = false): Promise<Command> {
   if (!prepayment && entry.monthly_settled && Number(entry.balance) > 0) return {
     title: '生成对账单', path: '/business/reconciliations/', subject: entry.title || `款项 ${entry.id}`, fields: [], blocked: monthlyCheckText, links: [monthlyCheckLink],
   }
-  const docs = await reconciliationDocuments(entry.project)
+  const docs = Array.isArray(entry.documents) ? entry.documents : await reconciliationDocuments(entry.project)
   const kind = prepayment ? 'prepayment' : Number(entry.balance) < 0 ? 'refund' : 'settlement'
+  const isSupplier = Boolean(entry.purchase)
+  const noticeText = prepayment
+    ? '供应商预付款必须填写合同依据。采购员发起后须先经采购经理复核，再由项目经理或总经理核准；采购经理本人发起直接进入经理核准。未收货部分不能通过普通对账付款。'
+    : isSupplier
+      ? '保存原业务快照供核对。采购员发起后须先经采购经理复核，再流转至财务确认；采购经理本人发起直接进入财务确认。普通采购付款额度受已收货净额约束；差异须回到原业务纠正。'
+      : '保存原业务快照供核对。差异须回到原业务纠正。生成后仍需财务确认。'
   return { title: prepayment ? '申请预付款核准' : '生成对账单', path: '/business/reconciliations/', draftScope: `entry:${entry.id}:${kind}`, subject: entry.title || `款项 ${entry.id}`,
     fields: [codeField('对账单号'), t('counterparty_balance', '对方确认余额（待退款填负数）'), t('approved_amount', '本次申请额度（元）'),
       { key: 'basis', label: '合同编号及付款条款依据', optional: !prepayment },
-      { key: 'document', label: '对账或合同附件', type: 'select', upload: { context: { project: entry.project }, category: 'receipt' }, optional: true, options: docs.map(d => ({ value: d.id, label: d.original_name })) }, optionalReason(undefined, '选填；不填按「发起对账」记录')],
+      { key: 'document', label: '对账或合同附件', type: 'select', upload: { context: { project: entry.project }, category: 'receipt' }, optional: true, options: docs.map((d: Row) => ({ value: d.id, label: d.original_name })) }, optionalReason(undefined, '选填；不填按「发起对账」记录')],
     initial: { counterparty_balance: String(entry.balance), approved_amount: String(entry.balance).replace(/^-/, '') },
-    prepare: data => ({ ...data, entry: entry.id, kind }), notice: { type: 'info', text: prepayment ? '预付款必须填写合同依据，由项目经理或总经理核准。未收货部分不能通过普通对账付款。' : '保存原业务快照供核对。普通采购付款额度受已收货净额约束；差异须回到原业务纠正。生成后仍需财务确认。' } }
+    prepare: data => ({ ...data, entry: entry.id, kind }), notice: { type: 'info', text: noticeText } }
 }
 // 未被认领、匹配、退回占用的流水才能调整归属项目（与作废误录同一口径）。
 const untouched = (r: Row) => !r.void_reason && Number(r.remaining_amount) === Math.abs(Number(r.amount))
 export function actionNames(resource: string, r: Row): string[] {
   if (resource === 'bank-accounts') return finance() ? ['编辑'] : []
   if (resource === 'reconciliations') return ['查看对账明细',
+    ...(r.status === 'pm_review' && r.valid && can(['purchase_manager']) ? ['采购经理复核通过', '退回对账'] : []),
+    ...(r.status === 'pm_review' && !can(['purchase_manager']) && r.created_by != null && r.created_by === user.value?.id && can([...BUYER_ROLES]) ? ['撤回对账'] : []),
     ...(r.status === 'draft' && r.valid && (r.kind === 'prepayment' ? can(['general_manager', 'manager']) : can(['finance'])) ? ['确认对账'] : []),
-    ...(r.status !== 'void' && finance() ? ['作废对账'] : [])]
+    ...(r.status !== 'void' && r.status !== 'pm_review' && finance() ? ['作废对账'] : [])]
   if (!finance()) return []
   return ['查看银行明细', ...(r.suggestion?.action ? ['确认匹配建议'] : []), ...(untouched(r) ? ['调整归属项目'] : []), ...(!r.void_reason ? [
     ...(r.needs_review ? ['核实对方户名'] : []),
@@ -157,6 +165,21 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     command.initial = { ...command.initial, sourceFacts: Object.entries({ 文件: r.source.file, 原文件行号: r.source.row, 银行原始编号: r.source.original_reference, 原始户名: r.source.counterparty || '原文件未提供', 对方账号: r.source.counterparty_account, 交易时间: r.source.timestamp, 银行余额: r.source.balance }).map(([label, value]) => ({ label, value })) }
     return command
   }
+  if (name === '采购经理复核通过') {
+    const next = r.kind === 'prepayment' ? '项目经理或总经理核准' : '财务确认'
+    return {
+      title: name, subject: r.code, path: `/business/reconciliations/${r.id}/pm-review/`, submitLabel: '复核通过',
+      fields: [optionalReason('复核意见', '选填；不填按「采购经理复核通过」记录')],
+      notice: { type: 'info', text: `请核对供应商余额、收退货及合同依据。复核通过后，本对账单将流转至${next}。` },
+    }
+  }
+  if (name === '退回对账' || name === '撤回对账') {
+    return {
+      title: name, subject: r.code, path: `/business/reconciliations/${r.id}/void/`,
+      fields: [{ ...reason, label: name === '退回对账' ? '退回原因' : '撤回原因' }],
+      notice: { type: 'warning', text: name === '退回对账' ? '退回后本对账单作废留痕，须由采购重新核对后发起。' : '撤回后本对账单作废留痕，可重新发起。' },
+    }
+  }
   if (name === '确认对账') {
     // 服务端对预付款核准做申请人分离：生成人本人不可确认，须由其他项目经理或总经理确认。前端仅提前提示。
     const own = r.kind === 'prepayment' && r.created_by != null && r.created_by === user.value?.id
@@ -173,6 +196,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       ['项目', s.project.name], ['款项', s.entry.title], ['原金额', s.entry.amount], ['冲减', s.entry.credit_amount],
       ['原已结算', s.paid], ['系统余额', s.balance], ['对方余额', d.counterparty_balance], ['差异', d.difference],
       ['当时可结算额度', s.eligible], ['申请额度', d.approved_amount], ['剩余额度', d.remaining_amount], ['合同依据', d.basis],
+      ['发起人', d.created_by_name],
+      ...(d.pm_reviewed_name ? [['采购经理复核人', d.pm_reviewed_name], ['采购经理复核时间', dateTimeText(d.pm_reviewed_at, '')], ['采购经理复核意见', d.pm_review_note]] : []),
       ['确认人', d.confirmed_name], ['确认时间', dateTimeText(d.confirmed_at, '')], ['作废原因', d.void_reason],
       ...(s.monthly ? [['对账月份', s.monthly.month], ['月期初', s.monthly.opening], ['月收货', s.monthly.received], ['月退货', s.monthly.returned], ['月净付款', s.monthly.paid], ['月期末', s.monthly.closing]] : []),
       ...(s.purchase ? [['采购单', s.purchase.code], ['供应商', s.purchase.supplier], ['采购账期', termLabel(s.purchase)], ['收货净额', s.received_net]] : []),
@@ -180,8 +205,12 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       ...(s.invoice_match && s.invoice_match.mode !== 'off' ? [['三单对照', `采购 ${s.invoice_match.ordered} / 收货 ${s.invoice_match.received} / 发票 ${s.invoice_match.invoiced} / 已付 ${s.invoice_match.paid}（${s.invoice_match.mode_label}）`], ...((s.invoice_match.warnings || []) as string[]).map(text => ['发票核对', text])] : []),
       ...(s.contract ? [['合同编号', s.contract.contract_number || ''], ['现行合同金额', s.contract.amount]] : []),
     ].map(([label, value]) => ({ label, value }))
-    // 预付款核准只有项目经理或总经理能确认；财务看不到「确认对账」时说明原因。
-    const confirmNote = d.kind === 'prepayment' && d.status === 'draft' && d.valid && !can(['general_manager', 'manager']) ? '预付款对账须由项目经理或总经理确认' : ''
+    // 待采购经理复核、或预付款核准只有项目经理或总经理能确认时，在明细顶部说明原因。
+    const confirmNote = d.status === 'pm_review' && d.valid
+      ? '待采购经理复核通过后，再流转至财务确认 / 经理核准'
+      : d.kind === 'prepayment' && d.status === 'draft' && d.valid && !can(['general_manager', 'manager'])
+        ? '预付款对账须由项目经理或总经理确认'
+        : ''
     return { title: name, path: '', readonly: true, initial: { confirm_note: confirmNote, facts, lines: s.lines || [], payments: s.payments, deliveries: s.deliveries || [] },
       fields: [
         ...(confirmNote ? [{ key: 'confirm_note', label: '确认要求', readonly: true, displayOnly: true }] : []),

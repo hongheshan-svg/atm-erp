@@ -360,7 +360,7 @@ class PermissionScopeTests(MoneyScopeFixtures, TestCase):
         self.post('manager', f'purchases/{po.pk}/approve/', {})
         payable = Entry.objects.get(purchase=po)
         statement = self.post(
-            'finance',
+            'purchase_manager',
             'reconciliations/',
             {
                 'entry': payable.pk,

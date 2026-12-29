@@ -1,5 +1,5 @@
-from django.db.models import Prefetch
-from rest_framework import serializers
+from django.db.models import Prefetch, Q
+from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import MultiPartParser
@@ -9,12 +9,15 @@ from rest_framework.views import APIView
 from apps.core import ai
 from apps.core.permissions import (
     BUSINESS_FINANCE,
+    BUSINESS_PURCHASE_MANAGER,
     FINANCE,
     MANAGERS,
     MONEY_READERS,
     PURCHASE_MONEY_READERS,
-    SUPPLIER_CHECKERS,
+    PURCHASE_ROLES,
     PermissionMixin,
+    has_role,
+    scope_by_project,
 )
 
 from ..bank_codes import BANKS, bank_label, masked
@@ -25,6 +28,7 @@ from ..services import (
     bank_import,
     bank_suggest,
     banking,
+    buy_kinds,
     monthly_payment,
     payment_reading,
     reconciliation,
@@ -36,13 +40,25 @@ from .common import ImportableMixin, ImportThrottle, ReadView, key
 class ReconciliationSerializer(serializers.ModelSerializer):
     original_po = serializers.CharField(source='entry.purchase.original_po', default='', read_only=True)
     supplier_name = serializers.CharField(source='entry.purchase.supplier.name', default='', read_only=True)
+    is_supplier = serializers.SerializerMethodField()
     project = serializers.IntegerField(source='entry.project_id', read_only=True)
     project_name = serializers.CharField(source='entry.project.name', read_only=True)
     entry_title = serializers.CharField(source='entry.title', read_only=True)
     valid = serializers.SerializerMethodField()
     difference = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
+    created_by_name = serializers.SerializerMethodField()
+    pm_reviewed_name = serializers.SerializerMethodField()
     confirmed_name = serializers.SerializerMethodField()
+
+    def get_is_supplier(self, obj):
+        return bool(obj.entry.purchase_id)
+
+    def get_created_by_name(self, obj):
+        return person_name(obj.created_by, ())
+
+    def get_pm_reviewed_name(self, obj):
+        return person_name(obj.pm_reviewed_by, ())
 
     def get_confirmed_name(self, obj):
         return person_name(obj.confirmed_by, ())
@@ -63,6 +79,7 @@ class ReconciliationSerializer(serializers.ModelSerializer):
             'code',
             'entry',
             'entry_title',
+            'is_supplier',
             'original_po',
             'supplier_name',
             'project',
@@ -79,6 +96,10 @@ class ReconciliationSerializer(serializers.ModelSerializer):
             'basis',
             'document',
             'reason',
+            'created_by_name',
+            'pm_reviewed_name',
+            'pm_reviewed_at',
+            'pm_review_note',
             'confirmed_name',
             'confirmed_at',
             'created_by',
@@ -95,18 +116,41 @@ class ReconciliationListSerializer(ReconciliationSerializer):
 
 
 class ReconciliationView(ImportableMixin, ReadView):
-    read_roles = MONEY_READERS
-    write_roles = FINANCE | MANAGERS
+    read_roles = MONEY_READERS | PURCHASE_ROLES
+    write_roles = FINANCE | MANAGERS | PURCHASE_ROLES
     queryset = reconciliation.with_snapshot_sources(Reconciliation.objects.all()).order_by('-id')
     serializer_class = ReconciliationSerializer
     filterset_fields = ['entry', 'entry__project', 'status', 'kind']
-    search_fields = ['code', 'entry__title', 'entry__project__name']
+    search_fields = ['code', 'entry__title', 'entry__project__name', 'entry__purchase__supplier__name']
+
+    def get_queryset(self):
+        queryset = viewsets.ReadOnlyModelViewSet.get_queryset(self)
+        if self.action in {'list', 'export'}:
+            from ..services.deletions import visible_rows
+
+            queryset = visible_rows(queryset)
+        user = self.request.user
+        scope = Q(pk__in=[])
+        if has_role(user, MONEY_READERS):
+            money_qs = scope_by_project(user, queryset, 'entry__project', MONEY_READERS, stock_pool=True)
+            scope |= Q(pk__in=money_qs.values('pk'))
+        if has_role(user, PURCHASE_ROLES):
+            purchase_qs = buy_kinds.scope(user, queryset.filter(entry__purchase__isnull=False), 'entry__purchase__')
+            scope |= Q(pk__in=purchase_qs.values('pk'))
+        queryset = queryset.filter(scope)
+        if str(self.request.query_params.get('supplier_only') or '').lower() in {'true', '1', 'yes'}:
+            queryset = queryset.filter(entry__purchase__isnull=False)
+        return queryset
 
     def get_serializer_class(self):
         return ReconciliationListSerializer if self.action in {'list', 'export'} else ReconciliationSerializer
 
     def create(self, request):
         return Response(reconciliation.create(request.user, key(request), request.data), status=201)
+
+    @action(detail=True, methods=['post'], url_path='pm-review')
+    def pm_review(self, request, pk=None):
+        return Response(reconciliation.pm_review(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['post'])
     def confirm(self, request, pk=None):
@@ -162,9 +206,9 @@ class SupplierMonthlyView(PermissionMixin, APIView):
 
 
 class SupplierMonthlyCheckView(PermissionMixin, APIView):
-    """采购核对收货、退货后完成当月对账，供应商按确认的金额开票：财务确认月结的前提，本身不生成付款授权。"""
+    """采购核对收货、退货后提交当月对账：采购员提交后待采购经理复核，采购经理提交直接复核生效。"""
 
-    read_roles = write_roles = SUPPLIER_CHECKERS
+    read_roles = write_roles = PURCHASE_ROLES
 
     def post(self, request):
         from ..services import monthly
@@ -172,10 +216,32 @@ class SupplierMonthlyCheckView(PermissionMixin, APIView):
         return Response(monthly.check(request.user, key(request), request.data))
 
 
-class SupplierMonthlyUncheckView(PermissionMixin, APIView):
-    """采购撤销当月对账；财务已生成付款授权的须先作废。"""
+class SupplierMonthlyReviewView(PermissionMixin, APIView):
+    """采购经理复核通过采购员提交的月度对账单，通过后才流转至财务确认。"""
 
-    read_roles = write_roles = SUPPLIER_CHECKERS
+    read_roles = write_roles = BUSINESS_PURCHASE_MANAGER
+
+    def post(self, request):
+        from ..services import monthly
+
+        return Response(monthly.review(request.user, key(request), request.data))
+
+
+class SupplierMonthlyRejectView(PermissionMixin, APIView):
+    """采购经理退回待复核的供应商月度对账单，由采购重新核对后再次提交。"""
+
+    read_roles = write_roles = BUSINESS_PURCHASE_MANAGER
+
+    def post(self, request):
+        from ..services import monthly
+
+        return Response(monthly.reject(request.user, key(request), request.data))
+
+
+class SupplierMonthlyUncheckView(PermissionMixin, APIView):
+    """采购撤销当月对账；已由采购经理复核的须由采购经理撤销，财务已生成付款授权的须先作废。"""
+
+    read_roles = write_roles = PURCHASE_ROLES
 
     def post(self, request):
         from ..services import monthly

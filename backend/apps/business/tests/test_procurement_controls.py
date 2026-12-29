@@ -227,7 +227,7 @@ class InvoiceMatchTests(ControlFixtures, TestCase):
             'basis': '到货结算',
             'reason': '核对',
         }
-        response = self.clients['finance'].post(
+        response = self.clients['purchase_manager'].post(
             '/api/business/reconciliations/', data, format='json', HTTP_IDEMPOTENCY_KEY='m-1'
         )
         self.assertEqual(response.status_code, 409, response.data)
@@ -246,7 +246,7 @@ class InvoiceMatchTests(ControlFixtures, TestCase):
             },
             status=201,
         )
-        created = self.post('finance', 'reconciliations/', data, status=201)
+        created = self.post('purchase_manager', 'reconciliations/', data, status=201)
         detail = self.get('finance', f'reconciliations/{created["id"]}/')
         match = detail['snapshot']['invoice_match']
         self.assertEqual((match['received'], match['invoiced'], match['mode']), ('500.00', '500.00', 'block'))

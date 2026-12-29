@@ -164,7 +164,7 @@ class AISuiteTests(BusinessFixtures, TestCase):
                 {'lines': [{'line': po.lines.get().pk, 'quantity': '2'}], 'reason': '收货'},
             )
             rec = self.post(
-                'finance',
+                'purchase_manager',
                 'reconciliations/',
                 {
                     'entry': po.entry.pk,
