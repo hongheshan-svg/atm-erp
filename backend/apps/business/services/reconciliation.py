@@ -339,7 +339,11 @@ def create(actor, key, data, *, prepared=None, from_monthly=None):
         if (kind == 'refund') != (remaining < 0) or remaining == 0:
             raise Conflict('请按当前待收付或待退款余额选择对账类型。')
         check_allowance(statement)
-        return audit(user, 'reconciliation.create', statement, status=statement.status)
+        return {
+            **audit(user, 'reconciliation.create', statement, status=statement.status),
+            'status': statement.status,
+            'is_supplier': bool(statement.entry.purchase_id),
+        }
 
     if is_supplier and from_monthly is None and not has_role(actor, PURCHASE_ROLES):
         raise PermissionDenied(
@@ -379,7 +383,11 @@ def pm_review(actor, key, statement_id, data):
         statement.pm_reviewed_at = timezone.now()
         statement.pm_review_note = note
         save(statement, user)
-        return audit(user, 'reconciliation.pm_review', statement, reason=note)
+        return {
+            **audit(user, 'reconciliation.pm_review', statement, reason=note),
+            'status': statement.status,
+            'pm_review_note': statement.pm_review_note,
+        }
 
     return project_action(
         actor,

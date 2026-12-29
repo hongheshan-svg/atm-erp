@@ -71,6 +71,7 @@ class HardeningTests(BusinessFixtures, TestCase):
             'reconciliations',
             'invoices',
             'auxiliary-purchases',
+            'logistics-expenses',
             'acceptance-bills',
         }
         exposed = {

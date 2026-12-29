@@ -97,7 +97,7 @@ def _visible_queryset(user):
     qs = LogisticsExpense.objects.select_related(
         'project', 'created_by', 'reviewed_by', 'paid_by', 'entry', 'company_expense'
     )
-    if has_role(user, PURCHASERS | BUSINESS_FINANCE) or has_role(user, {'general_manager'}):
+    if has_role(user, PURCHASERS | BUSINESS_FINANCE) or getattr(user, 'management_reports', False):
         return qs
     # 项目经理仅查看归属本人负责或参与项目的快递/物流费（不含公司公共项及他人项目）。
     visible = projects_for(user, Project.objects.all(), PURCHASE_MONEY_READERS)
@@ -480,7 +480,7 @@ def cancel(actor, key, data):
         ids = _extract_ids(data)
         reason = text(data, 'reason', maximum=500)
         rows = list(
-            LogisticsExpense.objects.select_for_update()
+            LogisticsExpense.objects.select_for_update(of=('self',))
             .select_related('entry', 'company_expense', 'project')
             .filter(pk__in=ids)
             .order_by('pk')
@@ -582,7 +582,7 @@ def pay(actor, key, data):
             pay_date = bank.date
 
         rows = list(
-            LogisticsExpense.objects.select_for_update()
+            LogisticsExpense.objects.select_for_update(of=('self',))
             .select_related('entry', 'company_expense', 'project')
             .filter(pk__in=ids)
             .order_by('pk')

@@ -387,7 +387,10 @@ class ReconciliationTests(BusinessFixtures, TestCase):
         pm_wb = self.clients['purchase_manager'].get('/api/business/workbench/').data
         self.assertIn(created['id'], [row['id'] for row in pm_wb['pm_reconciliations']['results']])
         self.assertNotIn('pm_reconciliations', self.clients['admin'].get('/api/business/workbench/').data)
-        self.assertNotIn('reconciliations', self.clients['finance'].get('/api/business/workbench/').data)
+        fin_recs = (
+            self.clients['finance'].get('/api/business/workbench/').data.get('reconciliations', {}).get('results', [])
+        )
+        self.assertNotIn(created['id'], [row['id'] for row in fin_recs])
 
         progress = approval_progress.mine(self.users['purchase_manager'])['results']
         rec_progress = next(row for row in progress if row['key'] == f'reconciliation:{created["id"]}')

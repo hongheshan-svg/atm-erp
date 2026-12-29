@@ -35,6 +35,7 @@ SCOPE_FIXTURES = (
     'own_approved',
     'own_submitted',
     'statement',
+    'customer_statement',
     'contract',
     'technical',
     'own_contract',
