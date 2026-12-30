@@ -252,7 +252,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - 安装实际完成日期不能早于本批发货、不能晚于已登记的验收；验收不能早于已知安装实际完成日。售后完成不能早于售后发生日，不受原批次验收日上限限制。三个自动汇总节点分别取全部发货、全部安装完成、全部验收的最晚实际日期；历史安装日期未齐时保持日期空值。更正安装日期同步更新汇总，不能直接修改自动汇总或批次验收的完成日期。日期登记本身不产生工时或人工成本。
 - 已有交付时，首批发货前已存在、已完成或已登记工时/领料的发货前阶段任务不能取消；首批发货后新建且未开工的阶段任务可由项目经理/管理员填写 `reason` 取消（生产经理403），取消后不再阻断后续发货。
 - 固定节点shipping_dispatch/site_install/site_acceptance分别由全部设备实际发货、全部批次安装任务完成、全部批次实际验收同步状态。不能手动完成或记工时，不能取消/重开已完成汇总节点；取消待办只退出计划，不撤销业务事实。实际发货、安装完成/重开、验收与模板生成在项目锁内同步。自动节点的跟进负责人不替代实际批次安装/验收责任人。
-- `tasks/{id}/time/`：date/hours/reason?/user?；工作内容选填（缺省“登记工时”），更正、冲销仍须原因；仅对应专业主管或有权项目经理/管理员统一登记，按实际人员和工作日代录，不要求主管是执行人；员工不能自录，导入和更正遵循同一权限。每日净工时≤24，按当时费率快照计成本；生产经理响应隐藏hourly_cost/cost。
+- `tasks/{id}/time/`：date/hours/reason?/user?；工作内容选填（缺省“登记工时”），更正、冲销仍须原因；仅对应专业主管、参与项目内的生产经理（限装配/调试/安装/售后生产类任务）或有权项目经理/管理员统一登记，按实际人员和工作日代录，不要求主管是执行人；员工不能自录，导入和更正遵循同一权限。每日净工时≤24，按当时费率快照计成本；生产经理响应隐藏hourly_cost/cost。
 - 工时登记成功回执返回 `id/task/date/hours/user_name`，沿用幂等请求回放；前端显示本次实际保存值，直接打开任务工时明细。
 - 任务列表、详情、导出返回 `logged_hours`（净小时）和 `time_entry_count`（含冲销的流水条数），从原工时聚合，无逐行查询。`GET tasks/{id}/time-records/` 按任务项目范围鉴权，支持分页及 `mine=true`；返回工时原记录、冲销、更正和 `archived` 标记，按提交时间倒序。`summary.logged_hours/my_hours` 为整项/当前人员全部分页净工时，含移出默认列表的历史事实；不按任务历时生成工时，金额仍按原岗位过滤。
 - `time/{id}/amend/`：date/hours/reason，对应专业主管或有权项目经理/管理员更正，hours=0 撤销。冲销+替代记录保留历史与原费率，重复更正拒绝。
@@ -267,7 +267,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - `deliveries/{id}/corrections/` GET 返回 `undo_accept/undo_ship/undo_finish`（各自的拦截原因列表，空为可办）、`manual_punch`、`receivables`、`updated_at`。`undo-accept/`、`undo-ship/`、`undo-finish/` POST reason（必填）/expected_updated_at?，仅项目经理、总经理、管理员（项目范围内），项目状态 delivering/warranty；不可办返回 409。只能撤最近一批，销售项目须先撤验收；有未取消售后任务、净工时不为 0、日期已锁账时拒绝。撤销发货软删除批次、整改项及安装、验收任务，领料出库不变；直发按 `direct_source` 在同一事务冲回出库和收货，沿用 `reverse-receipts`、领料冲回的全部校验。事件不再成立的应收清除 `triggered_on`、保留到期日，启用 `boss_due_date` 时这类撤销转总经理审批。通知总经理，应收有变化时通知财务。
 - `deliveries/{id}/punch-items/{item}/edit/`（stage/title/owner/note/due_date）与 `remove/`（reason 必填）：项目经理、生产经理、总经理、管理员；随发货自动登记的不能改 title、不能删除，负责人和期限必填。`metadata/` 另收 note，以及直发批次的 signed_by/document（仅项目经理以上，reason 必填）。
 - `boss-approvals/{id}/revoke/` POST reason（必填）：总经理或管理员把尚未付款、签约、发货的已批准审批退回待审批，列表返回 `can_revoke`；重要改动不适用。
-- `projects/{id}/service/`：delivery/date/title/description/assignee/due_date/fee/fee_due_date?。due_date 为维修截止日，收费时页面独立填写客户付款到期日 fee_due_date，保存到原售后应收；旧客户端省略时以售后业务日期兼容，不再使用维修期限。任务保留完整标题，应收摘要按字段长度截取并保留任务关联。质保期内（含截止当天）可登记收费售后，仅项目经理/管理员，且须填写 `charge_reason`（非质保责任原因，记审计）；期外收费为正数并生成应收，期外免费（fee=0）须由项目经理填写 free_reason 并记入审计，不生成应收。生产经理仅可为参与项目已验收保内批次创建fee=0售后；过保或非零费用请求403，由项目经理确认。生产经理可派工既有收费售后，指定为该专业主管后可确认完成，但其取消/重开涉及账款，必须由项目经理操作。售后材料、工时纳入实际成本。
+- `projects/{id}/service/`：delivery/date/title/description/assignee/due_date/fee/fee_due_date?。due_date 为维修截止日，收费时页面独立填写客户付款到期日 fee_due_date，保存到原售后应收；旧客户端省略时以售后业务日期兼容，不再使用维修期限。任务保留完整标题，应收摘要按字段长度截取并保留任务关联。质保期内（含截止当天）可登记收费售后，仅项目经理/管理员，且须填写 `charge_reason`（非质保责任原因，记审计）；期外收费为正数并生成应收，期外免费（fee=0）须由项目经理填写 free_reason 并记入审计，不生成应收。生产经理仅可为参与项目已验收保内批次创建fee=0售后；过保或非零费用请求403，由项目经理确认。生产经理可派工既有收费售后并确认完成、登记工时，但其取消/重开涉及账款，必须由项目经理操作。售后材料、工时纳入实际成本。
 
 ## 收付款与附件
 

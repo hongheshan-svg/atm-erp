@@ -5,7 +5,7 @@ from decimal import Decimal
 from django.test import TestCase
 from django.utils import timezone
 
-from apps.business.models import Delivery, Entry, Task, TimeEntry
+from apps.business.models import Delivery, Entry, Task, TimeDraft, TimeEntry
 from apps.business.services.task_supervision import default_discipline
 from apps.business.tests.support import force_status
 from apps.core.models import ActionReceipt, AuditLog
@@ -487,10 +487,92 @@ class ProductionResponsibilityTests(BusinessFixtures, TestCase):
                 self.production.role = 'member'
                 self.production.save()
                 before = ActionReceipt.objects.count(), TimeEntry.objects.count(), AuditLog.objects.count()
-                # 专业授权独立于固定岗位；撤销专业主管后立即失去确认和代录权限。
+                # 撤销生产经理岗位并清空专业主管后立即失去确认和代录权限。
                 self.project.task_supervisors = {}
                 self.project.save(update_fields=['task_supervisors'])
                 self.post('production_manager', path, payload, key=key, status=403)
                 self.assertEqual(
                     (ActionReceipt.objects.count(), TimeEntry.objects.count(), AuditLog.objects.count()), before
                 )
+
+    def test_production_manager_defaults_to_confirming_production_tasks_without_project_supervisors(self):
+        # 参与项目未配置任何专业主管（task_supervisors={}）时，生产经理默认可对装配/调试/安装/售后任务
+        # 直接登记工时、更正工时、确认工时草稿及完成任务；非生产任务和未参与项目仍严格拒绝。
+        self.project.task_supervisors = {}
+        self.project.save(update_fields=['task_supervisors'])
+        delivery = self.delivery(accepted=True)
+        service_task_id = self.post(
+            'production_manager', f'projects/{self.project.pk}/service/', self.service_data(delivery)
+        )['id']
+        prod_tasks = [
+            self.task('assembly'),
+            self.task('test'),
+            self.task('install', delivery=delivery),
+            Task.objects.get(pk=service_task_id),
+        ]
+        for idx, task in enumerate(prod_tasks, 1):
+            detail = self.read(f'tasks/{task.pk}/')
+            self.assertTrue(detail['can_confirm'], task.kind)
+            self.assertTrue(detail['can_record_time'], task.kind)
+            day = str(self.today - timedelta(days=idx))
+            entry_id = self.post(
+                'production_manager',
+                f'tasks/{task.pk}/time/',
+                {'user': self.users['member'].pk, 'date': day, 'hours': '2', 'reason': '默认生产工时登记'},
+            )['id']
+            self.assertTrue(self.read(f'time/{entry_id}/')['can_amend'])
+            self.post(
+                'production_manager',
+                f'time/{entry_id}/amend/',
+                {'date': day, 'hours': '3', 'reason': '默认生产工时更正'},
+            )
+            draft = TimeDraft.objects.create(
+                task=task,
+                user=self.users['member'],
+                date=self.today - timedelta(days=idx + 10),
+                hours=Decimal('4'),
+                reason='自助提交生产工时',
+            )
+            drafts_data = self.read('time/self-drafts/?status=pending')
+            draft_row = next(row for row in drafts_data['results'] if row['id'] == draft.pk)
+            self.assertTrue(draft_row['can_confirm'])
+            self.post(
+                'production_manager',
+                'time/confirm-batch/',
+                {'ids': [draft.pk], 'action': 'confirm', 'note': '生产经理直接确认'},
+            )
+            draft.refresh_from_db()
+            self.assertEqual(draft.status, 'confirmed')
+
+        # 非生产任务（设计）和未参与项目的生产任务仍拒绝。
+        design = self.task('design')
+        self.assertFalse(self.read(f'tasks/{design.pk}/')['can_confirm'])
+        self.post(
+            'production_manager',
+            f'tasks/{design.pk}/time/',
+            {'user': self.users['member'].pk, 'date': str(self.today), 'hours': '1', 'reason': '不能代记设计'},
+            status=403,
+        )
+        design_draft = TimeDraft.objects.create(
+            task=design,
+            user=self.users['member'],
+            date=self.today - timedelta(days=20),
+            hours=Decimal('2'),
+            reason='设计工时草稿',
+        )
+        self.post(
+            'production_manager',
+            'time/confirm-batch/',
+            {'ids': [design_draft.pk], 'action': 'confirm', 'note': '不能确认设计草稿'},
+            status=403,
+        )
+        outside = self.task('assembly', project=self.other_project)
+        self.production.additional_roles = ['purchaser']
+        self.production.save(update_fields=['additional_roles'])
+        self.assertFalse(self.read(f'tasks/{outside.pk}/')['can_confirm'])
+        self.post(
+            'production_manager',
+            f'tasks/{outside.pk}/time/',
+            {'user': self.users['member'].pk, 'date': str(self.today), 'hours': '1', 'reason': '跨项目不可代记'},
+            status=403,
+        )
