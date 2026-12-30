@@ -618,11 +618,12 @@ def _offer_bankverify(user):
         if row.get('phone_changed'):
             warnings.append('该往来单位近期刚改过联系电话，请提高警惕核实对方身份。')
         facts = [
+            *(f'风险提醒：{w}' for w in warnings),
             f'单位：{row["partner_name"]}（{row["partner_code"]}）',
             f'原账号：{row["old_bank_name"] or "无"} {row["old_bank_account"] or ""}'.strip(),
             f'新账号：{row["new_bank_name"] or "无"} {row["new_bank_account"] or ""}'.strip(),
-            f'登记人：{row["requested_by"]}　电话：{row["phone"] or "未填"}',
-            *(f'风险提醒：{w}' for w in warnings),
+            f'登记人：{row["requested_by"]}',
+            f'电话：{row["phone"] or "未填"}',
         ]
         offer(
             user,

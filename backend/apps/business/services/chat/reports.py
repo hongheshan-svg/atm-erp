@@ -122,15 +122,23 @@ def build(user, name, when=None):
     owner = '经营' if scope == 'business' else '项目'
     if name == 'weekly':
         report = weekly_report.report(user, {'scope': scope})
-        body = '\n'.join(
+        body = '\n\n'.join(
             f'**{section["title"]}**\n' + '\n'.join(f'• {line}' for line in section['lines'])
             for section in report['sections']
         )
         return f'{report["title"]}（{report["period"]["start"]} 至 {report["period"]["end"]}）', body
     start, end = period_of(name, when, today)
-    lines = [f'{label}：{value}' for label, value in _facts(user, scope, start, end)]
+    facts = _facts(user, scope, start, end)
+    finance_keys = {'新签合同', '客户回款', '对外付款', '采购下单'}
+    fin_rows = [f'{label}：{value}' for label, value in facts if label in finance_keys]
+    ops_rows = [f'{label}：{value}' for label, value in facts if label not in finance_keys]
+    lines = []
+    if fin_rows:
+        lines += ['**📊 经营与资金**', *fin_rows]
+    if ops_rows:
+        lines += ['', '**🚀 交付与执行**', *ops_rows]
     if end == today or name == 'monthly':
-        lines += ['', *_state(user, scope, today)]
+        lines += ['', '**📌 当前状态与风险**', *_state(user, scope, today)]
     label = f'{start:%Y-%m-%d}' if name == 'daily' else f'{start.year} 年 {start.month} 月'
     return f'{owner}{NAMES[name]}（{label}）', '\n'.join(lines)
 

@@ -31,15 +31,18 @@ def ready(user, now):
             f'• {line["purchase_code"] or line["title"]}（{line["project"]}）{line["amount"]} 元'
             for line in row['lines']
         ]
+        payee_label = '客户' if row['kind'] in boss_approval.DEALS else '收款方'
         facts = [
-            row['kind_label']
-            if not row['amount']
-            else f'{row["kind_label"]}　{"客户" if row["kind"] in boss_approval.DEALS else "收款方"}：{row["payee"] or "未填"}',
-            f'提交人：{row["requested_by"]}　{timezone.localtime(row["requested_at"]):%m-%d %H:%M}',
+            *(['注意：这笔钱已经付出去了，现在是补批。'] if row['paid'] else []),
+            f'类型：{row["kind_label"]}',
+            *([f'{payee_label}：{row["payee"] or "未填"}'] if row['amount'] else []),
+            *([f'金额：¥{row["amount"]}'] if row['amount'] else []),
+            f'提交人：{row["requested_by"]}',
+            f'提交时间：{timezone.localtime(row["requested_at"]):%m-%d %H:%M}',
+            *([f'**明细（{len(lines)} 笔）**'] if len(lines) > 2 else []),
             *lines[:12],
             *([f'另有 {len(lines) - 12} 笔，请到系统里看全。'] if len(lines) > 12 else []),
             *([row['detail'][:300]] if row['detail'] else []),
-            *(['注意：这笔钱已经付出去了，现在是补批。'] if row['paid'] else []),
         ]
         offer(
             user,

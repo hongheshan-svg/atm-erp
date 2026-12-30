@@ -13,7 +13,7 @@ from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from apps.business.tests.test_commercial_chain import BusinessFixtures
-from apps.core import wecom_bot
+from apps.core import wecom, wecom_bot
 from apps.core.mail import NotSent, Uncertain
 from apps.core.models import AuditLog, Company
 from apps.core.wecom_bot import Bot
@@ -227,3 +227,27 @@ class ServeTests(BusinessFixtures, TestCase):
             self.assertEqual(wecom_bot.outside_chat([user.pk, other.pk]), [user.pk, other.pk])
             cache.set(wecom_bot.STATE, {'connected': True})
             self.assertEqual(wecom_bot.outside_chat([user.pk, other.pk]), [other.pk])
+
+
+class WeComTextCardFormatTests(SimpleTestCase):
+    def test_textcard_html_highlights_risks_escapes_html_and_respects_limit(self):
+        html_body = wecom.format_textcard_html(
+            '项目：A2605 <精密&线>\n金额：¥12,500.00\n申请人：张三\n注意：超预算 15%'
+        )
+        # 告警行置顶并高亮，HTML 字符安全转义，元信息置灰。
+        self.assertTrue(html_body.startswith('<div class="highlight">注意：超预算 15%</div>'))
+        self.assertIn('<div class="normal">项目：A2605 &lt;精密&amp;线&gt;</div>', html_body)
+        self.assertIn('<div class="highlight">金额：¥12,500.00</div>', html_body)
+        self.assertIn('<div class="gray">申请人：张三</div>', html_body)
+        self.assertLessEqual(len(html_body), 512)
+
+        # 超长内容不会截断 HTML 标签或实体。
+        long_html = wecom.format_textcard_html('&'.join(['超长提醒'] * 120))
+        self.assertLessEqual(len(long_html), 512)
+        self.assertTrue(long_html.endswith('</div>'))
+        self.assertNotIn('&amp</div>', long_html)
+
+    def test_textcard_btntxt_matches_context(self):
+        self.assertEqual(wecom._textcard_btntxt('待审批采购单 PO001'), '前往审批')
+        self.assertEqual(wecom._textcard_btntxt('经营预警简报'), '前往查看')
+        self.assertEqual(wecom._textcard_btntxt('项目任务提醒'), '前往处理')

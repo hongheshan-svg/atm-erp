@@ -74,29 +74,33 @@ def _project_summary(user, project):
         overdue=Count('pk', filter=counted & Q(status='open', due_date__lt=today)),
     )
     lines = [f'**{project.code} {project.name}**（{project.get_status_display()}）']
-    meta = [f'类型：{project.get_project_type_display()}']
-    if project.customer_id:
-        meta.append(f'客户：{project.customer_name}')
-    lines.append('｜'.join(meta))
-    who = [f'负责人：{name_of(project.manager)}']
-    if project.requires_delivery or project.equipment_quantity > 1:
-        who.append(f'设备：{project.equipment_quantity} 台')
-    lines.append('｜'.join(who))
-    dates = []
-    if project.kickoff_date:
-        dates.append(f'启动：{project.kickoff_date}')
-    dates.append(f'计划交期：{project.due_date or "未设置"}')
-    lines.append('｜'.join(dates))
+    summary_bits = [f'交期 {project.due_date or "未设置"}']
     if counts['total']:
-        overdue = f'（逾期 {counts["overdue"]} 项）' if counts['overdue'] else ''
-        lines.append(f'任务进度：已完成 {counts["done"]}/{counts["total"]}{overdue}')
+        overdue = f'，逾期 {counts["overdue"]} 项' if counts['overdue'] else ''
+        summary_bits.append(f'任务 {counts["done"]}/{counts["total"]}{overdue}')
     sale = getattr(project, 'sale', None)
-    if (
+    show_contract = (
         sale
         and not sale.is_deleted
         and sale.contract_amount is not None
         and project_allowed(user, project, MONEY_READERS)
-    ):
+    )
+    if show_contract:
+        summary_bits.append(f'合同 ¥{sale.contract_amount:.2f}')
+    lines.append(f'> {" ｜ ".join(summary_bits)}')
+    lines.append(f'类型：{project.get_project_type_display()}')
+    if project.customer_id:
+        lines.append(f'客户：{project.customer_name}')
+    lines.append(f'负责人：{name_of(project.manager)}')
+    if project.requires_delivery or project.equipment_quantity > 1:
+        lines.append(f'设备数量：{project.equipment_quantity} 台')
+    if project.kickoff_date:
+        lines.append(f'启动日期：{project.kickoff_date}')
+    lines.append(f'计划交期：{project.due_date or "未设置"}')
+    if counts['total']:
+        overdue = f'（逾期 {counts["overdue"]} 项）' if counts['overdue'] else ''
+        lines.append(f'任务进度：已完成 {counts["done"]}/{counts["total"]}{overdue}')
+    if show_contract:
         lines.append(f'合同金额：¥ {sale.contract_amount:.2f}')
     lines.append(f'[打开项目](/projects/{project.pk})')
     return '\n'.join(lines)
@@ -130,11 +134,20 @@ DOC_LOOKUP = re.compile(
 def _purchase_summary(user, order):
     code = order.original_po or order.code
     lines = [f'**采购单 {code}**（{order.get_status_display()}）']
-    lines.append(f'项目：{order.project.code} {order.project.name}｜供应商：{order.supplier.name}')
-    lines.append(f'申请人：{name_of(order.created_by)}｜交期：{order.due_date or "未定"}')
+    if order.status == 'submitted':
+        steps = approval_progress.purchase_steps(order, approval_progress._People())
+        now = [f'{s["label"]}（{s.get("who_detail") or s["who"]}）' for s in steps if s['state'] == 'now']
+        if now:
+            lines.append(f'当前审批：{"、".join(now)}')
     if project_allowed(user, order.project, MONEY_READERS):
         lines.append(f'采购总额：¥ {supply.total(order):.2f}')
+    lines.append(f'项目：{order.project.code} {order.project.name}')
+    lines.append(f'供应商：{order.supplier.name}')
+    lines.append(f'申请人：{name_of(order.created_by)}')
+    lines.append(f'交期：{order.due_date or "未定"}')
     po_lines = list(order.lines.select_related('item').order_by('pk'))
+    if po_lines:
+        lines.append(f'**采购明细（{len(po_lines)} 行）**')
     for row in po_lines[:6]:
         rem = _remaining(row)
         held = f'（隔离 {row.pending_quantity.normalize():f}）' if row.pending_quantity > ZERO else ''
@@ -143,23 +156,20 @@ def _purchase_summary(user, order):
         )
     if len(po_lines) > 6:
         lines.append(f'另有 {len(po_lines) - 6} 行明细。')
-    if order.status == 'submitted':
-        steps = approval_progress.purchase_steps(order, approval_progress._People())
-        now = [f'{s["label"]}（{s.get("who_detail") or s["who"]}）' for s in steps if s['state'] == 'now']
-        if now:
-            lines.append(f'当前审批：{"、".join(now)}')
     lines.append(f'[打开采购单](/purchases?resource=purchases&project=all&focus={order.pk})')
     return '\n'.join(lines)
 
 
 def _sale_summary(user, sale):
     lines = [f'**销售单 {sale.code}**（{sale.get_status_display()}）']
-    lines.append(f'客户：{sale.customer.name}｜设备：{sale.name} × {sale.equipment_quantity} 台')
-    lines.append(f'负责人：{name_of(sale.manager)}｜交期：{sale.due_date or "未定"}')
     if sale.contract_amount and has_role(user, SALES | MONEY_READERS):
         lines.append(f'合同金额：¥ {sale.contract_amount:.2f}')
     elif sale.quote_amount and has_role(user, SALES | MONEY_READERS):
         lines.append(f'报价金额：¥ {sale.quote_amount:.2f}')
+    lines.append(f'客户：{sale.customer.name}')
+    lines.append(f'设备：{sale.name} × {sale.equipment_quantity} 台')
+    lines.append(f'负责人：{name_of(sale.manager)}')
+    lines.append(f'交期：{sale.due_date or "未定"}')
     if getattr(sale, 'project', None) and not sale.project.is_deleted:
         lines.append(f'关联项目：{sale.project.code} {sale.project.name}（{sale.project.get_status_display()}）')
     lines.append(f'[打开销售单](/sales?search={sale.code})')
@@ -168,12 +178,6 @@ def _sale_summary(user, sale):
 
 def _claim_summary(user, claim):
     lines = [f'**报销单 {claim.code}**（{claim.get_status_display()}）']
-    lines.append(
-        f'报销人：{name_of(claim.applicant)}｜类别：{claim.get_category_display()}｜金额：¥ {claim.amount:.2f}'
-    )
-    if claim.project_id:
-        lines.append(f'归属项目：{claim.project.code} {claim.project.name}')
-    lines.append(f'事由：{claim.title}')
     if claim.status == 'submitted':
         for row in approval_progress._claims(user, approval_progress._People()):
             if row['key'] == f'claim:{claim.pk}':
@@ -183,6 +187,12 @@ def _claim_summary(user, claim):
                 if now:
                     lines.append(f'当前审批：{"、".join(now)}')
                 break
+    lines.append(f'金额：¥ {claim.amount:.2f}')
+    lines.append(f'报销人：{name_of(claim.applicant)}')
+    lines.append(f'类别：{claim.get_category_display()}')
+    if claim.project_id:
+        lines.append(f'归属项目：{claim.project.code} {claim.project.name}')
+    lines.append(f'事由：{claim.title}')
     lines.append('[打开报销单](/hr?section=claims)')
     return '\n'.join(lines)
 

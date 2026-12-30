@@ -109,13 +109,25 @@ def morning(user, now):
     key = f'morning:{today}'
     if ChatItem.objects.filter(user=user, key=key).exists():
         return
-    parts = [
-        *_section(f'{AHEAD} 天内到期的任务', _coming_tasks(user, today)),
-        *_section('项目节点', _projects(user, today)),
-        *_section('到货', _arrivals(user, today)),
-        *_section('收付款', _money_due(user, today)),
-    ]
+    coming = _coming_tasks(user, today)
+    proj = _projects(user, today)
+    arr = _arrivals(user, today)
+    money = _money_due(user, today)
     waiting = ChatItem.objects.filter(user=user, status=OPEN, kind__in=ASKING).count()
+    counts = [
+        *([f'到期任务 {len(coming)}'] if coming else []),
+        *([f'项目节点 {len(proj)}'] if proj else []),
+        *([f'到货 {len(arr)}'] if arr else []),
+        *([f'收付款 {len(money)}'] if money else []),
+        *([f'待审批 {waiting}'] if waiting else []),
+    ]
+    parts = [
+        *([f'> 今日重点：{" ｜ ".join(counts)}'] if counts else []),
+        *_section(f'⏰ {AHEAD} 天内到期任务', coming),
+        *_section('📌 项目节点', proj),
+        *_section('📦 到货跟踪', arr),
+        *_section('💰 收付款到期', money),
+    ]
     if waiting:
         parts.append(f'还有 {waiting} 件事等你点，回复“待办”重新发卡片。')
     if parts:
