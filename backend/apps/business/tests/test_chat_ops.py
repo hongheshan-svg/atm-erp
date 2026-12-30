@@ -648,7 +648,6 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         # 1) 长详情采购审批卡：提取顶部徽标（有预警自动变红）、对齐键值列、告警置顶摘要，且正文走原生 Markdown。
         po_sub = PurchaseOrder.objects.create(
             code='POLAY01',
-            original_po='POLAY01',
             project=self.project,
             supplier=self.supplier,
             status='submitted',
@@ -681,7 +680,7 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
             f'采购待批：{po_sub.code} · ¥12,000.00',
             detail,
             buttons=[['ok', '批准', 1], ['no', '退回', 2]],
-            payload={'id': po_sub.pk},
+            payload={'id': po_sub.pk, 'at': po_sub.updated_at.isoformat()},
             link=f'/purchases/{po_sub.pk}',
         )
         card = items.card(item)
