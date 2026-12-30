@@ -235,7 +235,7 @@ class ContractCorrectionTests(Signed, TestCase):
                 'customer': supplier_only.pk,
                 'milestones': milestones,
             },
-            status=400,
+            status=404,
         )
         old_name = sale.customer.name
         self.post(
