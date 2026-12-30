@@ -7,6 +7,7 @@ from .engineering import BOMLine, RevisionChange, RevisionDisposition
 from .fields import PaymentTerm, comparison_expression, money, quantity
 from .finance import (
     AcceptanceBill,
+    ApprovalInstance,
     BankAccount,
     BankMatch,
     BankOffset,
@@ -115,6 +116,7 @@ __all__ = [
     'CompanyExpense',
     'ExpenseClaim',
     'LogisticsExpense',
+    'ApprovalInstance',
     'Document',
     'AuxiliaryPurchase',
     'PriceAgreement',

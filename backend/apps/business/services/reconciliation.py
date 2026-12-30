@@ -20,7 +20,7 @@ from apps.core.permissions import (
 )
 
 from ..models import Document, Entry, Reconciliation
-from . import buy_kinds
+from . import approval_flows, buy_kinds
 from .approval import independent_approval
 from .common import ZERO, audit, fields, lookup, number, price_text, project_action, rounded, save, text
 from .procurement_rules import invoice_match
@@ -335,6 +335,28 @@ def create(actor, key, data, *, prepared=None, from_monthly=None):
         )
         statement.snapshot = prepared if reuse else snapshot(statement)
         save(statement, user)
+        if is_supplier and from_monthly is None:
+            flow_key = 'prepayment' if kind == 'prepayment' else 'supplier_reconciliation'
+            inst = approval_flows.start(
+                user,
+                flow_key,
+                f'reconciliation:{statement.pk}',
+                amount=statement.approved_amount,
+                project=project,
+                exclude_user_ids={user.pk} if kind == 'prepayment' else (),
+            )
+            if inst is not None:
+                if approval_flows.current_stage(inst) == 'review':
+                    statement.status = 'pm_review'
+                    statement.pm_reviewed_by = None
+                    statement.pm_reviewed_at = None
+                    statement.pm_review_note = ''
+                else:
+                    statement.status = 'draft'
+                    statement.pm_reviewed_by = user
+                    statement.pm_reviewed_at = timezone.now()
+                    statement.pm_review_note = '发起人具备复核权限，自动通过'
+                save(statement, user)
         remaining = Decimal(statement.snapshot['balance'])
         if (kind == 'refund') != (remaining < 0) or remaining == 0:
             raise Conflict('请按当前待收付或待退款余额选择对账类型。')
@@ -378,10 +400,24 @@ def pm_review(actor, key, statement_id, data):
         if project.status == 'closed':
             raise Conflict('项目已结项，请先重新打开。')
         note = text(data, 'reason', default='') or '采购经理复核通过'
-        statement.status = 'draft'
-        statement.pm_reviewed_by = user
-        statement.pm_reviewed_at = timezone.now()
-        statement.pm_review_note = note
+        inst = approval_flows.active_instance(f'reconciliation:{statement.pk}')
+        if inst is not None and inst.status == 'pending':
+            ok, err = approval_flows.can_approve(user, inst, project=project, stage='review')
+            if not ok:
+                raise PermissionDenied(err)
+            _, stage_done, _, _ = approval_flows.advance(user, inst, note=note, project=project, stage='review')
+            if stage_done:
+                statement.status = 'draft'
+                statement.pm_reviewed_by = user
+                statement.pm_reviewed_at = timezone.now()
+                statement.pm_review_note = note
+            else:
+                statement.pm_review_note = note
+        else:
+            statement.status = 'draft'
+            statement.pm_reviewed_by = user
+            statement.pm_reviewed_at = timezone.now()
+            statement.pm_review_note = note
         save(statement, user)
         return {
             **audit(user, 'reconciliation.pm_review', statement, reason=note),
@@ -389,13 +425,17 @@ def pm_review(actor, key, statement_id, data):
             'pm_review_note': statement.pm_review_note,
         }
 
+    has_custom = approval_flows.active_instance(f'reconciliation:{initial.pk}') is not None
+    pm_roles = (
+        (BUSINESS_PURCHASE_MANAGER | BUSINESS_MANAGERS | BUSINESS_FINANCE) if has_custom else BUSINESS_PURCHASE_MANAGER
+    )
     return project_action(
         actor,
         key,
         'reconciliation.pm_review',
         initial.entry.project_id,
         {'id': initial.pk, 'data': data},
-        BUSINESS_PURCHASE_MANAGER,
+        pm_roles,
         execute,
     )
 
@@ -430,8 +470,18 @@ def action(actor, key, statement_id, data, *, void=False, checked=False):
             else:
                 require_role(user, FINANCE)
             statement.status, statement.void_reason = 'void', reason
+            approval_flows.close(user, f'reconciliation:{statement.pk}', status='cancelled', note=reason)
         else:
-            require_role(user, BUSINESS_MANAGERS if statement.kind == 'prepayment' else BUSINESS_FINANCE)
+            inst = approval_flows.active_instance(f'reconciliation:{statement.pk}')
+            if inst is not None and inst.status == 'pending':
+                excluded = {statement.created_by_id} if statement.kind == 'prepayment' else ()
+                ok, err = approval_flows.can_approve(
+                    user, inst, project=project, exclude_user_ids=excluded, stage='final'
+                )
+                if not ok:
+                    raise PermissionDenied(err)
+            else:
+                require_role(user, BUSINESS_MANAGERS if statement.kind == 'prepayment' else BUSINESS_FINANCE)
             if statement.kind == 'prepayment':
                 self_approval = independent_approval(user, {statement.created_by_id}, reason)
             if statement.kind == 'settlement' and statement.entry.purchase_id and not checked:
@@ -443,6 +493,15 @@ def action(actor, key, statement_id, data, *, void=False, checked=False):
             check_allowance(statement)
             if project.status == 'closed':
                 raise Conflict('项目已结项，请先重新打开。')
+            if inst is not None and inst.status == 'pending':
+                approval_flows.advance(
+                    user,
+                    inst,
+                    note=reason or '确认对账',
+                    project=project,
+                    exclude_user_ids={statement.created_by_id} if statement.kind == 'prepayment' else (),
+                    stage='final',
+                )
             statement.status, statement.confirmed_at, statement.confirmed_by = 'confirmed', timezone.now(), user
             reason = reason or '确认对账'
         save(statement, user)
@@ -461,13 +520,19 @@ def action(actor, key, statement_id, data, *, void=False, checked=False):
         )
 
     void_roles = (FINANCE | PURCHASE_ROLES) if initial.status == 'pm_review' else FINANCE
+    has_custom = not void and approval_flows.active_instance(f'reconciliation:{initial.pk}') is not None
+    confirm_roles = (
+        (BUSINESS_PURCHASE_MANAGER | BUSINESS_MANAGERS | BUSINESS_FINANCE)
+        if has_custom
+        else (BUSINESS_MANAGERS if initial.kind == 'prepayment' else BUSINESS_FINANCE)
+    )
     return project_action(
         actor,
         key,
         'reconciliation.void' if void else 'reconciliation.confirm',
         initial.entry.project_id,
         {'id': initial.pk, 'data': data},
-        BUSINESS_MANAGERS if initial.kind == 'prepayment' and not void else (void_roles if void else BUSINESS_FINANCE),
+        void_roles if void else confirm_roles,
         execute,
         # 补库采购的预付款核准属于采购业务：经理可在公共备库项目办理，不借此维护备库项目或读取其成本。
         stock_pool=True if initial.kind == 'prepayment' and not void else None,

@@ -87,6 +87,17 @@ class ExpenseClaimApproveView(PermissionMixin, APIView):
     read_roles = expenses.CLAIM_APPROVERS
     write_roles = expenses.CLAIM_APPROVERS
 
+    def get_permissions(self):
+        from ..services import approval_flows
+
+        if approval_flows.is_configured('expense_claim_project') or approval_flows.is_configured(
+            'expense_claim_company'
+        ):
+            self.write_roles = expenses.CLAIM_APPROVERS | {'purchase_manager', 'production_manager'}
+        else:
+            self.write_roles = expenses.CLAIM_APPROVERS
+        return super().get_permissions()
+
     def post(self, request, claim_id):
         return Response(expenses.approve_claim(request.user, key(request), claim_id, request.data))
 
@@ -94,6 +105,17 @@ class ExpenseClaimApproveView(PermissionMixin, APIView):
 class ExpenseClaimRejectView(PermissionMixin, APIView):
     read_roles = expenses.CLAIM_APPROVERS
     write_roles = expenses.CLAIM_APPROVERS
+
+    def get_permissions(self):
+        from ..services import approval_flows
+
+        if approval_flows.is_configured('expense_claim_project') or approval_flows.is_configured(
+            'expense_claim_company'
+        ):
+            self.write_roles = expenses.CLAIM_APPROVERS | {'purchase_manager', 'production_manager'}
+        else:
+            self.write_roles = expenses.CLAIM_APPROVERS
+        return super().get_permissions()
 
     def post(self, request, claim_id):
         return Response(expenses.reject_claim(request.user, key(request), claim_id, request.data))

@@ -84,6 +84,16 @@ def logistics_scope(request):
     return logistics._visible_queryset(request.user)
 
 
+def payroll_scope(request):
+    from apps.core.permissions import HR_SUMMARY_READERS, business_reports_allowed
+
+    from ..models import HRPayrollPeriod
+
+    if not (has_role(request.user, HR_SUMMARY_READERS) or business_reports_allowed(request.user)):
+        raise PermissionDenied('无权查看工资表审批流。')
+    return HRPayrollPeriod.objects.all()
+
+
 def always(request, obj):
     """读者本身就是看金额的岗位或单据当事人（如财务单据、报销申请人与审批人）。"""
     return True
@@ -137,6 +147,7 @@ RESOURCES = {
     'companyexpense': Resource(company_expenses_scope, always),
     'expenseclaim': Resource(claims_scope, always),
     'logisticsexpense': Resource(logistics_scope, always),
+    'hrpayrollperiod': Resource(payroll_scope, always),
     'hrrequest': Resource(view_scope('apps.business.api.hr.HRRequestView'), always),
     'stock': Resource(view_scope('apps.business.api.inventory.StockView'), stock_value),
     'stockmove': Resource(view_scope('apps.business.api.inventory.MoveView'), move_money),

@@ -22,6 +22,7 @@ from apps.core.permissions import (
 from ..models import (
     BossApproval,
     ExpenseClaim,
+    HRPayrollPeriod,
     HRRequest,
     LogisticsExpense,
     PurchaseOrder,
@@ -29,7 +30,7 @@ from ..models import (
     SalesOrder,
     SupplierStatement,
 )
-from . import boss_approval, buy_kinds
+from . import approval_flows, boss_approval, buy_kinds
 from .common import ZERO
 from .expenses import can_approve_claim
 
@@ -169,6 +170,17 @@ def _purchase_steps(order, people):
     from .supply import total
 
     amount = total(order)
+    inst = approval_flows.active_instance(f'purchaseorder:{order.pk}')
+    if inst is not None:
+        steps = [
+            _step('提交', 'done', [order.created_by], order.created_at, role_hint='提交人'),
+            *approval_flows.to_progress_steps(
+                inst, people, project=order.project, exclude_user_ids={order.created_by_id}
+            ),
+            _step('下单', 'todo', role_hint='采购'),
+        ]
+        return amount, steps
+
     boss = boss_approval.purchase_line(order, amount) is not None
     first = order.first_approved_by
     steps = [
@@ -251,11 +263,20 @@ def _claims(user, people):
     for claim in claims:
         steps = [_step('提交', 'done', [claim.applicant], role_hint='报销人')]
         if claim.status == 'submitted':
-            reviewers = people.matching(lambda person, claim=claim: can_approve_claim(person, claim))
-            steps += [
-                _step('审核', 'now', reviewers, role_hint='审核人'),
-                _step('财务付款', 'todo', finances, role_hint='财务', hide_who=True),
-            ]
+            inst = approval_flows.active_instance(f'expenseclaim:{claim.pk}')
+            if inst is not None:
+                steps += [
+                    *approval_flows.to_progress_steps(
+                        inst, people, project=claim.project, exclude_user_ids={claim.applicant_id}
+                    ),
+                    _step('财务付款', 'todo', finances, role_hint='财务', hide_who=True),
+                ]
+            else:
+                reviewers = people.matching(lambda person, claim=claim: can_approve_claim(person, claim))
+                steps += [
+                    _step('审核', 'now', reviewers, role_hint='审核人'),
+                    _step('财务付款', 'todo', finances, role_hint='财务', hide_who=True),
+                ]
         else:
             latest = max(claim.boss_approvals.all(), key=lambda row: row.pk, default=None)
             refused = latest is not None and latest.status == Status.REJECTED
@@ -724,9 +745,17 @@ def _logistics(user, people):
 def _boss_steps(approval, people):
     kinds = BossApproval.Kind
     finances = people.finance_list()
+    inst = approval_flows.latest_instance(f'bossapproval:{approval.pk}')
+    if inst is not None:
+        excluded = {approval.created_by_id} if approval.kind == kinds.CHANGE else ()
+        decision_steps = approval_flows.to_progress_steps(
+            inst, people, project=approval.project, exclude_user_ids=excluded
+        )
+    else:
+        decision_steps = [_decision(approval, people)]
     steps = [
         _step('提交', 'done', [approval.created_by], approval.created_at, role_hint='提交人'),
-        _decision(approval, people),
+        *decision_steps,
     ]
     done = boss_approval.finished(approval)
     if approval.status == Status.VOID:
@@ -818,6 +847,17 @@ def _purchase_record_steps(order, people):
         return amount, steps
 
     # approved / partial / received
+    inst = approval_flows.latest_instance(f'purchaseorder:{order.pk}')
+    if inst is not None and inst.status == 'approved':
+        steps = [
+            _step('提交', 'done', [order.created_by], order.created_at, role_hint='提交人'),
+            *approval_flows.to_progress_steps(
+                inst, people, project=order.project, exclude_user_ids={order.created_by_id}
+            ),
+            _step('下单执行', 'done', [order.created_by] if order.created_by_id else (), role_hint='采购'),
+        ]
+        return amount, steps
+
     approve_log = (
         AuditLog.objects.filter(resource=f'purchaseorder:{order.pk}', operation='purchase.approve')
         .select_related('actor')
@@ -877,6 +917,24 @@ def _reconciliation_record_steps(rec, people):
         return steps
 
     steps = [_step('采购发起', 'done', [rec.created_by], rec.created_at, role_hint='采购')]
+    inst = approval_flows.latest_instance(f'reconciliation:{rec.pk}')
+    if inst is not None:
+        excluded = {rec.created_by_id} if rec.kind == 'prepayment' else ()
+        steps.extend(
+            approval_flows.to_progress_steps(inst, people, project=rec.entry.project, exclude_user_ids=excluded)
+        )
+        if rec.status == 'void':
+            steps.append(
+                _step(
+                    '已作废',
+                    'no',
+                    [rec.updated_by] if rec.updated_by_id else (),
+                    rec.updated_at,
+                    rec.void_reason or rec.reason,
+                    role_hint='操作人',
+                )
+            )
+        return steps
     if rec.status == 'pm_review':
         steps.append(_step('采购经理复核', 'now', pms, role_hint='采购经理'))
     elif rec.status == 'void' and not rec.pm_reviewed_by_id:
@@ -956,6 +1014,31 @@ def _claim_record_steps(claim, people):
             _step('已取消', 'no', [claim.updated_by or claim.applicant], claim.updated_at, role_hint='操作人'),
         ]
     steps = [_step('提交', 'done', [claim.applicant], claim.created_at, role_hint='报销人')]
+    inst = approval_flows.latest_instance(f'expenseclaim:{claim.pk}')
+    if inst is not None:
+        steps.extend(
+            approval_flows.to_progress_steps(inst, people, project=claim.project, exclude_user_ids={claim.applicant_id})
+        )
+        latest = max(claim.boss_approvals.all(), key=lambda row: row.pk, default=None)
+        waiting = inst.status == 'pending'
+        if latest is not None and latest.status != Status.VOID:
+            steps.append(_decision(latest, people))
+            waiting = waiting or latest.status == Status.PENDING
+        if claim.status != ExpenseClaim.Status.REJECTED:
+            paid = claim.status == ExpenseClaim.Status.PAID
+            actors = [claim.paid_by] if paid and claim.paid_by_id else ([] if paid else finances)
+            steps.append(
+                _step(
+                    '财务付款',
+                    'done' if paid else 'todo' if waiting else 'now',
+                    actors,
+                    claim.paid_at if paid else None,
+                    claim.finance_note if paid else '',
+                    role_hint='财务',
+                    hide_who=paid or waiting,
+                )
+            )
+        return steps
     if claim.status == ExpenseClaim.Status.SUBMITTED:
         steps += [
             _step('审核', 'now', reviewers, role_hint='审核人'),
@@ -1025,6 +1108,25 @@ def _logistics_record_steps(rec, people):
     pms = people.pm_list()
     finances = people.finance_list()
     steps = [_step('采购登记', 'done', [rec.created_by], rec.created_at, role_hint='采购')]
+    inst = approval_flows.latest_instance(f'logisticsexpense:{rec.pk}')
+    if inst is not None and rec.status != LogisticsExpense.Status.CANCELLED:
+        steps.extend(approval_flows.to_progress_steps(inst, people, project=rec.project))
+        if rec.status == LogisticsExpense.Status.PM_REVIEW:
+            steps.append(_step('财务付款', 'todo', finances, role_hint='财务', hide_who=True))
+        elif rec.status == LogisticsExpense.Status.APPROVED:
+            steps.append(_step('财务付款', 'now', finances, role_hint='财务'))
+        elif rec.status == LogisticsExpense.Status.PAID:
+            steps.append(
+                _step(
+                    '财务付款',
+                    'done',
+                    [rec.paid_by] if rec.paid_by_id else (),
+                    rec.paid_at,
+                    rec.pay_note,
+                    role_hint='财务',
+                )
+            )
+        return steps
     if rec.status == LogisticsExpense.Status.CANCELLED:
         if rec.reviewed_by_id:
             steps.append(
@@ -1211,6 +1313,83 @@ def for_record(request, resource_value):
             'resource': canonical,
             'has_flow': True,
             **_pack(user, f'sale:{sale.pk}', '销售', f'{sale.code} {sale.name}', '', '', steps),
+        }
+    if model_name == 'hrpayrollperiod':
+        period = HRPayrollPeriod.objects.select_related(
+            'submitted_by', 'finance_confirmed_by', 'approved_by', 'rejected_by'
+        ).get(pk=obj.pk)
+        inst = approval_flows.latest_instance(f'hrpayrollperiod:{period.pk}')
+        steps = [
+            _step(
+                '人事提交',
+                'done' if period.submitted_by_id else 'now',
+                [period.submitted_by] if period.submitted_by_id else (),
+                period.submitted_at or period.created_at,
+                role_hint='人事行政',
+            )
+        ]
+        if inst is not None:
+            steps.extend(
+                approval_flows.to_progress_steps(
+                    inst,
+                    people,
+                    exclude_user_ids={period.submitted_by_id} if period.submitted_by_id else (),
+                )
+            )
+        else:
+            finances = people.finance_list()
+            bosses = people.boss_list()
+            if period.status == HRPayrollPeriod.Status.DRAFT:
+                steps.append(_step('财务复核', 'todo', finances, role_hint='财务', hide_who=True))
+                steps.append(_step('总经理批准发放', 'todo', bosses, role_hint='总经理', hide_who=True))
+            elif period.status == HRPayrollPeriod.Status.FINANCE_REVIEW:
+                steps.append(_step('财务复核', 'now', finances, role_hint='财务'))
+                steps.append(_step('总经理批准发放', 'todo', bosses, role_hint='总经理', hide_who=True))
+            elif period.status == HRPayrollPeriod.Status.PENDING_APPROVAL:
+                steps.append(
+                    _step(
+                        '财务复核',
+                        'done',
+                        [period.finance_confirmed_by] if period.finance_confirmed_by_id else (),
+                        period.finance_confirmed_at,
+                        period.finance_note,
+                        role_hint='财务',
+                    )
+                )
+                steps.append(_step('总经理批准发放', 'now', bosses, role_hint='总经理'))
+            else:
+                steps.append(
+                    _step(
+                        '财务复核',
+                        'done',
+                        [period.finance_confirmed_by] if period.finance_confirmed_by_id else (),
+                        period.finance_confirmed_at,
+                        period.finance_note,
+                        role_hint='财务',
+                    )
+                )
+                steps.append(
+                    _step(
+                        '总经理批准发放',
+                        'done',
+                        [period.approved_by] if period.approved_by_id else (),
+                        period.approved_at,
+                        period.approval_note,
+                        role_hint='总经理',
+                    )
+                )
+        return {
+            'resource': canonical,
+            'has_flow': True,
+            **_pack(
+                user,
+                f'payroll:{period.pk}',
+                period.get_run_type_display(),
+                f'{period.month} {period.get_run_type_display()}',
+                '',
+                '',
+                steps,
+            ),
         }
     return {'resource': canonical, 'has_flow': False, 'steps': []}
 

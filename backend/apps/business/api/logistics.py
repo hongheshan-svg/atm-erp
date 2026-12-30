@@ -4,12 +4,13 @@ from rest_framework.response import Response
 
 from apps.core.permissions import (
     BUSINESS_FINANCE,
+    BUSINESS_MANAGERS,
     PURCHASE_MONEY_READERS,
     SUPPLIER_CHECKERS,
     PermissionMixin,
 )
 
-from ..services import logistics
+from ..services import approval_flows, logistics
 from .common import ExportThrottle, ImportableMixin, key
 
 
@@ -18,6 +19,13 @@ class LogisticsExpenseView(ImportableMixin, PermissionMixin, viewsets.ViewSet):
 
     read_roles = PURCHASE_MONEY_READERS
     write_roles = SUPPLIER_CHECKERS | BUSINESS_FINANCE
+
+    def get_permissions(self):
+        if self.action in {'review', 'reject'} and approval_flows.is_configured('logistics_expense'):
+            self.write_roles = SUPPLIER_CHECKERS | BUSINESS_FINANCE | BUSINESS_MANAGERS
+        else:
+            self.write_roles = SUPPLIER_CHECKERS | BUSINESS_FINANCE
+        return super().get_permissions()
 
     def list(self, request):
         return Response(logistics.listing(request.user, request.query_params))

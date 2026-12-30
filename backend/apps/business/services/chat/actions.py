@@ -262,19 +262,34 @@ def _hours(user, item, button, words, key):
 
 
 def _pending_purchase(user, item):
-    from .. import buy_kinds, workbench
+    from apps.core.permissions import BUSINESS_FINANCE
+
+    from .. import approval_flows, buy_kinds, workbench
 
     rows = buy_kinds.scope(user, PurchaseOrder.objects.filter(pk=item.payload['id'], updated_at=item.payload['at']))
     if item.kind == 'draft':
         return has_role(user, PURCHASERS) and rows.filter(status='draft', created_by=user).exists()
-    if not has_role(user, BUSINESS_PURCHASE_APPROVERS):
+    allowed = (
+        (BUSINESS_PURCHASE_APPROVERS | BUSINESS_FINANCE)
+        if approval_flows.is_configured('purchase')
+        else BUSINESS_PURCHASE_APPROVERS
+    )
+    if not has_role(user, allowed):
         return False
     approvals, mine = workbench.approvable_purchases(user, rows)
     return approvals.exclude(pk__in=mine).exists()
 
 
 def _pending_claim(user, item):
-    if not has_role(user, expenses.CLAIM_APPROVERS):
+    from .. import approval_flows
+
+    custom = approval_flows.is_configured('expense_claim_project') or approval_flows.is_configured(
+        'expense_claim_company'
+    )
+    allowed = (
+        (expenses.CLAIM_APPROVERS | {'purchase_manager', 'production_manager'}) if custom else expenses.CLAIM_APPROVERS
+    )
+    if not has_role(user, allowed):
         return False
     rows = (
         ExpenseClaim.objects.select_related('project')
@@ -282,9 +297,11 @@ def _pending_claim(user, item):
         .exclude(applicant=user)
     )
     row = expenses.visible_claims(user, rows).first()
-    return bool(
-        row and expenses.can_approve_claim(user, row) and (not row.project_id or row.project.manager_id == user.pk)
-    )
+    if not (row and expenses.can_approve_claim(user, row)):
+        return False
+    if approval_flows.active_instance(f'expenseclaim:{row.pk}') is not None:
+        return True
+    return not row.project_id or row.project.manager_id == user.pk
 
 
 def _pending_hr(user, item):

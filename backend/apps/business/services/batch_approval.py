@@ -24,7 +24,7 @@ from apps.core.permissions import (
 )
 
 from ..models import BossApproval, ExpenseClaim, Project, PurchaseOrder, Reconciliation
-from . import boss_approval, buy_kinds, expenses, reconciliation, supply
+from . import approval_flows, boss_approval, buy_kinds, expenses, reconciliation, supply
 from .autopilot.base import reason_of
 from .common import fields, identity
 from .procurement_rules import agreement_overruns, second_approval_line
@@ -66,18 +66,23 @@ def _purchases(user):
     from .budgets import purchase_check, purchase_visibility
     from .workbench import approvable_purchases
 
-    if not has_role(user, BUSINESS_PURCHASE_APPROVERS):
+    allowed_roles = (
+        (BUSINESS_PURCHASE_APPROVERS | BUSINESS_FINANCE)
+        if approval_flows.is_configured('purchase')
+        else BUSINESS_PURCHASE_APPROVERS
+    )
+    if not has_role(user, allowed_roles):
         return []
     scope = buy_kinds.scope(
         user,
-        PurchaseOrder.objects.filter(
-            project__in=projects_for(user, Project.objects.all(), BUSINESS_PURCHASE_APPROVERS)
-        ),
+        PurchaseOrder.objects.filter(project__in=projects_for(user, Project.objects.all(), allowed_roles)),
     ).select_related('project', 'supplier', 'created_by')
     approvals, mine = approvable_purchases(user, scope)
     pending_change = supply.pending_requests(approvals)
+    orders = list(approvals.order_by('due_date', 'pk')[:LIMIT])
+    inst_map = approval_flows.active_instances(f'purchaseorder:{row.pk}' for row in orders)
     result = []
-    for purchase in approvals.order_by('due_date', 'pk')[:LIMIT]:
+    for purchase in orders:
         amount = supply.total(purchase)
         report = purchase_visibility(user, purchase_check(purchase), purchase.project)
         boss_line = boss_approval.purchase_line(purchase, amount)
@@ -93,7 +98,12 @@ def _purchases(user):
             else ''
         )
         note = ''
-        if purchase.first_approved_by_id is None:
+        inst = inst_map.get(f'purchaseorder:{purchase.pk}')
+        if inst is not None:
+            later = [s for s in inst.steps[inst.current_index + 1 :] if s.get('status') == 'pending']
+            if later:
+                note = f'你批准后还将流转至「{later[0]["label"]}」'
+        elif purchase.first_approved_by_id is None:
             if boss_line is not None and not boss_approval.is_boss(user):
                 note = '你批准后还要总经理批准'
             elif second_approval_line(amount) is not None:

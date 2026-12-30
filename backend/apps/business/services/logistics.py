@@ -19,6 +19,7 @@ from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.permissions import (
     BUSINESS_FINANCE,
+    BUSINESS_MANAGERS,
     BUSINESS_PURCHASE_MANAGER,
     PURCHASE_MONEY_READERS,
     STOCK_VALUE_READERS,
@@ -30,7 +31,7 @@ from apps.core.permissions import (
 )
 
 from ..models import BankMatch, BankRecord, CompanyExpense, Entry, LogisticsExpense, Payment, Project
-from . import bank_identity, banking, boss_approval, tabular
+from . import approval_flows, bank_identity, banking, boss_approval, tabular
 from .common import ZERO, audit, event_date, fields, identity, number, rounded, save, state, text
 
 KIND_LABELS = dict(LogisticsExpense.Kind.choices)
@@ -298,15 +299,31 @@ def create(actor, key, data):
             if dup is not None:
                 raise Conflict(f'该承运商运单号「{values["waybill_no"]}」已登记（记录 #{dup.pk}），请核对勿重复录入。')
         is_pm = has_role(user, BUSINESS_PURCHASE_MANAGER)
+        custom = approval_flows.is_configured('logistics_expense')
         row = LogisticsExpense(
             **values,
-            status=LogisticsExpense.Status.APPROVED if is_pm else LogisticsExpense.Status.PM_REVIEW,
-            reviewed_by=user if is_pm else None,
-            reviewed_at=timezone.now() if is_pm else None,
-            review_note='采购经理登记并复核' if is_pm else '',
+            status=(
+                LogisticsExpense.Status.PM_REVIEW
+                if custom
+                else (LogisticsExpense.Status.APPROVED if is_pm else LogisticsExpense.Status.PM_REVIEW)
+            ),
+            reviewed_by=None if custom else (user if is_pm else None),
+            reviewed_at=None if custom else (timezone.now() if is_pm else None),
+            review_note='' if custom else ('采购经理登记并复核' if is_pm else ''),
         )
         row = save(row, user)
-        if is_pm:
+        if custom:
+            inst = approval_flows.start(
+                user, 'logistics_expense', f'logisticsexpense:{row.pk}', amount=row.amount, project=row.project
+            )
+            if inst is not None and inst.status == 'approved':
+                row.status = LogisticsExpense.Status.APPROVED
+                row.reviewed_by = user
+                row.reviewed_at = timezone.now()
+                row.review_note = '发起人具备复核权限，自动通过'
+                _materialize_cost(user, row)
+                row = save(row, user)
+        elif is_pm:
             _materialize_cost(user, row)
             row = save(row, user)
         audit(
@@ -357,13 +374,31 @@ def edit(actor, key, expense_id, data):
         for attr, val in values.items():
             setattr(row, attr, val)
         is_pm = has_role(user, BUSINESS_PURCHASE_MANAGER)
-        row.status = LogisticsExpense.Status.APPROVED if is_pm else LogisticsExpense.Status.PM_REVIEW
-        row.reviewed_by = user if is_pm else None
-        row.reviewed_at = timezone.now() if is_pm else None
-        row.review_note = '采购经理修改并复核' if is_pm else ''
-        if is_pm:
-            _materialize_cost(user, row)
-        row = save(row, user)
+        custom = approval_flows.is_configured('logistics_expense')
+        if custom:
+            row.status = LogisticsExpense.Status.PM_REVIEW
+            row.reviewed_by = None
+            row.reviewed_at = None
+            row.review_note = ''
+            row = save(row, user)
+            inst = approval_flows.start(
+                user, 'logistics_expense', f'logisticsexpense:{row.pk}', amount=row.amount, project=row.project
+            )
+            if inst is not None and inst.status == 'approved':
+                row.status = LogisticsExpense.Status.APPROVED
+                row.reviewed_by = user
+                row.reviewed_at = timezone.now()
+                row.review_note = '发起人具备复核权限，自动通过'
+                _materialize_cost(user, row)
+                row = save(row, user)
+        else:
+            row.status = LogisticsExpense.Status.APPROVED if is_pm else LogisticsExpense.Status.PM_REVIEW
+            row.reviewed_by = user if is_pm else None
+            row.reviewed_at = timezone.now() if is_pm else None
+            row.review_note = '采购经理修改并复核' if is_pm else ''
+            if is_pm:
+                _materialize_cost(user, row)
+            row = save(row, user)
         audit(user, 'logistics.edit', row, amount=str(row.amount), status=row.status)
         return serialize(row)
 
@@ -407,11 +442,21 @@ def review(actor, key, data):
             list(Project.objects.select_for_update().filter(pk__in=project_ids).order_by('pk'))
         done = []
         for row in rows:
-            row.status = LogisticsExpense.Status.APPROVED
-            row.reviewed_by = user
-            row.reviewed_at = now
-            row.review_note = reason
-            _materialize_cost(user, row)
+            inst = approval_flows.active_instance(f'logisticsexpense:{row.pk}')
+            all_done = True
+            if inst is not None and inst.status == 'pending':
+                ok, err = approval_flows.can_approve(user, inst, project=row.project)
+                if not ok:
+                    raise PermissionDenied(err)
+                all_done, _, _, _ = approval_flows.advance(user, inst, note=reason, project=row.project)
+            if all_done:
+                row.status = LogisticsExpense.Status.APPROVED
+                row.reviewed_by = user
+                row.reviewed_at = now
+                row.review_note = reason
+                _materialize_cost(user, row)
+            else:
+                row.review_note = reason
             row = save(row, user)
             audit(
                 user,
@@ -426,12 +471,17 @@ def review(actor, key, data):
             done.append(serialize(row))
         return {'count': len(done), 'results': done}
 
+    review_roles = (
+        (BUSINESS_PURCHASE_MANAGER | BUSINESS_MANAGERS | BUSINESS_FINANCE)
+        if approval_flows.is_configured('logistics_expense')
+        else BUSINESS_PURCHASE_MANAGER
+    )
     return perform(
         actor=actor,
         key=key,
         operation='logistics.review',
         payload=data,
-        authorize=lambda user: require_role(user, BUSINESS_PURCHASE_MANAGER),
+        authorize=lambda user: require_role(user, review_roles),
         execute=execute,
     )
 
@@ -451,21 +501,32 @@ def reject(actor, key, data):
         now = timezone.now()
         done = []
         for row in rows:
+            inst = approval_flows.active_instance(f'logisticsexpense:{row.pk}')
+            if inst is not None and inst.status == 'pending':
+                ok, err = approval_flows.can_approve(user, inst, project=row.project)
+                if not ok:
+                    raise PermissionDenied(err)
             row.status = LogisticsExpense.Status.REJECTED
             row.reviewed_by = user
             row.reviewed_at = now
             row.review_note = reason
             row = save(row, user)
+            approval_flows.close(user, f'logisticsexpense:{row.pk}', status='rejected', note=reason)
             audit(user, 'logistics.reject', row, reason=reason)
             done.append(serialize(row))
         return {'count': len(done), 'results': done}
 
+    review_roles = (
+        (BUSINESS_PURCHASE_MANAGER | BUSINESS_MANAGERS | BUSINESS_FINANCE)
+        if approval_flows.is_configured('logistics_expense')
+        else BUSINESS_PURCHASE_MANAGER
+    )
     return perform(
         actor=actor,
         key=key,
         operation='logistics.reject',
         payload=data,
-        authorize=lambda user: require_role(user, BUSINESS_PURCHASE_MANAGER),
+        authorize=lambda user: require_role(user, review_roles),
         execute=execute,
     )
 

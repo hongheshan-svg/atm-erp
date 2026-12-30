@@ -27,7 +27,7 @@ from apps.core.permissions import (
 )
 
 from ..models import CompanyExpense, Entry, ExpenseClaim, HRRequest, Payment, Project, Task, TimeEntry
-from . import paper_reading, tabular
+from . import approval_flows, paper_reading, tabular
 from .boss_approval import approval_label, expense_created, target_closed
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, state, text
 
@@ -202,6 +202,22 @@ def visible_claims(user, queryset=None):
         cond |= Q(project__in=projects_for(user, Project.objects.all(), MANAGERS))
     if has_role(user, HR_ADMINS):
         cond |= Q(project__isnull=True)
+    if approval_flows.is_configured('expense_claim_project') or approval_flows.is_configured('expense_claim_company'):
+        from ..models import ApprovalInstance
+
+        inst_rows = ApprovalInstance.objects.filter(
+            flow_key__in=['expense_claim_project', 'expense_claim_company'], active=True
+        )
+        extra_ids = []
+        for inst in inst_rows:
+            try:
+                cid = int(inst.resource.split(':', 1)[1])
+            except (IndexError, ValueError):
+                continue
+            if approval_flows.user_in_instance(user, inst):
+                extra_ids.append(cid)
+        if extra_ids:
+            cond |= Q(pk__in=extra_ids)
     return qs.filter(cond).distinct()
 
 
@@ -210,6 +226,10 @@ def can_approve_claim(user, claim):
         return False
     if claim.applicant_id == user.pk:
         return False
+    inst = approval_flows.active_instance(f'expenseclaim:{claim.pk}')
+    if inst is not None and inst.status == 'pending':
+        ok, _ = approval_flows.can_approve(user, inst, project=claim.project, exclude_user_ids={claim.applicant_id})
+        return ok
     if claim.project_id:
         return project_allowed(user, claim.project, BUSINESS_MANAGERS)
     # 公司类报销（不挂项目）：人事行政审批、财务审核，见岗位职责。
@@ -470,6 +490,32 @@ def create_claim(actor, key, data):
             ),
             user,
         )
+        if status == ExpenseClaim.Status.SUBMITTED:
+            flow_key = 'expense_claim_project' if claim.project_id else 'expense_claim_company'
+            inst = approval_flows.start(
+                user,
+                flow_key,
+                f'expenseclaim:{claim.pk}',
+                amount=claim.amount,
+                project=claim.project,
+                exclude_user_ids={claim.applicant_id},
+            )
+            if inst is not None:
+                from apps.core import wecom
+
+                targets = [
+                    u.pk
+                    for u in approval_flows.current_step_users(
+                        inst, project=claim.project, exclude_user_ids={claim.applicant_id}
+                    )
+                ]
+                wecom.notify_on_commit(
+                    targets,
+                    f'待审核员工报销：{claim.code}',
+                    f'申请人：{claim.applicant.display_name or claim.applicant.username}\n事由：{claim.title}\n金额：¥{claim.amount:.2f}',
+                    '/hr?section=expenses',
+                    in_chat=True,
+                )
         audit(
             user,
             'expenseclaim.create',
@@ -554,14 +600,31 @@ def submit_claim(actor, key, claim_id, data):
             raise Conflict('仅草稿或被驳回的报销单可提交审核。')
         claim.status = ExpenseClaim.Status.SUBMITTED
         save(claim, user)
+        flow_key = 'expense_claim_project' if claim.project_id else 'expense_claim_company'
+        inst = approval_flows.start(
+            user,
+            flow_key,
+            f'expenseclaim:{claim.pk}',
+            amount=claim.amount,
+            project=claim.project,
+            exclude_user_ids={claim.applicant_id},
+        )
         audit(user, 'expenseclaim.submit', claim, code=claim.code)
         from apps.core import wecom
 
-        targets = (
-            [claim.project.manager_id]
-            if claim.project_id
-            else wecom.users_with_roles(BUSINESS_HR_ADMINS | BUSINESS_FINANCE, exclude_ids={user.pk})
-        )
+        if inst is not None:
+            targets = [
+                u.pk
+                for u in approval_flows.current_step_users(
+                    inst, project=claim.project, exclude_user_ids={claim.applicant_id}
+                )
+            ]
+        else:
+            targets = (
+                [claim.project.manager_id]
+                if claim.project_id
+                else wecom.users_with_roles(BUSINESS_HR_ADMINS | BUSINESS_FINANCE, exclude_ids={user.pk})
+            )
         wecom.notify_on_commit(
             [uid for uid in targets if uid and uid != user.pk],
             f'待审核员工报销：{claim.code}',
@@ -593,7 +656,34 @@ def approve_claim(actor, key, claim_id, data):
         if claim.status != ExpenseClaim.Status.SUBMITTED:
             raise Conflict('仅待审核状态的报销单可审核通过。')
         self_approve = claim.applicant_id == user.pk
-        if not can_approve_claim(user, claim):
+        inst = approval_flows.active_instance(f'expenseclaim:{claim.pk}')
+        if inst is not None and inst.status == 'pending':
+            ok, err = approval_flows.can_approve(
+                user, inst, project=claim.project, exclude_user_ids={claim.applicant_id}
+            )
+            if not ok:
+                raise PermissionDenied(err)
+            all_done, _, nxt, next_user_ids = approval_flows.advance(
+                user, inst, note=note, project=claim.project, exclude_user_ids={claim.applicant_id}
+            )
+            if not all_done:
+                claim.approver = user
+                claim.approved_at = timezone.now()
+                claim.approval_note = note
+                save(claim, user)
+                audit(user, 'expenseclaim.approve_step', claim, code=claim.code, reason=note)
+                from apps.core import wecom
+
+                step_label = nxt['label'] if nxt else '下一级审核'
+                wecom.notify_on_commit(
+                    next_user_ids,
+                    f'报销单待「{step_label}」：{claim.code}',
+                    f'申请人：{claim.applicant.display_name or claim.applicant.username}\n事由：{claim.title}\n金额：¥{claim.amount:.2f}',
+                    '/hr?section=expenses',
+                    in_chat=True,
+                )
+                return serialize_claim(claim, user)
+        elif not can_approve_claim(user, claim):
             raise PermissionDenied(
                 '申请人不能自审本人报销单，请由项目经理或授权审批人审核。'
                 if self_approve
@@ -621,12 +711,20 @@ def approve_claim(actor, key, claim_id, data):
         )
         return serialize_claim(claim, user)
 
+    custom_roles = (
+        CLAIM_APPROVERS | {'purchase_manager', 'production_manager'}
+        if (
+            approval_flows.is_configured('expense_claim_project')
+            or approval_flows.is_configured('expense_claim_company')
+        )
+        else CLAIM_APPROVERS
+    )
     return perform(
         actor=actor,
         key=key,
         operation='expenseclaim.approve',
         payload={'id': cid, 'note': note},
-        authorize=lambda user: require_role(user, CLAIM_APPROVERS),
+        authorize=lambda user: require_role(user, custom_roles),
         execute=execute,
     )
 
@@ -650,16 +748,25 @@ def reject_claim(actor, key, claim_id, data):
         claim.status = ExpenseClaim.Status.REJECTED
         claim.approval_note = reason
         save(claim, user)
+        approval_flows.close(user, f'expenseclaim:{claim.pk}', status='rejected', note=reason)
         target_closed(user, claim, f'报销已退回：{reason}')
         audit(user, 'expenseclaim.reject', claim, code=claim.code, reason=reason)
         return serialize_claim(claim, user)
 
+    custom_roles = (
+        CLAIM_APPROVERS | {'purchase_manager', 'production_manager'}
+        if (
+            approval_flows.is_configured('expense_claim_project')
+            or approval_flows.is_configured('expense_claim_company')
+        )
+        else CLAIM_APPROVERS
+    )
     return perform(
         actor=actor,
         key=key,
         operation='expenseclaim.reject',
         payload={'id': cid, 'reason': reason},
-        authorize=lambda user: require_role(user, CLAIM_APPROVERS),
+        authorize=lambda user: require_role(user, custom_roles),
         execute=execute,
     )
 
@@ -678,6 +785,7 @@ def cancel_claim(actor, key, claim_id, data):
         claim.status = ExpenseClaim.Status.CANCELLED
         claim.approval_note = reason
         save(claim, user)
+        approval_flows.close(user, f'expenseclaim:{claim.pk}', status='cancelled', note=reason)
         audit(user, 'expenseclaim.cancel', claim, code=claim.code, reason=reason)
         return serialize_claim(claim, user)
 

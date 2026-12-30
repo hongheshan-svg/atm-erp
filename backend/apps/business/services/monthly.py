@@ -962,6 +962,28 @@ def check(actor, key, data):
         statement = mark(
             user, supplier, month, kind, cumulative if chosen else totals, reason, checks, approved=approved
         )
+        from . import approval_flows
+
+        inst = approval_flows.start(
+            user,
+            'supplier_reconciliation',
+            f'supplierstatement:{statement.pk}',
+            amount=abs(statement.closing),
+        )
+        if inst is not None:
+            if approval_flows.current_stage(inst) == 'review':
+                approved = False
+                statement.review_status = SupplierStatement.ReviewStatus.PENDING_REVIEW
+                statement.reviewed_by = None
+                statement.reviewed_at = None
+                statement.review_note = ''
+            else:
+                approved = True
+                statement.review_status = SupplierStatement.ReviewStatus.APPROVED
+                statement.reviewed_by = user
+                statement.reviewed_at = timezone.now()
+                statement.review_note = '发起人具备复核权限，自动通过'
+            save(statement, user)
         linked = link_waiting(user, supplier) if approved else 0
         after = purchase_facts(month, supplier, kind) if linked else facts
         left = sum((r['uninvoiced'] for pk, r in after.items() if chosen is None or pk in chosen), ZERO)
@@ -1030,14 +1052,26 @@ def review(actor, key, data):
             if data.get('expected_snapshot') and data.get('expected_snapshot') != check_hash(own):
                 raise Conflict('收退货或付款已变化，请刷新后重新复核。')
             chosen = None
-        statement.review_status = SupplierStatement.ReviewStatus.APPROVED
-        statement.reviewed_by = user
-        statement.reviewed_at = timezone.now()
-        statement.review_note = reason
+        from . import approval_flows
+
+        inst = approval_flows.active_instance(f'supplierstatement:{statement.pk}')
+        stage_done = True
+        if inst is not None and inst.status == 'pending':
+            ok, err = approval_flows.can_approve(user, inst, stage='review')
+            if not ok:
+                raise PermissionDenied(err)
+            _, stage_done, _, _ = approval_flows.advance(user, inst, note=reason, stage='review')
+        if stage_done:
+            statement.review_status = SupplierStatement.ReviewStatus.APPROVED
+            statement.reviewed_by = user
+            statement.reviewed_at = timezone.now()
+            statement.review_note = reason
+        else:
+            statement.review_note = reason
         save(statement, user)
         from .invoices import link_waiting
 
-        linked = link_waiting(user, supplier)
+        linked = link_waiting(user, supplier) if stage_done else 0
         after = purchase_facts(month, supplier, statement.kind or kind) if linked else facts
         left = sum((r['uninvoiced'] for pk, r in after.items() if chosen is None or pk in chosen), ZERO)
         done = audit(
@@ -1052,12 +1086,21 @@ def review(actor, key, data):
         )
         return {**done, 'linked': linked, 'to_invoice': f'{left:.2f}', 'review_status': statement.review_status}
 
+    from apps.core.permissions import BUSINESS_FINANCE, BUSINESS_MANAGERS
+
+    from . import approval_flows
+
+    review_roles = (
+        (BUSINESS_PURCHASE_MANAGER | BUSINESS_MANAGERS | BUSINESS_FINANCE)
+        if approval_flows.is_configured('supplier_reconciliation')
+        else BUSINESS_PURCHASE_MANAGER
+    )
     return perform(
         actor=actor,
         key=key,
         operation='supplier.monthly_review',
         payload=data,
-        authorize=lambda user: require_role(user, BUSINESS_PURCHASE_MANAGER),
+        authorize=lambda user: require_role(user, review_roles),
         execute=execute,
     )
 

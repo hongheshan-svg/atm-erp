@@ -785,6 +785,14 @@ def submit_payroll(actor, key, data):
         if note:
             period.note = note
         save(period, user)
+        from . import approval_flows
+
+        approval_flows.start(
+            user,
+            'payroll',
+            f'hrpayrollperiod:{period.pk}',
+            exclude_user_ids={user.pk},
+        )
         audit(user, 'hrpayroll.submit', period, month=month_str, run_type=run_type, note=note)
         return payroll_report(user, {'month': month_str, 'run_type': run_type})
 
@@ -806,27 +814,49 @@ def finance_confirm_payroll(actor, key, data):
     context = {}
 
     def authorize(user):
-        require_role(user, BUSINESS_FINANCE)
+        from . import approval_flows
+
         period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if not period:
             raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}不存在。'})
         if period.status != HRPayrollPeriod.Status.FINANCE_REVIEW:
             raise Conflict('当前工资表不处于「待财务复核」状态。')
-        if period.submitted_by_id == user.pk:
-            raise PermissionDenied('提交核算人与财务复核人不能为同一人，请由其他财务人员复核。')
+        inst = approval_flows.active_instance(f'hrpayrollperiod:{period.pk}')
+        if inst is not None and inst.status == 'pending':
+            ok, err = approval_flows.can_approve(
+                user, inst, exclude_user_ids={period.submitted_by_id}, stage='finance_review'
+            )
+            if not ok:
+                raise PermissionDenied(err)
+        else:
+            require_role(user, BUSINESS_FINANCE)
+            if period.submitted_by_id == user.pk:
+                raise PermissionDenied('提交核算人与财务复核人不能为同一人，请由其他财务人员复核。')
         context['period'] = period
+        context['inst'] = inst
         context['self_confirm'] = False
 
     def execute(user):
+        from . import approval_flows
+
         period = context['period']
+        inst = context.get('inst')
         note = text(data, 'note', default='', maximum=500)
         reason = text(data, 'reason', default='', maximum=500)
         if context['self_confirm'] and not (reason or note):
             raise ValidationError({'reason': '管理员复核本人提交的工资表时必须填写例外说明。'})
-        period.status = HRPayrollPeriod.Status.PENDING_APPROVAL
-        period.finance_confirmed_by = user
-        period.finance_confirmed_at = timezone.now()
-        period.finance_note = reason or note
+        stage_done = True
+        if inst is not None and inst.status == 'pending':
+            _, stage_done, _, _ = approval_flows.advance(
+                user, inst, note=reason or note, exclude_user_ids={period.submitted_by_id}, stage='finance_review'
+            )
+        if stage_done:
+            period.status = HRPayrollPeriod.Status.PENDING_APPROVAL
+            period.finance_confirmed_by = user
+            period.finance_confirmed_at = timezone.now()
+            period.finance_note = reason or note
+        else:
+            period.finance_note = reason or note
         save(period, user)
         audit(
             user,
@@ -857,24 +887,53 @@ def approve_and_pay_payroll(actor, key, data):
     context = {}
 
     def authorize(user):
-        if not business_reports_allowed(user):
-            raise PermissionDenied('仅总经理或已授权经营报表的项目经理可批准发放月度工资，纯系统管理员不具备审批权限。')
+        from . import approval_flows
+
         period = HRPayrollPeriod.objects.select_for_update().filter(month=month_str, run_type=run_type).first()
         if not period:
             raise ValidationError({'month': f'{month_str} {RUN_TYPE_LABELS[run_type]}不存在。'})
         if period.status != HRPayrollPeriod.Status.PENDING_APPROVAL:
             raise Conflict('仅财务复核确认后的工资表可以批准发放。')
-        if period.submitted_by_id == user.pk or period.finance_confirmed_by_id == user.pk:
-            raise PermissionDenied('审批人不能与核算提交人或财务复核人为同一人，请由其他授权人审批。')
+        inst = approval_flows.active_instance(f'hrpayrollperiod:{period.pk}')
+        excluded = {period.submitted_by_id, period.finance_confirmed_by_id}
+        if inst is not None and inst.status == 'pending':
+            ok, err = approval_flows.can_approve(user, inst, exclude_user_ids=excluded, stage='pending_approval')
+            if not ok:
+                raise PermissionDenied(err)
+        else:
+            if not business_reports_allowed(user):
+                raise PermissionDenied(
+                    '仅总经理或已授权经营报表的项目经理可批准发放月度工资，纯系统管理员不具备审批权限。'
+                )
+            if period.submitted_by_id == user.pk or period.finance_confirmed_by_id == user.pk:
+                raise PermissionDenied('审批人不能与核算提交人或财务复核人为同一人，请由其他授权人审批。')
         context['period'] = period
+        context['inst'] = inst
         context['self_approve'] = False
 
     def execute(user):
+        from . import approval_flows
+
         period = context['period']
+        inst = context.get('inst')
         note = text(data, 'note', default='', maximum=500)
         reason = text(data, 'reason', default='', maximum=500)
         if context['self_approve'] and not (reason or note):
             raise ValidationError({'reason': '管理员审批本人参与核算/复核的工资表时必须填写例外原因。'})
+        all_done = True
+        if inst is not None and inst.status == 'pending':
+            all_done, _, _, _ = approval_flows.advance(
+                user,
+                inst,
+                note=reason or note,
+                exclude_user_ids={period.submitted_by_id, period.finance_confirmed_by_id},
+                stage='pending_approval',
+            )
+        if not all_done:
+            period.approval_note = reason or note
+            save(period, user)
+            audit(user, 'hrpayroll.approve_step', period, month=month_str, run_type=run_type, note=period.approval_note)
+            return payroll_report(user, {'month': month_str, 'run_type': run_type})
         pay_date = day(data, 'pay_date') if data.get('pay_date') not in (None, '') else timezone.localdate()
         period.status = HRPayrollPeriod.Status.PAID
         period.approved_by = user
@@ -950,6 +1009,9 @@ def reject_payroll(actor, key, data):
         if previous == HRPayrollPeriod.Status.PAID:
             period.approved_by = period.approved_at = period.pay_date = None
         save(period, user)
+        from . import approval_flows
+
+        approval_flows.close(user, f'hrpayrollperiod:{period.pk}', status='rejected', note=reason)
         audit(user, 'hrpayroll.reject', period, month=month_str, run_type=run_type, from_status=previous, reason=reason)
         if previous == HRPayrollPeriod.Status.PAID:
             from apps.core import wecom

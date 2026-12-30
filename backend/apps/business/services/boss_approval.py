@@ -303,21 +303,43 @@ def _create(user, *, notify=True, **values):
         approval.status, approval.note = Status.APPROVED, '总经理本人办理'
         approval.decided_by, approval.decided_at = user, timezone.now()
     save(approval, user)
+    from . import approval_flows
+
+    inst = None
+    if approval.status == Status.PENDING:
+        inst = approval_flows.start(
+            user,
+            'boss_approval',
+            f'bossapproval:{approval.pk}',
+            amount=approval.amount,
+            project=approval.project,
+            exclude_user_ids={user.pk} if approval.kind == Kind.CHANGE else (),
+        )
     audit(
         user, 'boss_approval.request', approval, amount=str(approval.amount), title=approval.title,
         status=approval.status,
     )  # fmt: skip
     if notify and approval.status == Status.PENDING:
         change = approval.kind == Kind.CHANGE
-        _tell(
+        title_msg = (
             '重要改动待审批'
             if change
-            else f'{"待审批" if approval.kind in DEALS else "付款待审批"}：{approval.amount:,.2f} 元',
-            f'{approval.get_kind_display()}：{approval.title}\n{approval.detail or "收款方：" + (approval.payee or "未填")}\n'
-            f'提交人：{user.display_name or user.username}',
-            LINK,
-            in_chat=True,
+            else f'{"待审批" if approval.kind in DEALS else "付款待审批"}：{approval.amount:,.2f} 元'
         )
+        body_msg = (
+            f'{approval.get_kind_display()}：{approval.title}\n{approval.detail or "收款方：" + (approval.payee or "未填")}\n'
+            f'提交人：{user.display_name or user.username}'
+        )
+        if inst is not None:
+            targets = [
+                u.pk
+                for u in approval_flows.current_step_users(
+                    inst, project=approval.project, exclude_user_ids={user.pk} if change else ()
+                )
+            ]
+            wecom.notify_on_commit(targets, title_msg, body_msg, LINK, in_chat=True)
+        else:
+            _tell(title_msg, body_msg, LINK, in_chat=True)
     return approval
 
 
@@ -364,9 +386,12 @@ def paid_already(user, entry, date):
 
 
 def _void(user, approval, reason):
+    from . import approval_flows
+
     approval.status = Status.VOID
     approval.note = (f'{approval.note}；{reason}' if approval.note else reason)[:500]
     save(approval, user)
+    approval_flows.close(user, f'bossapproval:{approval.pk}', status='cancelled', note=reason)
     audit(user, 'boss_approval.void', approval, reason=reason)
 
 
@@ -742,6 +767,17 @@ NOT_MONEY = DEALS | {Kind.CHANGE}
 
 
 def may_decide(user, approval):
+    from . import approval_flows
+
+    inst = approval_flows.active_instance(f'bossapproval:{approval.pk}')
+    if inst is not None and inst.status == 'pending':
+        ok, _ = approval_flows.can_approve(
+            user,
+            inst,
+            project=approval.project,
+            exclude_user_ids={approval.created_by_id} if approval.kind == Kind.CHANGE else (),
+        )
+        return ok
     return is_boss(user)
 
 
@@ -756,14 +792,26 @@ def _rows(queryset):
 
 
 def listed(user, params):
-    from . import approval_progress
+    from . import approval_flows, approval_progress
 
-    require_role(user, READERS)
+    allowed = (READERS | MANAGERS | {'purchase_manager'}) if approval_flows.is_configured('boss_approval') else READERS
+    require_role(user, allowed)
     status = str(params.get('status') or Status.PENDING)
     approvals = _rows(BossApproval.objects.order_by('-pk'))
     if not has_role(user, DECIDERS):
-        # 财务只看钱的审批；别人的调薪等改动看不到。
-        approvals = approvals.filter(~Q(kind=Kind.CHANGE) | Q(created_by=user))
+        # 财务只看钱的审批；非总经理的自定义审批人仅看自己参与的审批。
+        if has_role(user, BUSINESS_FINANCE):
+            approvals = approvals.filter(~Q(kind=Kind.CHANGE) | Q(created_by=user))
+        else:
+            from ..models import ApprovalInstance
+
+            inst_rows = ApprovalInstance.objects.filter(flow_key='boss_approval', active=True)
+            ids = [
+                int(i.resource.split(':', 1)[1])
+                for i in inst_rows
+                if ':' in i.resource and approval_flows.user_in_instance(user, i)
+            ]
+            approvals = approvals.filter(pk__in=ids)
     if status != 'all':
         if status not in Status.values:
             raise ValidationError({'status': '请选择有效的审批状态。'})
@@ -782,16 +830,17 @@ def listed(user, params):
 
 
 def waiting(user):
-    """等总经理本人审批的事项；纯管理员不再看到或代批审批队列。"""
-    if not is_boss(user):
-        return []
-    from . import approval_progress
+    """等本人审批的总经理/自定义审批事项；纯管理员不再看到或代批审批队列。"""
+    from . import approval_flows, approval_progress
 
+    if not is_boss(user) and not approval_flows.is_configured('boss_approval'):
+        return []
     people = approval_progress._People()
-    return [
-        row(user, approval, flow=approval_progress.boss_approval_flow(user, approval, people))
-        for approval in _rows(BossApproval.objects.filter(status=Status.PENDING).order_by('pk'))
-    ]
+    rows = []
+    for approval in _rows(BossApproval.objects.filter(status=Status.PENDING).order_by('pk')):
+        if may_decide(user, approval):
+            rows.append(row(user, approval, flow=approval_progress.boss_approval_flow(user, approval, people)))
+    return rows
 
 
 NEXT = {Kind.SALE: '签约', Kind.SHIPMENT: '登记发货'}
@@ -822,9 +871,37 @@ def decide(actor, key, approval_id, name, data):
         approval = BossApproval.objects.select_for_update().get(pk=pk)
         if approval.status != Status.PENDING:
             raise Conflict(f'这项审批{approval.get_status_display()}，请刷新后查看。')
-        if not may_decide(user, approval):
+        from . import approval_flows
+
+        inst = approval_flows.active_instance(f'bossapproval:{approval.pk}')
+        excluded = {approval.created_by_id} if approval.kind == Kind.CHANGE else ()
+        if inst is not None and inst.status == 'pending':
+            ok, err = approval_flows.can_approve(user, inst, project=approval.project, exclude_user_ids=excluded)
+            if not ok:
+                raise PermissionDenied(err)
+        elif not may_decide(user, approval):
             raise PermissionDenied('这项改动要总经理本人审批，管理员不能代批自己的申请和管理员操作。')
-        reason = text(data, 'reason', default='' if approve and is_boss(user) else None)
+        reason = text(data, 'reason', default='' if approve else None)
+        if inst is not None and inst.status == 'pending':
+            if approve:
+                all_done, _, nxt, next_user_ids = approval_flows.advance(
+                    user, inst, note=reason, project=approval.project, exclude_user_ids=excluded
+                )
+                if not all_done:
+                    approval.note = reason
+                    save(approval, user)
+                    step_label = nxt['label'] if nxt else '下一级审批'
+                    wecom.notify_on_commit(
+                        next_user_ids,
+                        f'审批单待「{step_label}」：{approval.title}',
+                        f'{approval.get_kind_display()}：{approval.title}\n前序审批：{user.display_name or user.username}',
+                        LINK,
+                        in_chat=True,
+                    )
+                    audit(user, 'boss_approval.step', approval, next_step=step_label, note=reason)
+                    return {'id': approval.pk, 'status': approval.status, 'next_step': step_label}
+            else:
+                approval_flows.close(user, f'bossapproval:{approval.pk}', status='rejected', note=reason)
         done = False
         if approve and approval.kind == Kind.CHANGE:
             from .change_approval import carry_out, login_reset
