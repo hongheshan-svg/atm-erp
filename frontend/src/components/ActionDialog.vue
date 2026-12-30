@@ -20,7 +20,7 @@ import ApprovalFlowCard from './ApprovalFlowCard.vue'
 import ProcessSteps from './ProcessSteps.vue'
 import ProjectProgress from './ProjectProgress.vue'
 import { quantityText as qty } from '../utils/quantity'
-import { primaryActions } from '../row-actions'
+import { actionGroup, actionGroups, actionHint, isDangerAction, primaryActions } from '../row-actions'
 const qtyCell = (_row: Row, _column: unknown, value: unknown) => qty(value)
 const props = defineProps<{ command: Command | null; inline?: boolean }>()
 const command = computed(() => props.command ? industryCommand(props.command) : null)
@@ -235,6 +235,11 @@ const shownActions = computed(() => {
   return actions.filter((action, index) => primary.value ? action.label === primary.value : index === 0)
 })
 const moreActions = computed(() => (command.value?.actions || []).filter(action => !shownActions.value.includes(action)))
+const moreActionGroups = computed(() =>
+  actionGroups
+    .map(group => ({ ...group, actions: moreActions.value.filter(action => actionGroup(action.label) === group.key) }))
+    .filter(group => group.actions.length),
+)
 async function runAction(label: string) {
   const action = command.value?.actions?.find(item => item.label === label)
   if (action && await confirmLeave()) await action.run()
@@ -476,7 +481,7 @@ async function submit() {
         <el-button v-for="alternative in command.alternatives" :key="alternative.label" :disabled="locked" @click="openAlternative(alternative.open)">{{ alternative.label }}</el-button>
         <el-button v-if="command.previewPath" :disabled="locked" @click="previewChange">预览变更影响</el-button>
         <el-button v-for="action in shownActions" :key="action.label" :type="action.label === primary ? 'primary' : undefined" :disabled="locked" @click="runAction(action.label)">{{ action.label }}</el-button>
-        <el-dropdown v-if="moreActions.length" trigger="click" :disabled="locked" @command="(label: string) => runAction(String(label))"><el-button :disabled="locked">更多操作 ▾</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item v-for="action in moreActions" :key="action.label" :command="action.label">{{ action.label }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+        <el-dropdown v-if="moreActionGroups.length" trigger="click" :disabled="locked" @command="(label: string) => runAction(String(label))"><el-button :disabled="locked">更多操作 ▾</el-button><template #dropdown><el-dropdown-menu class="rich-action-menu"><template v-for="group in moreActionGroups" :key="group.key"><li v-if="moreActionGroups.length > 1" class="action-group-label" :class="{ 'is-danger-label': group.key === 'correct' }" role="presentation">{{ group.label }}</li><el-dropdown-item v-for="action in group.actions" :key="action.label" :command="action.label" :class="{ 'is-danger-action': isDangerAction(action.label) }" :title="actionHint(action.label) || undefined"><span class="action-item-body"><span class="action-item-title">{{ action.label }}</span><small v-if="actionHint(action.label)" class="action-item-hint" aria-hidden="true">{{ actionHint(action.label) }}</small></span></el-dropdown-item></template></el-dropdown-menu></template></el-dropdown>
         <!-- 「稍后再填」只把已填内容留在本机浏览器，与业务上的「保存草稿」（服务端草稿单据）区分开。 -->
         <el-button v-if="dirty && currentDraftKey" :disabled="locked" title="已填内容只保留在本机浏览器，重新打开此操作可继续填写；不会提交，也不会生成草稿单据" @click="keepAndClose">稍后再填</el-button>
         <el-button :disabled="locked" @click="requestClose">{{ command.readonly ? '关闭' : '取消' }}</el-button

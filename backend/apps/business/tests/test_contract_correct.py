@@ -2,8 +2,9 @@ import uuid
 from datetime import date, timedelta
 
 from django.test import TestCase
+from django.utils import timezone
 
-from apps.business.models import Entry, Payment, SalesOrder, Task
+from apps.business.models import Entry, Invoice, Partner, Payment, SalesOrder, Task
 from apps.core.models import AuditLog
 
 from .test_commercial_chain import TODAY, BusinessFixtures
@@ -174,6 +175,88 @@ class ContractCorrectionTests(Signed, TestCase):
         )
         self.assertEqual(response.status_code, 409)
         self.assertIn('更正合同', str(response.data))
+
+    def test_only_admin_can_correct_signed_contract_customer_and_syncs_project(self):
+        sale, project = self.signed()
+        branch_b = Partner.objects.create(code='CUST-B', name='华东分公司', kind='customer')
+        supplier_only = Partner.objects.create(code='SUP-ONLY', name='纯供应商', kind='supplier')
+        entry = Entry.objects.get(project=project, kind='receivable')
+        milestones = [{'entry': entry.pk, 'title': entry.title, 'amount': str(entry.amount), 'due_date': TODAY}]
+
+        # 总经理查看更正表单不能改客户，直接提交更换客户被 403 拒绝。
+        gm_form = self.correction(sale, actor='general_manager')
+        self.assertFalse(gm_form['can_change_customer'])
+        self.correct(sale, milestones, status=403, customer=branch_b.pk)
+
+        # 管理员查看表单可改客户，但若已有有效销项发票则拦截。
+        admin_form = self.correction(sale, actor='admin')
+        self.assertTrue(admin_form['can_change_customer'])
+        self.assertEqual(admin_form['customer'], sale.customer_id)
+        inv = Invoice.objects.create(
+            direction=Invoice.Direction.OUTPUT,
+            partner=sale.customer,
+            sale=sale,
+            project=project,
+            entry=entry,
+            invoice_number='INV-CUST-01',
+            invoice_date=TODAY,
+            amount='50.00',
+            tax_amount='5.75',
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        blocked = self.post(
+            'admin',
+            f'sales/{sale.pk}/correct/',
+            {
+                'expected_updated_at': admin_form['updated_at'],
+                'reason': '销售选错分公司',
+                'date': admin_form['date'],
+                'contract_number': admin_form['contract_number'],
+                'customer': branch_b.pk,
+                'milestones': milestones,
+            },
+            status=409,
+        )
+        self.assertIn('销项发票', str(blocked))
+
+        # 作废原发票后，纯供应商仍拒绝；换为有效客户分公司成功并同步项目与变更记录。
+        inv.void_reason = '重开发票'
+        inv.voided_at = timezone.now()
+        inv.save(update_fields=['void_reason', 'voided_at'])
+        self.post(
+            'admin',
+            f'sales/{sale.pk}/correct/',
+            {
+                'expected_updated_at': admin_form['updated_at'],
+                'reason': '不能选纯供应商',
+                'date': admin_form['date'],
+                'contract_number': admin_form['contract_number'],
+                'customer': supplier_only.pk,
+                'milestones': milestones,
+            },
+            status=404,
+        )
+        old_name = sale.customer.name
+        self.post(
+            'admin',
+            f'sales/{sale.pk}/correct/',
+            {
+                'expected_updated_at': admin_form['updated_at'],
+                'reason': '销售选错分公司客户',
+                'date': admin_form['date'],
+                'contract_number': admin_form['contract_number'],
+                'customer': branch_b.pk,
+                'milestones': milestones,
+            },
+            status=200,
+        )
+        sale.refresh_from_db()
+        project.refresh_from_db()
+        self.assertEqual((sale.customer_id, project.customer_id), (branch_b.pk, branch_b.pk))
+        hist = self.get('admin', f'sales/{sale.pk}/change-history/')
+        correct_evt = next(ev for ev in hist['events'] if ev['operation'] == 'sale.correct')
+        self.assertIn({'field': '客户', 'before': old_name, 'after': '华东分公司'}, correct_evt['changes'])
 
 
 class ScheduleDelayTests(Signed, TestCase):

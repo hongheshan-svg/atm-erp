@@ -6,7 +6,7 @@ import { download, read } from '../api'
 import { actionCommand, actionNames, columns, endpoint } from '../business'
 import { defaults } from '../forms'
 import { flowFor } from '../flows'
-import { actionGroup, actionGroups, primaryActions } from '../row-actions'
+import { actionGroup, actionHint, isDangerAction, primaryActions, recordGuidance } from '../row-actions'
 import { message } from '../utils/request'
 import { money } from '../utils/money'
 import ActionDialog from '../components/ActionDialog.vue'
@@ -69,7 +69,13 @@ async function openTab(name: string) {
 }
 const names = computed(() => row.value ? actionNames(resource.value, row.value).filter(name => !tabActions.has(name)) : [])
 const primary = computed(() => primaryActions.find(name => names.value.includes(name)))
-const groups = computed(() => actionGroups.map(group => ({ ...group, actions: names.value.filter(name => name !== primary.value && actionGroup(name) === group.key) })).filter(group => group.actions.length))
+const restNames = computed(() => names.value.filter(name => name !== primary.value))
+const advanceActions = computed(() => restNames.value.filter(name => actionGroup(name) === 'advance'))
+const quickAdvance = computed(() => advanceActions.value.slice(0, 2))
+const overflowAdvance = computed(() => advanceActions.value.slice(2))
+const materialActions = computed(() => restNames.value.filter(name => ['reference', 'warranty'].includes(actionGroup(name))))
+const correctionActions = computed(() => restNames.value.filter(name => actionGroup(name) === 'correct'))
+const guidance = computed(() => row.value ? recordGuidance(resource.value, row.value, actionNames(resource.value, row.value), primary.value) : null)
 async function run(name: string) {
   const record = row.value
   if (!record) return
@@ -112,11 +118,68 @@ watch(() => [route.path], () => { if (route.params.id) void load() }, { immediat
           <p class="record-name">{{ resource === 'sales' ? row.name : row.supplier_name }}</p>
         </div>
         <div class="record-actions">
-          <el-button v-if="primary" type="primary" @click="run(primary)">{{ primary }}</el-button>
-          <el-dropdown v-if="groups.length" trigger="click" @command="(name: string) => run(String(name))">
-            <el-button>更多操作 ▾</el-button>
-            <template #dropdown><el-dropdown-menu><template v-for="group in groups" :key="group.key"><li v-if="groups.length > 1" class="action-group-label" role="presentation">{{ group.label }}</li><el-dropdown-item v-for="name in group.actions" :key="name" :command="name">{{ name }}</el-dropdown-item></template></el-dropdown-menu></template>
+          <el-button v-if="primary" type="primary" :title="actionHint(primary) || undefined" @click="run(primary)">{{ primary }}</el-button>
+          <el-button
+            v-for="name in quickAdvance"
+            :key="name"
+            :title="actionHint(name) || undefined"
+            @click="run(name)"
+          >{{ name }}</el-button>
+          <el-dropdown v-if="overflowAdvance.length" trigger="click" @command="(name: string) => run(String(name))">
+            <el-button>更多推进 ▾</el-button>
+            <template #dropdown>
+              <el-dropdown-menu class="rich-action-menu">
+                <el-dropdown-item v-for="name in overflowAdvance" :key="name" :command="name">
+                  <span class="action-item-body">
+                    <span class="action-item-title">{{ name }}</span>
+                    <small v-if="actionHint(name)" class="action-item-hint" aria-hidden="true">{{ actionHint(name) }}</small>
+                  </span>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
           </el-dropdown>
+          <el-button
+            v-if="materialActions.length === 1"
+            plain
+            :title="actionHint(materialActions[0]!) || undefined"
+            @click="run(materialActions[0]!)"
+          >{{ materialActions[0] }}</el-button>
+          <el-dropdown v-else-if="materialActions.length > 1" trigger="click" @command="(name: string) => run(String(name))">
+            <el-button plain>资料与打印 ▾</el-button>
+            <template #dropdown>
+              <el-dropdown-menu class="rich-action-menu">
+                <el-dropdown-item v-for="name in materialActions" :key="name" :command="name">
+                  <span class="action-item-body">
+                    <span class="action-item-title">{{ name }}</span>
+                    <small v-if="actionHint(name)" class="action-item-hint" aria-hidden="true">{{ actionHint(name) }}</small>
+                  </span>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <el-dropdown v-if="correctionActions.length" trigger="click" @command="(name: string) => run(String(name))">
+            <el-button type="danger" plain>异常与纠错 ▾</el-button>
+            <template #dropdown>
+              <el-dropdown-menu class="rich-action-menu">
+                <li class="action-group-label is-danger-label" role="presentation">以下为纠错或回退操作，请按说明谨慎选择</li>
+                <el-dropdown-item
+                  v-for="name in correctionActions"
+                  :key="name"
+                  :command="name"
+                  :class="{ 'is-danger-action': isDangerAction(name) }"
+                >
+                  <span class="action-item-body">
+                    <span class="action-item-title">{{ name }}</span>
+                    <small v-if="actionHint(name)" class="action-item-hint" aria-hidden="true">{{ actionHint(name) }}</small>
+                  </span>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
+        <div v-if="guidance" class="record-guidance" :class="`is-${guidance.tone}`" role="status">
+          <strong>{{ guidance.headline }}</strong>
+          <span>{{ guidance.detail }}</span>
         </div>
         <dl class="record-facts"><div v-for="item in facts" :key="item.key"><dt>{{ item.label }}</dt><dd :class="{ 'amount-text': item.value.startsWith('¥') }">{{ item.value }}</dd></div></dl>
         <ProcessSteps v-if="processFlow" class="record-flow" :flow="processFlow" />
@@ -154,7 +217,13 @@ watch(() => [route.path], () => { if (route.params.id) void load() }, { immediat
 .record-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 24px; }
 .record-title h1 { display: flex; align-items: center; gap: 12px; margin: 2px 0 4px; font-size: 24px; }
 .record-name { margin: 0; color: var(--ink-3); }
-.record-actions { display: flex; align-items: flex-start; gap: 8px; }
+.record-actions { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+.record-guidance { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--surface-border); background: var(--subtle-2); font-size: 13px; color: var(--ink-2); }
+.record-guidance strong { font-size: 13px; color: var(--ink); }
+.record-guidance.is-warning { border-color: #f3d19e; background: #fdf6ec; }
+.record-guidance.is-warning strong { color: #b88230; }
+.record-guidance.is-success { border-color: #b3e19d; background: #f0f9eb; }
+.record-guidance.is-success strong { color: #529b2e; }
 .record-facts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px 24px; margin: 4px 0 0; padding-top: 14px; border-top: 1px solid var(--line-2); }
 .record-facts dt { font-size: 12px; color: var(--ink-5); }
 .record-facts dd { margin: 4px 0 0; font-size: 15px; color: var(--ink); font-weight: 500; }

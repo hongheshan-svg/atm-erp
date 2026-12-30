@@ -129,4 +129,38 @@ describe('销售列表与签约对话框', () => {
     expect(delay.initial?.shift_tasks).toBe(false)
     expect(await delay.onChange!.run({ cause: 'internal' }, 'cause')).toEqual({ shift_receivables: false })
   })
+
+  it('更正合同：管理员可见并提交客户字段，非管理员隐藏客户字段', async () => {
+    const signed = { id: 9, status: 'signed', manager: 1, name: '焊接机', code: 'S1', can_correct: true }
+    vi.mocked(read).mockResolvedValueOnce({
+      customer: 12,
+      customer_name: '华南分公司',
+      can_change_customer: true,
+      contract_number: 'HT-1',
+      date: '2026-10-01',
+      contract_amount: '100.00',
+      updated_at: 'v1',
+      amended: false,
+      milestones: [{ entry: 5, title: '预付款', amount: '100.00', due_date: '2026-10-20', trigger: '', trigger_days: 0, paid: '0.00', invoiced: '0.00', reconciled: '0.00', minimum: '0.00' }],
+    })
+    const adminCmd = await salesCommand(signed, '更正合同')
+    expect(adminCmd.fields[0]).toMatchObject({ key: 'customer', label: '客户' })
+    expect(adminCmd.initial?.customer).toBe(12)
+    expect(adminCmd.prepare!({ ...adminCmd.initial, customer: 15, reason: '分公司填错' }).customer).toBe(15)
+
+    vi.mocked(read).mockResolvedValueOnce({
+      customer: 12,
+      customer_name: '华南分公司',
+      can_change_customer: false,
+      contract_number: 'HT-1',
+      date: '2026-10-01',
+      contract_amount: '100.00',
+      updated_at: 'v1',
+      amended: false,
+      milestones: [{ entry: 5, title: '预付款', amount: '100.00', due_date: '2026-10-20', trigger: '', trigger_days: 0, paid: '0.00', invoiced: '0.00', reconciled: '0.00', minimum: '0.00' }],
+    })
+    const gmCmd = await salesCommand(signed, '更正合同')
+    expect(gmCmd.fields.some(field => field.key === 'customer')).toBe(false)
+    expect(gmCmd.prepare!({ ...gmCmd.initial, reason: '改合同号' })).not.toHaveProperty('customer')
+  })
 })

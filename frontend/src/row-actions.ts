@@ -1,23 +1,249 @@
-// How a list row presents its actions. No imports, so the e2e helpers can share this one registry
-// instead of restating where an action lives.
+// How a list row and detail page present actions. No imports, so e2e helpers can share this one
+// registry instead of restating where an action lives.
 
 // 销售按流程阶段突出下一步：已报价签约、草稿报价、已签约看交付与回款（签约排在报价前）。
 // Business rows highlight their next action; attachment rows highlight opening the file.
-export const primaryActions = ['处理反审申请', '处理修改申请', '批准采购', '收货', '提交采购', '登记收付款', '开始任务', '完成任务', '领料', '退料', '验收', '预览附件', '签约', '报价', '交付与回款']
-
-// Long menus (purchases has nine entries) are grouped by what an entry does. Classifying by shape
-// rather than by a name registry lets a newly added action land somewhere sensible on its own.
-export const actionGroups = [
-  { key: 'advance', label: '推进单据' },
-  { key: 'warranty', label: '质保' },
-  // 取消、作废、撤销、删除都是往回走的纠错动作，和「下一步做什么」混在一起最容易点错。
-  { key: 'correct', label: '更正与撤销' },
-  { key: 'reference', label: '查看与资料' },
+export const primaryActions = [
+  '处理反审申请', '处理修改申请', '批准采购', '收货', '提交采购', '登记收付款',
+  '开始任务', '完成任务', '领料', '退料', '验收', '预览附件', '签约', '报价', '交付与回款',
 ]
-const referenceActions = new Set(['处理记录', '变更记录', '关联单据', '补充协议记录', '交付与回款', '附件', '补录凭证'])
-const correctionActions = /^(申请反审|申请整单反审|处理反审|申请修改|处理修改申请|整单取消|取消|作废|撤销|删除|冲销|退回修改|反审|更正|重开|变更单价|补充说明|修改需求说明)/
-export function actionGroup(name: string) {
+
+// 超过该数量时，列表下拉只默认展开「常用推进」，将资料打印/质保/异常纠错折叠为可点开区块，减轻选择负担。
+export const COLLAPSE_THRESHOLD = 6
+export const collapsibleGroupKeys = new Set(['reference', 'warranty', 'correct'])
+
+// 按使用意图分层：先看「常用推进」，资料和质保次之，往回走/高风险动作沉底放进「异常与纠错」。
+export const actionGroups = [
+  { key: 'advance', label: '常用推进' },
+  { key: 'reference', label: '资料与打印' },
+  { key: 'warranty', label: '质保管理' },
+  { key: 'correct', label: '异常与纠错' },
+] as const
+
+export type ActionGroupKey = typeof actionGroups[number]['key']
+
+const referenceActions = new Set([
+  '处理记录', '变更记录', '关联单据', '补充协议记录', '工期调整记录',
+  '交付与回款', '附件', '补录凭证', '送货单', '整改与遗留清单', '版本记录',
+])
+const correctionActions = /^(申请反审|申请整单反审|处理反审|申请修改|处理修改申请|整单取消|取消|作废|撤销|删除|冲销|退回修改|反审|更正|补录开始日期|补录完成日期|重开|变更单价|补充说明|变更原因|修改需求说明|修改合同信息|修改项目号|转交负责人|解除待签关联)/
+
+export function actionGroup(name: string): ActionGroupKey {
   if (name.includes('质保')) return 'warranty'
-  if (/^(查看|下载|预览)/.test(name) || referenceActions.has(name)) return 'reference'
+  if (/^(查看|下载|预览|打印)/.test(name) || referenceActions.has(name)) return 'reference'
   return correctionActions.test(name) ? 'correct' : 'advance'
+}
+
+export function isDangerAction(name: string): boolean {
+  return actionGroup(name) === 'correct'
+}
+
+// 一句白话说明“什么时候用这个操作”，避免员工面对相似按钮不知所措。
+const ACTION_HINTS: Record<string, string> = {
+  // 采购
+  修改采购: '草稿阶段修改供应商、明细或单价',
+  提交采购: '核对明细与价格后发起审批',
+  批准采购: '审批通过，允许仓库收货并挂应付',
+  退回修改: '单据有误，退回采购员重新修改',
+  收货: '货物到达后登记实收数量与入库库位',
+  更新到货计划: '供应商改交期或催货后更新预计到货日',
+  发起供应商对账: '按已收货明细与供应商核对结算金额',
+  申请预付款核准: '收货前需付定金或预付款时提交核准',
+  确认换版改单: 'BOM 换版后与供应商确认新图与单价',
+  隔离品合格入库: '复检合格后将隔离待检品正式入库',
+  隔离品退回供应商: '复检不合格，将隔离品退回供应商',
+  修改合同信息: '调整采购合同抬头、联系人等文本信息',
+  变更单价: '已批未收货明细调价，无需整单反审',
+  补充说明: '追加备注说明，不影响金额与审批',
+  变更原因: '修改超预算或超 BOM 采购原因说明',
+  取消未收余量: '按行取消部分不再发的尾货，自动冲减应付',
+  整单取消未收余量: '一键取消本单全部剩余未收尾货并冲减应付',
+  反审入库: '只冲回误收的入库记录，采购单保持已批准',
+  申请反审入库: '申请冲回误收的入库记录，不退回草稿',
+  反审: '整单退回草稿重改（冲回全部入库并作废应付）',
+  申请整单反审: '申请将采购单整单退回草稿重改',
+  申请修改: '审批中发现填错，申请退回草稿修改',
+  处理修改申请: '审批采购员提交的退回修改申请',
+  处理反审申请: '审批仓库提交的入库或整单反审申请',
+  作废采购: '整单作废未执行的采购单',
+  预览采购合同: '查看或打印正式采购合同',
+  打印入库单: '打印本单已收货入库凭证',
+  下载图纸包: '打包下载本单物料关联的工程图纸',
+  查看明细: '查看物料清单、单价与收货进度',
+  关联单据: '查看来源项目、入库、发票与付款链路',
+  处理记录: '查看审批与操作历史留痕',
+  附件: '查看或上传合同、报价单等附件',
+  质保记录: '查看本单历史质保与售后记录',
+  登记采购质保: '登记供应商质保期或来料质量问题',
+  处理采购质保: '更新质保返修或换货处理结果',
+  // 销售
+  编辑销售: '修改客户、设备名称、交期或需求',
+  报价: '填写报价金额与可选成本测算',
+  签约: '填合同号与收款节点，生成执行项目',
+  交付与回款: '一页查看关联项目进度、发货与回款',
+  调整工期: '合同交期变更时登记归因并按需顺延',
+  修改需求说明: '补充技术需求，不影响金额与收款',
+  签订补充协议: '合同增减项或调价时签订补充协议',
+  转交负责人: '将本合同销售负责人转交给其他销售经理',
+  更正合同: '原地修正客户/合同号/日期/金额或节点',
+  撤销签约: '整份合同作废重签时用（需无收款/开票/发货）',
+  取消销售: '未签约商机不再跟进时取消',
+  打印报价单: '预览并打印客户报价单',
+  送货单: '查看或打印客户签收送货单',
+  变更记录: '查看合同版本演进与字段修改历史',
+  补充协议记录: '查看全部已签补充协议明细',
+  工期调整记录: '查看历次交期延误归因与顺延记录',
+  // 项目、任务与交付
+  编辑项目: '修改项目名称、负责人、成员或需求',
+  发货: '登记发货批次，自动生成安装与验收任务',
+  结项: '验收与财务清账完成后正式关闭项目',
+  登记售后: '登记客户报修并派发售后维修任务',
+  修改项目号: '项目编号填错时原地更正',
+  关联待签销售单: '将售前项目关联到待签约销售单',
+  解除待签关联: '解除售前项目与销售单的预关联',
+  取消项目: '取消不再执行的项目并保留记录',
+  重新打开: '恢复已结项或已取消的项目',
+  开始任务: '记录任务实际开工日期',
+  完成任务: '确认完工（可顺带登记本次工时）',
+  登记工时: '按人员与工作日补录正式项目工时',
+  查看工时: '查看本任务全部已登记工时明细',
+  改计划日期: '调整任务计划截止日期并记录原因',
+  重新分配: '更换任务执行人、协助人或专业归属',
+  编辑任务: '修改任务名称、说明或完成标准',
+  更正开始日期: '实际开工日期填错时更正',
+  补录开始日期: '已完工任务补填实际开工日期',
+  更正完成日期: '实际完工日期填错时更正',
+  补录完成日期: '补填实际完工日期',
+  取消任务: '不再执行的任务标记取消',
+  重开任务: '已完工或已取消任务重新打开',
+  删除任务: '清理已取消的误建任务',
+  更正工时: '红字冲销原工时并按原费率重新登记',
+  验收: '客户签字后登记终验收并起算质保',
+  维护交付资料: '补充物流单号、签收说明等交付信息',
+  更正发货日期: '发货日期填错时原地更正',
+  撤销验收: '误登验收时退回待验收状态',
+  撤销发货: '误登发货时冲回本批发货记录',
+  取消全部发完: '取消已标记的全部发完状态',
+  查看配套清单: '核对本批发货设备及配套物料',
+  '打印发货/验收单': '打印客户发货单或终验收单',
+  整改与遗留清单: '登记和跟踪预验收或现场整改项',
+  // 财务与仓储
+  登记收付款: '录入本次实收或实付金额与流水号',
+  生成对账单: '发起结算对账，核对本次可付/应收金额',
+  退款: '负余额款项登记退回记录',
+  调整到期日: '调整未收清应收节点的收款到期日',
+  取消费用: '取消误登且未付款的项目费用',
+  冲销付款: '收付款金额或账户填错时红字冲销',
+  补录凭证: '为已登记收付款补充回单或凭证附件',
+  认领到账: '将未核销银行收款认领到对应项目应收',
+  匹配已有收付款: '将银行流水关联到已登记的收付款记录',
+  核实对方户名: '补全银行导入时缺失的对方户名',
+  '内部账户互转': '标记本公司自有账户之间的内部划转',
+  '非经营 / 往来核销': '标记退税、押金、利息等非项目流水',
+  领料: '按项目与 BOM 登记仓库领料出库',
+  退料: '现场余料退回仓库并冲减项目成本',
+  盘点: '登记实盘数量并生成盘盈或盘亏调整',
+  采购退货: '已入库物料退回供应商并冲减应付',
+  撤销采购退货: '撤销误登的采购退货记录',
+  反审领料单: '领错料时冲回整张领料单回库',
+  重新领料: '反审后按正确项目或数量重新领料',
+  编辑: '修改当前记录的基本信息',
+}
+
+export function actionHint(name: string): string {
+  return ACTION_HINTS[name] || ''
+}
+
+export interface RecordGuidance {
+  headline: string
+  detail: string
+  tone: 'info' | 'warning' | 'success'
+}
+
+// 单据详情页顶部「下一步引导卡」：按单据状态与当前账号权限给出明确指引，避免员工翻菜单猜操作。
+export function recordGuidance(
+  resource: string,
+  row: Record<string, unknown>,
+  available: string[],
+  primary?: string,
+): RecordGuidance | null {
+  const status = String(row.status || '')
+  const has = (name: string) => available.includes(name)
+  if (resource === 'purchases') {
+    if (row.reversal_request) {
+      return has('处理反审申请')
+        ? { headline: '待处理反审申请', detail: '仓库或经办人发起了反审申请，请核对原因后点击「处理反审申请」。', tone: 'warning' }
+        : { headline: '反审申请审批中', detail: '当前有待处理的反审申请，审批完成前暂不可继续常规改单。', tone: 'warning' }
+    }
+    if (row.change_request) {
+      return has('处理修改申请')
+        ? { headline: '待处理修改申请', detail: '采购员申请退回修改，请点击「处理修改申请」决定同意退回或驳回。', tone: 'warning' }
+        : { headline: '修改申请审批中', detail: '已发起退回修改申请，等待当前审批人处理。', tone: 'warning' }
+    }
+    if (has('确认换版改单')) {
+      return { headline: '有 BOM 换版明细待确认', detail: '部分物料已升版，请先点击「确认换版改单」确认新图及单价，确认后仓库才能收货。', tone: 'warning' }
+    }
+    if (status === 'draft') {
+      return {
+        headline: '草稿待提交',
+        detail: primary === '提交采购' ? '核对供应商、明细数量与含税单价无误后，点击「提交采购」发起审批；需调整点「修改采购」。' : '当前为采购草稿，等待采购员核对并提交审批。',
+        tone: 'info',
+      }
+    }
+    if (status === 'submitted') {
+      return has('批准采购')
+        ? { headline: '待你审批', detail: '请核对下方明细与审批流程节点；无误点「批准采购」，需修改点「退回修改」。', tone: 'warning' }
+        : { headline: '审批流转中', detail: '请看下方审批节点进度；若发现填错可点「异常与纠错 → 申请修改」。', tone: 'info' }
+    }
+    if (status === 'approved' || status === 'partial') {
+      if (has('隔离品合格入库')) {
+        return { headline: '有隔离待检品待判定', detail: '本单存在隔离区到货，请仓库在复检后点「隔离品合格入库」或「隔离品退回供应商」。', tone: 'warning' }
+      }
+      if (primary === '收货') {
+        return { headline: status === 'partial' ? '部分收货，待继续入库' : '已批准待收货', detail: '货物到达后点「收货」登记入库；收错货时可在「异常与纠错」里反审入库。', tone: 'info' }
+      }
+      return {
+        headline: status === 'partial' ? '部分收货执行中' : '已批准等待到货',
+        detail: '催货或改交期点「更新到货计划」，结算付款点「发起供应商对账」；改价、取消尾货或反审均在「异常与纠错」中。',
+        tone: 'info',
+      }
+    }
+    if (status === 'received') {
+      return {
+        headline: '已全部收齐',
+        detail: has('发起供应商对账') ? '货物已收齐，可点「发起供应商对账」核对结算；打印入库单或查看合同请点「资料与打印」。' : '货物已全部收齐，可在「资料与打印」中打印入库单或查看合同。',
+        tone: 'success',
+      }
+    }
+    if (status === 'cancelled') {
+      return { headline: '已作废', detail: '本采购单已作废，仅保留历史留痕供查询。', tone: 'info' }
+    }
+  }
+  if (resource === 'sales') {
+    if (status === 'draft') {
+      return {
+        headline: '商机草稿待报价',
+        detail: primary === '报价' ? '核定方案后点「报价」填写报价金额与测算成本；基本信息有误点「编辑销售」。' : '当前为销售草稿，等待销售负责人补充报价。',
+        tone: 'info',
+      }
+    }
+    if (status === 'quoted') {
+      return {
+        headline: '已报价待签约',
+        detail: primary === '签约' ? '客户确认合同后点「签约」填写合同号、拆分收款节点并生成执行项目。' : '当前已报价，等待签约确认。',
+        tone: 'info',
+      }
+    }
+    if (status === 'signed') {
+      return {
+        headline: '合同执行中',
+        detail: '点「交付与回款」追踪发货与收款进度，交期变动点「调整工期」；更正合同、签补充协议或撤销签约在「异常与纠错」中。',
+        tone: 'success',
+      }
+    }
+    if (status === 'cancelled') {
+      return { headline: '已取消', detail: '本销售单已取消，仅保留历史记录。', tone: 'info' }
+    }
+  }
+  return null
 }

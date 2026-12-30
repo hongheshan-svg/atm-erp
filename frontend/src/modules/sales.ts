@@ -211,9 +211,10 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
       path: `${path}${row.id}/correct/`,
       subject: `${row.code} · ${row.name}`,
       notice: { type: 'info', text: form.amended
-        ? '本合同已签补充协议：这里可更正合同号、签约日期和节点名称、日期；金额变化请继续用补充协议。'
-        : '合同号、签约日期、金额和收款节点填错时直接在这里改，合同金额按节点合计自动更新。已收款、已开票、已对账的节点保留原记录，只要求金额不低于已发生金额；新增节点直接加行，未发生任何记录的节点可以移除。整份合同作废才需要「撤销签约」。' },
+        ? `本合同已签补充协议：这里可更正${form.can_change_customer ? '客户、' : ''}合同号、签约日期和节点名称、日期；金额变化请继续用补充协议。`
+        : `${form.can_change_customer ? '客户（如分公司填错，仅管理员可改）、' : ''}合同号、签约日期、金额和收款节点填错时直接在这里改，合同金额按节点合计自动更新。已收款、已开票、已对账的节点保留原记录，只要求金额不低于已发生金额；新增节点直接加行，未发生任何记录的节点可以移除。整份合同作废才需要「撤销签约」。` },
       fields: [
+        ...(form.can_change_customer ? [customer('customer', '客户', { hint: '仅管理员可更正（如销售选错分公司）；将同步更新关联项目的客户，若已开具销项发票需先作废/冲红原发票。' })] : []),
         { key: 'contract_number', label: '合同编号', optional: true },
         { key: 'date', label: '签约日期', type: 'date', hint: '不能晚于已登记的发货日期。' },
         { key: 'milestones', label: '收款节点', type: 'rows', dense: true, fields: [
@@ -222,9 +223,10 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
           { key: 'facts', label: '已发生', type: 'textarea', displayOnly: true, readonly: true, visibleWhen: (item: Row) => Boolean(item.entry) },
         ] },
         { key: 'contract_total', label: '更正后合同金额', displayOnly: true, readonly: true, visibleWhen: () => !form.amended },
-        { ...reason, label: '更正原因', placeholder: '必填；如：合同金额应为 120 万，预付款比例填错' },
+        { ...reason, label: '更正原因', placeholder: '必填；如：销售选错分公司客户，或合同金额填错' },
       ],
       initial: {
+        ...(form.can_change_customer ? { customer: form.customer } : {}),
         contract_number: form.contract_number,
         date: form.date,
         milestones: form.milestones.map((item: Row) => ({ entry: item.entry, title: item.title, amount: item.amount, trigger: item.trigger, trigger_days: item.trigger ? item.trigger_days : '', due_date: item.due_date, facts: factText(item) })),
@@ -232,6 +234,7 @@ export async function salesCommand(row?: Row, action?: string): Promise<Command>
       },
       onChange: { keys: ['milestones'], run: async data => ({ contract_total: `${centsText(milestoneCents(data.milestones))} 元` }) },
       prepare: data => ({
+        ...(form.can_change_customer ? { customer: data.customer } : {}),
         contract_number: data.contract_number,
         date: data.date,
         reason: data.reason,

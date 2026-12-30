@@ -7,7 +7,7 @@ from apps.accounts.models import User
 from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
-from apps.core.permissions import SALES, SALES_ADMINS, has_role, require_project, require_role, require_sale
+from apps.core.permissions import ADMIN, SALES, SALES_ADMINS, has_role, require_project, require_role, require_sale
 
 from ..models import Entry, Invoice, InvoiceAllocation, Partner, Project, SalesOrder
 from . import finance, projects
@@ -522,6 +522,9 @@ def correction(actor, sale_id):
             }
         )
     return {
+        'customer': sale.customer_id,
+        'customer_name': sale.customer.name,
+        'can_change_customer': has_role(actor, ADMIN),
         'contract_number': sale.contract_number or '',
         'date': sale.contract_date.isoformat() if sale.contract_date else None,
         'contract_amount': str(sale.contract_amount),
@@ -540,7 +543,7 @@ def correct(actor, key, sale_id, data):
     """
 
     def execute(user, sale):
-        fields(data, {'expected_updated_at', 'reason', 'contract_number', 'date', 'milestones'})
+        fields(data, {'expected_updated_at', 'reason', 'contract_number', 'date', 'milestones', 'customer'})
         state(sale, {'signed'})
         project = sale.project
         if project.status not in CORRECTABLE_PROJECT:
@@ -556,6 +559,32 @@ def correct(actor, key, sale_id, data):
             raise Conflict('合同已更新，请刷新后重新更正。')
         reason = text(data, 'reason', maximum=500)
         problems = []
+
+        target_customer = sale.customer
+        customer_changed = False
+        if 'customer' in data and data['customer'] not in (None, ''):
+            target_customer = lookup(
+                Partner, data['customer'], 'customer', is_active=True, kind__in=['customer', 'both']
+            )
+            if target_customer.pk != sale.customer_id:
+                if not has_role(user, ADMIN):
+                    raise PermissionDenied('仅系统管理员可更正已签约合同的客户。')
+                customer_changed = True
+                active_invoices = (
+                    Invoice.objects.filter(direction=Invoice.Direction.OUTPUT, void_reason='')
+                    .filter(
+                        Q(sale=sale)
+                        | Q(project=project)
+                        | Q(entry__project=project)
+                        | Q(allocations__entry__project=project)
+                    )
+                    .distinct()
+                    .count()
+                )
+                if active_invoices:
+                    problems.append(
+                        f'本合同已向「{sale.customer.name}」开具 {active_invoices} 张有效销项发票，请先作废或冲红原发票后再更正客户。'
+                    )
 
         number = text(data, 'contract_number', default='', maximum=80) or None
         if number and SalesOrder.all_objects.filter(contract_number=number).exclude(pk=sale.pk).exists():
@@ -644,6 +673,8 @@ def correct(actor, key, sale_id, data):
             'date': sale.contract_date.isoformat() if sale.contract_date else None,
             'contract_amount': str(sale.contract_amount),
         }
+        if customer_changed:
+            before_sale['customer'] = sale.customer_id
         date_changed = date != sale.contract_date
         for entry, values in prepared:
             if entry is None:
@@ -662,6 +693,10 @@ def correct(actor, key, sale_id, data):
         for entry in removed:
             entry.credit_amount, entry.cancelled = entry.amount, True
             save(entry, user)
+        if customer_changed:
+            sale.customer = target_customer
+            project.customer = target_customer
+            save(project, user)
         sale.contract_number = number
         sale.contract_date = date
         if not amended:
@@ -672,6 +707,8 @@ def correct(actor, key, sale_id, data):
             'date': date.isoformat(),
             'contract_amount': str(sale.contract_amount),
         }
+        if customer_changed:
+            after_sale['customer'] = target_customer.pk
         if before_sale == after_sale and not changes and not removed:
             raise ValidationError('合同内容没有修改。')
         save(sale, user)
