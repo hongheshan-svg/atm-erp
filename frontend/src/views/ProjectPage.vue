@@ -28,6 +28,7 @@ import { revealActiveTab } from '../utils/tabs'
 import { localStore, sessionStore } from '../utils/storage'
 import { flowFor } from '../flows'
 import { projectDueFlag } from '../modules/projects'
+import { actionGroup, actionGroups, actionHint, isDangerAction } from '../row-actions'
 import { confirmFormNavigation } from '../form-experience'
 const taskTabs = [{ key: 'tasks', label: '项目任务', resources: ['tasks'] }, { key: 'time', label: '工时记录', resources: ['time'] }]
 const deliveryTabs = [{ key: 'deliveries', label: '交付批次', resources: ['deliveries'] }, { key: 'service', label: '售后任务' }]
@@ -136,6 +137,13 @@ async function act(name: string) {
     error.value = message(e)
   }
 }
+const projectActionGroups = computed(() => {
+  if (!project.value) return []
+  const available = actionNames('projects', project.value)
+  return actionGroups
+    .map(group => ({ ...group, actions: available.filter(name => actionGroup(name) === group.key) }))
+    .filter(group => group.actions.length)
+})
 onMounted(load)
 </script>
 <template>
@@ -155,17 +163,31 @@ onMounted(load)
         <WeeklyReport v-if="manager()" scope="project" :project-id="id" />
         <el-button @click="load">刷新</el-button
         ><el-dropdown
-          v-if="actionNames('projects', project).length"
+          v-if="projectActionGroups.length"
           trigger="click"
           @command="(name: string) => act(String(name))"
           ><el-button type="primary">项目操作 ▾</el-button
           ><template #dropdown
-            ><el-dropdown-menu
-              ><el-dropdown-item
-                v-for="name in actionNames('projects', project)"
-                :key="name"
-                :command="name"
-                >{{ name }}</el-dropdown-item
+            ><el-dropdown-menu class="rich-action-menu"
+              ><template v-for="group in projectActionGroups" :key="group.key"
+                ><li
+                  v-if="projectActionGroups.length > 1"
+                  class="action-group-label"
+                  :class="{ 'is-danger-label': group.key === 'correct' }"
+                  role="presentation"
+                >{{ group.label }}</li>
+                <el-dropdown-item
+                  v-for="name in group.actions"
+                  :key="name"
+                  :command="name"
+                  :class="{ 'is-danger-action': isDangerAction(name) }"
+                  :title="actionHint(name) || undefined"
+                >
+                  <span class="action-item-body">
+                    <span class="action-item-title">{{ name }}</span>
+                    <small v-if="actionHint(name)" class="action-item-hint" aria-hidden="true">{{ actionHint(name) }}</small>
+                  </span>
+                </el-dropdown-item></template
               ></el-dropdown-menu
             ></template
           ></el-dropdown

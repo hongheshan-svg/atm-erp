@@ -40,7 +40,15 @@ import { preference, preferencesReady, setPreference } from '../preferences'
 import { overlayOpen, typing } from '../shortcuts'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { today } from '../forms'
-import { actionGroup, actionGroups, primaryActions } from '../row-actions'
+import {
+  actionGroup,
+  actionGroups,
+  actionHint,
+  COLLAPSE_THRESHOLD,
+  collapsibleGroupKeys,
+  isDangerAction,
+  primaryActions,
+} from '../row-actions'
 import { flowFor } from '../flows'
 import { buyer, labels, warehouse } from '../modules/shared'
 import { issueSelectable, issueSelectionLimit, slipRoute, stockIssueCommand } from '../modules/inventory'
@@ -452,6 +460,25 @@ const actionsOf = (row: Row) => actionsByRow.value.get(toRaw(row)) ?? rowActions
 const primaryAction = (row: Row) => actionsOf(row).primary
 const menuGroups = (row: Row) => actionsOf(row).groups
 const soleAction = (row: Row) => actionsOf(row).sole
+const expandedGroups = ref<Set<string>>(new Set())
+function toggleMenuGroup(key: string) {
+  const next = new Set(expandedGroups.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expandedGroups.value = next
+}
+function resetMenuGroups(open: boolean) {
+  if (!open && expandedGroups.value.size) expandedGroups.value = new Set()
+}
+function isGroupCollapsed(row: Row, key: string) {
+  const groups = menuGroups(row)
+  const total = groups.reduce((sum, group) => sum + group.actions.length, 0)
+  if (total <= COLLAPSE_THRESHOLD || !collapsibleGroupKeys.has(key) || groups[0]?.key === key) return false
+  return !expandedGroups.value.has(key)
+}
+function isLongMenu(row: Row) {
+  return menuGroups(row).reduce((sum, group) => sum + group.actions.length, 0) > COLLAPSE_THRESHOLD
+}
 const moneyKeys = new Set(['amount', 'credit_amount', 'paid_amount', 'balance', 'due_amount', 'value', 'unit_price', 'contract_amount', 'quote_amount', 'fee', 'hourly_cost', 'supplier_credit'])
 const day = today()
 function cell(row: Row, key: string) {
@@ -948,16 +975,52 @@ async function inspect(row: Row) {
               v-else-if="menuGroups(row).length"
               trigger="click"
               :persistent="false"
+              @visible-change="resetMenuGroups"
               @command="(name: string) => action(row, String(name))"
               ><el-button size="small">操作 ▾</el-button
               ><template #dropdown
-                ><el-dropdown-menu
-                  ><template v-for="group in menuGroups(row)" :key="group.key"
-                    ><li v-if="menuGroups(row).length > 1" class="action-group-label" role="presentation">{{ group.label }}</li
-                    ><el-dropdown-item v-for="name in group.actions" :key="name" :command="name">{{
-                      name
-                    }}</el-dropdown-item></template
-                  ></el-dropdown-menu
+                ><el-dropdown-menu class="rich-action-menu"
+                  ><template v-for="(group, gIdx) in menuGroups(row)" :key="group.key"
+                    ><li
+                      v-if="isLongMenu(row) && collapsibleGroupKeys.has(group.key) && gIdx > 0"
+                      class="action-section-toggle-row"
+                      role="presentation"
+                    >
+                      <button
+                        type="button"
+                        class="action-section-toggle"
+                        :class="{ 'is-danger-toggle': group.key === 'correct' }"
+                        :data-action-group-toggle="group.key"
+                        :aria-expanded="!isGroupCollapsed(row, group.key)"
+                        @click.stop="toggleMenuGroup(group.key)"
+                      >
+                        <span>{{ isGroupCollapsed(row, group.key) ? '▸' : '▾' }} {{ group.label }}（{{ group.actions.length }} 项{{ group.key === 'correct' ? ' · 慎用' : '' }}）</span>
+                      </button>
+                    </li>
+                    <li
+                      v-else-if="menuGroups(row).length > 1"
+                      class="action-group-label"
+                      :class="{ 'is-danger-label': group.key === 'correct' }"
+                      role="presentation"
+                    >
+                      {{ group.label }}
+                    </li>
+                    <template v-if="!isGroupCollapsed(row, group.key)"
+                      ><el-dropdown-item
+                        v-for="name in group.actions"
+                        :key="name"
+                        :command="name"
+                        :class="{ 'is-danger-action': isDangerAction(name) }"
+                        :title="actionHint(name) || undefined"
+                        ><span class="action-item-body"
+                          ><span class="action-item-title">{{ name }}</span
+                          ><small v-if="actionHint(name)" class="action-item-hint" aria-hidden="true">{{ actionHint(name) }}</small></span
+                        ></el-dropdown-item
+                      ></template
+                    ></template
+                  ><li v-if="isLongMenu(row) && recordPages[resource]" class="action-record-link-row" role="presentation">
+                    <router-link class="action-record-link" :to="`${recordPages[resource]}/${row.id}`">打开单据页（明细、审批与纠错一页办）→</router-link>
+                  </li></el-dropdown-menu
                 ></template
               ></el-dropdown
             ><span v-else-if="(!primaryAction(row) || mobileTasks) && !batchVisible" class="muted">—</span><el-button v-if="batchVisible" type="danger" text size="small" :disabled="actionBusy || loading" @click="openDeletion([row])">删除</el-button></div

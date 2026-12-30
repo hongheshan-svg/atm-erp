@@ -263,11 +263,11 @@ export async function openRowAction(page: Page, row: Locator, name: string) {
     return
   }
   await menu.click()
+  const popper = page.locator('.el-dropdown__popper:visible')
   const option = page.getByRole('menuitem', { name, exact: true })
   if (primaryActions.includes(name)) {
     // 上一步保存后行还没刷新完就打开了菜单（如报价后「签约」由菜单外变成行内主按钮）：
     // 菜单展开完仍没有这一项时收起菜单，改点刷新后出现的行内按钮。
-    const popper = page.locator('.el-dropdown__popper:visible')
     await expect(popper).toHaveCount(1)
     await expect(popper).not.toHaveClass(/-enter-active/)
     // 菜单刚结束展开动画时条目偶尔还没完成布局，立即判断会误以为没有这一项；短暂等待再决定。
@@ -276,6 +276,18 @@ export async function openRowAction(page: Page, row: Locator, name: string) {
       await expect(popper).toHaveCount(0)
       await direct.click()
       return
+    }
+  } else {
+    // 超过 6 项的长菜单默认折叠「资料与打印 / 质保管理 / 异常与纠错」，按需先展开对应折叠区块。
+    await expect(popper).toHaveCount(1)
+    await expect(popper).not.toHaveClass(/-enter-active/)
+    if (!(await option.isVisible())) {
+      const toggles = popper.locator('button[data-action-group-toggle][aria-expanded="false"]')
+      const count = await toggles.count()
+      for (let i = 0; i < count; i++) {
+        await toggles.nth(0).click()
+        if (await option.isVisible()) break
+      }
     }
   }
   await expect(option).toBeVisible()

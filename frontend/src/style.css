@@ -912,7 +912,21 @@ button:focus-visible {
 .record-headline > strong { font-size: 20px; color: var(--ink); overflow-wrap: anywhere; }
 .row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .action-group-label { padding: 7px 16px 3px; color: var(--ink-5); font-size: 11px; letter-spacing: 0.4px; list-style: none; }
+.action-group-label.is-danger-label { color: var(--risk); }
 .el-dropdown-menu__item + .action-group-label { border-top: 1px solid var(--surface-border); margin-top: 5px; padding-top: 9px; }
+.rich-action-menu { max-width: 310px; max-height: 70vh; overflow-y: auto; }
+.rich-action-menu .el-dropdown-menu__item { line-height: 1.35; padding-top: 7px; padding-bottom: 7px; align-items: flex-start; white-space: normal; }
+.action-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.action-item-title { font-size: 13px; font-weight: 500; color: var(--ink); }
+.action-item-hint { font-size: 11px; color: var(--ink-5); line-height: 1.35; font-weight: 400; }
+.rich-action-menu .el-dropdown-menu__item.is-danger-action .action-item-title { color: var(--risk); }
+.action-section-toggle-row { list-style: none; border-top: 1px solid var(--surface-border); margin-top: 4px; padding: 2px 6px; }
+.action-section-toggle { width: 100%; border: 0; background: transparent; text-align: left; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.action-section-toggle:hover { background: var(--subtle-2); color: var(--ink); }
+.action-section-toggle.is-danger-toggle { color: var(--risk); }
+.action-record-link-row { list-style: none; border-top: 1px solid var(--surface-border); margin-top: 4px; padding: 6px 12px 4px; }
+.action-record-link { display: block; font-size: 12px; font-weight: 500; color: var(--brand-ink); text-decoration: none; }
+.action-record-link:hover { text-decoration: underline; }
 .record-headline + .record-flow { margin: -6px 0 22px; }
 .record-flow { padding: 14px 4px; border: 1px solid var(--surface-border); border-radius: var(--r-field); background: var(--subtle-2); }
 .project-flow { margin: 4px 0 18px; }

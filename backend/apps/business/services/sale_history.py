@@ -87,7 +87,7 @@ def history(sale, *, money):
             pk__in=[
                 (log.detail.get(side) or {}).get('customer')
                 for log in logs
-                if log.operation == 'project.edit'
+                if log.operation in ('project.edit', 'sale.correct')
                 for side in ('before', 'after')
             ]
         ).values_list('pk', 'name')
@@ -100,7 +100,12 @@ def history(sale, *, money):
             if money:
                 changes.append({'field': '合同金额', 'before': None, 'after': detail.get('amount')})
         elif log.operation == 'sale.correct':
-            changes = diff(detail.get('before'), detail.get('after'), money)
+            before = dict(detail.get('before') or {})
+            after = dict(detail.get('after') or {})
+            for side in (before, after):
+                if 'customer' in side:
+                    side['customer'] = customers.get(side['customer'], side['customer'])
+            changes = diff(before, after, money)
             for row in detail.get('milestones', []):
                 title = (row.get('after') or {}).get('title') or (row.get('before') or {}).get('title') or ''
                 prefix = f'收款节点「{title}」' if row.get('entry') else f'新增收款节点「{title}」'

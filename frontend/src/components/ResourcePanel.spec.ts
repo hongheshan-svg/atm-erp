@@ -91,7 +91,7 @@ describe('列表创建入口', () => {
     const first = view()
     expect(first).toEqual({ width: 180, rows: [
       ['登记收付款', undefined, [reference]],
-      [undefined, undefined, ['correct:取消费用', reference]],
+      [undefined, undefined, [reference, 'correct:取消费用']],
     ] })
     expect(view()).toEqual(first)
     expect(actionNames).toHaveBeenCalledTimes(2)
