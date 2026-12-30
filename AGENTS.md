@@ -58,7 +58,7 @@
 ## 提交、PR 与发布
 
 - 使用 feature branch，不直接提交 main；保留用户未提交改动。按实际行为补测试。提交沿用 `feat:`、`fix:`、`chore:`、`ci:` 等前缀，文档使用 `docs:`。PR 说明实际变化、影响与验证结果，关联已有问题；界面变化附实际截图，未覆盖检查明确列出。
-- 发布说明使用 docs/releases/TEMPLATE.md，在最下方保留 Installation 与 Documentation 区块，替换实际 tag 并核对附件名称。GitHub 预构建 Docker amd64/arm64 镜像，安装器仅拉取固定 digest 或校验导入随包镜像，不回退本地构建；原生包携带 CI 预编译 wheelhouse 离线安装依赖，不现场编译。不编造公开可用的 GHCR 地址，完整安装说明保留在 README。
+- 发布说明使用 docs/releases/TEMPLATE.md，在最下方保留 Installation 与 Documentation 区块，替换实际 tag 并核对附件名称。发版仅包含 Linux 与 Windows 产物，不构建或发布 macOS 安装包。GitHub 预构建 Docker amd64/arm64 镜像，安装器仅拉取固定 digest 或校验导入随包镜像，不回退本地构建；原生包携带 CI 预编译 wheelhouse 离线安装依赖，不现场编译。不编造公开可用的 GHCR 地址，完整安装说明保留在 README。
 - 日常发布默认只递增补丁号（如 1.0.0 → 1.0.1）；除非用户明确指定，不自行提升主版本号或次版本号。以后端、前端和 tag 一致的版本发布，在所需针对性检查通过、合并 main 后打 tag；Release 工作流在构建和发布前强制发版验证，失败则不发布。
 - 版本核对 `backend/apps/core/version.py`、`frontend/package.json` 及锁文件，不从 README 推断（README 不写固定版本号）。CI 操作见 `docs/CI_OPERATIONS.md`：PR 按影响计划选择检查，共享核心文件使用审阅过的路径映射；新增的未登记路径须补充映射或明确 modules，不能静默漏测或绕过门禁。Scoped validation 不能作为发布凭据，Release validation 也不称为全业务验收。
 - docs/archive/ 下的验收报告与审计清单仅为历史记录，不是现行要求。
