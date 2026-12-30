@@ -36,7 +36,7 @@ from apps.business.services import (
     purchase_reversals,
     supply,
 )
-from apps.business.services.chat import approvals, desk
+from apps.business.services.chat import approvals, desk, items, outgoing, reports
 from apps.core.models import Company
 
 from .test_chat import ChatFixtures
@@ -643,3 +643,86 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.press('manager', self.pending('manager', kind='reopenproj'), 'ok')
         self.project.refresh_from_db()
         self.assertNotEqual(self.project.status, 'closed')
+
+    def test_wecom_cards_and_markdown_layout_highlight_key_facts(self):
+        # 1) 长详情采购审批卡：提取顶部徽标（有预警自动变红）、对齐键值列、告警置顶摘要，且正文走原生 Markdown。
+        po_sub = PurchaseOrder.objects.create(
+            code='POLAY01',
+            project=self.project,
+            supplier=self.supplier,
+            status='submitted',
+            due_date=self.today() + timedelta(days=3),
+            created_by=self.users['purchaser'],
+            updated_by=self.users['purchaser'],
+        )
+        for idx in range(6):
+            PurchaseLine.objects.create(
+                purchase=po_sub,
+                item=self.item,
+                quantity=Decimal('2'),
+                unit_price=Decimal('1000'),
+                created_by=self.users['purchaser'],
+                updated_by=self.users['purchaser'],
+            )
+        detail = (
+            '注意：超出 BOM 预算 20%\n'
+            '当前节点：采购经理审批\n'
+            f'项目：{self.project.code} {self.project.name}\n'
+            f'供应商：{self.supplier.name}\n'
+            '申请人：采购员\n'
+            f'交期：{po_sub.due_date}\n'
+            '**采购明细（6 行）**\n' + '\n'.join(f'• 物料 {i} 规格型号-很长很长 × 2，单价 1000' for i in range(6))
+        )
+        item = items.offer(
+            self.users['manager'],
+            'purchase',
+            f'purchase:{po_sub.pk}:layout',
+            f'采购待批：{po_sub.code} · ¥12,000.00',
+            detail,
+            buttons=[['ok', '批准', 1], ['no', '退回', 2]],
+            payload={'id': po_sub.pk, 'at': po_sub.updated_at.isoformat()},
+            link=f'/purchases/{po_sub.pk}',
+        )
+        card = items.card(item)
+        self.assertEqual(card['source']['desc_color'], 2)
+        self.assertIn('采购审批', card['source']['desc'])
+        kv = {row['keyname']: row['value'] for row in card['horizontal_content_list']}
+        self.assertEqual(kv['当前节点'], '采购经理审批')
+        self.assertEqual(kv['供应商'], self.supplier.name)
+        self.assertIn('⚠️ 注意：超出 BOM 预算 20%', card['sub_title_text'])
+        self.assertIn('完整明细见上方消息', card['sub_title_text'])
+        self.assertLessEqual(len(card['sub_title_text']), items.SHORT)
+
+        # 2) 已处理卡片区分成功与退回样式。
+        done_ok = items.finished_card(item, '已批准采购单。')
+        self.assertEqual(done_ok['source'], {'desc': '已处理', 'desc_color': 0})
+        self.assertTrue(done_ok['sub_title_text'].startswith('✅ '))
+        done_no = items.finished_card(item, '已退回采购单。')
+        self.assertEqual(done_no['source'], {'desc': '已退回', 'desc_color': 2})
+        self.assertTrue(done_no['sub_title_text'].startswith('❌ '))
+
+        # 3) 企业微信伴随正文使用原生 Markdown 层次与告警高亮，短单行回复不受干扰。
+        md = items.format_wecom_markdown(detail, title=item.title)
+        self.assertTrue(md.startswith(f'### {item.title}'))
+        self.assertIn('> <font color="warning">⚠️ 注意：超出 BOM 预算 20%</font>', md)
+        self.assertIn('**当前节点**：<font color="info">采购经理审批</font>', md)
+        self.assertEqual(items.format_wecom_markdown('已处理'), '已处理')
+
+        # 4) 首页/待办卡片具备来源徽标与对齐岗位/待办字段。
+        home = desk.home(self.users['manager'])
+        self.assertEqual(home['source']['desc'], 'ERP 工作台助手')
+        self.assertEqual(home['source']['desc_color'], 2)
+        home_kv = {row['keyname']: row['value'] for row in home['horizontal_content_list']}
+        self.assertIn('待办事项', home_kv)
+
+        # 5) 经营日报分组清晰且不污染网页端（无原始 <font> 标签）。
+        title, body = reports.build(self.users['general_manager'], 'daily', self.today())
+        self.assertIn('经营日报', title)
+        self.assertIn('**📊 经营与资金**', body)
+        self.assertIn('**🚀 交付与执行**', body)
+        self.assertIn('**📌 当前状态与风险**', body)
+        self.assertNotIn('<font', body)
+
+        # 6) 主动推送长卡片正文走格式化 Markdown。
+        outgoing.flush(self.bot, self.users['manager'])
+        self.assertTrue(any(msg.startswith(f'### {item.title}') for msg in self.bot.said))

@@ -5,6 +5,7 @@
 """
 
 import hashlib
+import html
 import json
 import logging
 import urllib.error
@@ -301,6 +302,112 @@ def users_with_roles(allowed_roles, *, exclude_ids=()):
     return list(qs.values_list('pk', flat=True).distinct())
 
 
+_TEXTCARD_HIGHLIGHT = (
+    '⚠️',
+    '注意：',
+    '警告',
+    '风险',
+    '逾期',
+    '超期',
+    '超预算',
+    '超时',
+    '已晚',
+    '驳回',
+    '退回',
+    '拒绝',
+    '未通过',
+    '高风险',
+    '滞留',
+    '不足',
+    '补批',
+    '¥',
+    '金额：',
+    '总额：',
+    '欠款',
+)
+_TEXTCARD_GRAY = (
+    '申请人：',
+    '提交人：',
+    '操作人：',
+    '登记人：',
+    '时间：',
+    '日期：',
+    '说明：',
+    '提示：',
+    '备注：',
+    '如果您收到此卡片',
+    '请登录',
+    '请点击',
+    '点击',
+)
+_APPROVAL_TITLES = ('待批', '审批', '复核', '核实', '反审', '修改申请')
+_VIEW_TITLES = ('简报', '日报', '周报', '月报', '预警', '已通过', '已拒绝', '已退回', '测试')
+
+
+def format_textcard_html(description, *, limit=512):
+    """将纯文本转为企业微信 textcard 语义高亮 HTML（highlight/normal/gray），严格防截断标签。"""
+    raw = str(description or '').strip()
+    if not raw:
+        return ''
+    if '<div ' in raw:
+        return raw[:limit]
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    if not lines:
+        return ''
+    # 风险/告警行置顶，保证手机端第一眼可见重点。
+    alerts, regular = [], []
+    for line in lines:
+        if line.startswith(('⚠️', '注意：', '风险提醒：', '警告：')):
+            alerts.append(line)
+        else:
+            regular.append(line)
+    ordered = [*alerts, *regular]
+    blocks = []
+    for line in ordered:
+        escaped = html.escape(line, quote=False)
+        if any(token in line for token in _TEXTCARD_HIGHLIGHT):
+            cls = 'highlight'
+        elif line.startswith(_TEXTCARD_GRAY):
+            cls = 'gray'
+        else:
+            cls = 'normal'
+        blocks.append(f'<div class="{cls}">{escaped}</div>')
+    joined = ''.join(blocks)
+    if len(joined) <= limit:
+        return joined
+    kept = []
+    suffix = '<div class="gray">…详情请点击下方查看</div>'
+    budget = limit - len(suffix)
+    used = 0
+    for block in blocks:
+        if used + len(block) <= budget:
+            kept.append(block)
+            used += len(block)
+        else:
+            break
+    if kept:
+        return ''.join(kept) + suffix
+    # 单行过长时做安全截断，避免破坏 HTML 标签或实体编码。
+    cls = 'highlight' if any(token in ordered[0] for token in _TEXTCARD_HIGHLIGHT) else 'normal'
+    prefix, tail = f'<div class="{cls}">', '…</div>'
+    room = max(0, limit - len(prefix) - len(tail))
+    raw_head = ordered[0][:room]
+    escaped = html.escape(raw_head, quote=False)
+    while len(escaped) > room and raw_head:
+        raw_head = raw_head[:-1]
+        escaped = html.escape(raw_head, quote=False)
+    return f'{prefix}{escaped}{tail}'
+
+
+def _textcard_btntxt(title):
+    text = str(title or '')
+    if any(token in text for token in _APPROVAL_TITLES):
+        return '前往审批'
+    if any(token in text for token in _VIEW_TITLES):
+        return '前往查看'
+    return '前往处理'
+
+
 def send_card(users, title, description, path=''):
     """发送企业微信应用文本卡片消息；未启用、无目标或网络失败时静默跳过，绝不抛出异常阻断业务。"""
     company = _company()
@@ -323,9 +430,9 @@ def send_card(users, title, description, path=''):
         'agentid': agent_id,
         'textcard': {
             'title': str(title)[:128],
-            'description': str(description)[:512],
+            'description': format_textcard_html(description),
             'url': target_url,
-            'btntxt': '前往处理',
+            'btntxt': _textcard_btntxt(title),
         },
     }
     try:

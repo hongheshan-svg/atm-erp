@@ -35,14 +35,20 @@ def button(text, key, style=2):
     return {'text': text, 'key': key, 'style': style}
 
 
-def _card(user, task, title, detail, buttons, link='/workbench'):
+def _card(user, task, title, detail, buttons, link='/workbench', *, source=None, fields=None, desc=''):
+    main_title = {'title': title[:60]}
+    if desc:
+        main_title['desc'] = desc[:30]
     body = {
         'task_id': task or f'desk_{user.pk}_{uuid.uuid4().hex}',
         'card_type': 'button_interaction',
-        'main_title': {'title': title[:60]},
+        'source': source or {'desc': 'ERP 助手', 'desc_color': 3},
+        'main_title': main_title,
         'sub_title_text': detail[: items.SHORT],
         'button_list': buttons[:6],
     }
+    if fields:
+        body['horizontal_content_list'] = fields[:6]
     url = items.link_url(link)
     if url:
         body['jump_list'] = [{'type': 1, 'title': '打开 ERP', 'url': url}]
@@ -58,6 +64,15 @@ def _pages(prefix, page, last):
     return buttons
 
 
+def _role_fields(user):
+    primary = role(user)
+    other = [label for value, label in user.Role.choices if value in roles(user) - {primary}]
+    rows = [{'keyname': '主岗位', 'value': user.Role(primary).label}]
+    if other:
+        rows.append({'keyname': '兼任岗位', 'value': '、'.join(other)[:30]})
+    return rows
+
+
 def identity(user):
     primary = role(user)
     other = [label for value, label in user.Role.choices if value in roles(user) - {primary}]
@@ -66,7 +81,13 @@ def identity(user):
 
 def profile(user, task=''):
     return _card(
-        user, task, '我的 ERP 角色', identity(user), [button('我的待办', 'refresh', 1), button('岗位帮助', 'help_0')]
+        user,
+        task,
+        '我的 ERP 角色',
+        identity(user),
+        [button('我的待办', 'refresh', 1), button('岗位帮助', 'help_0')],
+        source={'desc': '角色与权限', 'desc_color': 3},
+        fields=_role_fields(user),
     )
 
 
@@ -79,15 +100,22 @@ QUESTIONS = {
 
 
 def home(user, task='', *, hint=''):
-    # 固定 4 个按钮（2×2 排版）；当前角色已写在正文中，也可在「岗位帮助」或发送“我的角色”查看。
+    # 固定 4 个按钮（2×2 排版）；当前角色和待办数以结构化字段高亮呈现。
     third = button('AI 查数据', 'ask', 1) if ai.status()['ready'] else button('我的角色', 'role')
     buttons = [button('我的待办', 'refresh', 1), button('岗位常用', 'quick', 1), third, button('岗位帮助', 'help_0')]
+    waiting = ChatItem.objects.filter(user=user, status=items.OPEN).exclude(kind__in=items.INFO).count()
+    fields = [
+        *_role_fields(user)[:1],
+        {'keyname': '待办事项', 'value': f'{waiting} 件待处理' if waiting else '暂无待办'},
+    ]
     return _card(
         user,
         task,
         'ERP 助手',
-        hint or identity(user) + '\n点卡片选择操作，也可直接发单号/项目名、语音、照片或表格。',
+        hint or identity(user) + '\n点下方按钮直达业务，也可直接发单号/项目名、语音、照片或表格。',
         buttons,
+        source={'desc': 'ERP 工作台助手', 'desc_color': 2 if waiting else 3},
+        fields=fields,
     )
 
 
@@ -149,6 +177,8 @@ def quick(user, task=''):
         '岗位常用操作',
         identity(user) + '\n点下方按钮直接办理或查询；也可直接发采购单号、项目号或“查库存 物料名”。',
         buttons,
+        source={'desc': '岗位快捷入口', 'desc_color': 3},
+        fields=_role_fields(user),
     )
 
 
@@ -259,6 +289,7 @@ def _tasks(user, task, page):
         f'我的任务 · {count} 项 · {page + 1}/{last + 1}',
         '\n'.join(lines) or '没有待执行任务。',
         buttons,
+        source={'desc': '任务与工时', 'desc_color': 3 if count else 0},
     )
 
 
@@ -307,7 +338,14 @@ def menu(user, task='', page=0):
         buttons.extend([button('常用操作', 'home'), *pages])
     else:
         buttons.extend([button('常用操作', 'home'), button('我的任务', 'tasks_0')])
-    return _card(user, task, f'ERP 助手 · 岗位帮助 {page + 1}/{last + 1}', detail_text, buttons)
+    return _card(
+        user,
+        task,
+        f'ERP 助手 · 岗位帮助 {page + 1}/{last + 1}',
+        detail_text,
+        buttons,
+        source={'desc': '使用帮助', 'desc_color': 3},
+    )
 
 
 def inbox(user, task='', page=0, *, refresh=False, notice=''):
@@ -324,7 +362,8 @@ def inbox(user, task='', page=0, *, refresh=False, notice=''):
     page = min(page, last)
     lines, buttons = [], []
     for i, row in enumerate(rows[page * PAGE : (page + 1) * PAGE], 1):
-        lines.append(f'{i}. {row.title[:40]}' + ('…' if len(row.title) > 40 else ''))
+        flag = '⚠️ ' if items.has_alert(row.title, row.detail) else ''
+        lines.append(f'{i}. {flag}{row.title[:38]}' + ('…' if len(row.title) > 38 else ''))
         buttons.append(button(f'查看第{i}项', f'view_{row.pk}_{row.round}_0_{page}', 1))
     buttons.extend(_pages('page_', page, last))
     if len(buttons) < 4:
@@ -335,7 +374,14 @@ def inbox(user, task='', page=0, *, refresh=False, notice=''):
         buttons.extend([button('常用操作', 'home'), button('岗位帮助', 'help_0')])
     heading = f'我的待办 · {count} 件 · {page + 1}/{last + 1}'
     detail_text = '\n'.join(lines) or '现在没有等你处理的事。'
-    return _card(user, task, heading, (notice[:50] + '\n' if notice else '') + detail_text, buttons)
+    return _card(
+        user,
+        task,
+        heading,
+        (notice[:50] + '\n' if notice else '') + detail_text,
+        buttons,
+        source={'desc': f'待处理 · {count} 件' if count else '待办已清空', 'desc_color': 2 if count else 0},
+    )
 
 
 def detail(user, task, pk, version, page, source):
@@ -359,8 +405,16 @@ def detail(user, task, pk, version, page, source):
     if len(buttons) == 3:
         buttons.append(button('返回首页', 'home'))
     title = row.title[:50] + (f' {page + 1}/{last + 1}' if last else '')
+    fields = items.extract_fields(row.detail)[1] if page == 0 else None
     return _card(
-        user, task, title, body[page * items.SHORT : (page + 1) * items.SHORT] or '请核对后操作。', buttons, row.link
+        user,
+        task,
+        title,
+        body[page * items.SHORT : (page + 1) * items.SHORT] or '请核对后操作。',
+        buttons,
+        row.link,
+        source=items.card_source(row.kind, row.title, row.detail),
+        fields=fields,
     )
 
 

@@ -10,7 +10,7 @@ from django.utils import timezone
 from apps.core.mail import NotSent, Uncertain
 
 from ...models import ChatItem
-from .items import INFO, OPEN, SHORT, card, current
+from .items import INFO, OPEN, SHORT, card, current, format_wecom_markdown, linked
 
 logger = logging.getLogger(__name__)
 PER_PERSON = 5  # 一次最多发几张，剩下的下一轮再发，免得刷屏
@@ -30,9 +30,9 @@ def reply_with_item(bot, user, number, stream, text, offered):
             item = rows.first()
             if not item or not current(item):
                 continue
-            content = text
+            content = format_wecom_markdown(text)
             if len(item.detail) > SHORT:
-                content += f'\n\n**{item.title}**\n{item.detail}'
+                content += '\n\n' + format_wecom_markdown(linked(item.detail), title=item.title)
             if len(content.encode()) > 20000:
                 return False
             try:
@@ -71,7 +71,7 @@ def _flush(bot, user):
                 # 正文发出、卡片没发出时，下次只补卡片。
                 cache.set(told, True, 24 * 3600)
                 try:
-                    bot.text(person, f'**{item.title}**\n{item.detail}')
+                    bot.text(person, format_wecom_markdown(linked(item.detail), title=item.title))
                 except NotSent:
                     cache.delete(told)
                     raise

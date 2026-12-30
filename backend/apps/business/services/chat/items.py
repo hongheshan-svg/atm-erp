@@ -91,6 +91,287 @@ def offer(user, kind, key, title, detail='', *, buttons=CONFIRM, payload=None, l
 
 # ---- 展示 ----
 
+# 企微卡片顶部来源徽标颜色：0=灰 1=黑 2=红（告警/高风险） 3=蓝（业务待办）
+KIND_SOURCE = {
+    'purchase': ('采购审批', 3),
+    'pochange': ('采购改单审批', 3),
+    'poreversal': ('反审审批', 2),
+    'payment': ('总经理审批', 3),
+    'hr': ('人事审批', 3),
+    'claimed': ('报销审批', 3),
+    'pm_monthly': ('采购经理复核', 3),
+    'pm_reconcile': ('采购经理复核', 3),
+    'pm_logistics': ('采购经理复核', 3),
+    'monthly': ('月度对账确认', 3),
+    'bankverify': ('账号安全核实', 2),
+    'bomrev': ('BOM 换版确认', 2),
+    'quarantine': ('隔离品判定', 2),
+    'draft': ('采购草稿提醒', 3),
+    'hours': ('工时确认', 3),
+    'time': ('工时填报', 3),
+    'fill': ('每日工时', 3),
+    'mytask': ('任务提醒', 3),
+    'done': ('任务完工', 3),
+    'postpone': ('排期调整', 3),
+    'starttask': ('任务开工', 3),
+    'textrecv': ('收货入库', 3),
+    'transfer': ('库位调拨', 3),
+    'issue': ('领料出库', 3),
+    'return': ('退料入库', 3),
+    'stocktake': ('库存盘点', 3),
+    'recvpay': ('收款登记', 3),
+    'projexp': ('项目费用', 3),
+    'bankclaim': ('到账认领', 3),
+    'reconcile': ('自动对账', 3),
+    'costs': ('费用审批', 3),
+    'posting': ('账务确认', 3),
+    'accept': ('交付验收', 3),
+    'close': ('项目结项', 3),
+    'service': ('售后报修', 3),
+    'newsale': ('新建销售', 3),
+    'saledue': ('交期调整', 3),
+    'award': ('定价确认', 3),
+    'buyshort': ('缺料下单', 3),
+    'cancelrem': ('取消余量', 3),
+    'expnote': ('催货跟进', 3),
+    'report': ('经营简报', 3),
+    'news': ('工作提醒', 0),
+    'reminder': ('到期提醒', 3),
+    'slip': ('工资条', 0),
+}
+
+FIELD_ALIASES = {
+    '本次核定金额': '核定金额',
+    '采购经理复核': '经理复核',
+    '流水待认领': '待认领额',
+    '当前审批': '当前节点',
+    '审批节点': '当前节点',
+    '采购单号': '采购单',
+    '归属项目': '归属项目',
+    '未收余量': '未收余量',
+    '隔离数量': '隔离数量',
+    '默认库位': '默认库位',
+    '入库库位': '入库库位',
+    '调拨路径': '调拨路径',
+    '调拨数量': '调拨数量',
+    '本次收款': '本次收款',
+    '收款节点': '收款节点',
+    '费用名目': '费用名目',
+    '银行到账': '银行到账',
+    '本次认领': '本次认领',
+    '目标项目': '目标项目',
+    '对应节点': '对应节点',
+    '延误归因': '延误归因',
+    '初始报价': '初始报价',
+    '预计交期': '预计交期',
+    '计划交期': '计划交期',
+    '计划日期': '计划日期',
+    '到货日期': '到货日期',
+    '验收日期': '验收日期',
+    '开始日期': '开始日期',
+    '申请类型': '申请类型',
+    '申请原因': '申请原因',
+    '新版物料': '新版物料',
+    '预计金额': '预计金额',
+    '期末应付': '期末应付',
+    '采购总额': '采购总额',
+    '合同金额': '合同金额',
+    '报价金额': '报价金额',
+}
+
+_ALERT_RE = re.compile(
+    r'⚠️|注意：|风险提醒：|已过期|超预算|超过总经理审批金额|现在是补批|未通过：|'
+    r'(?:逾期|已晚|高风险)\s*[1-9]|超过交期\s*[1-9]'
+)
+_ALERT_LINE_PREFIX = ('⚠️', '注意：', '风险提醒：', '警告：', '这张单超过总经理审批金额')
+_INFO_KV_KEYS = (
+    '当前节点',
+    '当前审批',
+    '当前待办',
+    '期末应付',
+    '核定金额',
+    '采购总额',
+    '合同金额',
+    '报价金额',
+    '本次收款',
+    '本次认领',
+    '预计金额',
+)
+_HINT_PREFIXES = (
+    '另有 ',
+    '请到系统',
+    '请到网页',
+    '如需',
+    '发“',
+    '可直接',
+    '收款认领可直接说',
+    '可说“',
+    '点下方按钮',
+    '完整结果请',
+    '更多详情请',
+    '说明：',
+    '确认后将',
+    '还有 ',
+)
+_PROSE_KV_KEYS = {'事由', '原因', '申请原因', '依据', '说明', '问题', '备注', '详情'}
+_KV_LINE_RE = re.compile(r'^([^\s：:•\-\*\[\]>]{1,8})：(.+)$')
+_TIME_PAIR_RE = re.compile(r'^\d{2}-\d{2}\s+\d{2}:\d{2}$')
+
+
+def _clip(text, limit):
+    text = str(text or '').strip()
+    return text if len(text) <= limit else text[: max(0, limit - 1)].rstrip() + '…'
+
+
+def has_alert(title='', detail=''):
+    return bool(_ALERT_RE.search(f'{title}\n{detail}'))
+
+
+def card_source(kind, title='', detail=''):
+    label, color = KIND_SOURCE.get(kind, ('ERP 待办', 3))
+    if has_alert(title, detail):
+        color = 2
+        if len(label) <= 6 and '关注' not in label and '核实' not in label:
+            label = f'{label} · 关注'
+    return {'desc': label, 'desc_color': color}
+
+
+def _is_alert_line(line):
+    return line.startswith(_ALERT_LINE_PREFIX) or '现在是补批' in line
+
+
+def extract_fields(detail, *, max_fields=6):
+    """拆出告警提示、结构化键值对（供 horizontal_content_list 对齐展示）与正文行。"""
+    alerts, fields, body = [], [], []
+    for raw in str(detail or '').splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if _is_alert_line(line):
+            text = line if line.startswith('⚠️') else f'⚠️ {line}'
+            alerts.append(text)
+            continue
+        if line.startswith(('•', '-', '*', '#', '>')) or re.match(r'^\d+[.、]\s*', line):
+            body.append(line)
+            continue
+        # 支持全角空格分隔的同行双字段（如“申请人：张三　交期：2026-12-30”）
+        parts = [part.strip() for part in line.split('\u3000') if part.strip()] if '\u3000' in line else [line]
+        parsed = []
+        ok = True
+        for part in parts:
+            match = _KV_LINE_RE.match(part)
+            if match:
+                raw_key, val = match[1].strip(), match[2].strip()
+                key = FIELD_ALIASES.get(raw_key, raw_key)
+                max_val = 26 if key in _PROSE_KV_KEYS else 80
+                if 1 <= len(key) <= 5 and 1 <= len(val) <= max_val:
+                    parsed.append((key, val))
+                    continue
+            elif len(parts) == 2 and parsed and _TIME_PAIR_RE.match(part):
+                parsed.append(('提交时间', part))
+                continue
+            ok = False
+            break
+        if ok and parsed and len(fields) + len(parsed) <= max_fields:
+            for key, val in parsed:
+                fields.append({'keyname': key, 'value': _clip(val, 30)})
+        else:
+            body.append(line)
+    return alerts, fields, body
+
+
+def _card_subtitle(detail, alerts, fields, body):
+    if not detail:
+        return ''
+    if len(detail) <= SHORT:
+        lines = [*alerts, *body]
+        if lines:
+            return _clip('\n'.join(lines), SHORT)
+        return '请核对下方关键信息后操作。' if fields else _clip(detail, SHORT)
+    # 长正文卡片：在卡片内直接给出一眼可见的摘要（告警优先 + 明细条数/首条），完整内容在上方 Markdown 消息。
+    digest = [_clip(alert, 72) for alert in alerts[:2]]
+    bullets = [line for line in body if line.startswith(('•', '-'))]
+    if bullets:
+        first = _clip(bullets[0], 54)
+        digest.append(f'{first}（共 {len(bullets)} 项）' if len(bullets) > 1 else first)
+    else:
+        for line in body[:2]:
+            if not line.startswith('**'):
+                digest.append(_clip(line, 68))
+    digest.append('完整明细见上方消息。')
+    return _clip('\n'.join(digest), SHORT)
+
+
+def format_wecom_markdown(text, *, title=''):
+    """将业务文本转为企业微信原生 Markdown（仅支持 #/**/>/link/<font color>），不污染网页端。"""
+    raw = str(text or '').strip()
+    if not title and '\n' not in raw:
+        return raw
+    lines = raw.splitlines()
+    out = []
+    alerts = []
+    body = []
+    for idx, raw_line in enumerate(lines):
+        stripped = raw_line.strip()
+        if not stripped:
+            body.append('')
+            continue
+        if title and _is_alert_line(stripped):
+            alerts.append(stripped if stripped.startswith('⚠️') else f'⚠️ {stripped}')
+            continue
+        body.append((idx, raw_line, stripped))
+    if title:
+        out.append(f'### {title}')
+        for alert in alerts:
+            out.append(f'> <font color="warning">{alert}</font>')
+    for entry in body:
+        if entry == '':
+            if out and out[-1] != '':
+                out.append('')
+            continue
+        idx, raw_line, stripped = entry
+        if not title and idx == 0 and stripped.startswith('**'):
+            out.append(f'### {stripped}')
+            continue
+        if stripped.startswith('**') and stripped.endswith('**') and len(stripped) <= 36:
+            if out and out[-1] != '':
+                out.append('')
+            out.append(stripped)
+            continue
+        if stripped.startswith('> '):
+            out.append(stripped)
+            continue
+        if _is_alert_line(stripped):
+            label = stripped if stripped.startswith('⚠️') else f'⚠️ {stripped}'
+            out.append(f'> <font color="warning">{label}</font>')
+            continue
+        if stripped.startswith(('•', '-')) and _ALERT_RE.search(stripped):
+            out.append(f'<font color="warning">{stripped}</font>')
+            continue
+        if stripped.startswith(_HINT_PREFIXES):
+            out.append(f'<font color="comment">{stripped}</font>')
+            continue
+        kv = _KV_LINE_RE.match(stripped)
+        if kv and '\u3000' not in stripped and '｜' not in stripped:
+            key, val = kv[1], kv[2]
+            if key in _INFO_KV_KEYS:
+                out.append(f'**{key}**：<font color="info">{val}</font>')
+            elif _ALERT_RE.search(val):
+                out.append(f'**{key}**：<font color="warning">{val}</font>')
+            else:
+                out.append(f'**{key}**：{val}')
+            continue
+        if '当前审批：' in stripped or '当前待办：' in stripped:
+            indent = raw_line[: len(raw_line) - len(raw_line.lstrip())]
+            out.append(f'{indent}<font color="info">{stripped}</font>')
+            continue
+        if '未通过：' in stripped:
+            indent = raw_line[: len(raw_line) - len(raw_line.lstrip())]
+            out.append(f'{indent}<font color="warning">{stripped}</font>')
+            continue
+        out.append(raw_line)
+    return '\n'.join(out)
+
 
 def linked(text):
     """回话里的 [名称](/页面) 换成完整地址；没填系统地址的只留名称。网页上由前端直接跳转。"""
@@ -108,13 +389,17 @@ def link_url(path):
 
 
 def card(item):
+    alerts, fields, body_lines = extract_fields(item.detail)
     body = {
         'card_type': 'button_interaction',
+        'source': card_source(item.kind, item.title, item.detail),
         'main_title': {'title': item.title[:60]},
-        'sub_title_text': item.detail if len(item.detail) <= SHORT else '内容见上面一条消息。',
+        'sub_title_text': _card_subtitle(item.detail, alerts, fields, body_lines),
         'button_list': [{'text': text[:10], 'style': style, 'key': name} for name, text, style in item.buttons[:6]],
         'task_id': f'erp_{item.pk}_{item.round}_{int(item.created_at.timestamp())}',
     }
+    if fields:
+        body['horizontal_content_list'] = fields
     url = link_url(item.link)
     if url:
         body['jump_list'] = [{'type': 1, 'title': '打开系统查看', 'url': url}]
@@ -123,10 +408,15 @@ def card(item):
 
 def finished_card(item, text):
     """点完以后把原卡片换成结果，避免再点。"""
+    failed = str(text or '').startswith('没有办成')
+    rejected = str(text or '').startswith(('已驳回', '已退回', '已回复不批准'))
+    badge = '未办成' if failed else '已退回' if rejected else '已处理'
+    prefix = '❌ ' if (failed or rejected) else '✅ '
     return {
         'card_type': 'text_notice',
+        'source': {'desc': badge, 'desc_color': 2 if (failed or rejected) else 0},
         'main_title': {'title': item.title[:60]},
-        'sub_title_text': text[:200],
+        'sub_title_text': (prefix + str(text or ''))[:200],
         'card_action': {'type': 1, 'url': link_url(item.link) or 'https://work.weixin.qq.com/'},
         'task_id': f'erp_{item.pk}_{item.round}_{int(item.created_at.timestamp())}',
     }

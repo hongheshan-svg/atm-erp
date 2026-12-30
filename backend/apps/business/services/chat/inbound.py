@@ -205,7 +205,7 @@ def receive(bot, frame):
 
 
 def _say(bot, number, stream, text, user=None, *, card=None):
-    text = items.linked(text)
+    text = items.format_wecom_markdown(items.linked(text))
     try:
         if card:
             try:
@@ -490,6 +490,6 @@ def _tell(bot, user, text):
     try:
         if getattr(text, 'content', b'') and not _send_file(bot, user, text):
             return
-        bot.text(user.wecom_userid, text)
+        bot.text(user.wecom_userid, items.format_wecom_markdown(items.linked(str(text))))
     except (NotSent, Uncertain) as exc:
         logger.warning('没有回上消息：%s', exc)

@@ -13,7 +13,7 @@ from apps.core.permissions import BUSINESS_PURCHASE_APPROVERS, PURCHASERS, has_r
 
 from ...models import AutoRecord, ChatMessage, ExpenseClaim, HRRequest, PurchaseOrder, TimeDraft, TimeEntry
 from ...task_milestones import AUTOMATIC
-from .. import boss_approval, buy_kinds, expenses, hr, supply, workbench
+from .. import approval_flows, boss_approval, buy_kinds, expenses, hr, supply, workbench
 from ..autopilot import runner
 from ..autopilot.base import reason_of
 from ..task_supervision import supervisor_id
@@ -85,17 +85,30 @@ def _purchases(user, now):
     query = SimpleNamespace(user=user, query_params={'bucket': 'approvals', 'page_size': '20'})
     rows = workbench.summary(query).get('approvals') or {'results': []}
     ids = [row['id'] for row in rows['results'] if row['status'] == 'submitted' and not row.get('self_requested')]
-    orders = PurchaseOrder.objects.filter(pk__in=ids).select_related('project', 'supplier', 'created_by')
-    for order in orders.prefetch_related('lines__item'):
-        total, facts = _order_facts(order)
+    orders = list(
+        PurchaseOrder.objects.filter(pk__in=ids)
+        .select_related('project', 'supplier', 'created_by')
+        .prefetch_related('lines__item')
+    )
+    instances = approval_flows.active_instances([f'purchaseorder:{o.pk}' for o in orders])
+    for order in orders:
+        step = approval_flows.current_step(instances.get(f'purchaseorder:{order.pk}'))
         needs_boss = boss_approval.purchase_line(order, supply.total(order)) is not None
-        if needs_boss and not boss_approval.is_boss(user):
-            facts.append('这张单超过总经理审批金额：你批准后会转给总经理。')
+        extra_alerts = (
+            ['注意：这张单超过总经理审批金额，你批准后会转给总经理。']
+            if needs_boss and not boss_approval.is_boss(user)
+            else []
+        )
+        total, facts = _order_facts(
+            order,
+            step_label=step.get('label', '') if step else '',
+            extra_alerts=extra_alerts,
+        )
         offer(
             user,
             'purchase',
             f'purchase:{order.pk}:{stamp(order)}',
-            f'采购待批：{order.original_po}，{total:.2f} 元',
+            f'采购待批：{order.original_po} · ¥{total:,.2f}',
             '\n'.join(facts),
             buttons=[['ok', '批准', 1], ['no', '退回', 2]],
             payload={'id': order.pk, 'at': stamp(order)},
@@ -103,21 +116,29 @@ def _purchases(user, now):
         )
 
 
-def _order_facts(order):
+def _order_facts(order, *, step_label='', extra_alerts=()):
     lines = list(order.lines.all())
     total = sum(line.quantity * line.unit_price for line in lines)
-    facts = [
+    alerts = [*extra_alerts, *(f'注意：{warning}' for warning in supply.bom_review(order)['bom_warnings'][:5])]
+    meta = [
+        *([f'当前节点：{step_label}'] if step_label else []),
         f'项目：{order.project.code} {order.project.name}',
         f'供应商：{order.supplier.name}',
-        f'申请人：{name_of(order.created_by)}　交期：{order.due_date or "未定"}',
-        *(
-            f'• {line.item.name} {line.item.specification} × {line.quantity.normalize():f}'
-            f'，单价 {line.unit_price.normalize():f}'
-            for line in lines[:12]
-        ),
+        f'申请人：{name_of(order.created_by)}',
+        f'交期：{order.due_date or "未定"}',
     ]
-    facts += [f'另有 {len(lines) - 12} 行，请到系统里看全。'] if len(lines) > 12 else []
-    facts += [f'注意：{warning}' for warning in supply.bom_review(order)['bom_warnings'][:5]]
+    item_lines = [
+        f'• {line.item.name} {line.item.specification} × {line.quantity.normalize():f}'
+        f'，单价 {line.unit_price.normalize():f}'
+        for line in lines[:12]
+    ]
+    if len(lines) > 12:
+        item_lines.append(f'另有 {len(lines) - 12} 行，请到系统里看全。')
+    facts = [*alerts, *meta]
+    if item_lines:
+        if len(item_lines) > 3:
+            facts.append(f'**采购明细（{len(lines)} 行）**')
+        facts.extend(item_lines)
     return total, facts
 
 
@@ -184,7 +205,8 @@ def _claims(user, now):
         if not expenses.can_approve_claim(user, claim) or (claim.project_id and claim.project.manager_id != user.pk):
             continue
         facts = [
-            f'类别：{claim.get_category_display()}　日期：{claim.expense_date}',
+            f'类别：{claim.get_category_display()}',
+            f'日期：{claim.expense_date}',
             f'项目：{claim.project.code} {claim.project.name}' if claim.project_id else '项目：不挂项目',
             f'事由：{claim.title}',
             claim.detail[:300],
@@ -217,8 +239,14 @@ def _hours(user, now):
     totals = defaultdict(float)
     for draft in mine:
         totals[draft.date, name_of(draft.user)] += float(draft.hours)
-    facts = [f'• {d.date:%m-%d} {name_of(d.user)}：{d.task.project.name} {d.task.title} {d.hours.normalize():f} 小时' for d in mine]  # fmt: skip
-    facts += [f'注意：{person} {day} 合计 {total:g} 小时' for (day, person), total in totals.items() if total > 12]
+    alerts = [f'注意：{person} {day} 合计 {total:g} 小时' for (day, person), total in totals.items() if total > 12]
+    facts = [
+        *alerts,
+        *(
+            f'• {d.date:%m-%d} {name_of(d.user)}：{d.task.project.name} {d.task.title} {d.hours.normalize():f} 小时'
+            for d in mine
+        ),
+    ]
     offer(
         user,
         'hours',
