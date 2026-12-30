@@ -5,7 +5,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.accounts.models import User
 from apps.core.api import Conflict
-from apps.core.permissions import MANAGERS, OPERATION_ROLES, has_role, project_allowed
+from apps.core.permissions import MANAGERS, OPERATION_ROLES, PRODUCTION_TASK_KINDS, has_role, project_allowed
 
 from ..models import Task, TaskNotice
 from .common import audit, fields, identity, integer, project_action, save, state, text
@@ -45,6 +45,14 @@ def can_confirm_task(user, task):
         return False
     if project_allowed(user, task.project, MANAGERS):
         return True
+    # 生产经理在参与项目内默认可直接确认并登记生产类任务（装配/调试/安装/售后）的完成、日期与工时，
+    # 不必逐个项目另配专业主管；兼任采购/财务等全局读取角色仍不扩大到未参与项目。
+    if (
+        task.kind in PRODUCTION_TASK_KINDS
+        and has_role(user, {'production_manager'})
+        and user.pk in member_ids(task.project)
+    ):
+        return True
     # 全局采购读取权不等于该项目主管身份；显式加入成员并指定专业后才可代录。
     return user.pk == supervisor_id(task) and user.pk in member_ids(task.project)
 
@@ -58,7 +66,9 @@ def member_ids(project):
 
 def require_confirmation(user, task):
     if not can_confirm_task(user, task):
-        raise PermissionDenied('任务完成、日期和工时由本项目对应专业主管或项目经理统一登记；执行人员可查看进度。')
+        raise PermissionDenied(
+            '任务完成、日期和工时由本项目对应专业主管、生产经理（生产类任务）或项目经理统一登记；执行人员可查看进度。'
+        )
 
 
 def supervised_tasks(user_id, queryset):

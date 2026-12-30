@@ -244,7 +244,7 @@ def _pending_hours(user, item):
         .select_related('task__project')
     )
     return (
-        bool(rows) and len(rows) == len(item.payload['ids']) and all(supervisor_id(row.task) == user.pk for row in rows)
+        bool(rows) and len(rows) == len(item.payload['ids']) and all(can_confirm_task(user, row.task) for row in rows)
     )
 
 
