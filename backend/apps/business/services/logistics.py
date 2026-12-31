@@ -10,8 +10,10 @@
 
 import re
 from collections import defaultdict
+from decimal import Decimal, InvalidOperation
 
-from django.db.models import Q, Sum
+from django.db.models import Case, CharField, F, IntegerField, Prefetch, Q, Sum, Value, When
+from django.db.models.functions import Abs, Cast
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -56,11 +58,76 @@ EXPORT_COLUMNS = [
 ]
 
 
+_CARRIER_NOISE = (
+    '有限责任公司',
+    '股份有限公司',
+    '集团有限公司',
+    '有限公司',
+    '物流公司',
+    '快递公司',
+    '仓储物流',
+    '物流货运',
+    '物流',
+    '速运',
+    '仓储',
+    '货运',
+    '快递',
+    '深圳市',
+    '成都市',
+    '广州市',
+    '上海市',
+    '北京市',
+    '东莞市',
+    '苏州市',
+    '广东省',
+    '四川省',
+    '江苏省',
+    '浙江省',
+)
+
+
 def _person(user):
     return (user.display_name or user.username) if user else ''
 
 
+def _active_bank_matches(row):
+    """返回该物流费当前生效（未冲销）的银行流水核销记录，兼容在「银行核对」页面直接核销或撤销的场景。"""
+    target = row.payment if row.payment_id else (row.company_expense if row.company_expense_id else None)
+    if target is None:
+        return []
+    prefetched = getattr(target, 'active_bank_matches', None)
+    if prefetched is not None:
+        return prefetched
+    return list(
+        target.bank_matches.filter(reversal_of__isnull=True, reversal__isnull=True)
+        .select_related('bank')
+        .order_by('pk')
+    )
+
+
+def _bank_match_summary(row):
+    if row.status != LogisticsExpense.Status.PAID:
+        return False, None, ''
+    matches = _active_bank_matches(row)
+    if not matches:
+        return False, None, ''
+    matched_total = sum((m.amount for m in matches), ZERO)
+    first_bank = matches[0].bank
+    if len(matches) == 1:
+        label = (
+            f'{first_bank.date} · {first_bank.counterparty or "无户名"}'
+            f' · ¥{abs(first_bank.amount):.2f} · {first_bank.reference}'
+        )
+    else:
+        label = (
+            f'{first_bank.date} · {first_bank.counterparty or "无户名"}'
+            f' 等 {len(matches)} 笔（已核销 ¥{matched_total:.2f}）'
+        )
+    return matched_total >= row.amount, first_bank.pk, label
+
+
 def serialize(row):
+    bank_matched, bank_record_id, bank_label = _bank_match_summary(row)
     return {
         'id': row.pk,
         'kind': row.kind,
@@ -91,13 +158,28 @@ def serialize(row):
         'entry': row.entry_id,
         'company_expense': row.company_expense_id,
         'payment': row.payment_id,
-        'bank_record': row.bank_record_id,
+        'bank_record': bank_record_id,
+        'bank_matched': bank_matched,
+        'bank_label': bank_label,
     }
 
 
 def _visible_queryset(user):
+    active_matches = (
+        BankMatch.objects.filter(reversal_of__isnull=True, reversal__isnull=True).select_related('bank').order_by('pk')
+    )
     qs = LogisticsExpense.objects.select_related(
-        'project', 'created_by', 'reviewed_by', 'paid_by', 'entry', 'company_expense'
+        'project',
+        'created_by',
+        'reviewed_by',
+        'paid_by',
+        'entry',
+        'company_expense',
+        'payment',
+        'bank_record',
+    ).prefetch_related(
+        Prefetch('payment__bank_matches', queryset=active_matches, to_attr='active_bank_matches'),
+        Prefetch('company_expense__bank_matches', queryset=active_matches, to_attr='active_bank_matches'),
     )
     if has_role(user, STOCK_VALUE_READERS) or getattr(user, 'management_reports', False):
         return qs
@@ -794,18 +876,226 @@ def carrier_summary(user, params):
     return {'results': rows}
 
 
-def bank_options(user):
-    """返回财务可用的待核销银行支出流水列表（用于一键合并付款核销）。"""
+def match_bank(actor, key, data):
+    """财务为已付款入账、尚未关联银行流水的快递/物流费补核销银行支出流水（支持单笔或批量合并核销）。
+
+    - 绝不重复生成 Payment 或重复计入项目成本/公司费用，仅在原付款或公司费用上建立 BankMatch 核销关系。
+    - 全程按全局锁序（项目 → 银行账户 → 银行流水 → 物流费 → 付款/公司费用）原子校验并落账。
+    """
+
+    def execute(user):
+        fields(data, {'ids', 'bank_record', 'reason'})
+        ids = _extract_ids(data)
+        if data.get('bank_record') in (None, ''):
+            raise ValidationError({'bank_record': '请选择要核销的银行支出流水。'})
+        bank_id = identity(data['bank_record'], 'bank_record')
+        reason = text(data, 'reason', default='') or '财务补核销物流费银行流水'
+
+        rows_preview = list(LogisticsExpense.objects.filter(pk__in=ids).order_by('pk'))
+        if len(rows_preview) != len(ids):
+            raise ValidationError({'ids': '有记录不存在，请刷新后重试。'})
+        project_ids = sorted({r.project_id for r in rows_preview if r.project_id})
+        if project_ids:
+            list(Project.objects.select_for_update().filter(pk__in=project_ids).order_by('pk'))
+
+        bank_ref = BankRecord.objects.filter(pk=bank_id).first()
+        if bank_ref is None:
+            raise ValidationError({'bank_record': '所选银行流水不存在。'})
+        bank_identity.lock_accounts([bank_ref.account])
+        bank = BankRecord.objects.select_for_update().get(pk=bank_ref.pk)
+        banking.check_review(bank)
+        if bank.void_reason or bank.amount >= ZERO:
+            raise Conflict('仅有效的银行支出流水可用于核销物流费。')
+
+        rows = list(
+            LogisticsExpense.objects.select_for_update(of=('self',))
+            .select_related('entry', 'company_expense', 'payment', 'project')
+            .filter(pk__in=ids)
+            .order_by('pk')
+        )
+        if any(r.status != LogisticsExpense.Status.PAID for r in rows):
+            raise Conflict('仅「已付款入账」状态的记录可补核销银行流水，待付款记录请直接点击「付款」。')
+
+        targets = []
+        for r in rows:
+            if r.payment_id:
+                payment = Payment.objects.select_for_update().get(pk=r.payment_id)
+                if Payment.objects.filter(reversal_of=payment).exists():
+                    raise Conflict(f'记录 #{r.pk} 关联的付款已被冲销，不能核销银行流水。')
+                matched = payment.bank_matches.aggregate(v=Sum('amount'))['v'] or ZERO
+                if matched + r.amount > payment.amount:
+                    raise Conflict(f'记录 #{r.pk} 已核销银行流水，请勿重复核销。')
+                targets.append((r, payment, None))
+            elif r.company_expense_id:
+                comp = CompanyExpense.objects.select_for_update().get(pk=r.company_expense_id)
+                if comp.cancelled:
+                    raise Conflict(f'记录 #{r.pk} 关联的公司费用已取消，不能核销银行流水。')
+                matched = comp.bank_matches.aggregate(v=Sum('amount'))['v'] or ZERO
+                if matched + r.amount > comp.amount:
+                    raise Conflict(f'记录 #{r.pk} 关联的公司费用已核销银行流水，请勿重复核销。')
+                targets.append((r, None, comp))
+            else:
+                raise Conflict(f'记录 #{r.pk} 缺少对应的付款或公司费用单据，无法核销银行流水。')
+
+        total = sum((r.amount for r in rows), ZERO)
+        left = banking.remaining(bank)
+        if total > left:
+            raise Conflict(f'所选快递/物流费合计 {total:.2f} 元超过该银行流水未匹配余额 {left:.2f} 元。')
+
+        done = []
+        for r, payment, comp in targets:
+            if payment is not None:
+                save(
+                    BankMatch(
+                        bank=bank,
+                        payment=payment,
+                        amount=r.amount,
+                        reason=f'物流费核销 #{r.pk}：{reason}'[:500],
+                    ),
+                    user,
+                )
+            else:
+                save(
+                    BankMatch(
+                        bank=bank,
+                        company_expense=comp,
+                        amount=r.amount,
+                        reason=f'公共物流费核销 #{r.pk}：{reason}'[:500],
+                    ),
+                    user,
+                )
+            r.bank_record = bank
+            r = save(r, user)
+            audit(
+                user,
+                'logistics.match_bank',
+                r,
+                amount=str(r.amount),
+                payment=payment.pk if payment else None,
+                company_expense=comp.pk if comp else None,
+                bank_record=bank.pk,
+                reason=reason,
+            )
+            done.append(serialize(r))
+        return {'count': len(done), 'matched_total': f'{total:.2f}', 'bank_record': bank.pk, 'results': done}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='logistics.match_bank',
+        payload=data,
+        authorize=lambda user: require_role(user, BUSINESS_FINANCE),
+        execute=execute,
+    )
+
+
+def _carrier_keywords(carrier):
+    raw = str(carrier or '').strip()
+    if not raw:
+        return []
+    tokens = [raw]
+    core = raw
+    for noise in _CARRIER_NOISE:
+        core = core.replace(noise, '')
+    core = core.strip('()（）·- ')
+    if len(core) >= 2 and core != raw:
+        tokens.append(core)
+    return tokens
+
+
+MAX_SEARCH_AMOUNT = Decimal('999999999999.99')
+
+
+def _parse_optional_amount(raw):
+    text_val = str(raw or '').strip().replace('¥', '').replace('￥', '').replace(',', '').lstrip('-')
+    if not text_val:
+        return None
+    try:
+        val = Decimal(text_val)
+    except InvalidOperation:
+        return None
+    if not val.is_finite() or val <= ZERO or val > MAX_SEARCH_AMOUNT:
+        return None
+    if isinstance(val.as_tuple().exponent, int) and val.as_tuple().exponent < -2:
+        return None
+    return val
+
+
+def bank_options(user, params=None):
+    """返回财务可用的待核销银行支出流水列表（支持搜索、承运商/金额优先排序与分页，不截断历史流水）。"""
     require_role(user, BUSINESS_FINANCE)
-    banks = (
+    params = params or {}
+    try:
+        page = max(1, int(params.get('page', 1)))
+        size = max(1, min(200, int(params.get('page_size', 50))))
+    except (TypeError, ValueError):
+        raise ValidationError('页码与每页条数须为正整数。') from None
+
+    qs = (
         banking.with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False, amount__lt=ZERO))
         .filter(net_remaining__gt=ZERO)
-        .order_by('-date', '-id')[:100]
+        .annotate(date_text=Cast('date', CharField()))
     )
+
+    search = str(params.get('search') or '').strip()
+    if search:
+        search_q = (
+            Q(counterparty__icontains=search)
+            | Q(reference__icontains=search)
+            | Q(account__icontains=search)
+            | Q(reason__icontains=search)
+            | Q(date_text__icontains=search)
+        )
+        search_amount = _parse_optional_amount(search)
+        if search_amount is not None:
+            search_q |= Q(amount=-search_amount) | Q(net_remaining=search_amount)
+        qs = qs.filter(search_q)
+
+    order_fields = []
+    carrier_tokens = _carrier_keywords(params.get('carrier'))
+    if carrier_tokens:
+        carrier_q = Q()
+        for token in carrier_tokens:
+            carrier_q |= Q(counterparty__icontains=token) | Q(reason__icontains=token)
+        qs = qs.annotate(
+            carrier_rank=Case(When(carrier_q, then=Value(0)), default=Value(1), output_field=IntegerField())
+        )
+        order_fields.append('carrier_rank')
+
+    target_amount = _parse_optional_amount(params.get('amount'))
+    if target_amount is not None:
+        qs = qs.annotate(
+            abs_amount=Abs(F('amount')),
+            exact_amount_rank=Case(
+                When(Q(abs_amount=target_amount) | Q(net_remaining=target_amount), then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            ),
+            enough_rank=Case(
+                When(net_remaining__gte=target_amount, then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            ),
+        )
+        order_fields.extend(['exact_amount_rank', 'enough_rank'])
+
+    order_fields.extend(['-date', '-id'])
+    qs = qs.order_by(*order_fields)
+
+    total = qs.count()
+    start = (page - 1) * size
+    banks = list(qs[start : start + size])
+    has_next = start + len(banks) < total
     return {
+        'count': total,
+        'page': page,
+        'page_size': size,
+        'next': has_next,
         'results': [
             {
                 'id': b.pk,
+                'name': f'{b.date} · {b.counterparty or "无户名"}',
+                'detail': f'支出 ¥{abs(b.amount):.2f}（剩余 ¥{b.net_remaining:.2f}）· {b.reference}',
                 'date': str(b.date),
                 'account': b.account,
                 'reference': b.reference,
@@ -815,5 +1105,5 @@ def bank_options(user):
                 'label': f'{b.date} · {b.counterparty or "无户名"} · 支出 ¥{abs(b.amount):.2f}（剩余 ¥{b.net_remaining:.2f}）· {b.reference}',
             }
             for b in banks
-        ]
+        ],
     }

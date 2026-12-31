@@ -204,3 +204,180 @@ class LogisticsExpenseTests(BusinessFixtures, TestCase):
         self.assertEqual([r['id'] for r in mgr_rows], [own_rec['id']])
         self.assertEqual(len(self.get('finance', PATH)['results']), 3)
         self.assertEqual(len(self.get('purchase_manager', PATH + 'summary/')['results']), 1)
+
+    def test_bank_options_search_priority_and_pagination_beyond_100(self):
+        # 构造 105 笔较新的无关银行支出 + 1 笔更早期的鑫宇勋 8800.00 支出，确认不再被旧的 [:100] 截断。
+        base_date = timezone.localdate()
+        early_date = base_date - timezone.timedelta(days=200)
+        old_match = BankRecord.objects.create(
+            account='基本户',
+            reference='XYX-20260729-001',
+            date=early_date,
+            amount=Decimal('-8800.00'),
+            counterparty='深圳市鑫宇勋物流有限公司',
+            reason='整车物流费',
+        )
+        BankRecord.objects.bulk_create(
+            [
+                BankRecord(
+                    account='基本户',
+                    reference=f'OTHER-{i:03d}',
+                    date=base_date - timezone.timedelta(days=i % 30),
+                    amount=Decimal('-100.00'),
+                    counterparty=f'普通供应商 {i}',
+                    reason='普通货款',
+                )
+                for i in range(105)
+            ]
+        )
+        # 1) 不带筛选分页返回全部 106 笔，next=True，可翻页加载更多。
+        page1 = self.get('finance', PATH + 'bank-options/?page=1&page_size=20')
+        self.assertEqual(page1['count'], 106)
+        self.assertTrue(page1['next'])
+        self.assertEqual(len(page1['results']), 20)
+        # 2) 按承运商与金额优先排序，即便在 105 笔之后也能直接排在第一位。
+        prioritized = self.get(
+            'finance',
+            PATH + 'bank-options/?carrier=深圳市鑫宇勋物流有限公司&amount=8800.00&page=1&page_size=20',
+        )
+        self.assertEqual(prioritized['results'][0]['id'], old_match.pk)
+        # 3) 支持按户名关键词、金额数字、流水号与日期搜索，超大流水号数字不溢出。
+        by_name = self.get('finance', PATH + 'bank-options/?search=鑫宇勋')
+        self.assertEqual([r['id'] for r in by_name['results']], [old_match.pk])
+        by_amount = self.get('finance', PATH + 'bank-options/?search=8800')
+        self.assertEqual([r['id'] for r in by_amount['results']], [old_match.pk])
+        by_date = self.get('finance', f'{PATH}bank-options/?search={early_date.isoformat()}')
+        self.assertEqual([r['id'] for r in by_date['results']], [old_match.pk])
+        by_huge_ref = self.get('finance', PATH + 'bank-options/?search=20260729000123456789012345')
+        self.assertEqual(by_huge_ref['results'], [])
+
+    def test_post_payment_match_bank_for_project_and_public_expenses(self):
+        # 1) 财务先不选银行流水直接点击付款（项目物流费 + 公司公共物流费），列表明确显示 bank_matched=False。
+        rec_proj = self.post(
+            'purchase_manager',
+            PATH,
+            {
+                'kind': 'freight',
+                'ship_date': TODAY,
+                'carrier': '深圳市鑫宇勋物流有限公司',
+                'project': self.project.pk,
+                'amount': '8800.00',
+                'description': '整车发货运费',
+            },
+            status=201,
+        )
+        rec_pub = self.post(
+            'purchase_manager',
+            PATH,
+            {
+                'kind': 'courier',
+                'ship_date': TODAY,
+                'carrier': '顺丰速运有限公司',
+                'amount': '203.00',
+                'description': '小配件快递',
+            },
+            status=201,
+        )
+        self.post('finance', PATH + 'pay/', {'ids': [rec_proj['id'], rec_pub['id']], 'method': 'bank'})
+        rows_before = {r['id']: r for r in self.get('finance', PATH)['results']}
+        self.assertFalse(rows_before[rec_proj['id']]['bank_matched'])
+        self.assertEqual(rows_before[rec_proj['id']]['bank_label'], '')
+        self.assertFalse(rows_before[rec_pub['id']]['bank_matched'])
+
+        # 2) 补核销银行流水权限校验：纯管理员/采购无权操作；未付款记录不能走 match-bank。
+        bank_big = BankRecord.objects.create(
+            account='基本户',
+            reference='BANK-MATCH-9003',
+            date=timezone.localdate(),
+            amount=Decimal('-9003.00'),
+            counterparty='深圳市鑫宇勋物流有限公司',
+            reason='合并补核销测试',
+        )
+        bank_small = BankRecord.objects.create(
+            account='基本户',
+            reference='BANK-SMALL-100',
+            date=timezone.localdate(),
+            amount=Decimal('-100.00'),
+            counterparty='顺丰速运有限公司',
+            reason='余额不足',
+        )
+        for bad_role in ('admin', 'purchaser', 'purchase_manager', 'manager'):
+            self.post(
+                bad_role,
+                PATH + 'match-bank/',
+                {'ids': [rec_proj['id']], 'bank_record': bank_big.pk},
+                status=403,
+            )
+        unpaid = self.post(
+            'purchase_manager',
+            PATH,
+            {
+                'kind': 'courier',
+                'ship_date': TODAY,
+                'carrier': '顺丰速运有限公司',
+                'amount': '50.00',
+                'description': '尚未付款',
+            },
+            status=201,
+        )
+        self.post(
+            'finance',
+            PATH + 'match-bank/',
+            {'ids': [unpaid['id']], 'bank_record': bank_big.pk},
+            status=409,
+        )
+        # 银行流水剩余不足拦截。
+        self.post(
+            'finance',
+            PATH + 'match-bank/',
+            {'ids': [rec_proj['id']], 'bank_record': bank_small.pk},
+            status=409,
+        )
+
+        # 3) 财务对两条已付款记录（1 条项目 + 1 条公共）合并补核销，不重复生成 Payment 或重复计入成本。
+        payment_count_before = Payment.objects.count()
+        matched = self.post(
+            'finance',
+            PATH + 'match-bank/',
+            {'ids': [rec_proj['id'], rec_pub['id']], 'bank_record': bank_big.pk, 'reason': '补核销历史物流费'},
+        )
+        self.assertEqual((matched['count'], matched['matched_total']), (2, '9003.00'))
+        self.assertEqual(Payment.objects.count(), payment_count_before)
+        self.assertEqual(banking.remaining(bank_big), Decimal('0.00'))
+        self.assertEqual(Decimal(finance.cost(self.project)['expenses']), Decimal('8800.00'))
+
+        rows_after = {r['id']: r for r in self.get('finance', PATH)['results']}
+        self.assertTrue(rows_after[rec_proj['id']]['bank_matched'])
+        self.assertIn('BANK-MATCH-9003', rows_after[rec_proj['id']]['bank_label'])
+        self.assertTrue(rows_after[rec_pub['id']]['bank_matched'])
+        self.assertEqual(rows_after[rec_pub['id']]['bank_record'], bank_big.pk)
+
+        # 4) 已核销记录拦截重复核销；若在银行核对里撤销匹配，列表实时恢复为待核销且允许重新核销。
+        bank_extra = BankRecord.objects.create(
+            account='基本户',
+            reference='BANK-EXTRA-9003',
+            date=timezone.localdate(),
+            amount=Decimal('-9003.00'),
+            counterparty='深圳市鑫宇勋物流有限公司',
+            reason='重复核销拦截',
+        )
+        self.post(
+            'finance',
+            PATH + 'match-bank/',
+            {'ids': [rec_proj['id']], 'bank_record': bank_extra.pk},
+            status=409,
+        )
+        match_obj = BankMatch.objects.get(
+            bank=bank_big, payment_id=rec_proj['payment'] or rows_after[rec_proj['id']]['payment']
+        )
+        self.post('finance', f'bank-matches/{match_obj.pk}/reverse/', {'reason': '误匹配撤销'})
+        rows_rev = {r['id']: r for r in self.get('finance', PATH)['results']}
+        self.assertFalse(rows_rev[rec_proj['id']]['bank_matched'])
+        self.assertIsNone(rows_rev[rec_proj['id']]['bank_record'])
+        re_matched = self.post(
+            'finance',
+            PATH + 'match-bank/',
+            {'ids': [rec_proj['id']], 'bank_record': bank_extra.pk, 'reason': '改绑正确流水'},
+        )
+        self.assertEqual(re_matched['count'], 1)
+        self.assertTrue(re_matched['results'][0]['bank_matched'])

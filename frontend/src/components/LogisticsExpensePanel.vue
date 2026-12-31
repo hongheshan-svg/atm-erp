@@ -63,6 +63,7 @@ const pickedRows = computed(() => rows.value.filter(r => picked.value.includes(N
 const pickedTotal = computed(() => pickedRows.value.reduce((acc, r) => acc + Number(r.amount || 0), 0))
 const canBatchReview = computed(() => canPmReview.value && pickedRows.value.length > 0 && pickedRows.value.every(r => r.status === 'pm_review'))
 const canBatchPay = computed(() => canFinancePay.value && pickedRows.value.length > 0 && pickedRows.value.every(r => r.status === 'approved'))
+const canBatchMatchBank = computed(() => canFinancePay.value && pickedRows.value.length > 0 && pickedRows.value.every(r => r.status === 'paid' && !r.bank_matched))
 const canCancelRow = (row: Row) => {
   if (['paid', 'cancelled'].includes(String(row.status))) return false
   if (row.status === 'approved') return canPmReview.value || canFinancePay.value
@@ -207,6 +208,9 @@ function openFlow(row: Row) {
       scope_label: row.scope_label,
       amount: `${money(row.amount)} 元`,
       status_label: row.status_label,
+      bank_match_text: row.status === 'paid'
+        ? (row.bank_matched ? `已核销：${row.bank_label}` : '未核销银行流水（可点击列表「核销银行流水」补关联）')
+        : '尚未付款',
       description: row.description,
       note: row.note || '—',
     },
@@ -219,6 +223,7 @@ function openFlow(row: Row) {
       { key: 'scope_label', label: '归属' },
       { key: 'amount', label: '含税金额' },
       { key: 'status_label', label: '状态' },
+      { key: 'bank_match_text', label: '银行流水核销', wide: true },
       { key: 'description', label: '事由', wide: true },
       { key: 'note', label: '备注', type: 'textarea', wide: true },
     ],
@@ -254,27 +259,40 @@ function openReject(ids: number[], totalText: string) {
   }
 }
 
-async function openPay(ids: number[], totalText: string) {
-  const banks: Row[] = await read(`${PATH}bank-options/`).then(res => res.results || []).catch(() => [])
+function bankSearchContext(targetRows: Row[]) {
+  const ids = targetRows.map(r => Number(r.id))
+  const totalText = targetRows.reduce((acc, r) => acc + Number(r.amount || 0), 0).toFixed(2)
+  const carriers = [...new Set(targetRows.map(r => String(r.carrier || '').trim()).filter(Boolean))]
+  const commonCarrier = carriers.length === 1 ? carriers[0] : ''
+  const remoteParams = { ...(commonCarrier ? { carrier: commonCarrier } : {}), amount: totalText }
+  return { ids, totalText, commonCarrier, remoteParams }
+}
+
+function openPay(targetRows: Row[]) {
+  const { ids, totalText, commonCarrier, remoteParams } = bankSearchContext(targetRows)
   command.value = {
     title: ids.length > 1 ? `合并付款 / 核销银行流水（${ids.length} 条）` : '付款 / 核销银行流水',
-    subject: `合计 ¥${totalText}`,
+    subject: `合计 ¥${totalText}${commonCarrier ? ` · ${commonCarrier}` : ''}`,
     path: `${PATH}pay/`,
     ...(ids.length === 1 ? { approvalResource: `logisticsexpense:${ids[0]}` } : {}),
     submitLabel: '确认付款入账',
     notice: {
       type: 'info',
-      text: '选择对应的银行支出流水后，系统将在同一事务内自动登记项目费用付款并同步核销该银行流水（含公共快递费用核销），不会重复计入项目成本或公司费用。未走银行流水时可留空，按现金/其他方式直接记账。',
+      text: '选择对应的银行支出流水后，系统将在同一事务内自动登记项目费用付款并同步核销该银行流水（含公共快递费用核销），不会重复计入项目成本或公司费用。未走银行流水时可留空，后续仍可补核销银行流水。',
     },
     fields: [
       {
         key: 'bank_record',
-        label: '关联银行支出流水（选填，推荐月结整笔转账直接核销）',
+        label: '银行支出流水',
         type: 'select',
         optional: true,
-        searchable: true,
-        placeholder: banks.length ? '选择银行支出流水，留空则仅登记付款不匹配银行' : '当前没有待核销银行支出流水，可直接登记付款',
-        options: banks.map(b => ({ value: b.id, label: String(b.label) })),
+        wide: true,
+        remotePath: `${PATH}bank-options/`,
+        remoteParams,
+        remoteLabel: (row: Row) => String(row.detail || row.label || ''),
+        hint: commonCarrier
+          ? `已按「${commonCarrier}」与金额 ¥${totalText} 优先排序；支持输入对方户名、金额、日期（如 2026-07）或流水号搜索全部待核销支出流水，留空则仅登记付款。`
+          : '支持输入对方户名、金额、日期（如 2026-07）或流水号搜索全部待核销银行支出流水；留空则仅登记付款，后续仍可补核销。',
       },
       {
         key: 'date',
@@ -310,6 +328,40 @@ async function openPay(ids: number[], totalText: string) {
         ...(data.account ? { account: data.account } : {}),
         ...(data.reference ? { reference: data.reference } : {}),
       }),
+      ...(data.reason ? { reason: data.reason } : {}),
+    }),
+  }
+}
+
+function openMatchBank(targetRows: Row[]) {
+  const { ids, totalText, commonCarrier, remoteParams } = bankSearchContext(targetRows)
+  command.value = {
+    title: ids.length > 1 ? `合并核销银行流水（${ids.length} 条）` : '核销银行流水',
+    subject: `合计 ¥${totalText}${commonCarrier ? ` · ${commonCarrier}` : ''}`,
+    path: `${PATH}match-bank/`,
+    submitLabel: '确认核销银行流水',
+    notice: {
+      type: 'info',
+      text: '为已付款入账的快递/物流费补关联银行支出流水，不会重复计入项目成本或公司费用，仅建立银行核销关系并扣减该流水的未匹配余额。',
+    },
+    fields: [
+      {
+        key: 'bank_record',
+        label: '银行支出流水',
+        type: 'select',
+        wide: true,
+        remotePath: `${PATH}bank-options/`,
+        remoteParams,
+        remoteLabel: (row: Row) => String(row.detail || row.label || ''),
+        hint: commonCarrier
+          ? `已按「${commonCarrier}」与金额 ¥${totalText} 优先排序；支持输入对方户名、金额、日期（如 2026-07）或流水号搜索全部待核销支出流水。`
+          : '支持输入对方户名、金额、日期（如 2026-07）或流水号搜索全部待核销银行支出流水。',
+      },
+      { key: 'reason', label: '核销说明', type: 'textarea', optional: true, placeholder: '选填，如：核销 2026 年 7 月鑫宇勋运费对公转账' },
+    ],
+    prepare: data => ({
+      ids,
+      bank_record: data.bank_record,
       ...(data.reason ? { reason: data.reason } : {}),
     }),
   }
@@ -428,7 +480,8 @@ void load()
       <span>已选 <strong>{{ pickedRows.length }}</strong> 条 · 合计 <strong>{{ money(pickedTotal.toFixed(2), { currency: true }) }}</strong></span>
       <el-button v-if="canBatchReview" type="primary" size="small" @click="openReview(picked, pickedTotal.toFixed(2))">批量复核通过</el-button>
       <el-button v-if="canBatchReview" type="danger" plain size="small" @click="openReject(picked, pickedTotal.toFixed(2))">批量退回</el-button>
-      <el-button v-if="canBatchPay" type="primary" size="small" @click="openPay(picked, pickedTotal.toFixed(2))">合并付款 / 核销银行流水</el-button>
+      <el-button v-if="canBatchPay" type="primary" size="small" @click="openPay(pickedRows)">合并付款 / 核销银行流水</el-button>
+      <el-button v-if="canBatchMatchBank" type="primary" size="small" @click="openMatchBank(pickedRows)">{{ pickedRows.length > 1 ? '合并核销银行流水' : '核销银行流水' }}</el-button>
       <el-button v-if="canBatchCancel" size="small" @click="openCancel(picked)">批量作废</el-button>
       <el-button link size="small" @click="picked = []">清空勾选</el-button>
     </div>
@@ -485,15 +538,18 @@ void load()
             {{ row.status === 'rejected' ? '退回' : '复核' }}：{{ row.reviewed_by_name }} {{ dateTimeText(row.reviewed_at, '') }}{{ row.review_note ? `（${row.review_note}）` : '' }}
           </small>
           <small v-if="row.paid_by_name" class="record-secondary">付款：{{ row.paid_by_name }} {{ dateTimeText(row.paid_at, '') }}</small>
+          <small v-if="row.status === 'paid' && row.bank_matched" class="record-secondary bank-matched-note">银行已核销：{{ row.bank_label }}</small>
+          <small v-else-if="row.status === 'paid'" class="record-secondary bank-unmatched-note">银行流水待核销</small>
           <small v-if="row.cancel_reason" class="record-secondary">作废：{{ row.cancel_reason }}</small>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="235" fixed="right">
+      <el-table-column label="操作" width="245" fixed="right">
         <template #default="{ row }">
           <el-button link @click="openFlow(row)">详情</el-button>
           <el-button v-if="canPmReview && row.status === 'pm_review'" link type="primary" @click="openReview([row.id], row.amount)">复核通过</el-button>
           <el-button v-if="canPmReview && row.status === 'pm_review'" link type="danger" @click="openReject([row.id], row.amount)">退回</el-button>
-          <el-button v-if="canFinancePay && row.status === 'approved'" link type="primary" @click="openPay([row.id], row.amount)">付款</el-button>
+          <el-button v-if="canFinancePay && row.status === 'approved'" link type="primary" @click="openPay([row])">付款</el-button>
+          <el-button v-if="canFinancePay && row.status === 'paid' && !row.bank_matched" link type="primary" @click="openMatchBank([row])">核销银行流水</el-button>
           <el-button v-if="canEditRow(row)" link type="primary" @click="openEdit(row)">修改</el-button>
           <el-button v-if="canCancelRow(row)" link @click="openCancel([row.id])">作废</el-button>
         </template>
@@ -523,4 +579,6 @@ void load()
 .filter-bar select { width: auto; min-width: 112px; }
 .batch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--brand-wash); }
 .record-secondary { display: block; color: var(--ink-4); }
+.bank-matched-note { color: var(--ok, #16794f); }
+.bank-unmatched-note { color: var(--warn, #b54708); font-weight: 500; }
 </style>
