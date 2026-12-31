@@ -106,7 +106,7 @@ from .api.invoices import (
 )
 from .api.logistics import LogisticsExpenseView
 from .api.mailroom import MailActionView, MailAttachmentView, MailFetchView, MailView
-from .api.masterdata import ItemView, PartnerBankChangeView, PartnerView
+from .api.masterdata import ItemView, PartnerBankChangeBatchView, PartnerBankChangeView, PartnerView
 from .api.material_tracking import MaterialTrackingExportView, MaterialTrackingView, StockSummaryView
 from .api.module_purge import ModulePurgeView
 from .api.procurement import (
@@ -238,6 +238,7 @@ urlpatterns = [
     path('reconciliations/supplier-monthly/payment/read/', SupplierPaymentVoucherView.as_view()),
     path('reconciliations/supplier-monthly/compare/', SupplierStatementCompareView.as_view()),
     path('partner-bank-changes/', PartnerBankChangeView.as_view()),
+    path('partner-bank-changes/batch/<str:name>/', PartnerBankChangeBatchView.as_view()),
     path('partner-bank-changes/<int:pk>/<str:name>/', PartnerBankChangeView.as_view()),
     path('approval-progress/', ApprovalProgressView.as_view()),
     path('batch-approvals/', BatchApprovalView.as_view()),

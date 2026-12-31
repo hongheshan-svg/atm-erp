@@ -17,7 +17,7 @@ const emit = defineEmits<{ touched: [path: string]; uploading: [value: boolean] 
 const uid = useId()
 const root = ref<HTMLElement>()
 const children = new Map<string, { focusPath: (path: string) => Promise<void> }>()
-const personSelect = (field: Field) => ['manager', 'members', 'assignee', 'assignees', 'installer', 'acceptor', 'user'].includes(field.key)
+const personSelect = (field: Field) => ['manager', 'members', 'assignee', 'assignees', 'installer', 'acceptor', 'user', 'users'].includes(field.key)
 const multiSelects = new Map<string, { blur: () => void }>()
 const fieldPath = (key: string) => props.prefix ? `${props.prefix}.${key}` : key
 const fieldId = (key: string) => `${uid}-${key}`

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { catalog, options } from '../catalog'
-import { participants } from '../modules/shared'
+import { OPERATION_ROLES, participants } from '../modules/shared'
 import { disciplines } from '../modules/milestones'
-import { manager } from '../session'
+import { hasRoles, manager } from '../session'
 import { message } from '../utils/request'
 import type { Command, Row } from '../types'
 import ActionDialog from './ActionDialog.vue'
@@ -27,7 +27,7 @@ async function edit() {
   try {
     people.value = (await catalog(['users'])).users
     const ids = [...(props.project.members || []), props.project.manager]
-    const choices = options(participants(people.value, props.project).filter(person => ids.includes(person.id) && person.is_active !== false))
+    const choices = options(participants(people.value, props.project).filter(person => ids.includes(person.id) && person.is_active !== false && hasRoles(person, OPERATION_ROLES)))
     const revision = props.project.supervisor_revision
     command.value = {
       title: '设置专业主管', path: `/business/projects/${props.project.id}/task-supervisors/`,

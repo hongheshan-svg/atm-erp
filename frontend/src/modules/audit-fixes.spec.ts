@@ -9,18 +9,25 @@ import { user } from '../session'
 vi.mock('../api', () => ({ all: vi.fn(), read: vi.fn(), write: vi.fn(), download: vi.fn() }))
 beforeEach(() => { vi.resetAllMocks(); user.value = { id: 1, roles: ['admin'] } })
 
-it('执行人下拉只留项目成员和跨项目岗位', () => {
+it('执行人下拉只留项目成员和跨项目岗位，加入成员的销售经理与总经理均可入选', () => {
   const people = [
     { id: 1, roles: ['manager'] },
     { id: 2, roles: ['member'] },
     { id: 3, roles: ['mechanical_engineer'] },
     { id: 4, roles: ['warehouse'] },
     { id: 5, roles: ['sales_manager'] },
+    { id: 6, roles: ['sales_manager'] },
+    { id: 7, roles: ['general_manager'] },
+    { id: 8, roles: ['member'], department: '装配车间' },
   ]
-  const scope = { manager: 1, members: [2] }
-  expect(participants(people, scope).map(p => p.id)).toEqual([1, 2, 4])
+  const scope = { manager: 1, members: [2, 6] }
+  // 项目负责人(1)、已加入成员的普通成员(2)与销售经理(6)、跨项目仓管(4)与总经理(7)均可选；
+  // 未加入项目成员的工程师(3)、销售经理(5)及未开放车间模式的普通成员(8)排除。
+  expect(participants(people, scope).map(p => p.id)).toEqual([1, 2, 4, 6, 7])
+  // 生产/现场类任务开放车间成员(8)，仍不放行未入组工程师(3)与销售经理(5)。
+  expect(participants(people, scope, true).map(p => p.id)).toEqual([1, 2, 4, 6, 7, 8])
   // 没有项目上下文时（例如还没选项目）不做裁剪，交给服务端按字段报错。
-  expect(participants(people, null).map(p => p.id)).toEqual([1, 2, 3, 4, 5])
+  expect(participants(people, null).map(p => p.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
 })
 
 it('维护 BOM 只提交本次变更，不再把整张 BOM 灌进表单', async () => {

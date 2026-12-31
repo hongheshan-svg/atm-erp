@@ -24,14 +24,18 @@ from apps.core.api import Conflict
 from apps.core.models import CodeRule
 from apps.core.permissions import (
     ALL_ROLES,
+    GLOBAL_PROJECT_ROLES,
     MANAGERS,
     MONEY_READERS,
     OPERATION_ROLES,
     PRODUCTION_MANAGERS,
+    PRODUCTION_TASK_KINDS,
     PURCHASE_APPROVERS,
     PURCHASE_READERS,
+    has_role,
     project_allowed,
     require_project,
+    roles,
     task_management_roles,
 )
 
@@ -61,6 +65,33 @@ from .task_supervision import can_confirm_task, default_discipline, discipline_v
 
 STAGES = ('design', 'assembly', 'test')
 OPEN_PROJECT = {'active', 'delivering', 'warranty'}
+# 生产与现场执行类任务（装配、调试、安装、售后、现场调试）允许直接选在职车间成员（纯 member 角色），
+# 无需逐个项目先找项目经理编辑成员；指派或记工时后自动加入项目成员，不扩大其他岗位写入权限。
+WORKSHOP_TASK_KINDS = (*PRODUCTION_TASK_KINDS, 'site')
+
+
+def is_workshop_task(kind, discipline=''):
+    return kind in WORKSHOP_TASK_KINDS or discipline == 'production'
+
+
+def is_workshop_member(user):
+    return bool(getattr(user, 'is_active', False)) and roles(user) == {'member'}
+
+
+def ensure_workshop_members(project, people, *, workshop_open=False):
+    """生产/现场类任务选中尚未加入项目的纯普通成员时，自动将其加入本项目成员并返回新增人员列表。"""
+    if not workshop_open:
+        return []
+    existing = set(project.members.values_list('pk', flat=True))
+    existing.add(project.manager_id)
+    to_add = [person for person in people if person.pk not in existing and is_workshop_member(person)]
+    if not to_add:
+        return []
+    project.members.add(*to_add)
+    cache = getattr(project, '_prefetched_objects_cache', None)
+    if cache is not None:
+        cache.pop('members', None)
+    return to_add
 
 
 def with_task_flags(queryset):
@@ -111,28 +142,60 @@ def stage_cancel_block(task):
     return None
 
 
-def participant(project, user, key='assignee'):
+def is_project_participant(project, user, *, workshop_open=False):
+    """判断启用的账号是否可作为本项目任务执行人、交付负责人、整改负责人或工时归属人。
+
+    已明确列为本项目负责人或项目成员的在职员工（含销售经理、人事行政等协作岗位）均可被派工与记工时；
+    跨项目全局作业岗位（管理员、总经理、采购、仓管、财务）无需重复加入成员即可参与；
+    生产/现场类任务在 workshop_open=True 时额外放行在职纯普通成员（车间装配/接线员），选中后自动入组。
+    此判定仅用于项目内指派校验，不扩大原岗位的接口访问权限。
+    """
+    if not getattr(user, 'is_active', False):
+        return False
+    if project.manager_id == user.pk:
+        return True
+    members = getattr(project, '_prefetched_objects_cache', {}).get('members')
+    in_members = (
+        any(member.pk == user.pk for member in members)
+        if members is not None
+        else project.members.filter(pk=user.pk).exists()
+    )
+    if in_members:
+        return True
+    if has_role(user, GLOBAL_PROJECT_ROLES & OPERATION_ROLES):
+        return True
+    return workshop_open and is_workshop_member(user)
+
+
+def participant(project, user, key='assignee', *, workshop_open=False):
     """校验被指派人是否属于该项目。
 
     直接冒泡 require_project 的「无权访问此项目」会让操作者以为是自己权限不足，
     实际被拒的是所选人员；这里按字段报错，说清是谁、该怎么办。
     """
-    if not project_allowed(user, project):
+    if not is_project_participant(project, user, workshop_open=workshop_open):
         raise ValidationError(
             {key: f'{user.display_name or user.username} 不是该项目的负责人或成员，请先在项目中加入此人再指派。'}
         )
     return user
 
 
-def assignee(project, value, key='assignee', missing='所选人员不存在或已停用，请重新选择。'):
+def assignee(
+    project,
+    value,
+    key='assignee',
+    missing='所选人员不存在或已停用，请重新选择。',
+    *,
+    workshop_open=False,
+):
     """单个被指派人（执行人、发货时的安装/验收负责人）：不存在或已停用按字段报 400，不是 404。"""
     person = User.objects.filter(pk=identity(value, key), is_active=True).first()
     if person is None:
         raise ValidationError({key: missing})
-    return participant(project, person, key)
+    return participant(project, person, key, workshop_open=workshop_open)
 
 
-def assigned_people(project, data, task=None):
+def assigned_people(project, data, task=None, *, workshop_open=False):
     if 'assignees' in data:
         if 'assignee' in data:
             raise ValidationError({'assignees': '请只提交多人执行人列表，不要同时提交旧版单执行人字段。'})
@@ -146,12 +209,23 @@ def assigned_people(project, data, task=None):
         if len(people) != len(ids):
             raise ValidationError({'assignees': '包含不存在或已停用的执行人，请重新选择。'})
         prefetch_related_objects([project], 'members')
-        return [participant(project, people[pk], 'assignees') for pk in ids]
+        return [participant(project, people[pk], 'assignees', workshop_open=workshop_open) for pk in ids]
     if 'assignee' in data or task is None:
-        return [assignee(project, data.get('assignee'))]
+        return [assignee(project, data.get('assignee'), workshop_open=workshop_open)]
     if not task.co_assignees.exists():
-        return [assignee(project, task.assignee_id, missing='原执行人已停用，请重新选择执行人。')]
-    return assigned_people(project, {'assignees': [person.pk for person in task.assigned_people()]})
+        return [
+            assignee(
+                project,
+                task.assignee_id,
+                missing='原执行人已停用，请重新选择执行人。',
+                workshop_open=workshop_open,
+            )
+        ]
+    return assigned_people(
+        project,
+        {'assignees': [person.pk for person in task.assigned_people()]},
+        workshop_open=workshop_open,
+    )
 
 
 def save_new_task(user, values):
@@ -159,6 +233,18 @@ def save_new_task(user, values):
     task = save(Task(**values), user)
     if additional:
         task.co_assignees.set(additional)
+    added = ensure_workshop_members(
+        task.project, task.assigned_people(), workshop_open=is_workshop_task(task.kind, task.discipline)
+    )
+    if added:
+        audit(
+            user,
+            'project.workshop_members',
+            task.project,
+            task=task.pk,
+            members=[person.pk for person in added],
+            reason='生产任务派工自动加入车间成员',
+        )
     notify_task(user, task, '新任务已分配', include_assignees=True)
     return task
 
@@ -628,12 +714,13 @@ def task_values(project, data):
     title = text(data, 'title', default='', maximum=150) or (definition['title'] if definition else '')
     if not title:
         raise ValidationError({'title': '自定义任务请填写任务名称，或选择里程碑节点。'})
-    people = assigned_people(project, data)
+    discipline = discipline_value(data, kind, milestone)
+    people = assigned_people(project, data, workshop_open=is_workshop_task(kind, discipline))
     return {
         'project': project,
         'kind': kind,
         'milestone': milestone,
-        'discipline': discipline_value(data, kind, milestone),
+        'discipline': discipline,
         'title': title,
         'description': text(
             data, 'description', default=definition['description'] if definition else '', maximum=20000
@@ -900,23 +987,53 @@ def reschedule_task(actor, key, task_id, data):
 
 
 MAX_TIME_RANGE_DAYS = 62
+MAX_TIME_BATCH_USERS = 50
+
+
+def _time_target_ids(user, data):
+    if 'users' in data:
+        if 'user' in data:
+            raise ValidationError({'users': '请只提交多人列表，不要同时提交单个人员字段。'})
+        values = data['users']
+        if not isinstance(values, list) or not 1 <= len(values) <= MAX_TIME_BATCH_USERS:
+            raise ValidationError({'users': f'请选择 1 至 {MAX_TIME_BATCH_USERS} 名人员。'})
+        ids = [identity(value, 'users') for value in values]
+        if len(set(ids)) != len(ids):
+            raise ValidationError({'users': '人员不能重复选择。'})
+        return ids, 'users'
+    return [identity(data.get('user', user.pk), 'user')], 'user'
 
 
 def record_time(user, project, task, data):
-    """登记一条工时（单独登记或完成任务时顺带登记共用）；调用方已锁定项目和任务。"""
+    """登记单人或多人批量工时（单独登记或完成任务时顺带登记共用）；调用方已锁定项目和任务。"""
     if task.milestone in AUTOMATIC:
         raise Conflict('此节点是业务汇总，请在具体执行任务登记工时，避免重复计费。')
-    person_id = identity(data.get('user', user.pk), 'user')
-    # Keep daily totals/rates serialized without blocking actor/audit FK KEY SHARE
-    # checks when two people record each other's time in different projects.
-    person = get_object_or_404(User.objects.select_for_update(no_key=True), pk=person_id, is_active=True)
+    person_ids, field_key = _time_target_ids(user, data)
+    split_mode = data.get('split_mode') or 'split'
+    if split_mode not in {'split', 'each'}:
+        raise ValidationError({'split_mode': '请选择“总工时按人数平摊（split）”或“每人各计（each）”。'})
+    # 按主键升序锁定人员，避免并发多人批量登记互相死锁，同时不阻塞审计外键检查。
+    people_map = {
+        person.pk: person
+        for person in User.objects.select_for_update(no_key=True)
+        .filter(pk__in=sorted(person_ids), is_active=True)
+        .order_by('pk')
+    }
+    if len(people_map) != len(person_ids):
+        if field_key == 'user':
+            get_object_or_404(User.objects.none())
+        raise ValidationError({'users': '包含不存在或已停用的人员，请重新选择。'})
+    people = [people_map[pk] for pk in person_ids]
     user.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
     require_project(user, project, ALL_ROLES)
     require_confirmation(user, task)
-    participant(project, person, 'user')
+    workshop_open = is_workshop_task(task.kind, task.discipline)
+    prefetch_related_objects([project], 'members')
+    for person in people:
+        participant(project, person, field_key, workshop_open=workshop_open)
     date = event_date(data)
     # 画图、安装、调试常连续做很多天：给了开始日期就把合计工时按天平均拆到开始至结束（date）的每一天，
-    # 每天仍各自校验 24 小时上限和锁账，成本按各天入账。
+    # 每天仍各自校验 24 小时上限和锁账，成本按各天及每人各自时薪入账。
     start = event_date(data, 'start_date') if data.get('start_date') not in (None, '') else date
     if start > date:
         raise ValidationError({'start_date': '开始日期不能晚于结束日期。'})
@@ -924,40 +1041,74 @@ def record_time(user, project, task, data):
     if days > MAX_TIME_RANGE_DAYS:
         raise ValidationError({'start_date': f'一次最多按 {MAX_TIME_RANGE_DAYS} 天拆分登记，请分段登记。'})
     hours = number(data.get('hours'), 'hours', positive=True)
-    cents = int((hours * 100).to_integral_value())
-    if cents < days:
-        raise ValidationError({'hours': f'合计工时至少为 {days * Decimal("0.01")} 小时（每天至少 0.01 小时）。'})
-    # 按分平均，余数逐天补 0.01，合计与填写值完全一致。
-    shares = [Decimal(cents // days + (1 if index < cents % days else 0)) / 100 for index in range(days)]
+    total_cents = int((hours * 100).to_integral_value())
+    n_people = len(people)
+    if split_mode == 'split':
+        if total_cents < n_people * days:
+            raise ValidationError(
+                {'hours': f'合计工时至少为 {n_people * days * Decimal("0.01")} 小时（每人每天至少 0.01 小时）。'}
+            )
+        # 按分先平摊到每人，再平摊到每天；余数逐份补 0.01，确保多人多天合计与填写值完全一致。
+        person_cents = [total_cents // n_people + (1 if idx < total_cents % n_people else 0) for idx in range(n_people)]
+        grand_total = hours
+    else:
+        if total_cents < days:
+            raise ValidationError({'hours': f'合计工时至少为 {days * Decimal("0.01")} 小时（每天至少 0.01 小时）。'})
+        person_cents = [total_cents] * n_people
+        grand_total = hours * n_people
     reason = text(data, 'reason', default='') or '登记工时'
     entries = []
-    for index, share in enumerate(shares):
-        when = start + timedelta(days=index)
-        recorded = TimeEntry.objects.filter(user=person, date=when).aggregate(total=Sum('hours'))['total'] or ZERO
-        if recorded + share > 24:
-            raise Conflict(f'同一人员每天的净工时不能超过 24 小时（{when.isoformat()} 已有 {recorded} 小时）。')
-        entry = save(
-            TimeEntry(
-                task=task,
-                user=person,
-                date=when,
-                hours=share,
-                hourly_cost=person.hourly_cost,
-                cost=rounded(share * person.hourly_cost),
-                # 工作内容选填，缺省记为动作名；更正、冲销工时仍须写明原因。
-                reason=reason,
-            ),
+    receipt = None
+    for person, p_cents in zip(people, person_cents, strict=True):
+        shares = [Decimal(p_cents // days + (1 if idx < p_cents % days else 0)) / 100 for idx in range(days)]
+        person_label = person.display_name or person.username
+        for idx, share in enumerate(shares):
+            when = start + timedelta(days=idx)
+            recorded = TimeEntry.objects.filter(user=person, date=when).aggregate(total=Sum('hours'))['total'] or ZERO
+            if recorded + share > 24:
+                raise Conflict(
+                    f'同一人员每天的净工时不能超过 24 小时（{person_label} {when.isoformat()} 已有 {recorded} 小时，本次将增 {share} 小时）。'
+                )
+            entry = save(
+                TimeEntry(
+                    task=task,
+                    user=person,
+                    date=when,
+                    hours=share,
+                    hourly_cost=person.hourly_cost,
+                    cost=rounded(share * person.hourly_cost),
+                    # 工作内容选填，缺省记为动作名；更正、冲销工时仍须写明原因。
+                    reason=reason,
+                ),
+                user,
+            )
+            receipt = audit(user, 'time.create', entry)
+            entries.append(entry)
+    added = ensure_workshop_members(project, people, workshop_open=workshop_open)
+    if added:
+        audit(
             user,
+            'project.workshop_members',
+            project,
+            task=task.pk,
+            members=[person.pk for person in added],
+            reason='生产任务登记工时自动加入车间成员',
         )
-        receipt = audit(user, 'time.create', entry)
-        entries.append(entry)
-    return {
-        **(receipt if days == 1 else {'id': entries[0].pk, 'entries': [entry.pk for entry in entries]}),
+    names = [person.display_name or person.username for person in people]
+    result = {
+        **(receipt if len(entries) == 1 else {'id': entries[0].pk, 'entries': [entry.pk for entry in entries]}),
         'task': task.pk,
-        'hours': str(hours),
+        'hours': str(grand_total),
         'date': date.isoformat() if days == 1 else f'{start.isoformat()} 至 {date.isoformat()}（{days} 天）',
-        'user_name': person.display_name or person.username,
+        'user_name': '、'.join(names),
     }
+    if n_people > 1:
+        result['people_count'] = n_people
+        result['split_mode'] = split_mode
+        result['per_person_hours'] = str(hours) if split_mode == 'each' else str(rounded(hours / n_people))
+    if added:
+        result['auto_added_members'] = [person.display_name or person.username for person in added]
+    return result
 
 
 def log_time(actor, key, task_id, data):
@@ -965,7 +1116,7 @@ def log_time(actor, key, task_id, data):
         require_confirmation(user, task)
 
     def execute(user, project, task):
-        fields(data, {'user', 'date', 'start_date', 'hours', 'reason'})
+        fields(data, {'user', 'users', 'split_mode', 'date', 'start_date', 'hours', 'reason'})
         if task.milestone in AUTOMATIC:
             raise Conflict('此节点是业务汇总，请在具体执行任务登记工时，避免重复计费。')
         state(task, {'open', 'done'})
@@ -1174,12 +1325,25 @@ def ship(actor, key, project_id, data):
             if deadlines[kind] and deadlines[kind] < date:
                 raise ValidationError({field: f'{label}不能早于发货日期 {date.isoformat()}，请重新选择或留空。'})
         # 未指定时由项目负责人承担；负责人已停用时提示在对应字段另选，而不是一句「未找到」。
-        installer, acceptor = (
-            assignee(project, data[key], key)
-            if key in data
-            else assignee(project, project.manager_id, key, missing=f'项目负责人已停用，请指定{label}。')
-            for key, label in [('installer', '安装人'), ('acceptor', '验收负责人')]
+        installer = (
+            assignee(project, data['installer'], 'installer', workshop_open=True)
+            if 'installer' in data
+            else assignee(project, project.manager_id, 'installer', missing='项目负责人已停用，请指定安装人。')
         )
+        acceptor = (
+            assignee(project, data['acceptor'], 'acceptor')
+            if 'acceptor' in data
+            else assignee(project, project.manager_id, 'acceptor', missing='项目负责人已停用，请指定验收负责人。')
+        )
+        added = ensure_workshop_members(project, [installer], workshop_open=True)
+        if added:
+            audit(
+                user,
+                'project.workshop_members',
+                project,
+                members=[person.pk for person in added],
+                reason='登记发货指派安装人自动加入车间成员',
+            )
         from .boss_approval import require_release
         from .delivery_ledger import serial_text
 
@@ -1332,6 +1496,7 @@ def service(actor, key, project_id, data):
         # Older clients can omit this field; the service date is the explicit compatibility default.
         # The repair deadline never determines when a customer payment becomes due.
         fee_due_date = (day(data, 'fee_due_date', optional=True) or date) if fee else None
+        service_assignee = assignee(project, data.get('assignee'), workshop_open=True)
         task = save(
             Task(
                 project=project,
@@ -1341,11 +1506,21 @@ def service(actor, key, project_id, data):
                 service_date=date,
                 title=text(data, 'title', maximum=150),
                 description=text(data, 'description', default='', maximum=20000),
-                assignee=assignee(project, data.get('assignee')),
+                assignee=service_assignee,
                 due_date=day(data, 'due_date', optional=True),
             ),
             user,
         )
+        added = ensure_workshop_members(project, [service_assignee], workshop_open=True)
+        if added:
+            audit(
+                user,
+                'project.workshop_members',
+                project,
+                task=task.pk,
+                members=[person.pk for person in added],
+                reason='登记售后派工自动加入车间成员',
+            )
         notify_task(user, task, '售后任务已分配')
         if fee:
             save(

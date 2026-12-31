@@ -43,7 +43,7 @@ class LogisticsExpenseView(ImportableMixin, PermissionMixin, viewsets.ViewSet):
 
     @action(detail=False, methods=['get'], url_path='bank-options')
     def bank_options(self, request):
-        return Response(logistics.bank_options(request.user))
+        return Response(logistics.bank_options(request.user, request.query_params))
 
     @action(detail=False, methods=['get'], throttle_classes=[ExportThrottle])
     def export(self, request):
@@ -60,6 +60,10 @@ class LogisticsExpenseView(ImportableMixin, PermissionMixin, viewsets.ViewSet):
     @action(detail=False, methods=['post'])
     def pay(self, request):
         return Response(logistics.pay(request.user, key(request), request.data))
+
+    @action(detail=False, methods=['post'], url_path='match-bank')
+    def match_bank(self, request):
+        return Response(logistics.match_bank(request.user, key(request), request.data))
 
     @action(detail=False, methods=['post'])
     def cancel(self, request):

@@ -5,6 +5,7 @@ from decimal import Decimal
 from django.test import TestCase
 from django.utils import timezone
 
+from apps.accounts.models import User
 from apps.business.models import Delivery, Entry, Task, TimeDraft, TimeEntry
 from apps.business.services.task_supervision import default_discipline
 from apps.business.tests.support import force_status
@@ -576,3 +577,191 @@ class ProductionResponsibilityTests(BusinessFixtures, TestCase):
             {'user': self.users['member'].pk, 'date': str(self.today), 'hours': '1', 'reason': '跨项目不可代记'},
             status=403,
         )
+
+    def test_multi_person_batch_time_and_workshop_auto_enrollment(self):
+        # 装配车间 3 名纯 member 员工未提前加入项目成员，生产经理可直接在生产任务批量记工并自动入组。
+        w1 = User.objects.create_user(
+            username='ws_wang',
+            password='x',
+            role='member',
+            display_name='王知鑫',
+            department='装配车间',
+            hourly_cost=Decimal('40.00'),
+        )
+        w2 = User.objects.create_user(
+            username='ws_zhao',
+            password='x',
+            role='member',
+            display_name='赵福民',
+            department='装配车间',
+            hourly_cost=Decimal('50.00'),
+        )
+        w3 = User.objects.create_user(
+            username='ws_li',
+            password='x',
+            role='member',
+            display_name='李鑫鑫',
+            department='装配车间',
+            hourly_cost=Decimal('60.00'),
+        )
+        directory = self.clients['production_manager'].get('/api/auth/directory/').data
+        self.assertEqual(next(row['department'] for row in directory if row['id'] == w1.pk), '装配车间')
+
+        # 非生产任务（设计）或非纯 member 角色（机械工程师/销售经理）未加入项目时仍严格拦截。
+        assembly = self.task('assembly')
+        design = self.task('design')
+        self.post(
+            'manager',
+            f'tasks/{design.pk}/time/',
+            {'users': [w1.pk], 'date': str(self.today), 'hours': '4', 'reason': '设计不可免加成员'},
+            status=400,
+        )
+        self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {
+                'users': [w1.pk, self.users['mechanical_engineer'].pk],
+                'date': str(self.today),
+                'hours': '8',
+                'reason': '未入组工程师不可免加成员',
+            },
+            status=400,
+        )
+        self.assertFalse(self.project.members.filter(pk=w1.pk).exists())
+
+        # 参数互斥/重复/非法分配方式/过小工时校验。
+        self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {'user': w1.pk, 'users': [w1.pk], 'date': str(self.today), 'hours': '4'},
+            status=400,
+        )
+        self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {'users': [w1.pk, w1.pk], 'date': str(self.today), 'hours': '4'},
+            status=400,
+        )
+        self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {'users': [w1.pk, w2.pk], 'split_mode': 'bad', 'date': str(self.today), 'hours': '4'},
+            status=400,
+        )
+        self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {'users': [w1.pk, w2.pk, w3.pk], 'split_mode': 'split', 'date': str(self.today), 'hours': '0.02'},
+            status=400,
+        )
+
+        # 3 人 4 天共 24 小时按人数平摊 -> 每人每天 2.00 小时，共 12 条，按各自时薪核算成本并自动加入项目成员。
+        start = self.today - timedelta(days=3)
+        res = self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {
+                'users': [w1.pk, w2.pk, w3.pk],
+                'split_mode': 'split',
+                'start_date': str(start),
+                'date': str(self.today),
+                'hours': '24',
+                'reason': '电柜接线与总装',
+            },
+        )
+        self.assertEqual(res['hours'], '24.00')
+        self.assertEqual(res['people_count'], 3)
+        self.assertEqual(res['split_mode'], 'split')
+        self.assertEqual(res['per_person_hours'], '8.00')
+        self.assertEqual(res['user_name'], '王知鑫、赵福民、李鑫鑫')
+        self.assertEqual(set(res['auto_added_members']), {'王知鑫', '赵福民', '李鑫鑫'})
+        self.assertEqual(len(res['entries']), 12)
+        entries = list(TimeEntry.objects.filter(task=assembly).order_by('user_id', 'date'))
+        self.assertEqual(len(entries), 12)
+        self.assertTrue(all(e.hours == Decimal('2.00') for e in entries))
+        self.assertEqual(sum(e.cost for e in entries), Decimal('1200.00'))
+        self.assertEqual(self.project.members.filter(pk__in=[w1.pk, w2.pk, w3.pk]).count(), 3)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                operation='project.workshop_members', resource=f'project:{self.project.pk}'
+            ).exists()
+        )
+
+        # each 模式：2 人各计 6 小时 -> 每人 6.00 小时，合计 12.00 小时；余数分摊：3 人分 10 小时 -> 3.34/3.33/3.33。
+        each_day = self.today - timedelta(days=5)
+        each_res = self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {
+                'users': [w1.pk, w2.pk],
+                'split_mode': 'each',
+                'date': str(each_day),
+                'hours': '6',
+                'reason': '单机调试',
+            },
+        )
+        self.assertEqual((each_res['hours'], each_res['per_person_hours']), ('12.00', '6.00'))
+        rem_day = self.today - timedelta(days=6)
+        self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {
+                'users': [w1.pk, w2.pk, w3.pk],
+                'split_mode': 'split',
+                'date': str(rem_day),
+                'hours': '10',
+                'reason': '余数校验',
+            },
+        )
+        self.assertEqual(
+            [TimeEntry.objects.get(task=assembly, user=u, date=rem_day).hours for u in (w1, w2, w3)],
+            [Decimal('3.34'), Decimal('3.33'), Decimal('3.33')],
+        )
+
+        # 任一人当天超出 24 小时 -> 整批原子回滚，不留半截工时，也不自动加入新车间成员。
+        w4 = User.objects.create_user(
+            username='ws_xiong',
+            password='x',
+            role='member',
+            display_name='熊永晶',
+            department='装配车间',
+            hourly_cost=Decimal('45.00'),
+        )
+        overflow_day = self.today - timedelta(days=7)
+        self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {'user': w1.pk, 'date': str(overflow_day), 'hours': '22', 'reason': '既有工时'},
+        )
+        before_count = TimeEntry.objects.count()
+        conflict = self.post(
+            'production_manager',
+            f'tasks/{assembly.pk}/time/',
+            {
+                'users': [w4.pk, w1.pk],
+                'split_mode': 'split',
+                'date': str(overflow_day),
+                'hours': '6',
+                'reason': '将致王知鑫超 24h',
+            },
+            status=409,
+        )
+        self.assertIn('王知鑫', str(conflict))
+        self.assertEqual(TimeEntry.objects.count(), before_count)
+        self.assertFalse(self.project.members.filter(pk=w4.pk).exists())
+
+        # 生产经理在新建/重新分配生产任务时同样可直接选未入组车间成员并自动入组。
+        created = self.post(
+            'production_manager',
+            'tasks/',
+            {
+                'project': self.project.pk,
+                'kind': 'assembly',
+                'title': '电柜接线派工',
+                'assignees': [self.production.pk, w4.pk],
+                'due_date': str(self.today),
+            },
+            status=201,
+        )
+        self.assertTrue(self.project.members.filter(pk=w4.pk).exists())
+        self.assertEqual(set(Task.objects.get(pk=created['id']).assigned_people()), {self.production, w4})

@@ -33,7 +33,14 @@ from .common import (
     state,
     text,
 )
-from .execution import assigned_people, pending_sale_checks, stage_cancel_block, task_action
+from .execution import (
+    assigned_people,
+    ensure_workshop_members,
+    is_workshop_task,
+    pending_sale_checks,
+    stage_cancel_block,
+    task_action,
+)
 from .finance import balance
 from .projects import project_customer, project_type
 from .rules import check, enforce
@@ -497,7 +504,7 @@ def change_task(actor, key, task_id, data, operation):
                     if task.started_date or task.time_entries.exists():
                         raise Conflict('已发货批次对应且已开工的任务不能调整交付批次。')
                 task.batch_no = new_batch
-            people = assigned_people(project, data)
+            people = assigned_people(project, data, workshop_open=is_workshop_task(task.kind, task.discipline))
             task.assignee = people[0]
             if 'due_date' in data:
                 task.due_date = day(data, 'due_date', optional=True)
@@ -536,7 +543,7 @@ def change_task(actor, key, task_id, data, operation):
                 .exists()
             ):
                 raise Conflict('该里程碑节点已重新创建了任务，不能再重开这条已取消的任务；请处理新任务或删除这条。')
-            people = assigned_people(project, data, task)
+            people = assigned_people(project, data, task, workshop_open=is_workshop_task(task.kind, task.discipline))
             task.assignee = people[0]
             if (
                 task.kind == 'acceptance'
@@ -560,6 +567,16 @@ def change_task(actor, key, task_id, data, operation):
         save(task, user)
         if people is not None:
             task.co_assignees.set(people[1:])
+            added = ensure_workshop_members(project, people, workshop_open=is_workshop_task(task.kind, task.discipline))
+            if added:
+                audit(
+                    user,
+                    'project.workshop_members',
+                    project,
+                    task=task.pk,
+                    members=[person.pk for person in added],
+                    reason='生产任务调整执行人自动加入车间成员',
+                )
         result = audit(
             user,
             f'task.{operation}',

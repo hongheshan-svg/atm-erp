@@ -488,6 +488,8 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
   }
   if (name === '修改采购') {
     const detail = await read(`${endpoint(resource)}${r.id}/`)
+    const origDue = String(detail.due_date || '')
+    const hasDivergedLineDue = (detail.lines || []).some((l: Row) => l.due_date && String(l.due_date) !== origDue)
     const supplierFields: Field[] = [
       { ...t('supplier_name', '当前供应商'), readonly: true, displayOnly: true },
     ]
@@ -499,7 +501,19 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
       title: name, subject: detail.code, path: `${endpoint(resource)}${r.id}/edit/`,
       fields: [
         ...supplierFields,
-        date('due_date', '交期'),
+        {
+          ...date('due_date', '交期'),
+          hint: '填写供应商确认的交货日期；修改整单交期时，原与整单交期一致的明细交期会自动同步，无需逐行重填。付款到期日按采购账期独立计算。',
+        },
+        ...(hasDivergedLineDue
+          ? [{
+              key: 'sync_line_due_dates',
+              label: '同步整单交期到全部明细',
+              type: 'boolean' as const,
+              optional: true,
+              hint: '当前存在明细交期与整单交期不一致的行；勾选后可将上方整单交期统一应用到全部明细。',
+            }]
+          : []),
         ...termFields(true).map(f => ({ ...f, ...(f.key === 'payment_days' ? { visibleWhen: (d: Row) => (d.payment_term || detail.payment_term) === 'custom' } : {}), label: f.key === 'payment_term' ? '采购账期' : f.label, optional: true, hint: f.key === 'payment_term' ? '草稿阶段可调整；月结＝每批合格收货当月月底＋天数。' : f.hint })),
         { ...date('payment_due_date', '付款到期日'), optional: true, initial: '', visibleWhen: (d: Row) => (d.payment_term || detail.payment_term) === 'manual', hint: '仅指定日期账期填写；现付/月结由实际收货自动计算。' },
         t('note', '说明', true),
@@ -519,24 +533,38 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
           compact: true,
         },
       ],
-      initial: { ...detail, lines: detail.lines.map((l: Row) => ({ ...l, due_date: l.due_date || detail.due_date, remark: l.remark || '', cost_reason: l.cost_reason || '' })) },
-      prepare: data => ({
-        ...(detail.supplier_editable && data.replacement_supplier ? { supplier: data.replacement_supplier } : {}),
-        due_date: data.due_date,
-        ...((data.payment_term || detail.payment_term) === 'manual' ? { payment_due_date: data.payment_due_date } : {}),
-        ...(data.payment_term ? { payment_term: data.payment_term } : {}),
-        ...(data.payment_days !== undefined && data.payment_days !== '' && data.payment_days !== null ? { payment_days: data.payment_days } : {}),
-        note: data.note,
-        warranty_months: data.warranty_months,
-        reason: data.reason,
-        ...(data.over_bom_reason ? { over_bom_reason: data.over_bom_reason } : {}),
-        expected_updated_at: detail.updated_at,
-        lines: (data.lines || []).map((l: Row) => (
-          l.id
-            ? { id: l.id, quantity: l.quantity, unit_price: l.unit_price, due_date: l.due_date || data.due_date, remark: l.remark || '', cost_reason: l.cost_reason || '' }
-            : { item: l.item, quantity: l.quantity, unit_price: l.unit_price, ...(l.due_date ? { due_date: l.due_date } : {}), ...(l.remark ? { remark: l.remark } : {}), ...(l.cost_reason ? { cost_reason: l.cost_reason } : {}) }
-        )),
-      }),
+      initial: {
+        ...detail,
+        ...(hasDivergedLineDue ? { sync_line_due_dates: false } : {}),
+        lines: detail.lines.map((l: Row) => ({ ...l, due_date: l.due_date || detail.due_date, remark: l.remark || '', cost_reason: l.cost_reason || '' })),
+      },
+      prepare: data => {
+        const headerChanged = Boolean(data.due_date) && String(data.due_date) !== origDue
+        const syncAll = Boolean(data.sync_line_due_dates)
+        const resolveLineDue = (l: Row) => {
+          if (syncAll) return data.due_date
+          const cur = String(l.due_date || '')
+          if (!cur || (headerChanged && cur === origDue)) return data.due_date
+          return cur
+        }
+        return {
+          ...(detail.supplier_editable && data.replacement_supplier ? { supplier: data.replacement_supplier } : {}),
+          due_date: data.due_date,
+          ...((data.payment_term || detail.payment_term) === 'manual' ? { payment_due_date: data.payment_due_date } : {}),
+          ...(data.payment_term ? { payment_term: data.payment_term } : {}),
+          ...(data.payment_days !== undefined && data.payment_days !== '' && data.payment_days !== null ? { payment_days: data.payment_days } : {}),
+          note: data.note,
+          warranty_months: data.warranty_months,
+          reason: data.reason,
+          ...(data.over_bom_reason ? { over_bom_reason: data.over_bom_reason } : {}),
+          expected_updated_at: detail.updated_at,
+          lines: (data.lines || []).map((l: Row) => (
+            l.id
+              ? { id: l.id, quantity: l.quantity, unit_price: l.unit_price, due_date: resolveLineDue(l), remark: l.remark || '', cost_reason: l.cost_reason || '' }
+              : { item: l.item, quantity: l.quantity, unit_price: l.unit_price, ...(l.due_date ? { due_date: syncAll ? data.due_date : l.due_date } : {}), ...(l.remark ? { remark: l.remark } : {}), ...(l.cost_reason ? { cost_reason: l.cost_reason } : {}) }
+          )),
+        }
+      },
     }
   }
   if (name === '批准采购') {

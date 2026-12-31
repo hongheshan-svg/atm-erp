@@ -270,6 +270,7 @@ class DirectoryView(PermissionMixin, APIView):
                     'username': u.username,
                     'role': role(u),
                     'roles': sorted(roles(u)),
+                    'department': u.department or '',
                 }
                 for u in User.objects.filter(is_active=True)
             ]

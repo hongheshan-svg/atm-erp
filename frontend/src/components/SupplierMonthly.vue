@@ -218,11 +218,23 @@ function confirm() {
   const ids = chosen.value.map(row => row.purchase)
   const report = ids.length ? { ...data.value!, totals: pickedTotals.value } : data.value!
   if (!report || String(report.supplier) !== String(supplier.value) || report.month !== month.value) return
+  const closing = String(report.totals.closing)
+  const formula = `${ids.length ? `所选 ${ids.length} 张采购单` : '本月'}系统按上期结余自动计算：上期结余（期初）${money(report.totals.opening)} ＋ 本期收货 ${money(report.totals.received)} － 本期退货 ${money(report.totals.returned)} － 本期净付款 ${money(report.totals.paid)} ＝ 期末余额 ${money(closing)} 元。`
   command.value = { title: '确认供应商月度对账', submitLabel: '确认月度对账', draftScope: `supplier:${report.supplier}:${report.kind}:${report.month}:${ids.join('-') || 'all'}`, path: '/business/reconciliations/supplier-monthly/',
     subject: `${supplierName.value || report.supplier} · ${report.kind_label} · ${report.month}${pickedTitle.value}`,
-    fields: [{ key: 'counterparty_balance', label: '供应商确认的期末余额' }, { key: 'reason', label: '核对依据与说明', type: 'textarea', optional: true, placeholder: '选填；不填按「月结确认」记录' }],
+    fields: [
+      {
+        key: 'counterparty_balance',
+        label: '供应商确认的期末余额',
+        initial: closing,
+        numeric: { scale: 2, signed: true },
+        hint: '系统已根据「上期结余（期初）＋ 本期收货 － 本期退货 － 本期净付款」自动生成期末余额；核对无误可直接确认，若对方账单金额不同请先核查原收退货或付款记录。',
+      },
+      { key: 'reason', label: '核对依据与说明', type: 'textarea', optional: true, placeholder: '选填；不填按「月结确认」记录' },
+    ],
+    initial: { counterparty_balance: closing },
     prepare: values => ({ ...values, supplier: report.supplier, kind: report.kind, month: report.month, expected_snapshot: report.snapshot_hash, ...(ids.length ? { purchases: ids } : {}) }),
-    notice: { type: missing(report.totals) ? 'warning' : 'info', text: `${ids.length ? `所选采购单期末合计 ${money(report.totals.closing)} 元，仅确认这些单据。` : ''}${missing(report.totals) ? `还有 ${money(report.totals.uninvoiced)} 元没有收到发票，请核对见票付款规则。` : ''}按原收退货与付款核对。差异为零时，按各原应付当前可结算金额生成已确认对账单，作为付款依据；不新增款项或付款。负余额和未收货预付继续从原应付处理。` },
+    notice: { type: missing(report.totals) ? 'warning' : 'info', text: `${formula}${ids.length ? '仅确认所选单据。' : ''}${missing(report.totals) ? `还有 ${money(report.totals.uninvoiced)} 元没有收到发票，请核对见票付款规则。` : ''}差异为零时，按各原应付当前可结算金额生成已确认对账单，作为付款依据；不新增款项或付款。负余额和未收货预付继续从原应付处理。` },
   }
 }
 function paid(result: Row) {
