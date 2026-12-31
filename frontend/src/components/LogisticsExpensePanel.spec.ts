@@ -11,14 +11,14 @@ vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn(), download: vi.fn(), all
 
 const PATH = '/business/logistics-expenses/'
 const sampleList = {
-  count: 2,
+  count: 4,
   page: 1,
   page_size: 20,
-  total_amount: '100.00',
+  total_amount: '9103.00',
   pm_review_amount: '40.00',
   approved_amount: '60.00',
-  paid_amount: '0.00',
-  carriers: ['顺丰速运'],
+  paid_amount: '9003.00',
+  carriers: ['顺丰速运', '深圳市鑫宇勋物流有限公司'],
   results: [
     {
       id: 1,
@@ -41,6 +41,8 @@ const sampleList = {
       created_by_name: '采购甲',
       reviewed_by_name: '',
       paid_by_name: '',
+      bank_matched: false,
+      bank_label: '',
     },
     {
       id: 2,
@@ -64,6 +66,58 @@ const sampleList = {
       reviewed_by_name: '采购经理',
       reviewed_at: '2026-12-12T10:00:00Z',
       paid_by_name: '',
+      bank_matched: false,
+      bank_label: '',
+    },
+    {
+      id: 3,
+      kind: 'freight',
+      kind_label: '物流货运',
+      ship_date: '2026-07-24',
+      billing_month: '2026-07',
+      carrier: '深圳市鑫宇勋物流有限公司',
+      waybill_no: '',
+      project: 7,
+      project_code: 'ATM2601',
+      project_name: '自动装配线',
+      scope_label: 'ATM2601 · 自动装配线',
+      amount: '8800.00',
+      description: '整车运费',
+      note: '',
+      status: 'paid',
+      status_label: '已付款入账',
+      created_by: 5,
+      created_by_name: '采购甲',
+      reviewed_by_name: '采购经理',
+      paid_by_name: '黄泽曼',
+      paid_at: '2026-12-31T05:57:00Z',
+      bank_matched: false,
+      bank_label: '',
+    },
+    {
+      id: 4,
+      kind: 'courier',
+      kind_label: '快递费',
+      ship_date: '2026-01-31',
+      billing_month: '2026-01',
+      carrier: '顺丰速运',
+      waybill_no: '',
+      project: null,
+      project_code: '',
+      project_name: '',
+      scope_label: '公司公共（未指定项目）',
+      amount: '203.00',
+      description: '小配件',
+      note: '',
+      status: 'paid',
+      status_label: '已付款入账',
+      created_by: 5,
+      created_by_name: '采购甲',
+      reviewed_by_name: '采购经理',
+      paid_by_name: '黄泽曼',
+      paid_at: '2026-12-31T05:57:00Z',
+      bank_matched: true,
+      bank_label: '2026-02-10 · 顺丰速运 · ¥203.00 · SF-BANK-01',
     },
   ],
 }
@@ -130,16 +184,36 @@ it('采购经理可复核通过或退回待复核记录，财务可合并付款�
   await flushPromises()
   const payCmd = finW.getComponent(ActionDialog).props('command') as Command
   expect(payCmd.path).toBe(`${PATH}pay/`)
+  const bankField = payCmd.fields.find(f => f.key === 'bank_record')!
+  expect(bankField.remotePath).toBe(`${PATH}bank-options/`)
+  expect(bankField.remoteParams).toEqual({ carrier: '顺丰速运', amount: '60.00' })
   expect(payCmd.prepare!({ bank_record: 88, reason: '顺丰月结' })).toEqual({ ids: [2], bank_record: 88, reason: '顺丰月结' })
+
+  // 已付款未核销银行流水的记录显示待核销状态并提供「核销银行流水」按钮；已核销记录仅显示核销信息。
+  expect(finW.text()).toContain('银行流水待核销')
+  expect(finW.text()).toContain('银行已核销：2026-02-10 · 顺丰速运 · ¥203.00 · SF-BANK-01')
+  expect(btn(finW, '核销银行流水')).toHaveLength(1)
+  await btn(finW, '核销银行流水')[0]!.trigger('click')
+  const matchCmd = finW.getComponent(ActionDialog).props('command') as Command
+  expect(matchCmd.path).toBe(`${PATH}match-bank/`)
+  const matchBankField = matchCmd.fields.find(f => f.key === 'bank_record')!
+  expect(matchBankField.remotePath).toBe(`${PATH}bank-options/`)
+  expect(matchBankField.remoteParams).toEqual({ carrier: '深圳市鑫宇勋物流有限公司', amount: '8800.00' })
+  expect(matchCmd.prepare!({ bank_record: 851, reason: '补核销鑫宇勋运费' })).toEqual({
+    ids: [3],
+    bank_record: 851,
+    reason: '补核销鑫宇勋运费',
+  })
   finW.unmount()
 })
 
-it('纯管理员不可复核通过、退回或付款', async () => {
+it('纯管理员不可复核通过、退回、付款或核销银行流水', async () => {
   user.value = { id: 1, roles: ['admin'] }
   const w = mountPanel()
   await flushPromises()
   expect(btn(w, '复核通过')).toHaveLength(0)
   expect(btn(w, '退回')).toHaveLength(0)
   expect(btn(w, '付款')).toHaveLength(0)
+  expect(btn(w, '核销银行流水')).toHaveLength(0)
   w.unmount()
 })
