@@ -858,7 +858,7 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
             },
             status=201,
         )['id']
-        self.post('finance', f'reconciliations/{prepay_rec}/confirm/', {})
+        self.post('manager', f'reconciliations/{prepay_rec}/confirm/', {})
         rep2 = self.get('purchaser', PATH, params)
         self.post(
             'purchase_manager',
