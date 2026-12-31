@@ -306,7 +306,7 @@ def main():
                     archive.write(path, path.relative_to(task))
         (task / 'package.zip').chmod(0o644)  # Public fixture copied to the non-root container user.
         (task / 'docker-compose.yml').write_text(docker_compose((root / 'docker-compose.yml').read_text(),
-                                               'ghcr.io/hongheshan-svg/atm-erp@sha256:' + 'a' * 64))
+                                               'ghcr.io/jack-bashan/atm-erp@sha256:' + 'a' * 64))
         password = 'isolated-' + secrets.token_hex(16)
         values = {'LEAN_PROJECT_NAME': project, 'LEAN_IMAGE': args.image, 'LEAN_HTTP_PORT': str(args.port),
                   'LEAN_DB_PASSWORD': secrets.token_hex(32), 'LEAN_SECRET_KEY': secrets.token_hex(32),

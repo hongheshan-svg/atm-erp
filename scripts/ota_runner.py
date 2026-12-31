@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-REPO = 'hongheshan-svg/atm-erp'
+REPO = 'jack-bashan/atm-erp'
 PLATFORM = {'Darwin': 'macos', 'Linux': 'linux', 'Windows': 'windows'}.get(platform.system())
 LIMIT = 500_000_000
 # 失败原因直接展示在 ERP 升级面板上，异常类名对使用者没有意义，统一给出中文说明。

@@ -89,9 +89,9 @@ jobs:
           file: docker/app/Dockerfile
           platforms: linux/${{ matrix.arch }}
           push: true
-          tags: ghcr.io/hongheshan-svg/atm-erp:${{ needs.preflight.outputs.tag }}-${{ matrix.arch }}
+          tags: ghcr.io/jack-bashan/atm-erp:${{ needs.preflight.outputs.tag }}-${{ matrix.arch }}
           labels: |
-            org.opencontainers.image.source=https://github.com/hongheshan-svg/atm-erp
+            org.opencontainers.image.source=https://github.com/jack-bashan/atm-erp
             org.opencontainers.image.revision=${{ needs.preflight.outputs.commit }}
           # 只读 main 上 ci-cache.yml 预热的 app-image（amd64，合并后通常已构建同一 tree，各层全部命中）。
           # tag 触发的运行写入的缓存只对同一 tag 可见，下一个版本读不到，导出反而多花 amd64 约 25 秒、arm64 约 1 分钟。
@@ -104,9 +104,9 @@ jobs:
         shell: bash
         run: |
           mkdir images
-          image="ghcr.io/hongheshan-svg/atm-erp:$TAG-$ARCH"
-          docker pull "ghcr.io/hongheshan-svg/atm-erp@$DIGEST"
-          docker tag "ghcr.io/hongheshan-svg/atm-erp@$DIGEST" "$image"
+          image="ghcr.io/jack-bashan/atm-erp:$TAG-$ARCH"
+          docker pull "ghcr.io/jack-bashan/atm-erp@$DIGEST"
+          docker tag "ghcr.io/jack-bashan/atm-erp@$DIGEST" "$image"
           test "$(docker run --rm --entrypoint python "$image" -c 'from apps.core.version import VERSION; print(VERSION)')" = "${TAG#v}"
           docker save "$image" | gzip -1 > "images/$ARCH.tar.gz"
           # 先确认压缩流完整且是 docker save 归档，再记录 SHA256；否则损坏的镜像会带着“有效”校验值发布。

@@ -22,7 +22,7 @@ const manualMode = ref('docker')
 const restartTarget = ref('')
 const reloadCountdown = ref(0)
 let reloadTimer: ReturnType<typeof setInterval> | undefined
-const guideUrl = 'https://github.com/hongheshan-svg/atm-erp/blob/main/README.md#升级与备份'
+const guideUrl = 'https://github.com/jack-bashan/atm-erp/blob/main/README.md#升级与备份'
 function compareVersions(left: string, right: string) {
   if (![left, right].every(value => /^v?\d+\.\d+\.\d+$/.test(value))) return null
   const a = left.replace(/^v/, '').split('.').map(Number)

@@ -32,7 +32,7 @@ docker compose up -d
 在空目录下载并解压，再按上方步骤配置和启动；不要覆盖已有配置：
 
 ```bash
-curl -fL https://github.com/hongheshan-svg/atm-erp/releases/download/{{TAG}}/atm-erp-{{TAG}}-linux-docker.zip -o atm-erp-{{TAG}}-linux-docker.zip && unzip atm-erp-{{TAG}}-linux-docker.zip
+curl -fL https://github.com/jack-bashan/atm-erp/releases/download/{{TAG}}/atm-erp-{{TAG}}-linux-docker.zip -o atm-erp-{{TAG}}-linux-docker.zip && unzip atm-erp-{{TAG}}-linux-docker.zip
 ```
 
 安装后默认访问 `http://127.0.0.1:8080/erp/`，用户名 `admin`，初始密码为 `.env` 的 `LEAN_ADMIN_PASSWORD`，首次向导要求修改。已有 `.env.lean` 的部署显式使用 `--env-file .env.lean`，不要新建配置替代。新版 Docker up 后默认接入容器内网页升级，无需宿主机执行器或 docker.sock；须保留 lean_runtime 卷。兼容范围、恢复及原生 Linux systemd 安装见 README。
@@ -47,5 +47,5 @@ curl -fL https://github.com/hongheshan-svg/atm-erp/releases/download/{{TAG}}/atm
 
 ## 📚 Documentation
 
-- [GitHub Repository](https://github.com/hongheshan-svg/atm-erp)
-- [Installation Guide](https://github.com/hongheshan-svg/atm-erp/blob/{{TAG}}/README.md)
+- [GitHub Repository](https://github.com/jack-bashan/atm-erp)
+- [Installation Guide](https://github.com/jack-bashan/atm-erp/blob/{{TAG}}/README.md)

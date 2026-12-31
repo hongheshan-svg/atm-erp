@@ -3,7 +3,7 @@ import json
 import subprocess
 from pathlib import Path
 
-REPO = 'ghcr.io/hongheshan-svg/atm-erp'
+REPO = 'ghcr.io/jack-bashan/atm-erp'
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()

@@ -9,7 +9,7 @@ test('管理员从左上角查看版本，已是最新版本时不能升级', as
     delete state.check_error
     await route.fulfill({
       response,
-      json: { ...state, available: false, release: { version: `v${state.current}`, name: `v${state.current}`, notes: '当前版本说明', published_at: '', url: 'https://github.com/hongheshan-svg/atm-erp/releases', assets: [] } },
+      json: { ...state, available: false, release: { version: `v${state.current}`, name: `v${state.current}`, notes: '当前版本说明', published_at: '', url: 'https://github.com/jack-bashan/atm-erp/releases', assets: [] } },
     })
   })
   if (info.project.name === 'mobile') await page.getByRole('button', { name: '菜单', exact: true }).click()

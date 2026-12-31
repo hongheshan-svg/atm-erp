@@ -96,7 +96,7 @@ def main():
         # Remove it to prove the upgrade imports the published bytes, not a cached image.
         command(['docker', 'image', 'rm', project + ':prebuilt'])
         (stage / 'INSTALL-MANIFEST.json').write_text(json.dumps({'version': 'v9.0.0', 'mode': 'docker', 'platform': ota.PLATFORM,
-            'docker_image': 'ghcr.io/hongheshan-svg/atm-erp@sha256:' + 'a' * 64,
+            'docker_image': 'ghcr.io/jack-bashan/atm-erp@sha256:' + 'a' * 64,
             'docker_archives': {arch: {'sha256': ota.file_hash(compressed), 'image_id': image_id}}}))
         archive = task / 'fixture.zip'
         with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:

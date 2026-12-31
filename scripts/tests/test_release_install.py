@@ -218,7 +218,7 @@ class ReleaseInstallTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], ['docker', 'pull', self.data['docker_image']])
 
     def test_mutable_or_foreign_image_is_rejected(self):
-        for image in ('ghcr.io/hongheshan-svg/atm-erp:latest', 'ghcr.io/other/erp@sha256:' + 'a' * 64):
+        for image in ('ghcr.io/jack-bashan/atm-erp:latest', 'ghcr.io/other/erp@sha256:' + 'a' * 64):
             self.data['docker_image'] = image
             self.save()
             with self.assertRaises(ValueError):

@@ -2,7 +2,7 @@
 
 面向约 50 人非标自动化公司，以项目串联销售、采购、交付和收付款。
 
-[下载最新版本及版本说明](https://github.com/hongheshan-svg/atm-erp/releases/latest) · [历史版本](https://github.com/hongheshan-svg/atm-erp/releases)（当前版本以发布页为准，本页不写固定版本号）
+[下载最新版本及版本说明](https://github.com/jack-bashan/atm-erp/releases/latest) · [历史版本](https://github.com/jack-bashan/atm-erp/releases)（当前版本以发布页为准，本页不写固定版本号）
 
 [系统概览](#系统概览) · [安装](#安装) · [首次启用](#首次启用) · [日常使用](#日常使用) · [升级与备份](#升级与备份) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
 
@@ -32,7 +32,7 @@
 | **Docker（推荐）** | 三平台快速部署，由 Compose 管理应用和数据服务 | Docker Engine / Docker Desktop、Compose v2、Linux 容器模式 |
 | 原生 | 已有数据库及 Redis，由运维管理运行环境 | Python 3.11（3.11.3 及以上）、Nginx、PostgreSQL 15、Redis 7 |
 
-在[发布页面](https://github.com/hongheshan-svg/atm-erp/releases/latest)的 **Assets** 下载 `atm-erp-v版本号-平台-方式.zip`。平台为 `macos` / `linux` / `windows`，方式为 `docker` / `native`，每版共 6 个安装包。请选择对应附件，GitHub 自动生成的 **Source code** 压缩包不等同于安装包。
+在[发布页面](https://github.com/jack-bashan/atm-erp/releases/latest)的 **Assets** 下载 `atm-erp-v版本号-平台-方式.zip`。平台为 `macos` / `linux` / `windows`，方式为 `docker` / `native`，每版共 6 个安装包。请选择对应附件，GitHub 自动生成的 **Source code** 压缩包不等同于安装包。
 
 这些是正式安装包，包含源码和预构建前端。Docker 包携带预构建镜像归档，并在 Compose 中固定该版本的多架构镜像摘要；原生包携带预编译 wheelhouse。包内 `INSTALL-MANIFEST.json` 记录来源。以下直接 Compose 入口适用于包含 `.env.example` 和固定摘要的新版安装包；v1.8.8 及之前的包仍按各自说明使用安装器。
 
@@ -302,7 +302,7 @@ Docker 可继续使用版本源码中的 `scripts/backup.py`；原生 PostgreSQL
 
 ### GitHub CI 与发布
 
-进入 [GitHub Actions](https://github.com/hongheshan-svg/atm-erp/actions)，选择工作流后点击 **Run workflow**（需登录有权限的账号）。Fast checks 与 Browser validation 是可复用子流程，没有独立的 Run workflow 入口，只能经 Lean ERP CI 运行：
+进入 [GitHub Actions](https://github.com/jack-bashan/atm-erp/actions)，选择工作流后点击 **Run workflow**（需登录有权限的账号）。Fast checks 与 Browser validation 是可复用子流程，没有独立的 Run workflow 入口，只能经 Lean ERP CI 运行：
 
 | 工作流 | 手动运行内容 |
 | --- | --- |

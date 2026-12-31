@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-REPOSITORY = 'ghcr.io/hongheshan-svg/atm-erp'
+REPOSITORY = 'ghcr.io/jack-bashan/atm-erp'
 
 
 def manifest(root):

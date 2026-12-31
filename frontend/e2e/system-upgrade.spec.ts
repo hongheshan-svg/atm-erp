@@ -77,7 +77,7 @@ test('容器 OTA 下载、等待重启、确认和重连展示一致', async ({ 
 // UI-state tests: all API calls are intercepted; no real upgrade or business write.
 test('升级界面：版本说明、失败重试、历史记录与移动端布局', async ({ page }, info) => {
   let checkFailed = false
-  const release = { version: 'v1.8.9', notes: '升级模块改进\n保留备份及版本校验。', published_at: '2026-09-20T08:00:00Z', url: 'https://github.com/hongheshan-svg/atm-erp/releases/tag/v1.8.9' }
+  const release = { version: 'v1.8.9', notes: '升级模块改进\n保留备份及版本校验。', published_at: '2026-09-20T08:00:00Z', url: 'https://github.com/jack-bashan/atm-erp/releases/tag/v1.8.9' }
   await page.addInitScript(() => localStorage.setItem('access_token', 'isolated-ui-fixture'))
   await page.route(`${new URL(process.env.E2E_BASE_URL!).origin}/api/**`, async route => {
     const url = new URL(route.request().url())

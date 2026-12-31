@@ -42,7 +42,7 @@ def verify(folder, tag, commit):
             if mode := manifest.get('mode'):
                 if mode == 'docker':
                     if not re.fullmatch(
-                        r'ghcr\.io/hongheshan-svg/atm-erp@sha256:[a-f0-9]{64}', manifest.get('docker_image', '')
+                        r'ghcr\.io/jack-bashan/atm-erp@sha256:[a-f0-9]{64}', manifest.get('docker_image', '')
                     ):
                         raise ValueError('Docker 发布必须锁定 CI 构建的镜像')
                     if set(manifest.get('docker_archives', {})) != {'amd64', 'arm64'}:
