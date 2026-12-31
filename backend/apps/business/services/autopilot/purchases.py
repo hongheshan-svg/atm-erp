@@ -1,4 +1,4 @@
-"""采购自动提交和批准：价格有依据、数量不超缺口、预算和限额以内的小额采购。"""
+"""采购自动批准：仅对员工人工核对并手动提交的、价格有依据、数量不超缺口、预算和限额以内的小额采购自动批准。"""
 
 from datetime import timedelta
 from decimal import Decimal
@@ -10,7 +10,7 @@ from apps.core.models import AuditLog
 from apps.core.periods import mutation_lock
 from apps.core.permissions import BUSINESS_PURCHASE_APPROVERS, project_allowed
 
-from ...models import AgentSuggestion, AutoRecord, Project, PurchaseLine, PurchaseOrder
+from ...models import AutoRecord, Project, PurchaseLine, PurchaseOrder
 from .. import supply
 from ..boss_approval import purchase_line
 from ..budgets import analysis
@@ -19,17 +19,6 @@ from ..procurement_rules import active_agreements, second_approval_line
 from .base import Option, Rule, child_key, note, options_of, reason_of, sweep
 
 BOUGHT = ['approved', 'partial', 'received']
-
-
-def _assistant_drafts(since):
-    """采购助手生成的草稿；人自己建的草稿由人提交。"""
-    rows = AgentSuggestion.objects.filter(
-        agent='purchasing',
-        kind__in=['order_shortage', 'restock'],
-        status__in=['auto', 'adopted'],
-        handled_at__gte=since,
-    ).values_list('result', flat=True)
-    return {order['id'] for result in rows for order in result.get('orders', [])}
 
 
 def _price_problem(purchase, line, agreements):
@@ -68,7 +57,7 @@ def _spent_today(setting, supplier_id):
     return sum((Decimal(data['amount']) for data in rows), ZERO)
 
 
-def problem(setting, purchase, options, *, assistant):
+def problem(setting, purchase, options):
     """为什么不能自动批准；可以时返回空串。"""
     approver, amount = setting.actor, supply.total(purchase)
     if purchase.project.status not in {'active', 'delivering', 'warranty'}:
@@ -101,21 +90,19 @@ def problem(setting, purchase, options, *, assistant):
         if found:
             return found
     if purchase.project.is_stock_pool:
-        # 备库没有 BOM 可对照数量，只认助手按安全库存算出来的。
-        if not assistant:
-            return '备库采购要人核对数量'
-    else:
-        warnings = supply.bom_review(purchase)['bom_warnings']
-        if warnings:
-            return '；'.join(warnings)
-        if analysis(purchase.project, amount)['over_budget']:
-            return '超出项目预算'
-        if approver.pk in supply.review_budget_adjusters(purchase, amount):
-            return '批准人在提交后调整过项目预算'
+        # 备库没有 BOM 可对照数量，必须由人审批核对。
+        return '备库采购要人核对数量'
+    warnings = supply.bom_review(purchase)['bom_warnings']
+    if warnings:
+        return '；'.join(warnings)
+    if analysis(purchase.project, amount)['over_budget']:
+        return '超出项目预算'
+    if approver.pk in supply.review_budget_adjusters(purchase, amount):
+        return '批准人在提交后调整过项目预算'
     return ''
 
 
-def _handle(setting, pk, options, assistant):
+def _handle(setting, pk, options):
     key, title, link = f'purchase:{pk}', '', f'/purchases?focus={pk}'
     try:
         with transaction.atomic():
@@ -124,24 +111,12 @@ def _handle(setting, pk, options, assistant):
             Project.objects.select_for_update().get(pk=found.project_id)
             purchase = PurchaseOrder.objects.select_for_update().get(pk=pk)
             title = f'{purchase.code} {purchase.supplier.name}'
-            if purchase.status not in {'draft', 'submitted'}:
+            if purchase.status != 'submitted':
                 return False
-            drafted = purchase.status == 'draft'
-            if drafted:
-                creator = purchase.created_by
-                if creator is None or not creator.is_active:
-                    why = '建单人已停用'
-                elif supply.purchase_trail([purchase])[pk]['returned']:
-                    why = '被退回过，要人修改后重新提交'
-                else:
-                    why = problem(setting, purchase, options, assistant=assistant)
-            else:
-                why = problem(setting, purchase, options, assistant=assistant)
+            why = problem(setting, purchase, options)
             if why:
-                note(setting, key, title, f'没有自动{"提交" if drafted else "批准"}：{why}。', done=False, link=link)
+                note(setting, key, title, f'没有自动批准：{why}。', done=False, link=link)
                 return False
-            if drafted:
-                supply.submit(creator, child_key('submit', pk), pk, {}, notify=False)
             amount = supply.total(purchase)
             supply.approve(
                 setting.actor,
@@ -153,7 +128,7 @@ def _handle(setting, pk, options, assistant):
                 setting,
                 key,
                 title,
-                f'已自动{"提交并" if drafted else ""}批准，{amount:.2f} 元。',
+                f'已自动批准，{amount:.2f} 元。',
                 done=True,
                 link=link,
                 data={'purchase': pk, 'supplier': purchase.supplier_id, 'amount': str(amount)},
@@ -166,20 +141,18 @@ def _handle(setting, pk, options, assistant):
 
 def run(setting):
     options = options_of(setting, RULE)
-    assistant = _assistant_drafts(setting.since)
     submitted = {
         int(resource.partition(':')[2])
         for resource in AuditLog.objects.filter(operation='purchase.submit', created_at__gte=setting.since).values_list(
             'resource', flat=True
         )
     }
-    # 自动批准过又被反审、退回的不再自动办。
+    # 自动批准过又被反审、退回的不再自动办；草稿（含采购助手生成的草稿）一律不自动提交，必须人工核对后提交。
     finished = set(AutoRecord.objects.filter(rule=setting.name, done=True).values_list('data__purchase', flat=True))
-    waiting = list(
-        PurchaseOrder.objects.filter(pk__in=submitted, status='submitted').values_list('pk', flat=True)
-    ) + list(PurchaseOrder.objects.filter(pk__in=assistant, status='draft').values_list('pk', flat=True))
-    waiting = sorted(set(waiting) - finished)
-    approved = sum(_handle(setting, pk, options, pk in assistant) for pk in waiting)
+    waiting = sorted(
+        set(PurchaseOrder.objects.filter(pk__in=submitted, status='submitted').values_list('pk', flat=True)) - finished
+    )
+    approved = sum(_handle(setting, pk, options) for pk in waiting)
     sweep(setting, [f'purchase:{pk}' for pk in waiting])
     if approved:
         _send_letters()
@@ -204,8 +177,8 @@ def approved_since(days):
 RULE = Rule(
     name='purchase',
     label='小额采购自动批准',
-    brief='限额以内、价格不高于以往的采购单，自动批准',
-    about='采购助手生成的草稿自动提交并批准，员工提交的自动批准。要同时满足：单价不高于这家的协议价或上次采购价、数量不超 BOM 缺口、不超项目预算、不是第一次合作的供应商、在下面的限额以内。批准后由采购助手把订单发给供应商。',
+    brief='员工提交的限额以内、价格不高于以往的采购单，自动批准',
+    about='仅对员工人工核对并手动提交的小额采购单自动批准；草稿（含采购助手生成的草稿）不会自动提交或批准。要同时满足：单价不高于这家的协议价或上次采购价、数量不超 BOM 缺口、不超项目预算、不是第一次合作的供应商、在下面的限额以内。批准后由采购助手把订单发给供应商。',
     actor_label='以谁的名义批准',
     roles=frozenset(BUSINESS_PURCHASE_APPROVERS),
     run=run,

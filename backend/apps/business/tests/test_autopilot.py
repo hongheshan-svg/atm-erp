@@ -210,7 +210,7 @@ class PurchaseTests(RuleFixtures, AgentFixtures, TestCase):
         purchase.refresh_from_db()
         self.assertEqual(purchase.status, 'draft')
 
-    def test_shortage_goes_from_draft_to_letter_without_a_person(self):
+    def test_assistant_draft_requires_human_submit_before_auto_approve_and_letter(self):
         configure_mail()
         self.supplier.email = 'sales@supplier.example.com'
         self.supplier.save()
@@ -219,8 +219,18 @@ class PurchaseTests(RuleFixtures, AgentFixtures, TestCase):
         with FakeMail() as box:
             with self.captureOnCommitCallbacks(execute=True):
                 self.check('purchaser')
+            # 采购助手不再自动建采购草稿，须人工确认
+            self.assertFalse(PurchaseOrder.objects.filter(project=self.project).exists())
+            row = self.suggestion('order_shortage')
+            self.act(row, 'confirm')
             purchase = PurchaseOrder.objects.get(project=self.project)
             self.assertEqual(purchase.status, 'draft')
+            # 自动办理规则绝不自动提交草稿
+            self.run_rules()
+            purchase.refresh_from_db()
+            self.assertEqual(purchase.status, 'draft')
+            # 人工核对并提交后，满足条件的小额单自动批准并自动发单
+            self.post('purchaser', f'purchases/{purchase.pk}/submit/')
             self.run_rules()
             purchase.refresh_from_db()
             self.assertEqual(purchase.status, 'approved')

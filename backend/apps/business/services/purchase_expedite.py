@@ -262,21 +262,50 @@ def record_expedite(actor, key, purchase_id, data):
 
 
 def _latest_prices(item_ids):
-    """批量查询每个物料最近一次已批/收货采购单价。"""
+    """批量查询每个物料的历史已批/收货供应商及各自最近采购单价（按最近下单倒序去重）。"""
     if not item_ids:
         return {}
     prices = {}
-    for item_id, unit_price, sup_name in (
+    for item_id, unit_price, sup_id, sup_name, order_date in (
         PurchaseLine.objects.filter(
             item_id__in=list(item_ids),
+            unit_price__gt=0,
             purchase__is_deleted=False,
             purchase__status__in=['approved', 'partial', 'received'],
+            purchase__supplier__is_active=True,
+            purchase__supplier__kind__in=['supplier', 'both'],
         )
         .order_by('-purchase__order_date', '-purchase__created_at', '-pk')
-        .values_list('item_id', 'unit_price', 'purchase__supplier__name')
+        .values_list(
+            'item_id',
+            'unit_price',
+            'purchase__supplier_id',
+            'purchase__supplier__name',
+            'purchase__order_date',
+        )
     ):
-        if item_id not in prices:
-            prices[item_id] = {'price': price_text(unit_price), 'supplier_name': sup_name}
+        entry = prices.setdefault(
+            item_id,
+            {
+                'price': price_text(unit_price),
+                'supplier': sup_id,
+                'supplier_name': sup_name,
+                'seen_suppliers': set(),
+                'history_suppliers': [],
+            },
+        )
+        if sup_id not in entry['seen_suppliers']:
+            entry['seen_suppliers'].add(sup_id)
+            entry['history_suppliers'].append(
+                {
+                    'supplier': sup_id,
+                    'supplier_name': sup_name,
+                    'unit_price': price_text(unit_price),
+                    'last_order_date': order_date.isoformat() if order_date else None,
+                }
+            )
+    for entry in prices.values():
+        entry.pop('seen_suppliers', None)
     return prices
 
 
@@ -382,6 +411,8 @@ def consolidated_demand(user, params):
             for (_sup, agr_item), agr in agreements.items()
             if agr_item == item_id
         ]
+        history_suppliers = last['history_suppliers'] if last else []
+        supplier_ids = {agr['supplier'] for agr in item_agreements} | {row['supplier'] for row in history_suppliers}
         items_out.append(
             {
                 **entry,
@@ -389,6 +420,9 @@ def consolidated_demand(user, params):
                 'project_count': proj_count,
                 'last_price': last['price'] if last else None,
                 'last_supplier': last['supplier_name'] if last else '',
+                'last_supplier_id': last['supplier'] if last else None,
+                'history_suppliers': history_suppliers,
+                'multi_supplier': len(supplier_ids) >= 2,
                 'agreements': item_agreements,
             }
         )
@@ -406,7 +440,11 @@ def consolidated_demand(user, params):
 
 
 def batch_create(actor, key, data):
-    """跨项目合单采购：同一事务内锁住全部涉及项目，按项目原子生成采购草稿并输出合并发单清单。"""
+    """跨项目缺料批量生单（合单可选）：同一事务内锁住全部涉及项目，按项目与供应商原子生成采购草稿。
+
+    - consolidate=True（合单模式）：仅允许同一供应商，同型号或任意明细存在不同供应商时拒绝合单；生成合单批次与合并发单清单。
+    - consolidate=False（分别独立建单）：允许不同物料或同型号不同行分别指定不同供应商，按 (项目, 供应商) 独立生成采购草稿，不打合单标记。
+    """
     if not isinstance(data, dict):
         raise ValidationError('请求体必须为 JSON 对象。')
 
@@ -418,6 +456,7 @@ def batch_create(actor, key, data):
             data,
             {
                 'supplier',
+                'consolidate',
                 'due_date',
                 'payment_due_date',
                 'payment_term',
@@ -427,11 +466,16 @@ def batch_create(actor, key, data):
                 'lines',
             },
         )
-        supplier = lookup(Partner, data.get('supplier'), 'supplier', is_active=True, kind__in=['supplier', 'both'])
+        consolidate = data.get('consolidate', True)
+        if not isinstance(consolidate, bool):
+            raise ValidationError({'consolidate': '必须为布尔值。'})
+        raw_top_supplier = data.get('supplier')
+        top_supplier = (
+            lookup(Partner, raw_top_supplier, 'supplier', is_active=True, kind__in=['supplier', 'both'])
+            if raw_top_supplier not in (None, '')
+            else None
+        )
         due_date = day(data, 'due_date')
-        agreed = terms(data, supplier)
-        if agreed['payment_term'] != 'manual' and data.get('payment_due_date'):
-            raise ValidationError({'payment_due_date': '自动账期按实际收货计算，请清空指定付款日期。'})
         payment_due = day(data, 'payment_due_date') if data.get('payment_due_date') else None
         warranty_months = integer(data, 'warranty_months', 12, minimum=1, maximum=120)
         base_note = text(data, 'note', default='', maximum=400)
@@ -440,26 +484,37 @@ def batch_create(actor, key, data):
         if not isinstance(raw_lines, list) or not raw_lines:
             raise ValidationError({'lines': '请至少勾选一条待采购的 BOM 明细。'})
         if len(raw_lines) > MAX_BATCH_LINES:
-            raise ValidationError({'lines': f'单次合单最多包含 {MAX_BATCH_LINES} 条明细。'})
+            raise ValidationError({'lines': f'单次最多包含 {MAX_BATCH_LINES} 条明细。'})
 
         grouped = {}
         seen_bom = set()
+        suppliers_by_item = {}
+        all_supplier_ids = set()
         for idx, row in enumerate(raw_lines):
             if not isinstance(row, dict):
                 raise ValidationError({'lines': {idx: '明细格式不正确。'}})
-            fields(row, {'project', 'item', 'bom_line', 'quantity', 'unit_price', 'due_date'})
+            fields(row, {'project', 'item', 'bom_line', 'quantity', 'unit_price', 'due_date', 'supplier'})
             proj_id = identity(row.get('project'), 'project')
             item_id = identity(row.get('item'), 'item')
             if row.get('bom_line') is None:
-                raise ValidationError({'lines': {idx: {'bom_line': '跨项目合单必须关联具体 BOM 行。'}}})
+                raise ValidationError({'lines': {idx: {'bom_line': '批量缺料下单必须关联具体 BOM 行。'}}})
             bom_id = identity(row.get('bom_line'), 'bom_line')
             if bom_id in seen_bom:
                 raise ValidationError({'lines': {idx: '同一 BOM 行不能重复提交。'}})
             seen_bom.add(bom_id)
+            raw_line_sup = row.get('supplier')
+            if raw_line_sup not in (None, ''):
+                line_sup_id = identity(raw_line_sup, 'supplier')
+            elif top_supplier is not None:
+                line_sup_id = top_supplier.pk
+            else:
+                raise ValidationError({'lines': {idx: {'supplier': '请为该明细选择供应商。'}}})
+            suppliers_by_item.setdefault(item_id, set()).add(line_sup_id)
+            all_supplier_ids.add(line_sup_id)
             qty = number(row.get('quantity'), 'quantity', 3, positive=True)
             price = purchase_price(row.get('unit_price'))
             line_due = day(row, 'due_date') if row.get('due_date') else None
-            grouped.setdefault(proj_id, []).append(
+            grouped.setdefault((proj_id, line_sup_id), []).append(
                 {
                     'item': item_id,
                     'bom_line': bom_id,
@@ -469,7 +524,35 @@ def batch_create(actor, key, data):
                 }
             )
 
-        sorted_project_ids = sorted(grouped.keys())
+        if consolidate:
+            if any(len(sids) > 1 for sids in suppliers_by_item.values()):
+                raise ValidationError(
+                    {
+                        'lines': '同型号物料选择了不同供应商，不能合单；请取消勾选「合并为同一合单」改为分别独立建单，或统一供应商。'
+                    }
+                )
+            if len(all_supplier_ids) > 1 or (top_supplier is not None and all_supplier_ids != {top_supplier.pk}):
+                raise ValidationError(
+                    {
+                        'supplier': '合单采购只允许选择同一家供应商，不同供应商不能合单；请取消勾选「合并为同一合单」改为分别独立建单。'
+                    }
+                )
+
+        suppliers_map = {
+            p.pk: p
+            for p in Partner.objects.filter(pk__in=all_supplier_ids, is_active=True, kind__in=['supplier', 'both'])
+        }
+        if len(suppliers_map) != len(all_supplier_ids):
+            raise ValidationError({'supplier': '部分所选供应商不存在、已停用或不是供应商，请刷新后重试。'})
+
+        agreed_by_sup = {}
+        for sid, sup_obj in suppliers_map.items():
+            agreed = terms(data, sup_obj)
+            if agreed['payment_term'] != 'manual' and payment_due:
+                raise ValidationError({'payment_due_date': '自动账期按实际收货计算，请清空指定付款日期。'})
+            agreed_by_sup[sid] = agreed
+
+        sorted_project_ids = sorted({pid for pid, _ in grouped})
         locked_projects = {
             p.pk: p for p in Project.objects.select_for_update().filter(pk__in=sorted_project_ids).order_by('pk')
         }
@@ -478,31 +561,39 @@ def batch_create(actor, key, data):
         for pid in sorted_project_ids:
             require_project(user, locked_projects[pid], PURCHASERS)
 
-        batch_ref = f'HB-{timezone.localdate().strftime("%Y%m%d")}-{key[:6].upper()}'
-        note_text = f'[合单 {batch_ref}] {base_note}'.strip() if base_note else f'[合单 {batch_ref}]'
+        batch_ref = f'HB-{timezone.localdate().strftime("%Y%m%d")}-{key[:6].upper()}' if consolidate else ''
+        if consolidate:
+            note_text = f'[合单 {batch_ref}] {base_note}'.strip() if base_note else f'[合单 {batch_ref}]'
+        else:
+            note_text = base_note
 
         orders_out = []
         consolidated = {}
         grand_total = ZERO
         created_orders = []
 
-        for pid in sorted_project_ids:
+        for pid, sid in sorted(grouped.keys()):
             project = locked_projects[pid]
+            agreed = agreed_by_sup[sid]
             po_payload = {
                 'project': pid,
-                'supplier': supplier.pk,
+                'supplier': sid,
                 'due_date': due_date.isoformat(),
                 'payment_term': agreed['payment_term'],
                 'payment_days': agreed['payment_days'],
                 'warranty_months': warranty_months,
                 'note': note_text,
                 'from_demand': True,
-                'lines': grouped[pid],
+                'lines': grouped[(pid, sid)],
                 **({'payment_due_date': payment_due.isoformat()} if payment_due else {}),
             }
             created = supply.build_purchase(user, project, po_payload)
             ids = [row['id'] for row in created.get('split', [created])]
-            made = PurchaseOrder.objects.filter(pk__in=ids).select_related('project').prefetch_related('lines__item')
+            made = (
+                PurchaseOrder.objects.filter(pk__in=ids)
+                .select_related('project', 'supplier')
+                .prefetch_related('lines__item')
+            )
             created_orders.extend(made.order_by('pk'))
         for po in created_orders:
             po_total = supply.total(po)
@@ -516,37 +607,40 @@ def batch_create(actor, key, data):
                     'project': po.project_id,
                     'project_code': po.project.code,
                     'project_name': po.project.name,
+                    'supplier': po.supplier_id,
+                    'supplier_name': po.supplier.name,
                     'due_date': po.due_date.isoformat() if po.due_date else None,
                     'line_count': po.lines.count(),
                     'total_amount': f'{po_total:.2f}',
                 }
             )
-            for line in po.lines.all():
-                ckey = (line.item_id, price_text(line.unit_price))
-                bucket = consolidated.setdefault(
-                    ckey,
-                    {
-                        'item': line.item_id,
-                        'item_code': line.item.code,
-                        'item_name': line.item.name,
-                        'specification': line.item.specification,
-                        'brand': line.item.brand,
-                        'unit': line.item.unit,
-                        'unit_price': price_text(line.unit_price),
-                        'total_quantity': ZERO,
-                        'subtotal': ZERO,
-                        'projects': [],
-                    },
-                )
-                bucket['total_quantity'] += line.quantity
-                bucket['subtotal'] += rounded(line.quantity * line.unit_price)
-                bucket['projects'].append(
-                    {
-                        'project_code': po.project.code,
-                        'purchase_code': po.code,
-                        'quantity': str(line.quantity),
-                    }
-                )
+            if consolidate:
+                for line in po.lines.all():
+                    ckey = (line.item_id, price_text(line.unit_price))
+                    bucket = consolidated.setdefault(
+                        ckey,
+                        {
+                            'item': line.item_id,
+                            'item_code': line.item.code,
+                            'item_name': line.item.name,
+                            'specification': line.item.specification,
+                            'brand': line.item.brand,
+                            'unit': line.item.unit,
+                            'unit_price': price_text(line.unit_price),
+                            'total_quantity': ZERO,
+                            'subtotal': ZERO,
+                            'projects': [],
+                        },
+                    )
+                    bucket['total_quantity'] += line.quantity
+                    bucket['subtotal'] += rounded(line.quantity * line.unit_price)
+                    bucket['projects'].append(
+                        {
+                            'project_code': po.project.code,
+                            'purchase_code': po.code,
+                            'quantity': str(line.quantity),
+                        }
+                    )
 
         consolidated_out = [
             {
@@ -556,15 +650,21 @@ def batch_create(actor, key, data):
             }
             for row in sorted(consolidated.values(), key=lambda r: (r['item_code'], r['unit_price']))
         ]
+        supplier_infos = [
+            {
+                'id': sup.pk,
+                'code': sup.code,
+                'name': sup.name,
+                'contact': sup.contact,
+                'phone': sup.phone,
+            }
+            for sup in sorted(suppliers_map.values(), key=lambda s: s.pk)
+        ]
         return {
+            'consolidated': consolidate,
             'batch_ref': batch_ref,
-            'supplier': {
-                'id': supplier.pk,
-                'code': supplier.code,
-                'name': supplier.name,
-                'contact': supplier.contact,
-                'phone': supplier.phone,
-            },
+            'supplier': supplier_infos[0] if len(supplier_infos) == 1 else None,
+            'suppliers': supplier_infos,
             'due_date': due_date.isoformat(),
             'order_count': len(orders_out),
             'grand_total': f'{grand_total:.2f}',

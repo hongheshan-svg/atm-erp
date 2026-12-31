@@ -410,15 +410,19 @@ def request_shortage_buy(user, words):
     if not rows:
         scope = f'{project.code} {project.name} ' if project else '当前权限范围内'
         return f'{scope}暂无待采购缺料。'
-    # 若指定了项目且有协议价或明确历史供应商，按主供应商打包出确认卡片。
+    # 若指定了项目且有唯一协议价或唯一历史供应商，按主供应商打包出确认卡片；同型号多家供应商绝不自动归为一家。
     grouped = {}
     missing_price = []
+    multi_supplier_rows = []
     today = timezone.localdate()
     for row in rows:
         agrs = row.get('agreements') or []
         sup_id, sup_name, unit_price = None, '', None
-        if agrs:
+        if len(agrs) == 1:
             sup_id, sup_name, unit_price = agrs[0]['supplier'], agrs[0]['supplier_name'], agrs[0]['unit_price']
+        elif len(agrs) > 1 or row.get('multi_supplier'):
+            multi_supplier_rows.append(row)
+            continue
         elif row.get('last_supplier') and row.get('last_price'):
             partner = Partner.objects.filter(
                 name=row['last_supplier'], is_active=True, kind__in=['supplier', 'both']
@@ -433,7 +437,12 @@ def request_shortage_buy(user, words):
         f'**{project.code + " " + project.name if project else "全部项目"}待采购缺料**（共 {len(rows)} 种物料）'
     ]
     for row in rows[:8]:
-        price_note = f'｜参考价 {row["last_price"]}' if row.get('last_price') else '｜暂无参考价'
+        if row.get('multi_supplier'):
+            price_note = '｜多家历史供应商（需人工选定）'
+        elif row.get('last_price'):
+            price_note = f'｜参考价 {row["last_price"]}'
+        else:
+            price_note = '｜暂无参考价'
         summary_lines.append(
             f'• {row["item_code"]} {row["item_name"]} 缺 {Decimal(row["total_shortage"]).normalize():f} {row["unit"]}{price_note}'
         )
@@ -463,9 +472,19 @@ def request_shortage_buy(user, words):
             )
         if payload_lines:
             card_lines.append(f'预计金额：¥ {est_total:.2f}')
+            if multi_supplier_rows:
+                card_lines.append(
+                    f'另有 {len(multi_supplier_rows)} 种同型号存在多家供应商（不自动合单），请到网页端分别选定供应商下单。'
+                )
             if missing_price:
                 card_lines.append(f'另有 {len(missing_price)} 种缺料尚无协议价/历史价，请到网页补全供应商后下单。')
-            data = {'supplier': sup_id, 'due_date': due, 'note': '企业微信按缺料一键建草稿', 'lines': payload_lines}
+            data = {
+                'supplier': sup_id,
+                'consolidate': False,
+                'due_date': due,
+                'note': '企业微信按缺料一键建草稿',
+                'lines': payload_lines,
+            }
             offer(
                 user,
                 'buyshort',
@@ -474,13 +493,17 @@ def request_shortage_buy(user, words):
                 '\n'.join(card_lines),
                 buttons=[['ok', '生成采购草稿', 1], ['no', '先不建', 2]],
                 payload={'supplier_name': sup_name, 'data': data},
-                link='/purchases?section=demand',
+                link='/purchases?section=consolidate',
                 again=True,
             )
-            summary_lines.append('已按协议价/历史供应商整理采购草稿卡片，核对后点“生成采购草稿”。')
+            summary_lines.append('已按唯一协议价/历史供应商整理采购草稿卡片，核对后点“生成采购草稿”。')
+    elif multi_supplier_rows:
+        summary_lines.append(
+            f'上述 {len(multi_supplier_rows)} 种物料存在多家历史供应商，同型号不同供应商不能自动合单，请到[缺料采购页](/purchases?section=consolidate)分别选定供应商下单。'
+        )
     else:
         summary_lines.append(
-            '上述物料暂无协议价或历史供应商，请到[缺料合单页](/purchases?section=demand)选供应商下单。'
+            '上述物料暂无协议价或历史供应商，请到[缺料采购页](/purchases?section=consolidate)选供应商下单。'
         )
     return '\n'.join(summary_lines)
 

@@ -18,7 +18,7 @@ from ..autopilot.purchases import approved_since
 from ..common import price_text
 from ..inventory import low_stocks
 from ..procurement_rules import active_agreements
-from ..purchase_expedite import MAX_BATCH_LINES, batch_create, expedite_board, record_expedite
+from ..purchase_expedite import MAX_BATCH_LINES, expedite_board, record_expedite
 from ..supply import create_purchase, draft_owner_allowed, purchase_trail
 from ..workbench import shortage_projects
 from .base import Agent, Suggestion
@@ -26,6 +26,7 @@ from .desk import Desk
 
 FOLLOWED_DAYS = 3  # 这几天内跟进过的订单不再催
 STALE_DRAFT_DAYS = 3
+STALE_DEMAND_DAYS = 30  # 需求日期早于这么多天的多为历史补录或常备耗材，不自动按上次供应商生成下单建议
 LETTER_DAYS = 6  # 自动批准后几天内还没发出订单的继续发
 NO_BASIS = '没有协议价，也没有可参照的历史采购'
 
@@ -41,33 +42,47 @@ def _line_set(rows):
 
 
 def _price_basis(item_ids):
-    """{物料ID: (供应商, 单价, 依据) 或 只有原因的字符串}。"""
+    """{物料ID: (供应商, 单价, 依据) 或 只有原因的字符串}。
+
+    同型号存在多家有效协议价或多家历史成交供应商时，一律返回说明文字交由人工选择，不自动归为其中一家。
+    """
     agreements = {}
     for (_, item_id), row in active_agreements(item_ids).items():
         if row.supplier.is_active and row.supplier.kind in ('supplier', 'both'):
             agreements.setdefault(item_id, []).append(row)
-    last = {}
+    history = {}
     for line in (
         PurchaseLine.objects.filter(
             item_id__in=item_ids,
             unit_price__gt=0,
             purchase__is_deleted=False,
             purchase__status__in=['approved', 'partial', 'received'],
+            purchase__supplier__is_active=True,
+            purchase__supplier__kind__in=['supplier', 'both'],
         )
         .select_related('purchase__supplier')
         .order_by('item_id', '-purchase__order_date', '-purchase_id', '-pk')
-        .distinct('item_id')
     ):
-        last[line.item_id] = line
+        bucket = history.setdefault(line.item_id, {})
+        if line.purchase.supplier_id not in bucket:
+            bucket[line.purchase.supplier_id] = line
     result = {}
     for item_id in item_ids:
         rows = agreements.get(item_id, [])
-        line = last.get(item_id)
+        hist_lines = list(history.get(item_id, {}).values())
         if len(rows) == 1:
             result[item_id] = (rows[0].supplier, price_text(rows[0].unit_price), '有效协议价')
         elif rows:
             result[item_id] = f'有 {len(rows)} 家供应商的协议价，需要你选一家'
-        elif line and line.purchase.supplier.is_active and line.purchase.supplier.kind in ('supplier', 'both'):
+        elif len(hist_lines) > 1:
+            names = '、'.join(ln.purchase.supplier.name for ln in hist_lines[:3])
+            if len(hist_lines) > 3:
+                names += ' 等'
+            result[item_id] = (
+                f'历史向 {len(hist_lines)} 家供应商采购过（{names}），同型号不同供应商不能自动合单，需要你选定供应商和单价'
+            )
+        elif len(hist_lines) == 1:
+            line = hist_lines[0]
             result[item_id] = (
                 line.purchase.supplier,
                 price_text(line.unit_price),
@@ -124,10 +139,14 @@ def _shortages(user, today, desk):
         ).select_related('inquiry')
     }
     buyer = _buyers(desk, {project.pk for project, _ in due}, set(basis))
+    stale_cutoff = (today - timedelta(days=STALE_DEMAND_DAYS)).isoformat()
     orders, manual, unpriced = {}, {}, {}
     for project, row in due:
         found, kind = basis[row['item']], kinds[row['item']]
-        if found == NO_BASIS and (project.pk, row['item']) not in asked:
+        if row.get('required_date') and row['required_date'] < stale_cutoff:
+            why = f'需求日期早于 {STALE_DEMAND_DAYS} 天前（历史或常备耗材缺口），请人工核对后再下单'
+            manual.setdefault((project, kind), []).append((row, why))
+        elif found == NO_BASIS and (project.pk, row['item']) not in asked:
             unpriced.setdefault((project, kind), []).append(row)
         elif isinstance(found, str):
             code = asked.get((project.pk, row['item']))
@@ -452,17 +471,31 @@ def _dated(payload):
 
 
 def order_shortage(actor, key, payload):
-    """走批量下单服务生成草稿；缺口、协议和权限在那里重新校验。"""
+    """人工确认后按单个项目直接生成普通采购草稿，不走跨项目合单、不打 [合单] 标记。"""
     lines, latest = _dated(payload)
-    result = batch_create(
-        actor,
-        key,
-        {'supplier': payload['supplier'], 'due_date': latest, 'note': '采购助手按缺料生成', 'lines': lines},
-    )
-    codes = '、'.join(order['code'] for order in result['orders'])
+    project_ids = sorted({row['project'] for row in lines})
+    created_orders = []
+    for project_id in project_ids:
+        po_lines = [{k: v for k, v in row.items() if k != 'project'} for row in lines if row['project'] == project_id]
+        sub_key = key if len(project_ids) == 1 else hashlib.sha256(f'{key}:proj:{project_id}'.encode()).hexdigest()
+        result = create_purchase(
+            actor,
+            sub_key,
+            {
+                'project': project_id,
+                'supplier': payload['supplier'],
+                'due_date': latest,
+                'from_demand': True,
+                'note': '采购助手按缺料生成',
+                'lines': po_lines,
+            },
+        )
+        ids = [row['id'] for row in result.get('split', [result])]
+        created_orders.extend(PurchaseOrder.objects.filter(pk__in=ids).order_by('pk'))
+    codes = '、'.join(order.code for order in created_orders)
     return {
         'detail': f'已生成采购草稿 {codes}，请核对交期和账期后提交审批。',
-        'orders': [{'id': o['id'], 'code': o['code'], 'project': o['project']} for o in result['orders']],
+        'orders': [{'id': o.pk, 'code': o.code, 'project': o.project_id} for o in created_orders],
     }
 
 
@@ -498,7 +531,7 @@ def chased(actor, key, payload, detail):
 AGENT = Agent(
     name='purchasing',
     label='采购助手',
-    about='直接办：缺料和低库存生成采购草稿、没有价格依据的建询价单、给供应商发催货邮件；开了“小额采购自动批准”的，批准后把订单发给供应商。留给人：选供应商定价、提交和审批其余采购单。',
+    about='直接办：没有价格依据的建询价单、给供应商发催货邮件；开了“小额采购自动批准”的，员工提交并批准后把订单发给供应商。留给人：缺料与低库存由人核对供应商和单价后确认生成草稿（不自动建单、不同供应商不自动合单），并提交和审批其余采购单。',
     roles=('purchaser', 'standard_purchaser', 'custom_purchaser', 'purchase_manager'),
     by_purchase=True,
     kinds={
@@ -514,5 +547,6 @@ AGENT = Agent(
     },
     collect=collect,
     apply={'order_shortage': order_shortage, 'restock': restock, 'inquiry': start_inquiry},
+    manual_apply=frozenset({'order_shortage', 'restock'}),
     send={'chase': chased, 'order_letter': chased},
 )

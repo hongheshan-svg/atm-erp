@@ -39,6 +39,8 @@ class Agent:
     # 各管各的单据（有 manager 字段）：(user 或 None) -> 他看得到的或全部。没有的表示岗位内人人看得全，见 desk.py。
     scope: Callable | None = None
     apply: Mapping[str, Callable] = field(default_factory=dict)  # 类别 -> (actor, key, payload) -> dict；没有的只提醒
+    # 须人工在工作台点「确认」后才能执行的 apply 类别：后台自动巡查（auto=True）绝不自动执行。
+    manual_apply: frozenset[str] = frozenset()
     by_purchase: bool = False  # 事情按标准件、非标件分给对应的采购员
     # 要对外发的类别 -> 发出后的补记 (actor, key, payload, detail) 或 None。payload 写明 to、收件人和 subject。
     send: Mapping[str, Callable | None] = field(default_factory=dict)

@@ -62,16 +62,18 @@ class AutoTests(AgentFixtures, TestCase):
         for name, agent in registry.AGENTS.items():
             self.assertEqual(set(agent.kinds) - set(agent.apply) - set(agent.send), reminders[name])
 
-    def test_shortage_becomes_a_draft_once_and_is_never_submitted(self):
+    def test_shortage_only_reminds_until_human_confirms_and_is_never_auto_drafted(self):
         self.shortage()
         self.agreement()
         self.run_auto()
-        order = PurchaseOrder.objects.get()
+        # 采购助手不自动生成采购草稿，仅保留待确认提醒卡片。
+        self.assertFalse(PurchaseOrder.objects.exists())
+        row = self.suggestion('order_shortage')
+        self.assertEqual(row.status, 'open')
+        result = self.act(row, 'confirm')
+        order = PurchaseOrder.objects.get(pk=result['result']['orders'][0]['id'])
         self.assertEqual((order.status, order.created_by), ('draft', self.users['purchaser']))
-        view = self.mine()
-        self.assertEqual(view['items'], [])
-        self.assertIn(order.code, view['recent'][0]['detail'])
-        self.assertTrue(AuditLog.objects.filter(operation='agent.auto').exists())
+        self.assertNotIn('[合单', order.note)
         self.run_auto(enable=False)
         self.assertEqual(PurchaseOrder.objects.count(), 1)
 
@@ -215,10 +217,14 @@ class AutoTests(AgentFixtures, TestCase):
         self.assertIn('等报价后定标', str(self.suggestion('shortage_manual').facts))
         self.assertFalse(PurchaseOrder.objects.exists())
 
-    def test_low_stock_with_an_agreement_becomes_a_stock_draft(self):
+    def test_low_stock_with_an_agreement_requires_human_confirmation_to_draft(self):
         Item.objects.filter(pk=self.item.pk).update(safety_stock='8', lead_days=4)
         self.agreement()
         self.run_auto()
+        self.assertFalse(PurchaseOrder.objects.exists())
+        row = self.suggestion('restock')
+        self.assertEqual(row.status, 'open')
+        self.act(row, 'confirm')
         line = PurchaseLine.objects.select_related('purchase__project').get()
         self.assertTrue(line.purchase.project.is_stock_pool)
         self.assertEqual((line.purchase.status, line.quantity, line.due_date), ('draft', 8, self.today(4)))
@@ -300,18 +306,24 @@ class AutoTests(AgentFixtures, TestCase):
         self.assertFalse(AgentSuggestion.objects.exists())
 
     def test_one_failure_keeps_its_reason_and_does_not_stop_the_rest(self):
-        self.shortage()
-        self.agreement()
-        Item.objects.filter(pk=self.item.pk).update(safety_stock='8')
-        with patch('apps.business.services.agents.purchasing.batch_create', side_effect=RuntimeError('内部细节')):
+        proj1, _ = self.shortage()
+        proj2, _ = self.shortage(item=Item.objects.create(code='I-FAIL-2', name='垫片'))
+        called = []
+
+        def flaky(actor, key, payload):
+            called.append(payload['project'])
+            if payload['project'] == proj1.pk:
+                raise RuntimeError('内部细节')
+            return {'detail': '已建询价'}
+
+        with patch.dict(registry.AGENTS['purchasing'].apply, {'inquiry': flaky}):
             self.enable(auto=True)
-            agent = registry.AGENTS['purchasing']
-            self.assertIn('order_shortage', agent.apply)
             with self.captureOnCommitCallbacks(execute=True):
                 self.check()
-        row = self.suggestion('order_shortage')
-        self.assertEqual(row.result, {'blocked': '没有办成，请到原页面处理。'})
-        self.assertEqual(self.rows('restock')[0].status, 'auto')
+        rows = {row.payload['project']: row for row in self.rows('inquiry')}
+        self.assertEqual(rows[proj1.pk].status, 'open')
+        self.assertEqual(rows[proj1.pk].result, {'blocked': '没有办成，请到原页面处理。'})
+        self.assertEqual(rows[proj2.pk].status, 'auto')
 
     def test_handed_to_a_person_after_three_unsuccessful_reminders(self):
         self.enable(auto=True)
@@ -516,10 +528,9 @@ class AutoTests(AgentFixtures, TestCase):
 
     def test_matter_that_went_away_is_marked_solved(self):
         self.shortage()
-        self.agreement()
         self.run_auto()
         self.run_auto(enable=False)
-        self.assertTrue(self.rows('order_shortage')[0].result['solved'])
+        self.assertTrue(self.rows('inquiry')[0].result['solved'])
 
     def test_each_action_is_its_own_transaction(self):
         """几笔入账合在一个事务里会打乱加锁顺序；一笔失败也不影响别的。"""
@@ -532,13 +543,12 @@ class AutoTests(AgentFixtures, TestCase):
             return {'detail': '办了'}
 
         self.shortage()
-        self.agreement()
         self.enable('purchasing', 'purchaser', auto=True)
-        with patch.dict(registry.AGENTS['purchasing'].apply, {'order_shortage': action}):
+        with patch.dict(registry.AGENTS['purchasing'].apply, {'inquiry': action}):
             with self.captureOnCommitCallbacks() as callbacks:
                 runner.run('purchasing')
             self.assertEqual(seen, [])
             for callback in callbacks:
                 callback()
         self.assertEqual(len(seen), 1)
-        self.assertEqual(self.rows('order_shortage')[0].status, 'auto')
+        self.assertEqual(self.rows('inquiry')[0].status, 'auto')

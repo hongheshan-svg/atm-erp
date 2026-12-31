@@ -19,6 +19,7 @@ from apps.business.models import (
     Document,
     Entry,
     Item,
+    Partner,
     PartnerBankChange,
     Payment,
     PriceAgreement,
@@ -297,6 +298,34 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         before_count = PurchaseOrder.objects.count()
         self.press('purchaser', b_card, 'ok')
         self.assertEqual(PurchaseOrder.objects.count(), before_count + 1)
+        created_po = PurchaseOrder.objects.order_by('-pk').first()
+        self.assertNotIn('[合单', created_po.note)
+
+        # 5b) 同型号存在多家历史供应商（无唯一协议价）时，企业微信缺料下单不自动归为一家。
+        multi_item = Item.objects.create(code='M-MULTI-SUP', name='快插接头', part_type='standard', unit='PCS')
+        sup2 = Partner.objects.create(code='SUP-CHAT-2', name='守信自动化', kind='supplier')
+        other_proj = self.active_project()
+        for idx, (sup, price) in enumerate(((self.supplier, Decimal('2.00')), (sup2, Decimal('3.30'))), 1):
+            po_hist = PurchaseOrder.objects.create(
+                code=f'PO-MULTI-{idx}',
+                project=other_proj,
+                supplier=sup,
+                status='received',
+                order_date=self.today() - timedelta(days=idx),
+                due_date=self.today(),
+            )
+            PurchaseLine.objects.create(purchase=po_hist, item=multi_item, quantity=Decimal('10'), unit_price=price)
+        BOMLine.objects.create(
+            project=self.project,
+            item=multi_item,
+            quantity=Decimal('50'),
+            required_date=self.today() + timedelta(days=5),
+            created_by=self.users['manager'],
+            updated_by=self.users['manager'],
+        )
+        multi_reply = self.say('purchaser', f'{self.project.name} 缺料下单')
+        self.assertIn('多家历史供应商', multi_reply)
+        self.assertFalse(ChatItem.objects.filter(user=self.users['purchaser'], kind='buyshort', status='open').exists())
 
     def test_project_accept_service_start_task_and_close_via_wecom(self):
         # 1) 开始任务（由有确认权限的主管/项目经理登记）。
