@@ -4,7 +4,7 @@ import calendar
 import uuid
 from datetime import date
 
-from django.db.models import Count, F, Q, Sum
+from django.db.models import Count, F, Max, Q, Sum
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -149,7 +149,7 @@ def purchase_facts(month, supplier=None, kind=''):
                 'supplier': row['supplier'],
                 'kind': row['buy_kind'],
                 'project': row['project_key'],
-                **dict.fromkeys((*FACTS, *INVOICING, 'paid_outside'), ZERO),
+                **dict.fromkeys((*FACTS, *INVOICING, 'opening_outside', 'paid_outside'), ZERO),
                 'activity': 0,
             },
         )
@@ -178,9 +178,11 @@ def purchase_facts(month, supplier=None, kind=''):
         facts['activity'] += row['activity']
         if row['kind'] == 'receipt':
             facts['opening'] += row['value_before'] or ZERO
+            facts['opening_outside'] += row['value_before'] or ZERO
             facts['received'] += row['value_within'] or ZERO
             continue
         facts['opening'] -= row['credit_before'] or ZERO
+        facts['opening_outside'] -= row['credit_before'] or ZERO
         if row['kind'] == 'receipt_reversal':
             facts['received'] -= row['credit_within'] or ZERO
         else:
@@ -189,7 +191,8 @@ def purchase_facts(month, supplier=None, kind=''):
     delivered = {pk: facts['opening'] + facts['received'] - facts['returned'] for pk, facts in result.items()}
     before, within = Q(date__lt=start), Q(date__gte=start)
     # 冲销流水本身不带对账单，按被冲销的原付款归属。
-    authorized = Q(reconciliation__settlement_month=month) | Q(reversal_of__reconciliation__settlement_month=month)
+    # 凡按已确认月度对账单核销的付款（含银行回单日期早于对账月的预付核销）均属正常付款结果，不视作对账后变动。
+    authorized = Q(reconciliation__settlement_month__gt='') | Q(reversal_of__reconciliation__settlement_month__gt='')
     for row in (
         payments.order_by()
         .values(
@@ -200,6 +203,7 @@ def purchase_facts(month, supplier=None, kind=''):
         )
         .annotate(
             paid_before=Sum('amount', filter=before),
+            paid_before_authorized=Sum('amount', filter=before & authorized),
             paid_within=Sum('amount', filter=within),
             paid_authorized=Sum('amount', filter=within & authorized),
             activity=Count('pk', filter=within),
@@ -207,7 +211,10 @@ def purchase_facts(month, supplier=None, kind=''):
     ):
         facts = bucket(row)
         facts['activity'] += row['activity']
-        facts['opening'] -= row['paid_before'] or ZERO
+        paid_before = row['paid_before'] or ZERO
+        paid_before_auth = row['paid_before_authorized'] or ZERO
+        facts['opening'] -= paid_before
+        facts['opening_outside'] -= paid_before - paid_before_auth
         facts['paid'] += row['paid_within'] or ZERO
         facts['paid_outside'] += (row['paid_within'] or ZERO) - (row['paid_authorized'] or ZERO)
     invoiced = invoiced_totals(result)
@@ -261,9 +268,13 @@ def supplier_totals(purchases, group=lambda facts: facts['supplier']):
             continue
         total = result.setdefault(
             group(facts),
-            {**dict.fromkeys((*FACTS, *INVOICING, 'paid_outside'), ZERO), 'activity': 0, 'orders': 0},
+            {
+                **dict.fromkeys((*FACTS, *INVOICING, 'opening_outside', 'paid_outside'), ZERO),
+                'activity': 0,
+                'orders': 0,
+            },
         )
-        for key in (*FACTS, *INVOICING, 'paid_outside', 'activity'):
+        for key in (*FACTS, *INVOICING, 'opening_outside', 'paid_outside', 'activity'):
             total[key] += facts[key]
         total['orders'] += 1
     for total in result.values():
@@ -274,6 +285,20 @@ def supplier_totals(purchases, group=lambda facts: facts['supplier']):
 def check_hash(totals):
     """登记对账时核对页面上看到的金额是否仍是最新；不含每天变化的截至日期，也不含发票：先对账，后开票。"""
     return fingerprint({key: format(totals[key] if totals else ZERO, '.2f') for key in (*FACTS, 'paid_outside')})
+
+
+def _statement_unchanged(statement, totals):
+    if not totals:
+        return all(getattr(statement, k) == ZERO for k in ('opening', 'received', 'returned', 'paid_outside'))
+    # 按已确认月度对账单核销的早日期银行流水（如 3 月银行预付核销 4 月对账单）属正常付款，不视作期初变动；
+    # 同时兼容历史已按现金日期落库的 opening。
+    opening_ok = statement.opening in (totals['opening_outside'], totals['opening'])
+    return (
+        opening_ok
+        and statement.received == totals['received']
+        and statement.returned == totals['returned']
+        and statement.paid_outside == totals['paid_outside']
+    )
 
 
 def statement_state(statement, totals):
@@ -294,10 +319,7 @@ def statement_state(statement, totals):
             'check_reason': '',
             'checked_uninvoiced': None,
         }
-    unchanged = all(
-        getattr(statement, key) == (totals[key] if totals else ZERO)
-        for key in ('opening', 'received', 'returned', 'paid_outside')
-    )
+    unchanged = _statement_unchanged(statement, totals)
     # 发票在对账之后才开，登记、作废或重开都不改变已确认的金额。
     if statement.review_status == SupplierStatement.ReviewStatus.REJECTED:
         status = 'rejected'
@@ -330,15 +352,24 @@ def live_statements(month):
     return SupplierStatement.objects.filter(month=month, void_reason='').select_related('created_by', 'reviewed_by')
 
 
-def order_hash(row):
-    return fingerprint({k: format(row[k], '.2f') for k in ('opening', 'received', 'returned', 'paid_outside')})
+def order_hash(row, *, use_cash_opening=False):
+    opening_key = 'opening' if use_cash_opening else 'opening_outside'
+    return fingerprint(
+        {
+            'opening': format(row[opening_key], '.2f'),
+            'received': format(row['received'], '.2f'),
+            'returned': format(row['returned'], '.2f'),
+            'paid_outside': format(row['paid_outside'], '.2f'),
+        }
+    )
 
 
 def valid_orders(statement, facts):
     return {
         pk
         for pk, row in facts.items()
-        if any(row[k] for k in FACTS) and statement.order_checks.get(str(pk)) == order_hash(row)
+        if any(row[k] for k in FACTS)
+        and statement.order_checks.get(str(pk)) in (order_hash(row), order_hash(row, use_cash_opening=True))
     }
 
 
@@ -383,14 +414,173 @@ def _state(statement, own, both, facts, *, visible=None):
     return {**statement_state(statement, both), 'check_hash': check_hash(own), 'checked_uninvoiced': None}
 
 
+def _carried_statements(month, candidates):
+    """为「当月无收退货与付款、且当月尚未单独登记对账」的供应商，核验是否可自动沿用前期已复核通过的对账。
+
+    严格满足全部条件才沿用（避免遗漏任何补录、新增收退货或未经对账的付款）：
+    1. 存在早于本月的最新有效且已复核通过的 SupplierStatement（若为分批勾选对账，须覆盖当前全部未清采购单）；
+    2. 自该前期月末至本月末之间没有任何新的采购收货、退货或反审冲回；
+    3. 自该前期月末至本月末之间没有任何未经已确认对账单授权的付款；
+    4. 本月期初余额精确等于前期已核对期末余额减去期间已授权付款（防止事后倒填早期流水导致余额漂移）。
+    """
+    if not candidates:
+        return {}
+    _, end = bounds(month)
+    supplier_ids = {c[0] for c in candidates}
+    prev_by_key = {}
+    for st in (
+        SupplierStatement.objects.filter(
+            supplier_id__in=supplier_ids,
+            month__lt=month,
+            void_reason='',
+        )
+        .select_related('created_by', 'reviewed_by')
+        .order_by('-month', '-kind')
+    ):
+        prev_by_key.setdefault((st.supplier_id, st.kind), []).append(st)
+
+    picked = []
+    for supplier_id, kind, own, both, own_rows in candidates:
+        if not own or own['activity'] > 0:
+            continue
+        options = []
+        for k in (kind, ''):
+            options.extend(prev_by_key.get((supplier_id, k), ()))
+        if not options:
+            continue
+        # 优先取最近月份；同月优先取按类别对账的记录。若最近前期对账尚在待复核或已退回，不跳过它沿用更早月份。
+        options.sort(key=lambda st: (st.month, 1 if st.kind else 0), reverse=True)
+        prev = options[0]
+        if prev.review_status != SupplierStatement.ReviewStatus.APPROVED:
+            continue
+        if not prev.kind and (not both or both['activity'] > 0):
+            continue
+        if prev.order_checks:
+            open_keys = {str(pk) for pk, r in own_rows.items() if any(r[f] for f in FACTS)}
+            if not open_keys.issubset(prev.order_checks.keys()):
+                continue
+        picked.append((supplier_id, kind, own, both, prev, bounds(prev.month)[1]))
+
+    if not picked:
+        return {}
+
+    matched_suppliers = {item[0] for item in picked}
+    last_move = {}
+    last_move_all = {}
+    for row in (
+        StockMove.objects.filter(
+            purchase_line__purchase__entry__isnull=False,
+            purchase_line__purchase__supplier_id__in=matched_suppliers,
+            kind__in=['receipt', 'purchase_return', 'receipt_reversal'],
+        )
+        .annotate(day=Coalesce('received_date', TruncDate('created_at')))
+        .filter(day__lte=end)
+        .order_by()
+        .values(
+            supplier=F('purchase_line__purchase__supplier_id'),
+            buy_kind=F('purchase_line__purchase__kind'),
+        )
+        .annotate(last_day=Max('day'))
+    ):
+        key = (row['supplier'], row['buy_kind'])
+        last_move[key] = row['last_day']
+        prev_all = last_move_all.get(row['supplier'])
+        if prev_all is None or (row['last_day'] and row['last_day'] > prev_all):
+            last_move_all[row['supplier']] = row['last_day']
+
+    no_new_goods = []
+    for item in picked:
+        supplier_id, kind, own, both, prev, prev_end = item
+        latest = last_move.get((supplier_id, kind)) if prev.kind else last_move_all.get(supplier_id)
+        if latest is not None and latest > prev_end:
+            continue
+        no_new_goods.append(item)
+
+    if not no_new_goods:
+        return {}
+
+    min_prev_end = min(item[5] for item in no_new_goods)
+    pay_suppliers = {item[0] for item in no_new_goods}
+    payments_by_supplier = {}
+    for row in (
+        Payment.objects.filter(
+            entry__purchase__isnull=False,
+            entry__purchase__supplier_id__in=pay_suppliers,
+            date__gt=min_prev_end,
+            date__lte=end,
+        )
+        .order_by()
+        .values(
+            'date',
+            'amount',
+            supplier=F('entry__purchase__supplier_id'),
+            buy_kind=F('entry__purchase__kind'),
+            rec_status=F('reconciliation__status'),
+            rev_rec_status=F('reversal_of__reconciliation__status'),
+        )
+    ):
+        payments_by_supplier.setdefault(row['supplier'], []).append(row)
+
+    result = {}
+    for supplier_id, kind, own, both, prev, prev_end in no_new_goods:
+        auth_paid_after = ZERO
+        has_unauth = False
+        for pay in payments_by_supplier.get(supplier_id, ()):
+            if pay['date'] <= prev_end:
+                continue
+            if prev.kind and pay['buy_kind'] != kind:
+                continue
+            if pay['rec_status'] == 'confirmed' or pay['rev_rec_status'] == 'confirmed':
+                auth_paid_after += pay['amount']
+            else:
+                has_unauth = True
+                break
+        if has_unauth:
+            continue
+        ref_total = own if prev.kind else both
+        if ref_total is not None and ref_total['opening'] == prev.closing - auth_paid_after:
+            result[(supplier_id, kind)] = prev
+    return result
+
+
+def _carried_state(prev, own, own_rows=None, *, visible=None):
+    base = statement_state(prev, own)
+    result = {
+        **base,
+        'check_hash': check_hash(own),
+        'status': 'confirmed',
+        'status_label': STATEMENT_LABELS['confirmed'],
+        'carried_from': prev.month,
+        'checked_uninvoiced': None if not prev.kind or prev.uninvoiced is None else format(prev.uninvoiced, '.2f'),
+    }
+    if visible is not None and own_rows is not None:
+        result['checked_purchases'] = sorted(
+            pk for pk in visible if pk in own_rows and any(own_rows[pk][f] for f in FACTS)
+        )
+    return result
+
+
+def _carried_statement_for(supplier, month, kind):
+    facts = purchase_facts(month, supplier)
+    own_rows = {pk: row for pk, row in facts.items() if row['kind'] == kind}
+    own = supplier_totals(own_rows.values()).get(supplier)
+    both = supplier_totals(facts.values()).get(supplier)
+    return _carried_statements(month, [(supplier, kind, own, both, own_rows)]).get((supplier, kind))
+
+
 def statement_of(supplier, month, kind, *, visible=None):
     """一家供应商一类采购的对账状态；按全部项目判断，不受查看人项目范围影响。"""
     facts = purchase_facts(month, supplier)
     own_rows = {pk: row for pk, row in facts.items() if row['kind'] == kind}
     own = supplier_totals(own_rows.values()).get(supplier)
+    both = supplier_totals(facts.values()).get(supplier)
     # 倒序时按类别对的排在前面，分类以前合对的（类别为空）垫底。
     statement = live_statements(month).filter(supplier_id=supplier, kind__in=[kind, '']).order_by('-kind').first()
-    return _state(statement, own, supplier_totals(facts.values()).get(supplier), own_rows, visible=visible)
+    if statement is None and own and own['activity'] == 0:
+        carried = _carried_statements(month, [(supplier, kind, own, both, own_rows)]).get((supplier, kind))
+        if carried is not None:
+            return _carried_state(carried, own, own_rows, visible=visible)
+    return _state(statement, own, both, own_rows, visible=visible)
 
 
 def kinds_present(user, supplier, month):
@@ -469,6 +659,19 @@ def overview(user, month):
         )
     }
     statements = {(row.supplier_id, row.kind): row for row in live_statements(month)}
+    carry_candidates = [
+        (pk, kind, everything[pk, kind], both.get(pk), grouped[pk, kind])
+        for pk, kind in visible
+        if (statements.get((pk, kind)) or statements.get((pk, ''))) is None and everything[pk, kind]['activity'] == 0
+    ]
+    carried_map = _carried_statements(month, carry_candidates)
+
+    def _row_state(pk, kind):
+        stmt = statements.get((pk, kind)) or statements.get((pk, ''))
+        if stmt is None and (pk, kind) in carried_map:
+            return _carried_state(carried_map[(pk, kind)], everything[pk, kind])
+        return _state(stmt, everything[pk, kind], both.get(pk), grouped[pk, kind])
+
     rows = [
         {
             'supplier': pk,
@@ -480,12 +683,7 @@ def overview(user, month):
             'orders': total['orders'],
             'active': total['activity'] > 0,
             **{key: format(total[key], '.2f') for key in (*FACTS, 'closing', *INVOICING)},
-            **_state(
-                statements.get((pk, kind)) or statements.get((pk, '')),
-                everything[pk, kind],
-                both.get(pk),
-                grouped[pk, kind],
-            ),
+            **_row_state(pk, kind),
         }
         for (pk, kind), total in visible.items()
     ]
@@ -894,7 +1092,11 @@ def mark(user, supplier, month, kind, totals, reason, checks=None, *, approved=F
             month=month,
             kind=kind,
             order_checks=checks or {},
-            **{field: totals[field] for field in (*FACTS, 'closing', 'paid_outside', 'uninvoiced')},
+            opening=totals['opening_outside'],
+            **{
+                field: totals[field]
+                for field in ('received', 'returned', 'paid', 'closing', 'paid_outside', 'uninvoiced')
+            },
             reason=reason,
             review_status=(
                 SupplierStatement.ReviewStatus.APPROVED if approved else SupplierStatement.ReviewStatus.PENDING_REVIEW
@@ -1047,7 +1249,7 @@ def review(actor, key, data):
                 raise Conflict('采购提交后收退货或付款有变动，请退回由采购重新核对。')
             chosen = {int(pk) for pk in statement.order_checks}
         else:
-            if not all(getattr(statement, k) == own[k] for k in ('opening', 'received', 'returned', 'paid_outside')):
+            if not _statement_unchanged(statement, own):
                 raise Conflict('采购提交后收退货或付款有变动，请退回由采购重新核对。')
             if data.get('expected_snapshot') and data.get('expected_snapshot') != check_hash(own):
                 raise Conflict('收退货或付款已变化，请刷新后重新复核。')
@@ -1238,6 +1440,8 @@ def confirm(actor, key, data):
             .order_by('-kind')
             .first()
         )
+        if stmt is None:
+            stmt = _carried_statement_for(supplier, report['month'], kind)
         has_advances = any(Decimal(row['closing']) < 0 for row in report['rows'])
         advance_count = sum(1 for row in report['rows'] if Decimal(row['closing']) < 0)
         for row in report['rows']:
