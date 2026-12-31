@@ -370,7 +370,7 @@ class LogisticsExpenseTests(BusinessFixtures, TestCase):
         match_obj = BankMatch.objects.get(
             bank=bank_big, payment_id=rec_proj['payment'] or rows_after[rec_proj['id']]['payment']
         )
-        self.post('finance', f'bank-matches/{match_obj.pk}/reverse/', {'reason': '误匹配撤销'})
+        self.post('finance', f'bank-records/{bank_big.pk}/unmatch/', {'match': match_obj.pk, 'reason': '误匹配撤销'})
         rows_rev = {r['id']: r for r in self.get('finance', PATH)['results']}
         self.assertFalse(rows_rev[rec_proj['id']]['bank_matched'])
         self.assertIsNone(rows_rev[rec_proj['id']]['bank_record'])
