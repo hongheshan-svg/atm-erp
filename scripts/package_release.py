@@ -26,7 +26,7 @@ def git(*args):
 
 def docker_compose(source, image):
     """A downloaded release starts with Compose alone; no host Python bootstrap."""
-    if not re.fullmatch(r'ghcr\.io/hongheshan-svg/atm-erp@sha256:[a-f0-9]{64}', image):
+    if not re.fullmatch(r'ghcr\.io/jack-bashan/atm-erp@sha256:[a-f0-9]{64}', image):
         raise ValueError('发布镜像必须是固定仓库的完整摘要')
     compose = source.replace('    build:\n      context: .\n      dockerfile: docker/app/Dockerfile\n', '')
     marker = '${LEAN_IMAGE:-atm-erp-lean:local}'

@@ -548,7 +548,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
                                     'version': 'v2.0.0',
                                     'source_commit': 'commit',
                                     'mode': mode,
-                                    'docker_image': 'ghcr.io/hongheshan-svg/atm-erp@sha256:' + 'a' * 64,
+                                    'docker_image': 'ghcr.io/jack-bashan/atm-erp@sha256:' + 'a' * 64,
                                     'docker_archives': {
                                         arch: {'sha256': hashlib.sha256(b'image').hexdigest()}
                                         for arch in ('amd64', 'arm64')
@@ -599,7 +599,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 records[arch] = {'sha256': hashlib.sha256(arch.encode()).hexdigest()}
             (artifacts / 'images/manifest.json').write_text(
                 json.dumps(
-                    {'docker_image': 'ghcr.io/hongheshan-svg/atm-erp@sha256:' + 'a' * 64, 'docker_archives': records}
+                    {'docker_image': 'ghcr.io/jack-bashan/atm-erp@sha256:' + 'a' * 64, 'docker_archives': records}
                 )
             )
             for platform, arch in (('linux', 'x86_64'), ('windows', 'amd64')):

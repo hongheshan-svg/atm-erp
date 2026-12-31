@@ -22,7 +22,7 @@ from .models import ActionReceipt, AuditLog, Company, UpgradeJob
 from .permissions import ADMIN, PermissionMixin, has_role, require_role
 from .version import VERSION
 
-REPO = 'hongheshan-svg/atm-erp'
+REPO = 'jack-bashan/atm-erp'
 ACTIVE = ('queued', 'downloading', 'ready', 'restarting', 'backing_up', 'installing', 'verifying')
 STEPS = ('downloading', 'backing_up', 'installing', 'verifying', 'succeeded')
 CONTAINER_STEPS = ('downloading', 'ready', 'restarting', 'backing_up', 'installing', 'verifying', 'succeeded')

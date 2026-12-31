@@ -85,7 +85,7 @@ def main():
             for source in stage.rglob('*'):
                 if source.is_file():
                     bundle.write(source, 'fixture/' + source.relative_to(stage).as_posix())
-        asset = {'url': 'https://github.com/hongheshan-svg/atm-erp/releases/download/v9.0.0/fixture.zip',
+        asset = {'url': 'https://github.com/jack-bashan/atm-erp/releases/download/v9.0.0/fixture.zip',
                  'sha256': ota.file_hash(archive), 'size': archive.stat().st_size, 'name': 'fixture.zip'}
         runner = ota.Runner(argparse.Namespace(mode='native', root=ROOT, config=config, state_dir=task / 'state', url=url))
         assigned = {**asset, '_runner_id': runner.state['runner_id']}

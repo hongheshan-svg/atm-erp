@@ -252,7 +252,7 @@ describe('系统版本与升级', () => {
   })
 
   it('有新版本且确认停机后才提交，并保留升级任务进度', async () => {
-    vi.mocked(read).mockResolvedValue({ ...base, available: true, runner: { mode: 'docker', platform: 'linux' }, release: { version: 'v2.0.0', notes: '改进', url: 'https://github.com/hongheshan-svg/atm-erp/releases/tag/v2.0.0' } })
+    vi.mocked(read).mockResolvedValue({ ...base, available: true, runner: { mode: 'docker', platform: 'linux' }, release: { version: 'v2.0.0', notes: '改进', url: 'https://github.com/jack-bashan/atm-erp/releases/tag/v2.0.0' } })
     vi.mocked(write).mockResolvedValue({ id: 1, target: 'v2.0.0', status: 'queued', detail: '等待执行' })
     user.value = { role: 'admin' }
     const wrapper = mount()

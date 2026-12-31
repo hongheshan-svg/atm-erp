@@ -24,7 +24,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix=project) as folder:
         folder = Path(folder)
         template = docker_compose((root / 'docker-compose.yml').read_text(),
-                                  'ghcr.io/hongheshan-svg/atm-erp@sha256:' + 'a' * 64)
+                                  'ghcr.io/jack-bashan/atm-erp@sha256:' + 'a' * 64)
         (folder / 'docker-compose.yml').write_text(template)
         password = 'Smoke-' + secrets.token_hex(20)
         values = {'LEAN_PROJECT_NAME': project, 'LEAN_IMAGE': args.image, 'LEAN_HTTP_PORT': str(args.port),
