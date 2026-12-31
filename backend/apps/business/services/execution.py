@@ -24,12 +24,14 @@ from apps.core.api import Conflict
 from apps.core.models import CodeRule
 from apps.core.permissions import (
     ALL_ROLES,
+    GLOBAL_PROJECT_ROLES,
     MANAGERS,
     MONEY_READERS,
     OPERATION_ROLES,
     PRODUCTION_MANAGERS,
     PURCHASE_APPROVERS,
     PURCHASE_READERS,
+    has_role,
     project_allowed,
     require_project,
     task_management_roles,
@@ -111,13 +113,35 @@ def stage_cancel_block(task):
     return None
 
 
+def is_project_participant(project, user):
+    """判断启用的账号是否可作为本项目任务执行人、交付负责人、整改负责人或工时归属人。
+
+    已明确列为本项目负责人或项目成员的在职员工（含销售经理、人事行政等协作岗位）均可被派工与记工时；
+    跨项目全局作业岗位（管理员、总经理、采购、仓管、财务）无需重复加入成员即可参与。
+    此判定仅用于项目内指派校验，不扩大原岗位的接口访问权限。
+    """
+    if not getattr(user, 'is_active', False):
+        return False
+    if project.manager_id == user.pk:
+        return True
+    members = getattr(project, '_prefetched_objects_cache', {}).get('members')
+    in_members = (
+        any(member.pk == user.pk for member in members)
+        if members is not None
+        else project.members.filter(pk=user.pk).exists()
+    )
+    if in_members:
+        return True
+    return has_role(user, GLOBAL_PROJECT_ROLES & OPERATION_ROLES)
+
+
 def participant(project, user, key='assignee'):
     """校验被指派人是否属于该项目。
 
     直接冒泡 require_project 的「无权访问此项目」会让操作者以为是自己权限不足，
     实际被拒的是所选人员；这里按字段报错，说清是谁、该怎么办。
     """
-    if not project_allowed(user, project):
+    if not is_project_participant(project, user):
         raise ValidationError(
             {key: f'{user.display_name or user.username} 不是该项目的负责人或成员，请先在项目中加入此人再指派。'}
         )

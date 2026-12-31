@@ -258,8 +258,10 @@ def punch_rows(delivery):
 def punch_owner(project, data):
     if data.get('owner') in (None, ''):
         return None
+    from .execution import is_project_participant
+
     owner = User.objects.filter(pk=identity(data['owner'], 'owner'), is_active=True).first()
-    if owner is None or not project_allowed(owner, project):
+    if owner is None or not is_project_participant(project, owner):
         raise ValidationError({'owner': '整改负责人必须是本项目在职成员。'})
     return owner
 

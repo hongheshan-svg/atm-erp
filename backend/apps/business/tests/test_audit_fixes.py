@@ -97,6 +97,32 @@ class AssignmentScopeTests(BusinessFixtures, TestCase):
     def test_member_and_cross_project_roles_remain_assignable(self):
         self.post('manager', 'tasks/', self.task_payload(self.users['member']), status=201)
         self.post('manager', 'tasks/', {**self.task_payload(self.users['purchaser']), 'kind': 'assembly'}, status=201)
+        self.post(
+            'manager', 'tasks/', {**self.task_payload(self.users['general_manager']), 'kind': 'shipping'}, status=201
+        )
+
+    def test_sales_manager_in_project_members_is_assignable_without_widening_api_access(self):
+        sales = self.users['sales_manager']
+        # 未加入项目成员时仍拦截
+        self.post('manager', 'tasks/', self.task_payload(sales), status=400)
+        # 加入项目成员后可被指派任务、重新分配与登记工时
+        self.project.members.add(sales)
+        task = self.post('manager', 'tasks/', {**self.task_payload(sales), 'kind': 'shipping'}, status=201)
+        self.post(
+            'manager',
+            f'tasks/{task["id"]}/assign/',
+            {'assignees': [self.users['manager'].pk, sales.pk], 'reason': '销售跟进交付验收'},
+            status=200,
+        )
+        self.post(
+            'manager',
+            f'tasks/{task["id"]}/time/',
+            {'user': sales.pk, 'date': TODAY, 'hours': '2', 'reason': '现场验收协调'},
+            status=200,
+        )
+        # 加入成员后仍不扩大销售经理对项目与任务列表接口的访问权限
+        self.assertEqual(self.clients['sales_manager'].get('/api/business/projects/').status_code, 403)
+        self.assertEqual(self.clients['sales_manager'].get('/api/business/tasks/').status_code, 403)
 
     def test_time_logged_for_an_outsider_reports_the_person_field(self):
         task = self.post('manager', 'tasks/', self.task_payload(self.users['member']), status=201)
