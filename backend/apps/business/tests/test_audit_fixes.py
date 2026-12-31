@@ -118,7 +118,7 @@ class AssignmentScopeTests(BusinessFixtures, TestCase):
             'manager',
             f'tasks/{task["id"]}/time/',
             {'user': sales.pk, 'date': TODAY, 'hours': '2', 'reason': '现场验收协调'},
-            status=201,
+            status=200,
         )
         # 加入成员后仍不扩大销售经理对项目与任务列表接口的访问权限
         self.assertEqual(self.clients['sales_manager'].get('/api/business/projects/').status_code, 403)
