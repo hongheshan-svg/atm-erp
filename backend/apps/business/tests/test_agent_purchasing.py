@@ -29,6 +29,7 @@ class PurchasingAgentTests(AgentFixtures, TestCase):
         result = self.act(row, 'confirm')
         order = PurchaseOrder.objects.get(pk=result['result']['orders'][0]['id'])
         self.assertEqual((order.status, order.due_date), ('draft', self.today(10)))
+        self.assertNotIn('[合单', order.note)
         self.assertEqual(
             list(order.lines.values_list('quantity', 'unit_price')), [(Decimal('5.000'), Decimal('88.0000'))]
         )
@@ -56,6 +57,25 @@ class PurchasingAgentTests(AgentFixtures, TestCase):
         self.check()
         self.assertIn('2 家供应商', str(self.suggestion('shortage_manual').facts))
         self.assertFalse(AgentSuggestion.objects.filter(kind='order_shortage', status='open').exists())
+
+    def test_multi_supplier_history_and_stale_demand_never_auto_bind_one_supplier(self):
+        other = Partner.objects.create(code='S-HIST-2', name='守信自动化', kind='supplier')
+        self.shortage(days=-1)
+        self.order(self.active_project(), code='PO-H1', status='received', price='2.0000', supplier=self.supplier)
+        self.order(self.active_project(), code='PO-H2', status='received', price='3.3000', supplier=other)
+        self.check()
+        manual = self.suggestion('shortage_manual')
+        self.assertIn('同型号不同供应商不能自动合单', str(manual.facts))
+        self.assertFalse(AgentSuggestion.objects.filter(kind='order_shortage', status='open').exists())
+
+        # 超过 30 天的历史/常备耗材缺口不生成下单建议，即使有唯一协议价也仅人工提醒。
+        old_item = Item.objects.create(code='OLD-CON-1', name='历史耗材件', part_type='standard', unit='个')
+        self.agreement('10.0000', item=old_item)
+        self.shortage(days=-45, item=old_item)
+        self.check()
+        self.assertFalse(AgentSuggestion.objects.filter(kind='order_shortage', status='open').exists())
+        manuals = list(AgentSuggestion.objects.filter(kind='shortage_manual', status='open'))
+        self.assertTrue(any('早于 30 天前' in str(row.facts) for row in manuals))
 
     def test_chase_message_has_no_money_and_respects_recent_followups(self):
         project = self.active_project()

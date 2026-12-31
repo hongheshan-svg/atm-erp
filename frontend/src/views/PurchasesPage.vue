@@ -49,7 +49,7 @@ async function reviewHistory() {
 const tabs = computed(() => [
   { key: 'orders', label: '采购订单', resources: ['purchases'] },
   { key: 'expedite', label: '供应商催货看板' },
-  ...(can(['admin', ...BUYER_ROLES, 'purchase_manager']) ? [{ key: 'consolidate', label: '跨项目合单采购' }] : []),
+  ...(can(['admin', ...BUYER_ROLES, 'purchase_manager']) ? [{ key: 'consolidate', label: '缺料与合单采购' }] : []),
   ...(can(['admin', 'finance', 'general_manager', 'manager', ...BUYER_ROLES, 'purchase_manager']) ? [
     { key: 'monthly', label: '供应商月度对账' },
     { key: 'reconciliations', label: '供应商单笔对账与预付', resources: ['reconciliations'] },

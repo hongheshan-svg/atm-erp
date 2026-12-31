@@ -158,6 +158,8 @@ def _plan(agent):
         sends = row.kind in agent.send
         if not row.payload or not (action or sends):
             continue
+        if action and row.kind in agent.manual_apply:
+            continue
         if 'sending' in row.result:
             if outbox.interrupted(row):
                 row.result = {**row.result, 'blocked': outbox.UNSURE}
