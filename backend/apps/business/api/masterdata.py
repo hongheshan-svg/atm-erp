@@ -5,6 +5,7 @@ from rest_framework.views import APIView
 
 from apps.core import ai
 from apps.core.permissions import (
+    BUSINESS_FINANCE,
     CUSTOMER_READERS,
     ITEM_WRITERS,
     PARTNER_WRITERS,
@@ -252,3 +253,14 @@ class PartnerBankChangeView(PermissionMixin, APIView):
         if name not in {'confirm', 'reject', 'cancel'}:
             return Response({'detail': '不支持的操作。'}, status=404)
         return Response(partner_bank_changes.decide(request.user, key(request), pk, name, request.data))
+
+
+class PartnerBankChangeBatchView(PermissionMixin, APIView):
+    """供应商收款账号改动批量核实：限财务角色批量确认或驳回。"""
+
+    read_roles = write_roles = BUSINESS_FINANCE
+
+    def post(self, request, name):
+        if name not in {'confirm', 'reject'}:
+            return Response({'detail': '不支持的操作。'}, status=404)
+        return Response(partner_bank_changes.batch_decide(request.user, key(request), name, request.data))

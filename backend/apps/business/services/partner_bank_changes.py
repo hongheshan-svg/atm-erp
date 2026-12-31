@@ -8,7 +8,7 @@ from datetime import timedelta
 
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.core.actions import perform
 from apps.core.api import Conflict
@@ -176,5 +176,73 @@ def decide(actor, key, change_id, name, data):
         operation=f'partner_bank_change.{name}',
         payload={'id': change_id, 'data': data},
         authorize=authorize,
+        execute=execute,
+    )
+
+
+def _extract_ids(data):
+    ids = data.get('ids')
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 200:
+        raise ValidationError({'ids': '请选择 1 至 200 条待核实记录。'})
+    parsed = [identity(value, 'ids') for value in ids]
+    if len(set(parsed)) != len(parsed):
+        raise ValidationError({'ids': '所选记录包含重复项，请刷新后重试。'})
+    return sorted(parsed)
+
+
+def batch_decide(actor, key, name, data):
+    """批量确认或驳回供应商收款账号改动：限财务角色，逐条校验不可自审、待核实状态与原账号未漂移，全部原子落账。"""
+    if name not in {'confirm', 'reject'}:
+        raise ValidationError('不支持的批量操作。')
+    target = {'confirm': Status.CONFIRMED, 'reject': Status.REJECTED}[name]
+
+    def execute(user):
+        fields(data, {'ids', 'note'})
+        ids = _extract_ids(data)
+        note = text(data, 'note', maximum=500)
+
+        preview = list(PartnerBankChange.objects.filter(pk__in=ids).values_list('pk', 'partner_id'))
+        if len(preview) != len(ids):
+            raise ValidationError({'ids': '部分待核实记录不存在，请刷新后重试。'})
+
+        # 与单笔核实、保存往来单位保持一致的全局锁序：先按主键序锁往来单位，再按主键序锁变更记录。
+        partner_ids = sorted({partner_id for _, partner_id in preview})
+        partners = {p.pk: p for p in Partner.objects.select_for_update().filter(pk__in=partner_ids).order_by('pk')}
+        changes = list(PartnerBankChange.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+        if len(changes) != len(ids):
+            raise ValidationError({'ids': '部分待核实记录不存在，请刷新后重试。'})
+
+        for change in changes:
+            partner = partners[change.partner_id]
+            if change.created_by_id == user.pk:
+                raise PermissionDenied(f'{partner.name} 的收款账号改动由您登记，须由另一位财务核实，不能自己确认。')
+            if change.status != Status.PENDING:
+                raise Conflict(f'{partner.name} 的这条改动{change.get_status_display()}，请刷新后查看。')
+            if name == 'confirm' and any(
+                plain(getattr(partner, field)) != plain(getattr(change, f'old_{field}')) for field in FIELDS
+            ):
+                raise Conflict(f'{partner.name} 档案里的收款账号在登记后又变过，请先单独驳回后再重新登记。')
+
+        now = timezone.now()
+        done = []
+        for change in changes:
+            partner = partners[change.partner_id]
+            if name == 'confirm':
+                for field in FIELDS:
+                    setattr(partner, field, getattr(change, f'new_{field}'))
+                save(partner, user)
+            change.status, change.note = target, note
+            change.decided_by, change.decided_at = user, now
+            save(change, user)
+            audit(user, f'partner_bank_change.{name}', change, partner=partner.pk, note=note, batch=True)
+            done.append(change.pk)
+        return {'count': len(done), 'ids': done, 'action': name}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation=f'partner_bank_change.batch_{name}',
+        payload=data,
+        authorize=lambda user: require_role(user, BUSINESS_FINANCE),
         execute=execute,
     )
