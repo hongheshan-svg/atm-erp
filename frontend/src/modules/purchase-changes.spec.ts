@@ -135,3 +135,42 @@ it('待反审直达申请批次，禁止混入其他批次，保留驳回入口'
   const reject = await review.alternatives![0]!.open()
   expect(reject.prepare!({ reason: '原数量正确' })).toEqual({ request_id: 25, reason: '原数量正确' })
 })
+
+it('修改采购调整整单交期时自动同步原一致的明细交期，保留单独设置的分批交期，并支持一键全量同步', async () => {
+  const detail = {
+    id: 2744,
+    code: 'PO26123103',
+    status: 'draft',
+    supplier_name: '聚友精密',
+    due_date: '2026-12-08',
+    payment_term: 'month60',
+    warranty_months: 12,
+    note: '',
+    updated_at: '2026-12-31T09:47:00Z',
+    lines: [
+      { id: 1, item: 10, quantity: '1', unit_price: '180', due_date: '2026-12-08', remark: '', cost_reason: '' },
+      { id: 2, item: 11, quantity: '1', unit_price: '240', due_date: '2026-12-15', remark: '', cost_reason: '' },
+    ],
+  }
+  vi.mocked(read).mockResolvedValueOnce(detail)
+  const cmd = await actionCommand('purchases', { id: 2744, status: 'draft' }, '修改采购')
+  // 明细存在与整单交期不同的行时，展示一键同步开关
+  expect(cmd.fields.some(f => f.key === 'sync_line_due_dates')).toBe(true)
+  // 只改整单交期（未勾全量同步）：原与整单交期一致的第 1 行自动同步为 2027-01-08，第 2 行保留单独设置的 2026-12-15
+  const synced = cmd.prepare!({
+    ...cmd.initial,
+    due_date: '2027-01-08',
+    reason: '修改交期',
+  }) as { due_date: string; lines: { id: number; due_date: string }[] }
+  expect(synced.due_date).toBe('2027-01-08')
+  expect(synced.lines.map(l => [l.id, l.due_date])).toEqual([[1, '2027-01-08'], [2, '2026-12-15']])
+  expect(synced).not.toHaveProperty('sync_line_due_dates')
+  // 勾选「同步整单交期到全部明细」：全部明细行均同步为 2027-01-08
+  const syncAll = cmd.prepare!({
+    ...cmd.initial,
+    due_date: '2027-01-08',
+    sync_line_due_dates: true,
+    reason: '统一调整交期',
+  }) as { lines: { id: number; due_date: string }[] }
+  expect(syncAll.lines.map(l => [l.id, l.due_date])).toEqual([[1, '2027-01-08'], [2, '2027-01-08']])
+})
