@@ -852,7 +852,7 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
             {
                 'entry': b.entry.pk,
                 'kind': 'prepayment',
-                'counterparty_balance': '100.00',
+                'counterparty_balance': str(b.entry.amount),
                 'approved_amount': '100.00',
                 'basis': '合同预付',
             },
