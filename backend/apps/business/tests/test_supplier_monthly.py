@@ -720,3 +720,62 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
             response = self.clients['finance'].get('/api/business/' + PATH, {'month': month})
             self.assertEqual(response.status_code, 400, month)
         self.assertEqual(monthly.STATEMENT_LABELS['pending'], '未对账')
+
+    def test_prior_approved_statement_carries_forward_when_no_new_activity(self):
+        # 1) 三个月前（如 2026-09）有一笔 200 元收货并在当月完成对账复核，之后再无新收退货或付款。
+        today_first = timezone.localdate().replace(day=1)
+        prev_m2_date = (today_first - timedelta(days=40)).replace(day=15)
+        prev_m2 = f'{prev_m2_date:%Y-%m}'
+        prev_m1_date = (today_first - timedelta(days=10)).replace(day=15)
+        prev_m1 = f'{prev_m1_date:%Y-%m}'
+
+        purchase = self.received()
+        with connection.cursor() as cursor:
+            cursor.execute(f'UPDATE {StockMove._meta.db_table} SET received_date = %s', [prev_m2_date])
+
+        # 未对账前，后续月份均显示未对账。
+        self.assertEqual(self.row()['status'], 'pending')
+
+        # 在 prev_m2 完成采购对账并经采购经理复核通过。
+        m2_rows = self.get('purchaser', PATH, {'month': prev_m2})['rows']
+        self.check(m2_rows[0], month=prev_m2)
+
+        # 2) 后续月份（prev_m1 与本月）无新发生，自动沿用 prev_m2 的已对账状态（总表与明细一致），财务也可直接确认。
+        for later_month in (prev_m1, self.month):
+            ov_row = self.get('finance', PATH, {'month': later_month})['rows'][0]
+            self.assertEqual(
+                (ov_row['status'], ov_row['carried_from'], ov_row['active']),
+                ('confirmed', prev_m2, False),
+            )
+            detail = self.get('finance', PATH, {'supplier': self.supplier.pk, 'month': later_month})
+            self.assertEqual(
+                (detail['statement']['status'], detail['statement']['carried_from']),
+                ('confirmed', prev_m2),
+            )
+        # 财务直接在本月确认付款依据时，自动关联前期已复核的对账单。
+        confirmed = self.confirm()
+        self.assertEqual(len(confirmed['reconciliations']), 1)
+
+        # 3) 若在中间月份（prev_m1）针对已确认对账单部分付款 50 元，本月无新往来仍继续沿用已对账状态（余额 150）。
+        rec_id = confirmed['reconciliations'][0]
+        self.post(
+            'finance',
+            f'entries/{purchase.entry.pk}/pay/',
+            {'amount': '50.00', 'date': str(prev_m1_date), 'reason': '部分月结付款', 'reconciliation': rec_id},
+        )
+        paid_later = self.row()
+        self.assertEqual(
+            (paid_later['status'], paid_later['carried_from'], paid_later['opening'], paid_later['closing']),
+            ('confirmed', prev_m2, '150.00', '150.00'),
+        )
+
+        # 4) 若在中间月份（prev_m1）补录了一笔新收货且未在 prev_m1 对账，本月必须恢复为未对账（不能误沿用）。
+        second = self.received(self.active_project(), '1')
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f'UPDATE {StockMove._meta.db_table} SET received_date = %s WHERE purchase_line_id = %s',
+                [prev_m1_date, second.lines.get().pk],
+            )
+        after_new_receipt = self.row()
+        self.assertEqual(after_new_receipt['status'], 'pending')
+        self.assertNotIn('carried_from', after_new_receipt)

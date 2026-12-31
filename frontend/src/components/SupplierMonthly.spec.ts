@@ -249,3 +249,32 @@ it('两类都供货的供应商按类别分开对账', async () => {
   expect(command().prepare!({ reason: '' })).toMatchObject({ kind: 'standard', expected_snapshot: 'h-standard' })
   wrapper.unmount()
 })
+
+it('无新往来的前期已对账供应商显示沿用说明且不显示撤销；筛选未对账时提示隐藏的无往来待处理项', async () => {
+  user.value = { id: 2, roles: ['purchase_manager'] }
+  vi.mocked(read).mockResolvedValue({
+    month: '2026-12',
+    through: '2026-12-31',
+    rows: [
+      row(1, '当月已对账供应商', 'confirmed', '已对账'),
+      row(2, '广东博亿精科', 'confirmed', '已对账', { active: false, carried_from: '2026-03', reviewed_by: '刘敏', confirmed_at: '2026-12-29T05:36:00Z' }),
+      row(3, '补录待对账供应商', 'pending', '未对账', { active: false }),
+    ],
+  })
+  const wrapper = mountPanel()
+  await flushPromises()
+  // 复选框标明无往来项中有 1 份待处理。
+  expect(wrapper.text()).toContain('显示当月无往来、仍有余额的 2 份（其中 1 份待处理）')
+
+  // 筛选「未对账」时，提示隐藏的无往来项中有 1 份符合，并提供一键「展开查看」。
+  await wrapper.get('select[aria-label="对账状态"]').setValue('pending')
+  expect(wrapper.text()).toContain('当前隐藏的「当月无往来、仍有余额」中有 1 份符合当前状态筛选')
+  await button(wrapper, '展开查看')[0]!.trigger('click')
+  expect(wrapper.text()).toContain('补录待对账供应商')
+
+  // 切回「全部」后，沿用 2026-03 的供应商显示沿用说明，且不显示「撤销」按钮。
+  await wrapper.get('select[aria-label="对账状态"]').setValue('')
+  expect(wrapper.text()).toContain('沿用 2026-03 已复核对账（本月无新发生）')
+  expect(button(wrapper, '撤销')).toHaveLength(1)
+  wrapper.unmount()
+})

@@ -44,9 +44,15 @@ const canCheck = () => can([...BUYER_ROLES, 'purchase_manager'])
 const canPmReview = () => can(['purchase_manager'])
 const canConfirm = () => can(['finance'])
 const canFinance = () => can(['admin', 'finance'])
-const canUncheck = (row: Row) => canCheck() && row.status !== 'pending' && (row.status !== 'confirmed' || canPmReview())
+const canUncheck = (row: Row) => canCheck() && row.status !== 'pending' && !row.carried_from && (row.status !== 'confirmed' || canPmReview())
 const allRows = computed<Row[]>(() => overview.value?.rows || [])
 const idleCount = computed(() => allRows.value.filter(row => !row.active).length)
+const idlePendingCount = computed(() => allRows.value.filter(row => !row.active && row.status !== 'confirmed').length)
+const hiddenMatchedCount = computed(() =>
+  showIdle.value || !statusFilter.value
+    ? 0
+    : allRows.value.filter(row => !row.active && row.status === statusFilter.value).length,
+)
 const shownRows = computed(() => allRows.value.filter(row => (showIdle.value || row.active) && (!statusFilter.value || row.status === statusFilter.value)))
 const checkedCount = computed(() => allRows.value.filter(row => row.active && row.status === 'confirmed').length)
 const amountColumns = { opening: '期初', received: '收货', returned: '退货', paid: '净付款', closing: '期末', invoiced: '已收票', uninvoiced: '未收票' }
@@ -74,6 +80,11 @@ const missing = (row: Row) => Number(row.uninvoiced) > 0
 // 已复核绿色、待采购经理复核橙色、未对账灰/橙、退回或对账后有变动红色。
 const tone = (status: unknown) => ({ confirmed: 'confirmed', pending_review: 'submitted', rejected: 'overdue', changed: 'overdue' } as Record<string, string>)[String(status)] || 'pending'
 const checkedNote = (row: Row) => {
+  if (row.carried_from) {
+    const who = row.reviewed_by ? `复核：${row.reviewed_by}` : row.confirmed_by || ''
+    const when = row.confirmed_at ? dateTimeText(row.confirmed_at, '') : ''
+    return `沿用 ${row.carried_from} 已复核对账（本月无新发生）${who ? ` · ${who} ${when}`.trimEnd() : ''}`.trim()
+  }
   if (row.status === 'pending_review' && row.submitted_at) return `采购提交：${row.submitted_by} ${dateTimeText(row.submitted_at, '')}`.trim()
   if (row.status === 'rejected' && row.reviewed_at) return `退回：${row.reviewed_by} ${dateTimeText(row.reviewed_at, '')}${row.review_note ? `（${row.review_note}）` : ''}`.trim()
   if (row.confirmed_at) return `${row.reviewed_by ? `复核：${row.reviewed_by}` : row.confirmed_by} ${dateTimeText(row.confirmed_at, '')}`.trim()
@@ -257,18 +268,22 @@ function saved(result: Row) {
       <p>{{ overview.month }} 截至 {{ overview.through }}：当月要对的账 {{ allRows.length - idleCount }} 份，已复核生效 {{ checkedCount }} 份。标准件、非标件分开对账，两类都供货的供应商各列一行。<span class="muted">采购逐家核对收货、退货和供应商对账单后提交，经采购经理复核通过再流转至财务确认并付款（采购经理本人提交直接复核通过）。</span></p>
       <div class="toolbar">
         <label class="idle-check">对账状态 <select v-model="statusFilter" aria-label="对账状态"><option value="">全部</option><option value="pending">未对账</option><option value="pending_review">待采购经理复核</option><option value="rejected">采购经理已退回</option><option value="partial">部分已对账</option><option value="confirmed">已对账</option><option value="changed">对账后有变动</option></select></label>
-        <label v-if="idleCount" class="idle-check"><input v-model="showIdle" type="checkbox">显示当月无往来、仍有余额的 {{ idleCount }} 份</label>
+        <label v-if="idleCount" class="idle-check"><input v-model="showIdle" type="checkbox">显示当月无往来、仍有余额的 {{ idleCount }} 份{{ idlePendingCount ? `（其中 ${idlePendingCount} 份待处理）` : '（均已沿用前期对账）' }}</label>
         <el-button :loading="exporting" @click="exportReport('xlsx')">导出 Excel</el-button>
       </div>
-      <p v-if="!shownRows.length" class="muted" role="status">没有符合条件的供应商。</p>
-      <BusinessTable v-else-if="!narrow" label="当月供应商对账" :data="shownRows" max-height="560" stripe>
+      <p v-if="hiddenMatchedCount" class="muted" role="status">
+        当前隐藏的「当月无往来、仍有余额」中有 <strong>{{ hiddenMatchedCount }}</strong> 份符合当前状态筛选。
+        <el-button link type="primary" @click="showIdle = true">展开查看</el-button>
+      </p>
+      <p v-if="!shownRows.length && !hiddenMatchedCount" class="muted" role="status">没有符合条件的供应商。</p>
+      <BusinessTable v-else-if="shownRows.length && !narrow" label="当月供应商对账" :data="shownRows" max-height="560" stripe>
         <el-table-column label="供应商" min-width="200"><template #default="{ row }"><strong>{{ row.supplier_name }}</strong><small class="record-secondary">{{ row.supplier_code }} · {{ row.orders }} 张采购单</small></template></el-table-column>
         <el-table-column prop="kind_label" label="类别" width="80" />
         <el-table-column label="对账状态" min-width="170"><template #default="{ row }"><StatusBadge :value="tone(row.status)" :text="row.status_label" /><small v-if="checkedNote(row)" class="record-secondary">{{ checkedNote(row) }}</small><small v-if="invoiceNote(row)" class="record-secondary">{{ invoiceNote(row) }}</small></template></el-table-column>
         <el-table-column v-for="(label, key) in amountColumns" :key="key" :label="label" min-width="95" align="right"><template #default="{ row }">{{ money(row[key]) }}</template></el-table-column>
         <el-table-column label="操作" width="260" fixed="right"><template #default="{ row }"><el-button v-if="canPmReview() && row.status === 'pending_review'" link type="primary" @click="pmReview(row, row.supplier_name)">复核通过</el-button><el-button v-if="canPmReview() && row.status === 'pending_review'" link type="danger" @click="pmReject(row, row.supplier_name)">退回</el-button><el-button v-if="canCheck() && row.status !== 'confirmed' && row.status !== 'pending_review'" link type="primary" @click="check(row, row.supplier_name)">{{ row.status === 'changed' || row.status === 'rejected' ? '重新对账' : row.status === 'partial' ? '整月对账' : '对账' }}</el-button><el-button v-if="canUncheck(row)" link @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button link type="primary" @click="openDetail(row)">查看明细</el-button></template></el-table-column>
       </BusinessTable>
-      <ul v-else class="monthly-cards" aria-label="当月供应商对账"><li v-for="row in shownRows" :key="`${row.supplier}:${row.kind}`"><strong>{{ row.supplier_name }} · {{ row.kind_label }}</strong><StatusBadge :value="tone(row.status)" :text="row.status_label" /> <small v-if="checkedNote(row)" class="muted">{{ checkedNote(row) }}</small><small v-if="invoiceNote(row)" class="record-secondary">{{ invoiceNote(row) }}</small><dl><template v-for="(label, key) in amountColumns" :key="key"><div><dt>{{ label }}</dt><dd>{{ money(row[key]) }}</dd></div></template></dl><div class="card-actions"><el-button v-if="canPmReview() && row.status === 'pending_review'" type="primary" plain @click="pmReview(row, row.supplier_name)">复核通过</el-button><el-button v-if="canPmReview() && row.status === 'pending_review'" type="danger" plain @click="pmReject(row, row.supplier_name)">退回</el-button><el-button v-if="canCheck() && row.status !== 'confirmed' && row.status !== 'pending_review'" type="primary" plain @click="check(row, row.supplier_name)">{{ row.status === 'changed' || row.status === 'rejected' ? '重新对账' : row.status === 'partial' ? '整月对账' : '对账' }}</el-button><el-button v-if="canUncheck(row)" @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button @click="openDetail(row)">查看明细</el-button></div></li></ul>
+      <ul v-else-if="shownRows.length" class="monthly-cards" aria-label="当月供应商对账"><li v-for="row in shownRows" :key="`${row.supplier}:${row.kind}`"><strong>{{ row.supplier_name }} · {{ row.kind_label }}</strong><StatusBadge :value="tone(row.status)" :text="row.status_label" /> <small v-if="checkedNote(row)" class="muted">{{ checkedNote(row) }}</small><small v-if="invoiceNote(row)" class="record-secondary">{{ invoiceNote(row) }}</small><dl><template v-for="(label, key) in amountColumns" :key="key"><div><dt>{{ label }}</dt><dd>{{ money(row[key]) }}</dd></div></template></dl><div class="card-actions"><el-button v-if="canPmReview() && row.status === 'pending_review'" type="primary" plain @click="pmReview(row, row.supplier_name)">复核通过</el-button><el-button v-if="canPmReview() && row.status === 'pending_review'" type="danger" plain @click="pmReject(row, row.supplier_name)">退回</el-button><el-button v-if="canCheck() && row.status !== 'confirmed' && row.status !== 'pending_review'" type="primary" plain @click="check(row, row.supplier_name)">{{ row.status === 'changed' || row.status === 'rejected' ? '重新对账' : row.status === 'partial' ? '整月对账' : '对账' }}</el-button><el-button v-if="canUncheck(row)" @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button @click="openDetail(row)">查看明细</el-button></div></li></ul>
     </template>
     <template v-if="data">
       <el-button link type="primary" @click="backToAll">← 返回当月全部供应商</el-button>
