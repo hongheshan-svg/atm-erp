@@ -67,10 +67,12 @@ export const customer = (key = 'customer', label = '客户', extra: Partial<Fiel
     ...extra,
   })
 
-// 和服务端 project_allowed 同一条规则：岗位在可执行范围内，且是负责人、成员或跨项目岗位。
-// 把不可能通过校验的人从下拉里去掉，否则选中后只会收到一句「不是该项目的成员」。
-const EXECUTION_ROLES = [
+// 与服务端 execution.is_project_participant 同一口径：
+// 1. 已加入本项目成员或项目负责人的在职员工（含销售经理、人事行政等）均可被指派任务、交付验收与整改；
+// 2. 跨项目全局岗位（管理员、总经理、采购、仓管、财务）无需重复加入成员即可参与。
+export const OPERATION_ROLES = [
   'admin',
+  'general_manager',
   'manager',
   'purchase_manager',
   ...BUYER_ROLES,
@@ -81,12 +83,12 @@ const EXECUTION_ROLES = [
   'mechanical_engineer',
   'electrical_engineer',
 ]
-const GLOBAL_PROJECT_ROLES = ['admin', ...BUYER_ROLES, 'purchase_manager', 'warehouse', 'finance']
+const GLOBAL_PROJECT_ROLES = ['admin', 'general_manager', ...BUYER_ROLES, 'purchase_manager', 'warehouse', 'finance']
 export function participants(users: Row[], scope?: Row | null): Row[] {
   if (!scope) return users
   const inside = new Set([scope.manager, ...(scope.members ?? [])])
   return users.filter(
-    (u) => hasRoles(u, EXECUTION_ROLES) && (inside.has(u.id) || hasRoles(u, GLOBAL_PROJECT_ROLES)),
+    (u) => inside.has(u.id) || hasRoles(u, GLOBAL_PROJECT_ROLES),
   )
 }
 
