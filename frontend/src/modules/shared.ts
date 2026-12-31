@@ -69,7 +69,8 @@ export const customer = (key = 'customer', label = '客户', extra: Partial<Fiel
 
 // 与服务端 execution.is_project_participant 同一口径：
 // 1. 已加入本项目成员或项目负责人的在职员工（含销售经理、人事行政等）均可被指派任务、交付验收与整改；
-// 2. 跨项目全局岗位（管理员、总经理、采购、仓管、财务）无需重复加入成员即可参与。
+// 2. 跨项目全局岗位（管理员、总经理、采购、仓管、财务）无需重复加入成员即可参与；
+// 3. 生产/现场类任务在 workshopOpen=true 时额外放行在职纯普通成员（车间装配/接线员），选中后自动入组。
 export const OPERATION_ROLES = [
   'admin',
   'general_manager',
@@ -83,12 +84,20 @@ export const OPERATION_ROLES = [
   'mechanical_engineer',
   'electrical_engineer',
 ]
+export const WORKSHOP_TASK_KINDS = ['assembly', 'test', 'install', 'service', 'site']
+export function isWorkshopTask(kind?: unknown, discipline?: unknown): boolean {
+  return WORKSHOP_TASK_KINDS.includes(String(kind || '')) || String(discipline || '') === 'production'
+}
+export function isWorkshopMember(u: Row): boolean {
+  const list = Array.isArray(u.roles) && u.roles.length ? u.roles : u.role ? [u.role] : []
+  return list.length === 1 && list[0] === 'member'
+}
 const GLOBAL_PROJECT_ROLES = ['admin', 'general_manager', ...BUYER_ROLES, 'purchase_manager', 'warehouse', 'finance']
-export function participants(users: Row[], scope?: Row | null): Row[] {
+export function participants(users: Row[], scope?: Row | null, workshopOpen = false): Row[] {
   if (!scope) return users
   const inside = new Set([scope.manager, ...(scope.members ?? [])])
   return users.filter(
-    (u) => inside.has(u.id) || hasRoles(u, GLOBAL_PROJECT_ROLES),
+    (u) => inside.has(u.id) || hasRoles(u, GLOBAL_PROJECT_ROLES) || (workshopOpen && isWorkshopMember(u)),
   )
 }
 

@@ -46,18 +46,40 @@ describe('生产经理任务与售后权限', () => {
     const row = { id: 2, assignee: 9, kind: 'assembly', status: 'open', can_manage: true, can_confirm: true, can_cancel: true, can_reopen: false }
     expect(actionNames('tasks', row)).toEqual(['查看工时', '登记工时', '开始任务', '完成任务', '改计划日期', '重新分配', '编辑任务', '取消任务'])
     const command = await actionCommand('tasks', row, '登记工时')
-    expect(command.fields.find(field => field.key === 'user')?.options).toEqual([{ value: 9, label: '装配员' }])
-    expect(command.initial).toEqual({ multi: false, user: 9 })
+    const usersField = command.fields.find(field => field.key === 'users')!
+    expect(usersField.type).toBe('multi')
+    expect(usersField.options).toEqual([{ value: 9, label: '装配员' }])
+    expect(command.initial).toEqual({ multi: false, split_mode: 'split', users: [9] })
     expect(command.fields.map(field => field.key)).not.toContain('hourly_cost')
+    expect(command.prepare?.({ multi: false, users: [9], split_mode: 'split', date: '2026-12-25', hours: '8' })).toEqual({ user: 9, date: '2026-12-25', hours: '8' })
+    expect(command.prepare?.({ multi: false, users: [9, 10], split_mode: 'each', date: '2026-12-25', hours: '8' })).toEqual({ users: [9, 10], split_mode: 'each', date: '2026-12-25', hours: '8' })
+    expect(command.successNote?.({ people_count: 3, split_mode: 'split', hours: '24.00', per_person_hours: '8.00', auto_added_members: ['王知鑫'] })).toContain('已按 3 人平摊登记合计 24.00 小时')
+    expect(command.successNote?.({ people_count: 3, split_mode: 'split', hours: '24.00', per_person_hours: '8.00', auto_added_members: ['王知鑫'] })).toContain('已自动将 王知鑫 加入本项目成员')
     expect(actionNames('tasks', { ...row, can_manage: false, can_confirm: false })).toEqual(['查看工时'])
     expect(actionNames('tasks', { ...row, kind: 'design', can_manage: false, can_confirm: false })).toEqual(['查看工时'])
     expect(actionNames('tasks', { ...row, kind: 'acceptance', can_manage: false, can_confirm: false })).toEqual(['查看工时'])
     const own = { ...row, kind: 'design', assignee: 8, can_manage: false, can_confirm: false }
     expect(actionNames('tasks', own)).toEqual(['查看工时'])
-    expect((await actionCommand('tasks', own, '登记工时')).fields.some(field => field.key === 'user')).toBe(true)
+    expect((await actionCommand('tasks', own, '登记工时')).fields.some(field => field.key === 'users')).toBe(true)
     user.value = { id: 8, roles: ['manager', 'purchaser'] }
     expect(actionNames('tasks', { ...row, can_manage: false, can_confirm: false })).toEqual(['查看工时'])
     await expect(createCommand('tasks', 2)).rejects.toThrow('没有当前项目的生产派工权限')
+  })
+
+  it('生产任务登记工时直接列出在职车间成员并标注部门，设计任务仍只列本项目成员', async () => {
+    vi.mocked(read).mockResolvedValue({ id: 1, manager: 2, members: [8], status: 'active', can_manage_production: true })
+    vi.mocked(all).mockResolvedValue([
+      { id: 2, display_name: '刘敏', username: 'liumin', roles: ['manager'], department: '' },
+      { id: 8, display_name: '秦涛', username: 'qintao', roles: ['production_manager'], department: '装配车间' },
+      { id: 18, display_name: '王知鑫', username: 'wangzhixin', roles: ['member'], department: '装配车间' },
+      { id: 11, display_name: '吴兴广', username: 'wuxingguang', roles: ['mechanical_engineer'], department: '机械部' },
+    ])
+    const assemblyCmd = await actionCommand('tasks', { id: 5, project: 1, assignee: 8, kind: 'assembly', discipline: 'production', status: 'open' }, '登记工时')
+    const assemblyOpts = assemblyCmd.fields.find(f => f.key === 'users')!.options!
+    expect(assemblyOpts.map(o => o.value)).toEqual([2, 8, 18])
+    expect(assemblyOpts.find(o => o.value === 18)?.label).toContain('装配车间')
+    const designCmd = await actionCommand('tasks', { id: 6, project: 1, assignee: 8, kind: 'design', discipline: 'mechanical', status: 'open' }, '登记工时')
+    expect(designCmd.fields.find(f => f.key === 'users')!.options!.map(o => o.value)).toEqual([2, 8])
   })
 
   it('收费售后可派工完成但不能取消或重开；普通生产任务遵循独立状态标记', () => {

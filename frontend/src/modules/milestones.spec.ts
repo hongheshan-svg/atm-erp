@@ -70,8 +70,8 @@ it('共同执行人只查看，指定主管有完成和工时入口，自动汇�
   expect(actionNames('tasks', row)).toEqual(['查看工时', '登记工时', '开始任务', '完成任务'])
   expect(actionNames('tasks', { ...row, can_confirm: false })).toEqual(['查看工时'])
   const command = await actionCommand('tasks', row, '登记工时')
-  expect(command.fields.some(field => field.key === 'user')).toBe(true)
-  expect(command.initial?.user).toBe(8)
+  expect(command.fields.some(field => field.key === 'users')).toBe(true)
+  expect(command.initial?.users).toEqual([8])
   expect(taskSyncHint({ system_managed: true, milestone: 'shipping_dispatch' })).toContain('实际发货')
   expect(taskSyncHint({ system_managed: true, milestone: 'site_install' })).toContain('批次安装')
   expect(taskSyncHint({ system_managed: true, milestone: 'site_acceptance' })).toContain('实际验收')
@@ -318,18 +318,20 @@ it('发货安装人、验收人可搜索，本项目负责人和成员排在前�
   expect(command.initial).toMatchObject({ installer: 4, acceptor: 1 })
 })
 
-it('登记工时可按连续多天合计填写，开关不提交，单日仍限 24 小时', async () => {
+it('登记工时可按连续多天合计填写并支持多人批量拆分，开关不提交', async () => {
   user.value = { id: 1, roles: ['manager'] }
   const command = await actionCommand('tasks', { id: 4, project: 7, assignee: 1, kind: 'design', status: 'open', can_manage: true, can_confirm: true }, '登记工时')
-  const base = { ...defaults(command.fields, command.initial), user: 1, reason: '' }
-  const single = payload(command.fields, { ...base, hours: '8' })
-  expect(single).toMatchObject({ hours: '8', date: today() })
+  const base = { ...defaults(command.fields, command.initial), users: [1], reason: '' }
+  const single = command.prepare!(payload(command.fields, { ...base, hours: '8' }))
+  expect(single).toMatchObject({ user: 1, hours: '8', date: today() })
   expect(single).not.toHaveProperty('start_date')
   const range = command.prepare!(payload(command.fields, { ...base, multi: true, start_date: '2026-10-01', date: '2026-10-14', hours: '120' }))
-  expect(range).toMatchObject({ start_date: '2026-10-01', date: '2026-10-14', hours: '120' })
+  expect(range).toMatchObject({ user: 1, start_date: '2026-10-01', date: '2026-10-14', hours: '120' })
   expect(range).not.toHaveProperty('multi')
+  const multiPeople = command.prepare!(payload(command.fields, { ...base, users: [1, 2, 3], split_mode: 'split', multi: true, start_date: '2026-12-25', date: '2026-12-28', hours: '24' }))
+  expect(multiPeople).toMatchObject({ users: [1, 2, 3], split_mode: 'split', start_date: '2026-12-25', date: '2026-12-28', hours: '24' })
   const hours = command.fields.filter(field => field.key === 'hours')
-  expect(hours.map(field => field.numeric?.max ?? 24)).toEqual([24, 24 * 62])
+  expect(hours.map(field => field.numeric?.max ?? 24)).toEqual([24, 24 * 62 * 50])
 })
 
 it('取消项目前读同一组推进检查，未满足项一次列全并给出跳转', async () => {

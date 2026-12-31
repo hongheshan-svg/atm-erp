@@ -4,11 +4,9 @@ import { fromScaled, QUANTITY_SCALE, toScaled } from '../utils/decimal'
 import { disciplineField } from './milestones'
 import { codeField } from './shared'
 import { today } from '../forms'
-import { daysUntil, executorField, milestoneFields, personField, taskAssignees, taskElapsedLabel, taskVarianceLabel } from './milestones'
+import { daysUntil, executorField, milestoneFields, personField, projectPeople, taskAssignees, taskElapsedLabel, taskVarianceLabel } from './milestones'
 import type { Catalog } from '../catalog'
-import { customer } from './shared'
-import { participants } from './shared'
-import { project } from './shared'
+import { customer, isWorkshopTask, participants, project } from './shared'
 // 有客户合同、要发货签收的两类：设备项目和代采购项目；代采购没有台数，也不走设计、装配和调试。
 const salesProject = (data: Row) => !data.project_type || ['sales', 'trade'].includes(data.project_type)
 const equipmentProject = (data: Row) => salesProject(data) && data.project_type !== 'trade'
@@ -508,7 +506,7 @@ export async function actionCommand(resource: string, r: Row, name: string, with
       codeField('交付单号'),
       qty,
       date('date', '实际发货日期'),
-      personField(c, 'installer', '安装人', scope),
+      personField(c, 'installer', '安装人', scope, true),
       personField(c, 'acceptor', '验收负责人', scope),
       { ...date('install_due_date', '计划安装完成日期（最晚）', true), hint: '计划最晚哪天装完，超过会提示逾期；实际完成日期在安装任务里登记。不得早于发货日期，可留空。' },
       { ...date('acceptance_due_date', '计划验收日期（最晚）', true), hint: '计划最晚哪天通过客户验收，超过会提示逾期；实际验收日期在办理验收时填写。不得早于发货日期，可留空。' },
@@ -541,7 +539,7 @@ export async function actionCommand(resource: string, r: Row, name: string, with
       date(),
       t('title', '售后事项'),
       t('description', '说明', true),
-      personField(c, 'assignee', '执行人', scope),
+      personField(c, 'assignee', '执行人', scope, true),
       date('due_date', '维修截止日期', true),
       ...(managesProject ? [{
         key: 'fee',
@@ -659,20 +657,77 @@ export async function actionCommand(resource: string, r: Row, name: string, with
     initial = { started_date: name === '开始任务' ? today() : r.started_date || '' }
   }
   if (name === '登记工时') {
-    // 画图、安装、调试常连续做很多天：勾选「连续多天」填开始、结束日期和合计工时，系统按天平均拆分，每天仍不超过 24 小时。
+    // 支持一次勾选多人批量登记（按人数平摊或每人各计），且生产/现场类任务免先加成员直接选在职车间成员；
+    // 画图、安装、调试连续多天时按天平均拆分，每人每天仍严格校验不超过 24 小时。
+    const workshopOpen = isWorkshopTask(r.kind, r.discipline)
     const multi = (data: Row) => data.multi === true
+    const multiPeople = (data: Row) => Array.isArray(data.users) && data.users.length > 1
+    const inTimeScope = (id: unknown) => participants(c.users, scope, workshopOpen).some(u => u.id === id)
+    const defaultPerson = taskAssignees(r).includes(user.value?.id)
+      ? user.value?.id
+      : inTimeScope(r.assignee)
+        ? r.assignee
+        : null
     fields = [
+      {
+        key: 'users',
+        label: '人员',
+        type: 'multi',
+        searchableMulti: true,
+        options: projectPeople(c, scope, true, workshopOpen),
+        hint: workshopOpen
+          ? '可一次勾选多人批量登记；生产类任务可直接选在职车间成员，提交后自动加入本项目成员。'
+          : '可一次勾选多人批量登记，按每人各自时薪核算人工成本。',
+      },
+      {
+        key: 'split_mode',
+        label: '多人分配方式',
+        type: 'select',
+        options: [
+          { value: 'split', label: '合计总工时按人数平摊（如 3 人共 24 小时 → 每人 8 小时）' },
+          { value: 'each', label: '每人各计填写工时（如 3 人各 8 小时 → 共 24 小时）' },
+        ],
+        initial: 'split',
+        visibleWhen: multiPeople,
+        hint: '按人数平摊可避免多人工时堆在一人名下导致每日 24 小时冲突；每人每天仍各自校验不超过 24 小时。',
+      },
       { key: 'multi', label: '连续多天（按天平均拆分）', type: 'boolean', optional: true, hint: '合计工时超过一天时勾选，例如画图 120 小时分布在 10/01～10/14。' },
       { ...date('start_date', '开始日期'), visibleWhen: multi },
       { ...date(), visibleWhen: (data: Row) => !multi(data) },
       { ...date('date', '结束日期'), initial: today(), visibleWhen: multi },
-      { ...t('hours', '工时'), visibleWhen: (data: Row) => !multi(data) },
-      { key: 'hours', label: '合计工时', numeric: { scale: 2, min: 0.01, max: 24 * 62 }, visibleWhen: multi, hint: '开始至结束日期内的合计小时数；按天平均拆分（含周末），每天不超过 24 小时，最长 62 天。只算工作日时请把日期段拆开登记。' },
+      {
+        ...t('hours', '工时'),
+        visibleWhen: (data: Row) => !multi(data),
+        hint: '单人登记为当天小时数（≤24）；选多人时按上方分配方式拆到每人（每人当天 ≤24 小时）。',
+      },
+      {
+        key: 'hours',
+        label: '合计工时',
+        numeric: { scale: 2, min: 0.01, max: 24 * 62 * 50 },
+        visibleWhen: multi,
+        hint: '开始至结束日期内的合计小时数；按天平均拆分（含周末），每人每天不超过 24 小时，最长 62 天。只算工作日时请把日期段拆开登记。',
+      },
       optionalNote('工作内容'),
-      personField(c, 'user', '人员', scope),
     ]
     // 原执行人若已被移出项目，就不预选一个注定被服务端拒绝的人。
-    initial = { multi: false, user: taskAssignees(r).includes(user.value?.id) ? user.value?.id : inScope(r.assignee) ? r.assignee : '' }
+    initial = { multi: false, split_mode: 'split', users: defaultPerson != null ? [defaultPerson] : [] }
+    gate = {
+      ...gate,
+      successNote: (result: Row) => {
+        const notes: string[] = []
+        if (Number(result?.people_count) > 1) {
+          notes.push(
+            result.split_mode === 'each'
+              ? `已为 ${result.people_count} 人每人各登记 ${result.per_person_hours} 小时（合计 ${result.hours} 小时）。`
+              : `已按 ${result.people_count} 人平摊登记合计 ${result.hours} 小时（人均 ${result.per_person_hours} 小时）。`,
+          )
+        }
+        if (Array.isArray(result?.auto_added_members) && result.auto_added_members.length) {
+          notes.push(`已自动将 ${result.auto_added_members.join('、')} 加入本项目成员。`)
+        }
+        return notes.join('')
+      },
+    }
   }
   if (name === '更正工时') {
     fields = [
@@ -689,19 +744,26 @@ export async function actionCommand(resource: string, r: Row, name: string, with
   }
   if (name === '重新分配') {
     const preShipment = ['design', 'purchase', 'assembly', 'test', 'shipping'].includes(String(r.kind))
+    const workshopOpen = isWorkshopTask(r.kind, r.discipline)
+    const inAssignScope = (id: unknown) => participants(c.users, scope, workshopOpen).some(u => u.id === id)
     fields = [
-      executorField(c, scope),
+      {
+        ...executorField(c, scope, workshopOpen),
+        optionsFor: data => projectPeople(c, scope, false, isWorkshopTask(r.kind, data.discipline || r.discipline)),
+      },
       disciplineField(),
       date('due_date', '计划完成日期', true),
       ...(preShipment ? [{ key: 'batch_no', label: '计划交付批次（选填）', type: 'text' as const, optional: true, placeholder: '如 1、2；留空表示全项目通用' }] : []),
       reason,
     ]
-    initial = { assignees: taskAssignees(r).filter(inScope), discipline: r.discipline, due_date: r.due_date || '', ...(preShipment ? { batch_no: r.batch_no ?? '' } : {}) }
+    initial = { assignees: taskAssignees(r).filter(inAssignScope), discipline: r.discipline, due_date: r.due_date || '', ...(preShipment ? { batch_no: r.batch_no ?? '' } : {}) }
   }
   if (name === '重开任务') {
     // 重开时必须确认执行人：原执行人可能已经被移出项目，沿用旧值只会在服务端被拒。
-    fields = [executorField(c, scope), reason]
-    initial = { assignees: taskAssignees(r).filter(inScope) }
+    const workshopOpen = isWorkshopTask(r.kind, r.discipline)
+    const inReopenScope = (id: unknown) => participants(c.users, scope, workshopOpen).some(u => u.id === id)
+    fields = [executorField(c, scope, workshopOpen), reason]
+    initial = { assignees: taskAssignees(r).filter(inReopenScope) }
   }
   return { title: name, path, fields, initial, method, readonly, ...gate, ...(prepare ? { prepare } : {}),
     ...(['开始任务', '完成任务', '补录开始日期', '更正开始日期', '补录完成日期', '更正完成日期'].includes(name) ? { notice: { type: 'info' as const, text: name === '完成任务' ? '历时按自然日计算，包含开始和完成当天；同日完成为1天。填写本次工时才会登记工时和人工成本。' : '历时按自然日计算，包含开始和完成当天；同日完成为1天，未完成算至今天。仅统计任务进度，不自动生成工时或人工成本。' } } : {}),
@@ -724,8 +786,17 @@ export async function actionCommand(resource: string, r: Row, name: string, with
       },
     } : name === '编辑项目' ? { prepare: (data: Row) => ({ ...data, ...(!salesProject(data) ? { customer: data.customer || null } : {}), requirements: data.requirements ?? '', due_date: data.due_date || null }) } : {}),
     ...(name === '编辑任务' ? { prepare: (data: Row) => ({ ...data, description: data.description ?? '' }) } : {}),
-    // 「连续多天」只是表单开关，不提交给服务端。
-    ...(name === '登记工时' ? { prepare: ({ multi: _multi, ...data }: Row) => data } : {}),
+    // 「连续多天」只是表单开关，不提交给服务端；单人仍传 user 保持兼容，多人传 users + split_mode。
+    ...(name === '登记工时'
+      ? {
+          prepare: ({ multi: _multi, users, split_mode, ...data }: Row) => {
+            const list = Array.isArray(users) ? users : []
+            return list.length === 1
+              ? { ...data, user: list[0] }
+              : { ...data, users: list, split_mode: split_mode || 'split' }
+          },
+        }
+      : {}),
     ...(name === '修改项目号' ? { notice: { type: 'info' as const, text: '销售单、采购、库存、收付款等单据都按项目关联显示，修改后各处自动显示新项目号；已打印或导出的纸质单据不会变化，修改记录保留在操作审计中。' } } : {}),
     ...(name === '编辑项目' && !teamOnly && ['draft', 'quoted'].includes(r.status) ? { notice: { type: 'warning' as const, text: '历史未签约项目修改需求后将清除原报价，请到关联销售单重新报价并签约。' } } : {}),
   }

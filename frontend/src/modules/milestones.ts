@@ -1,7 +1,7 @@
 import { read } from '../api'
 import { catalog, options } from '../catalog'
 import { today } from '../forms'
-import { date, participants, select, t } from './shared'
+import { date, isWorkshopMember, isWorkshopTask, participants, select, t } from './shared'
 import type { Catalog } from '../catalog'
 import type { Command, Field, Option, Row } from '../types'
 
@@ -38,23 +38,40 @@ export function taskVarianceLabel(row: Row): string {
   }
   return days > 0 ? `延期 ${days} 天` : days < 0 ? `提前 ${-days} 天` : '按期完成'
 }
-// 人员候选与服务端同口径（项目内可参与者 + 全局采购、仓管、财务等岗位），本项目负责人和成员排在最前；
-// marked 时在名字后注明「项目经理 / 本项目成员」，单选下拉一眼可辨，多选标签保持简短不加。
-export function projectPeople(c: Catalog, scope?: Row | null, marked = false): Option[] {
-  const people = participants(c.users, scope)
+// 人员候选与服务端同口径（项目内可参与者 + 全局采购、仓管、财务等岗位；生产类任务含在职车间成员），本项目负责人和成员排在最前；
+// marked 时在名字后注明「项目经理 / 本项目成员 / 部门（车间成员）」，单选/工时下拉一眼可辨，执行人多选标签保持简短。
+export function projectPeople(c: Catalog, scope?: Row | null, marked = false, workshopOpen = false): Option[] {
+  const people = participants(c.users, scope, workshopOpen)
   if (!scope) return options(people)
   const inside = new Set([scope.manager, ...(scope.members ?? [])])
-  const ordered = [...people.filter(u => inside.has(u.id)), ...people.filter(u => !inside.has(u.id))]
-  return options(ordered).map(option => marked && inside.has(option.value)
-    ? { ...option, label: `${option.label} · ${option.value === scope.manager ? '项目经理' : '本项目成员'}` }
-    : option)
+  const workshopPool = workshopOpen ? people.filter(u => !inside.has(u.id) && isWorkshopMember(u)) : []
+  const workshopIds = new Set(workshopPool.map(u => u.id))
+  const ordered = [
+    ...people.filter(u => inside.has(u.id)),
+    ...workshopPool,
+    ...people.filter(u => !inside.has(u.id) && !workshopIds.has(u.id)),
+  ]
+  const byId = new Map(ordered.map(u => [u.id, u]))
+  return options(ordered).map(option => {
+    if (!marked) return option
+    if (inside.has(option.value)) {
+      return { ...option, label: `${option.label} · ${option.value === scope.manager ? '项目经理' : '本项目成员'}` }
+    }
+    if (workshopIds.has(option.value)) {
+      const dept = String(byId.get(option.value)?.department || '').trim()
+      return { ...option, label: `${option.label} · ${dept || '车间成员'}` }
+    }
+    return option
+  })
 }
-export function personField(c: Catalog, key: string, label: string, scope?: Row | null): Field {
-  return { ...select(key, label, projectPeople(c, scope, true)), searchable: true }
+export function personField(c: Catalog, key: string, label: string, scope?: Row | null, workshopOpen = false): Field {
+  return { ...select(key, label, projectPeople(c, scope, true, workshopOpen)), searchable: true }
 }
-export function executorField(c: Catalog, scope?: Row | null): Field {
-  return { ...select('assignees', '执行人', projectPeople(c, scope)), type: 'multi', searchableMulti: true,
-    hint: '可选择多人共同执行。由对应专业主管确认完成并按人员、工作日期登记工时；执行人可查看进度。' }
+export function executorField(c: Catalog, scope?: Row | null, workshopOpen = false): Field {
+  return { ...select('assignees', '执行人', projectPeople(c, scope, false, workshopOpen)), type: 'multi', searchableMulti: true,
+    hint: workshopOpen
+      ? '可选择多人共同执行；生产类任务可直接选在职车间成员，保存后自动加入本项目成员。'
+      : '可选择多人共同执行。由对应专业主管确认完成并按人员、工作日期登记工时；执行人可查看进度。' }
 }
 export function taskSyncHint(row: Row): string {
   if (row.kind === 'acceptance') return '按批次验收记录完成'
@@ -76,7 +93,11 @@ export function milestoneFields(c: Catalog, metadata: Row, scope?: Row | null, c
     },
     { ...t('title', '任务名称', true), hint: '选定节点后可留空，自动使用节点名称；没有对应节点时请填写名称。' },
     disciplineField(),
-    executorField(c, scope),
+    {
+      ...executorField(c, scope),
+      optionsFor: data => projectPeople(c, scope, false, isWorkshopTask(data.kind, data.discipline)),
+      hint: '可选择多人共同执行；装配、调试、现场阶段可直接选在职车间成员，保存后自动加入本项目成员。',
+    },
     date('due_date', '计划完成日期', true),
     {
       visibleWhen: () => scope?.requires_delivery !== false,
