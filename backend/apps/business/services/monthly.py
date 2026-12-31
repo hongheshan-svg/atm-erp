@@ -149,7 +149,7 @@ def purchase_facts(month, supplier=None, kind=''):
                 'supplier': row['supplier'],
                 'kind': row['buy_kind'],
                 'project': row['project_key'],
-                **dict.fromkeys((*FACTS, *INVOICING, 'paid_outside'), ZERO),
+                **dict.fromkeys((*FACTS, *INVOICING, 'opening_outside', 'paid_outside'), ZERO),
                 'activity': 0,
             },
         )
@@ -178,9 +178,11 @@ def purchase_facts(month, supplier=None, kind=''):
         facts['activity'] += row['activity']
         if row['kind'] == 'receipt':
             facts['opening'] += row['value_before'] or ZERO
+            facts['opening_outside'] += row['value_before'] or ZERO
             facts['received'] += row['value_within'] or ZERO
             continue
         facts['opening'] -= row['credit_before'] or ZERO
+        facts['opening_outside'] -= row['credit_before'] or ZERO
         if row['kind'] == 'receipt_reversal':
             facts['received'] -= row['credit_within'] or ZERO
         else:
@@ -189,7 +191,8 @@ def purchase_facts(month, supplier=None, kind=''):
     delivered = {pk: facts['opening'] + facts['received'] - facts['returned'] for pk, facts in result.items()}
     before, within = Q(date__lt=start), Q(date__gte=start)
     # 冲销流水本身不带对账单，按被冲销的原付款归属。
-    authorized = Q(reconciliation__settlement_month=month) | Q(reversal_of__reconciliation__settlement_month=month)
+    # 凡按已确认月度对账单核销的付款（含银行回单日期早于对账月的预付核销）均属正常付款结果，不视作对账后变动。
+    authorized = Q(reconciliation__settlement_month__gt='') | Q(reversal_of__reconciliation__settlement_month__gt='')
     for row in (
         payments.order_by()
         .values(
@@ -200,6 +203,7 @@ def purchase_facts(month, supplier=None, kind=''):
         )
         .annotate(
             paid_before=Sum('amount', filter=before),
+            paid_before_authorized=Sum('amount', filter=before & authorized),
             paid_within=Sum('amount', filter=within),
             paid_authorized=Sum('amount', filter=within & authorized),
             activity=Count('pk', filter=within),
@@ -207,7 +211,10 @@ def purchase_facts(month, supplier=None, kind=''):
     ):
         facts = bucket(row)
         facts['activity'] += row['activity']
-        facts['opening'] -= row['paid_before'] or ZERO
+        paid_before = row['paid_before'] or ZERO
+        paid_before_auth = row['paid_before_authorized'] or ZERO
+        facts['opening'] -= paid_before
+        facts['opening_outside'] -= paid_before - paid_before_auth
         facts['paid'] += row['paid_within'] or ZERO
         facts['paid_outside'] += (row['paid_within'] or ZERO) - (row['paid_authorized'] or ZERO)
     invoiced = invoiced_totals(result)
@@ -261,9 +268,13 @@ def supplier_totals(purchases, group=lambda facts: facts['supplier']):
             continue
         total = result.setdefault(
             group(facts),
-            {**dict.fromkeys((*FACTS, *INVOICING, 'paid_outside'), ZERO), 'activity': 0, 'orders': 0},
+            {
+                **dict.fromkeys((*FACTS, *INVOICING, 'opening_outside', 'paid_outside'), ZERO),
+                'activity': 0,
+                'orders': 0,
+            },
         )
-        for key in (*FACTS, *INVOICING, 'paid_outside', 'activity'):
+        for key in (*FACTS, *INVOICING, 'opening_outside', 'paid_outside', 'activity'):
             total[key] += facts[key]
         total['orders'] += 1
     for total in result.values():
@@ -274,6 +285,20 @@ def supplier_totals(purchases, group=lambda facts: facts['supplier']):
 def check_hash(totals):
     """登记对账时核对页面上看到的金额是否仍是最新；不含每天变化的截至日期，也不含发票：先对账，后开票。"""
     return fingerprint({key: format(totals[key] if totals else ZERO, '.2f') for key in (*FACTS, 'paid_outside')})
+
+
+def _statement_unchanged(statement, totals):
+    if not totals:
+        return all(getattr(statement, k) == ZERO for k in ('opening', 'received', 'returned', 'paid_outside'))
+    # 按已确认月度对账单核销的早日期银行流水（如 3 月银行预付核销 4 月对账单）属正常付款，不视作期初变动；
+    # 同时兼容历史已按现金日期落库的 opening。
+    opening_ok = statement.opening in (totals['opening_outside'], totals['opening'])
+    return (
+        opening_ok
+        and statement.received == totals['received']
+        and statement.returned == totals['returned']
+        and statement.paid_outside == totals['paid_outside']
+    )
 
 
 def statement_state(statement, totals):
@@ -294,10 +319,7 @@ def statement_state(statement, totals):
             'check_reason': '',
             'checked_uninvoiced': None,
         }
-    unchanged = all(
-        getattr(statement, key) == (totals[key] if totals else ZERO)
-        for key in ('opening', 'received', 'returned', 'paid_outside')
-    )
+    unchanged = _statement_unchanged(statement, totals)
     # 发票在对账之后才开，登记、作废或重开都不改变已确认的金额。
     if statement.review_status == SupplierStatement.ReviewStatus.REJECTED:
         status = 'rejected'
@@ -330,15 +352,24 @@ def live_statements(month):
     return SupplierStatement.objects.filter(month=month, void_reason='').select_related('created_by', 'reviewed_by')
 
 
-def order_hash(row):
-    return fingerprint({k: format(row[k], '.2f') for k in ('opening', 'received', 'returned', 'paid_outside')})
+def order_hash(row, *, use_cash_opening=False):
+    opening_key = 'opening' if use_cash_opening else 'opening_outside'
+    return fingerprint(
+        {
+            'opening': format(row[opening_key], '.2f'),
+            'received': format(row['received'], '.2f'),
+            'returned': format(row['returned'], '.2f'),
+            'paid_outside': format(row['paid_outside'], '.2f'),
+        }
+    )
 
 
 def valid_orders(statement, facts):
     return {
         pk
         for pk, row in facts.items()
-        if any(row[k] for k in FACTS) and statement.order_checks.get(str(pk)) == order_hash(row)
+        if any(row[k] for k in FACTS)
+        and statement.order_checks.get(str(pk)) in (order_hash(row), order_hash(row, use_cash_opening=True))
     }
 
 
@@ -1061,7 +1092,11 @@ def mark(user, supplier, month, kind, totals, reason, checks=None, *, approved=F
             month=month,
             kind=kind,
             order_checks=checks or {},
-            **{field: totals[field] for field in (*FACTS, 'closing', 'paid_outside', 'uninvoiced')},
+            opening=totals['opening_outside'],
+            **{
+                field: totals[field]
+                for field in ('received', 'returned', 'paid', 'closing', 'paid_outside', 'uninvoiced')
+            },
             reason=reason,
             review_status=(
                 SupplierStatement.ReviewStatus.APPROVED if approved else SupplierStatement.ReviewStatus.PENDING_REVIEW
@@ -1214,7 +1249,7 @@ def review(actor, key, data):
                 raise Conflict('采购提交后收退货或付款有变动，请退回由采购重新核对。')
             chosen = {int(pk) for pk in statement.order_checks}
         else:
-            if not all(getattr(statement, k) == own[k] for k in ('opening', 'received', 'returned', 'paid_outside')):
+            if not _statement_unchanged(statement, own):
                 raise Conflict('采购提交后收退货或付款有变动，请退回由采购重新核对。')
             if data.get('expected_snapshot') and data.get('expected_snapshot') != check_hash(own):
                 raise Conflict('收退货或付款已变化，请刷新后重新复核。')

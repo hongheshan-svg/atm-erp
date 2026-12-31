@@ -779,3 +779,97 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         after_new_receipt = self.row()
         self.assertEqual(after_new_receipt['status'], 'pending')
         self.assertNotIn('carried_from', after_new_receipt)
+
+    def test_paying_confirmed_statement_with_earlier_month_bank_date_is_not_a_change(self):
+        # 复现真实场景：4 月到货 200 元并完成 4 月对账与财务确认，财务关联一笔 3 月日期的预付银行支出核销该 4 月对账单。
+        # 4 月期初变为 -200、期末 0，但该付款属于 4 月对账单授权付款，4 月对账状态必须保持「已对账」而非「对账后有变动」。
+        earlier_date = timezone.localdate().replace(day=1) - timedelta(days=10)
+        purchase = self.received()
+        self.check()
+        statement = self.confirm()['reconciliations'][0]
+        self.post(
+            'finance',
+            f'entries/{purchase.entry.pk}/pay/',
+            {
+                'amount': '200.00',
+                'date': str(earlier_date),
+                'reason': '用上月预付银行流水核销本月月结',
+                'reconciliation': statement,
+            },
+        )
+        row = self.row()
+        self.assertEqual(
+            (row['status'], row['opening'], row['received'], row['closing']),
+            ('confirmed', '-200.00', '200.00', '0.00'),
+        )
+        detail = self.get('finance', PATH, {'supplier': self.supplier.pk, 'month': self.month})
+        self.assertEqual(detail['statement']['status'], 'confirmed')
+
+        # 冲销该笔早日期授权付款后，仍保持「已对账」。
+        payment = Payment.objects.get(entry=purchase.entry)
+        self.post(
+            'finance',
+            f'payments/{payment.pk}/reverse/',
+            {'date': str(earlier_date), 'reason': '冲销改绑银行流水'},
+        )
+        self.assertEqual(self.row()['status'], 'confirmed')
+
+        # 分批勾选 PO 对账后，同样用早日期银行流水核销，该 PO 仍保持在 checked_purchases 中不回退待对账。
+        a, b = self.received(self.active_project(), '1'), self.received(self.active_project(), '1')
+        other_supplier = Partner.objects.create(code='SUP-EARLY', name='早付测试供应商', kind='supplier')
+        type(a).objects.filter(pk=a.pk).update(supplier=other_supplier)
+        type(b).objects.filter(pk=b.pk).update(supplier=other_supplier)
+        params = {'supplier': other_supplier.pk, 'month': self.month}
+        rep = self.get('purchaser', PATH, params)
+        self.post(
+            'purchase_manager',
+            PATH + 'check/',
+            {**params, 'purchases': [a.pk], 'expected_snapshot': rep['snapshot_hash']},
+        )
+        rec_a = self.post(
+            'finance',
+            PATH,
+            {
+                **params,
+                'purchases': [a.pk],
+                'expected_snapshot': rep['snapshot_hash'],
+                'counterparty_balance': '100.00',
+            },
+        )['reconciliations'][0]
+        self.post(
+            'finance',
+            f'entries/{a.entry.pk}/pay/',
+            {'amount': '100.00', 'date': str(earlier_date), 'reason': '早日期核销分批PO', 'reconciliation': rec_a},
+        )
+        after_partial = self.get('finance', PATH, params)
+        self.assertEqual(after_partial['statement']['status'], 'partial')
+        self.assertEqual(after_partial['statement']['checked_purchases'], [a.pk])
+
+        # 反例：若发生未经月度对账单授权的早日期预付款（settlement_month=''），仍须准确标为「对账后有变动」。
+        prepay_rec = self.post(
+            'purchase_manager',
+            'reconciliations/',
+            {
+                'entry': b.entry.pk,
+                'kind': 'prepayment',
+                'counterparty_balance': '100.00',
+                'approved_amount': '100.00',
+                'basis': '合同预付',
+            },
+            status=201,
+        )['id']
+        self.post('finance', f'reconciliations/{prepay_rec}/confirm/', {})
+        rep2 = self.get('purchaser', PATH, params)
+        self.post(
+            'purchase_manager',
+            PATH + 'check/',
+            {**params, 'purchases': [b.pk], 'expected_snapshot': rep2['snapshot_hash']},
+        )
+        self.post(
+            'finance',
+            f'entries/{b.entry.pk}/pay/',
+            {'amount': '100.00', 'date': str(earlier_date), 'reason': '非月结预付款', 'reconciliation': prepay_rec},
+        )
+        after_unauth = self.get('finance', PATH, params)
+        self.assertEqual(after_unauth['statement']['status'], 'changed')
+        self.assertEqual(after_unauth['statement']['checked_purchases'], [a.pk])
