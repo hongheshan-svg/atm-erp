@@ -249,3 +249,59 @@ it('两类都供货的供应商按类别分开对账', async () => {
   expect(command().prepare!({ reason: '' })).toMatchObject({ kind: 'standard', expected_snapshot: 'h-standard' })
   wrapper.unmount()
 })
+
+it('确认供应商月度对账时自动按上期结余带出期末余额，整月与勾选单据均无需手动输入', async () => {
+  user.value = { id: 3, roles: ['finance'] }
+  const detail = {
+    supplier: 1,
+    kind: 'standard',
+    kind_label: '标准件',
+    month: '2026-04',
+    through: '2026-04-30',
+    snapshot_hash: 'snap-04',
+    totals: { opening: '10000.00', received: '20000.00', returned: '1000.00', paid: '2000.00', closing: '27000.00', invoiced: '27000.00', uninvoiced: '0.00' },
+    statement: { status: 'confirmed', status_label: '已对账', confirmed_by: '采购经理', confirmed_at: '2026-04-30T10:00:00Z', checked_purchases: [11, 12] },
+    rows: [
+      { entry: 1, purchase: 11, code: 'PO260301705', project_name: '项目甲', opening: '10000.00', received: '12000.00', returned: '0.00', paid: '2000.00', closing: '20000.00', invoiced: '20000.00', uninvoiced: '0.00' },
+      { entry: 2, purchase: 12, code: 'PO260301706', project_name: '项目乙', opening: '0.00', received: '8000.00', returned: '1000.00', paid: '0.00', closing: '7000.00', invoiced: '7000.00', uninvoiced: '0.00' },
+    ],
+  }
+  vi.mocked(read).mockImplementation(async (path, params) =>
+    path === PATH ? (params as { supplier?: number }).supplier ? detail : overview : { name: '深圳国特自动化科技有限公司' },
+  )
+  const wrapper = mountPanel()
+  await flushPromises()
+  await wrapper.get('input[type=month]').setValue('2026-04')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  await button(wrapper, '查看明细')[0]!.trigger('click')
+  await flushPromises()
+
+  // 1) 整月确认：自动带出期末余额 27000.00，并展示「期初 + 收货 - 退货 - 净付款 = 期末」算式。
+  await button(wrapper, '确认月度对账')[0]!.trigger('click')
+  const fullCmd = wrapper.getComponent(ActionDialog).props('command') as Command
+  expect(fullCmd.initial?.counterparty_balance).toBe('27000.00')
+  expect(fullCmd.fields.find(f => f.key === 'counterparty_balance')?.initial).toBe('27000.00')
+  expect(fullCmd.notice?.text).toContain('上期结余（期初）10,000.00')
+  expect(fullCmd.notice?.text).toContain('期末余额 27,000.00 元')
+  expect(fullCmd.prepare!(fullCmd.initial!)).toMatchObject({
+    supplier: 1,
+    kind: 'standard',
+    month: '2026-04',
+    counterparty_balance: '27000.00',
+    expected_snapshot: 'snap-04',
+  })
+
+  // 2) 仅勾选单张采购单：自动带出该单期末余额 20000.00。
+  await wrapper.get('[aria-label="选择 PO260301705"]').setValue(true)
+  await button(wrapper, '确认所选 PO')[0]!.trigger('click')
+  const pickedCmd = wrapper.getComponent(ActionDialog).props('command') as Command
+  expect(pickedCmd.initial?.counterparty_balance).toBe('20000.00')
+  expect(pickedCmd.notice?.text).toContain('所选 1 张采购单系统按上期结余自动计算')
+  expect(pickedCmd.notice?.text).toContain('期末余额 20,000.00 元')
+  expect(pickedCmd.prepare!(pickedCmd.initial!)).toMatchObject({
+    purchases: [11],
+    counterparty_balance: '20000.00',
+  })
+  wrapper.unmount()
+})
