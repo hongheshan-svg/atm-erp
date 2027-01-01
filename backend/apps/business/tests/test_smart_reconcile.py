@@ -28,6 +28,24 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         self.setup_business()
         self.project = self.active_project()
 
+    def test_ai_non_operating_preserves_amount_and_checks_direction_on_confirm(self):
+        bank = self._bank(counterparty='测试单位', amount=Decimal('37.13'))
+        response = {'item_key': f'bank:{bank.pk}', 'kind': 'non_operating', 'non_operating_kind': 'interest'}
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试模型'}),
+            patch.object(ai, 'ask', return_value=[{'results': [response]}]),
+        ):
+            suggestions = self.post('finance', 'smart-reconcile/ai-analyze/', {'scope': 'bank'})['suggestions']
+        self.assertEqual(len(suggestions), 1)
+        row = suggestions[0]
+        self.assertEqual(row['amount_to_apply'], '37.13')
+        path = 'smart-reconcile/apply-ai/'
+        for invalid in ({'kind': 'bank_fee'}, {'amount_to_apply': '37.12'}):
+            self.assertEqual(self.post('finance', path, {'items': [{**row, **invalid}]})['count'], 0)
+        self.assertEqual(self.post('finance', path, {'items': [row]})['count'], 1)
+        self.assertEqual(self.post('finance', path, {'items': [row]})['count'], 0)
+        self.assertEqual(BankMatch.objects.get(bank=bank).amount, Decimal('37.13'))
+
     def _bank(self, **kwargs):
         defaults = {
             'date': date.fromisoformat(TODAY),

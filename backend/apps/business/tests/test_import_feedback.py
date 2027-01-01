@@ -389,6 +389,28 @@ class ImportFeedbackTests(BusinessFixtures, TestCase):
         self.assertEqual(before, (Partner.objects.count(), Payment.objects.count(), CompanyExpense.objects.count()))
         self.assertEqual(AuditLog.objects.filter(operation='partner.save', detail__supplement=True).count(), 1)
 
+    def test_supplement_csv_partial_fill_rejects_reused_tax_id(self):
+        from apps.business.models import Partner
+        from apps.business.services.masterdata import SUPPLIER_HEADERS
+
+        other = Partner.objects.create(code='S2', name='另一供应商', kind='supplier', tax_id='001234567890123456')
+
+        def preview(tax_id):
+            rows = [[self.supplier.code, self.supplier.name, '010-00112233', '', tax_id]]
+            response = self.upload('partners/supplement-preview/', SUPPLIER_HEADERS, rows, role='finance')
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.data
+
+        blocked = preview(other.tax_id)
+        self.assertFalse(blocked['token'])
+        self.assertIn('税号重复', blocked['errors'][0])
+        plan = preview('')
+        self.assertEqual(plan['changes'][0]['values'], {'电话': '010-00112233'})
+        self.post('finance', 'partners/supplement-confirm/', {'token': plan['token']})
+        self.supplier.refresh_from_db()
+        self.assertEqual((self.supplier.phone, self.supplier.email, self.supplier.tax_id), ('010-00112233', '', ''))
+        self.assertFalse(preview('')['token'])
+
     def test_supplier_template_missing_details_and_text_round_trip(self):
         path = 'partners/import-file/'
         headers = [label for label, _ in transfers.SCHEMAS['partners'][1]]

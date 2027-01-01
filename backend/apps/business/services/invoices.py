@@ -732,6 +732,7 @@ def match_suggestions(user):
             unmatched.append({**row, 'reason': matcher.why_not(inv.partner, inv.amount) if incoming else ''})
     sources = expense_sources()
     converted = Invoice.objects.filter(Q(pk__in=sources) | Q(note__contains='[已转公司费用')).select_related('partner')
+    converted = converted.prefetch_related('allocations')
     review = [
         {
             'invoice': inv.pk,
@@ -741,7 +742,7 @@ def match_suggestions(user):
             'amount': str(inv.amount),
             'expense': sources.get(inv.pk),
             'void': bool(inv.void_reason),
-            'also_linked': bool(inv.entry_id or inv.purchase_id or inv.sale_id),
+            'also_linked': bool(inv.entry_id or inv.purchase_id or inv.sale_id or inv.allocations.exists()),
         }
         for inv in converted.order_by('-invoice_date', '-pk')
     ]
@@ -883,11 +884,16 @@ def link_invoices(actor, key, data):
                 if inv.entry_id or inv.purchase_id or inv.sale_id or inv.allocations.exists():
                     raise Conflict('发票归属已变化，请刷新后重新核对。')
                 if inv.direction == 'output':
-                    SalesOrder.objects.select_for_update().filter(pk=row.get('sale')).first()
+                    sale = identity(row.get('sale'), 'sale')
+                    SalesOrder.objects.select_for_update().filter(pk=sale).first()
+                    parts = [{'purchase': sale, 'amount': inv.amount}]
+                elif 'allocations' in row:
+                    parts = row['allocations']
+                    if not isinstance(parts, list):
+                        raise ValidationError('分摊明细无效。')
+                else:
+                    parts = [{'purchase': identity(row.get('purchase'), 'purchase'), 'amount': inv.amount}]
                 limits = Matcher().balances(inv.direction, inv.partner, inv.project_id, _kind(inv))
-                parts = row.get('allocations') or [
-                    {'purchase': row.get('purchase') or row.get('sale'), 'amount': inv.amount}
-                ]
                 for part in parts:
                     if not isinstance(part, dict) or not isinstance(part.get('purchase'), int):
                         raise ValidationError('关联目标无效。')

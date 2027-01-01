@@ -760,6 +760,7 @@ def _validate_ai_row(row, source_map, candidates):
         return {
             **base,
             'action': 'non_operating',
+            'amount_to_apply': f'{remaining:.2f}',
             'kind': non_op,
             'target': None,
             'items': [],
@@ -1175,6 +1176,10 @@ def _apply_source(actor, item, source_kind, source_id, sub_hash, base_reason):
         applied = sum(amounts, ZERO)
     else:
         applied = _dec(item.get('amount_to_apply'))
+    if action == 'non_operating':
+        allowed = INCOMING_NON_OP if source_kind == 'bank' and source.amount > ZERO else OUTGOING_NON_OP
+        if source_kind != 'bank' or applied != expected or item.get('kind') not in allowed:
+            raise ValidationError('非经营往来方向或核销金额与分析不一致，请重新分析。')
     if not applied or applied > expected:
         raise ValidationError('核销金额无效或超出剩余额度。')
     result = _book_source(actor, item, source_kind, source_id, sub_hash, base_reason)
