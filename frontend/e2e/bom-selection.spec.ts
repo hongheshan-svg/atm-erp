@@ -1,5 +1,5 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, login, type Page, openImport, api } from './fixtures'
+import { supplierDetails, test, expect, login, type Page, openImport, api } from './fixtures'
 
 async function read(page: Page, path: string) {
   const token = await page.evaluate(() => localStorage.getItem('access_token'))
@@ -50,7 +50,7 @@ test('BOM 同屏采购跨页筛选保留草稿编辑，按准确含税金额保�
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const tag = `BOM${Date.now()}`
   await page.goto('/erp/masterdata?section=partners')
-  const partner = await importRows(page, '客户与供应商', `名称,类型,联系人,电话,地址\n${tag},both,,,\n`)
+  const partner = await importRows(page, '客户与供应商', `往来单位,类型,联系人,电话,采购账期,自定义月结天数,地址,往来单位编码,邮箱,税号\n${tag},both,,${supplierDetails.phone},,,,,${supplierDetails.email},${supplierDetails.tax_id}\n`)
   const partnerRow = await read(page, `partners/${partner.results[0].id}/`)
   await page.getByRole('tab', { name: '物料', exact: true }).click()
   const items = await importRows(page, '物料', '物料编码,物料名称,规格,图号,图档版本,产品编码类别,品牌,物料类别,单位,独立建码原因\n' + Array.from({ length: 13 }, (_, i) => `${tag}-${i},测试件${tag}-${i},型号-${tag}-${i},${i < 12 ? '' : `A26-E-05-P-${tag.slice(-6)}`},${i < 12 ? '' : 'A'},${i < 12 ? '21' : '11'},${i < 12 ? '品牌A' : '品牌B'},${i < 12 ? 'standard' : 'custom'},件,`).join('\n'))
