@@ -512,6 +512,64 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.confirm()
         self.assertFalse(items.current(reminder))
 
+    def test_resubmission_blocks_a_previously_sure_bank_match_until_review(self):
+        from apps.business.models import BankRecord
+        from apps.business.services import bank_suggest, monthly_payment, smart_reconcile
+        from apps.core.api import Conflict
+
+        order = self.received()
+        self.check()
+        self.confirm()
+        actor = self.users['finance']
+        bank = BankRecord.objects.create(
+            date=timezone.localdate(),
+            amount=Decimal('-200.00'),
+            counterparty=self.supplier.name,
+            account='622200010001',
+            reference='PAID-EARLIER',
+            reason='货款',
+            created_by=actor,
+            updated_by=actor,
+        )
+        old = bank_suggest.suggest(bank)
+        self.assertTrue(old['sure'])
+        bank.date -= timedelta(days=1)
+        early = bank_suggest.suggest(bank)
+        self.assertFalse(early['sure'])
+        self.assertIn('早于', early['doubt'])
+        bank.refresh_from_db()
+        SupplierStatement.objects.filter(void_reason='').update(void_reason='重新对账')
+        pending = self.check(review=False)
+        blocked = bank_suggest.suggest(bank)
+        self.assertFalse(blocked['sure'])
+        self.assertIn('复核', blocked['basis'])
+        self.assertFalse(smart_reconcile._open_reconciliations(self.supplier))
+        self.assertFalse(
+            smart_reconcile._build_ai_candidates([{'incoming': False, 'project_id': self.project.pk, 'kind': 'bank'}])[
+                'reconciliations'
+            ]
+        )
+        self.assertFalse(monthly_payment.options(actor, self.supplier.pk, self.month)['orders'])
+        with self.assertRaisesMessage(Conflict, '复核'):
+            bank_suggest.apply(actor, 'obsolete-preview', bank, old, '确认旧建议')
+        self.assertFalse(Payment.objects.exists())
+        self.post(
+            'purchase_manager',
+            PATH + 'review/',
+            {
+                'review_token': pending['review_token'],
+                'supplier': self.supplier.pk,
+                'month': self.month,
+                'expected_snapshot': self.row()['check_hash'],
+                'reason': '已核对原始流水',
+            },
+        )
+        fresh = bank_suggest.suggest(bank)
+        self.assertTrue(fresh['sure'])
+        bank_suggest.apply(actor, 'reviewed-match', bank, fresh, '确认对应原流水')
+        self.assertEqual(Payment.objects.get().entry_id, order.entry.pk)
+        self.assertFalse(bank_suggest.suggest(BankRecord.objects.get(pk=bank.pk)))
+
     def test_confirmation_deduplicates_retries_and_legacy_rows(self):
         from apps.business.services import monthly_payment
 
@@ -532,6 +590,12 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         with self.assertRaises(Conflict):
             reconciliation.authorize_payment(rec.entry, {'reconciliation': rec.pk}, Decimal('10'), False)
         self.assertEqual(data_checks.duplicate_settlements()[0]['amount'], '200.00')
+        from apps.business.services import bank_suggest
+
+        found = bank_suggest._settlement([rec.entry], Decimal('200.00'), '同名', False)
+        self.assertFalse(found['sure'])
+        self.assertIn('重复付款', found['label'])
+        self.assertFalse(bank_suggest._settlement([rec.entry], Decimal('400.00'), '同名', False)['sure'])
         self.assertFalse(Payment.objects.exists())
 
     def test_partial_po_check_batches_gate_invoices_and_settlements(self):
@@ -566,6 +630,16 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.assertSetEqual(set(Reconciliation.objects.values_list('entry_id', flat=True)), {a.entry.pk, b.entry.pk})
         second = {**first, 'purchases': [c.pk]}
         self.assertEqual(self.post('purchaser', PATH + 'check/', second)['to_invoice'], '100.00')
+        # 新一批仍待复核，前批两个 PO 的依据继续有效，不能把整月都冻结或都放开。
+        from apps.business.services import bank_suggest, reconciliation
+
+        self.assertEqual(
+            set(reconciliation.active_settlements([a.entry.pk, b.entry.pk, c.entry.pk])),
+            {a.entry.pk, b.entry.pk},
+        )
+        matched = bank_suggest._settlement([a.entry, b.entry, c.entry], Decimal('500'), '同名', False)
+        self.assertTrue(matched['sure'])
+        self.assertEqual(len(matched['items']), 2)
         self.post(
             'purchase_manager',
             PATH + 'review/',

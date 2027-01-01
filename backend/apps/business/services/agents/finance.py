@@ -120,21 +120,30 @@ def _payables(user, today, projects):
     funds = _money(Decimal(cash)) if cash is not None else '未登记账户期初余额，无法对照'
     rows = []
     ordered = sorted(groups.items(), key=lambda pair: (min(item[1] for item in pair[1]), pair[0].pk))
+    evidence = bank_suggest.payment_evidence({entry for _, group in ordered[:LIMIT] for entry, _, _ in group})
     for supplier, items in ordered[:LIMIT]:
         items.sort(key=lambda item: (item[1], item[0].pk))
         first = items[0][1]
         total = sum((item[2] for item in items), ZERO)
         facts = [('本供应商到期合计', _money(total)), ('账户可用资金', funds)]
+        suspects = {entry.pk: entry for entry, _, _ in items if evidence.get(entry.pk)}
+        for entry in list(suspects.values())[:FACT_ROWS]:
+            bank = evidence[entry.pk][0]
+            facts.append((f'{entry.purchase.code} 疑似已付', f'核对流水 #{bank.pk} {bank.date}'))
         facts += [(f'{entry.purchase.code}（{day} 到期）', _money(amount)) for entry, day, amount in items[:FACT_ROWS]]
         rows.append(
             Suggestion(
                 kind='payable_due',
                 key=f'supplier:{supplier.pk}',
                 title=f'{supplier.name} 有应付{"已逾期" if first < today else f"{DUE_DAYS} 天内到期"}',
-                reason=f'最早到期日 {first}。安排付款前请先完成对账。',
+                reason=(
+                    f'{len(suspects)} 张 PO 有同额未核销银行支出，请先核回单和历史付款，勿重复付款。'
+                    if suspects
+                    else f'最早到期日 {first}。安排付款前请先完成对账。'
+                ),
                 facts=_more(facts, len(items)),
                 link='/finance?section=entries',
-                urgent=first < today,
+                urgent=bool(suspects) or first < today,
                 members=tuple(f'{entry.pk}:{day}' for entry, day, _ in items),
             )
         )

@@ -8,6 +8,7 @@ from django.utils import timezone
 from apps.core import ai
 from apps.core.permissions import (
     BUSINESS_FINANCE,
+    FINANCE,
     MANAGERS,
     OPERATION_ROLES,
     PURCHASERS,
@@ -23,7 +24,7 @@ from ...task_milestones import AUTOMATIC
 from .. import ask_data, boss_approval
 from ..autopilot.base import child_key
 from ..common import ZERO
-from . import actions, finance_ops, hr_self, items, ops, reconcile, reports, sales_ops, talk, watch
+from . import actions, briefing, finance_ops, hr_self, items, ops, reconcile, reports, sales_ops, talk, watch
 
 # 企业微信模板卡片固定宽度：3/5/6 个按钮会按每行 3 个排版，4 字按钮会被截成“我的...”。
 # 导航卡片统一控制为 2 或 4 个按钮（每行 2 个），确保每个按钮文字完整可见。
@@ -171,6 +172,8 @@ def quick(user, task=''):
             button('假期工资条', 'my_hr'),
             button('返回首页', 'home'),
         ]
+    if has_role(user, MANAGERS | FINANCE):
+        buttons[-1] = button('风险检查', 'risks')
     return _card(
         user,
         task,
@@ -418,7 +421,57 @@ def detail(user, task, pk, version, page, source):
     )
 
 
+def _risks(user, task, kind, page):
+    payment = kind == 'payment'
+    if not has_role(user, FINANCE if payment else MANAGERS):
+        return home(user, task, hint=briefing.DENIED)
+    rows = briefing.payment_rows(user) if payment else briefing.project_rows(user, timezone.localdate())
+    title, link = ('付款风险', '/finance?section=bank') if payment else ('项目风险', '/projects')
+    if not rows:
+        detail = '未查到同额支出。合并付款和承兑仍需另核。' if payment else '当前可见项目未发现需提示的风险。'
+        return _card(user, task, title, detail, [button('风险检查', 'risks'), button('返回首页', 'home')], link)
+    last = len(rows) - 1
+    page = min(page, last)
+    if payment:
+        entry, banks = rows[page]
+        label = f'{entry.purchase.code} · {entry.purchase.supplier.name}'
+        detail = '疑似已付，勿重复付款。' + briefing.payment_detail(entry, banks)
+    else:
+        pk, label, detail = rows[page]
+        link = f'/projects/{pk}'
+    buttons = _pages(f'{kind}_risks_', page, last)
+    if len(buttons) == 1:
+        buttons.append(button('刷新', f'{kind}_risks_{page}'))
+    return _card(
+        user,
+        task,
+        f'{title} · {page + 1}/{len(rows)}',
+        label + '\n' + detail,
+        [*buttons, button('风险检查', 'risks'), button('返回首页', 'home')],
+        link,
+    )
+
+
 def navigate(user, task, key):
+    if key == 'risks':
+        choices = []
+        if has_role(user, MANAGERS):
+            choices.append(button('项目风险', 'project_risks', 1))
+        if has_role(user, FINANCE):
+            choices.append(button('付款风险', 'payment_risks', 1))
+        if not choices:
+            return home(user, task, hint=briefing.DENIED)
+        if len(choices) == 1:
+            choices.append(button('我的待办', 'refresh'))
+        return _card(
+            user,
+            task,
+            '风险检查',
+            '按当前岗位查询。查看不会核销、付款或更改单据。',
+            [*choices, button('岗位常用', 'quick'), button('返回首页', 'home')],
+        )
+    if match := re.fullmatch(r'(project|payment)_risks(?:_([0-9]{1,6}))?', key):
+        return _risks(user, task, match[1], int(match[2] or 0))
     if key == 'home':
         return home(user, task)
     if key == 'quick':

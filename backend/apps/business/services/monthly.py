@@ -637,8 +637,13 @@ def kind_for(user, supplier, month, value, *, strict=False):
 def require_checked(supplier, month, kind, purchases=None):
     """月结付款依据以采购完成对账并经采购经理复核为前提；调用前须已锁定相关项目。"""
     state = statement_of(supplier, month, kind, visible=purchases)
+    validate_checked(state, month, kind, purchases)
+
+
+def validate_checked(state, month, kind, purchases):
+    # 同月多张应付可以共用一次实时查询，逐 PO 核验前批已复核范围。
     status = state['status']
-    if purchases and set(state.get('checked_purchases', [])) == purchases:
+    if purchases and purchases.issubset(state.get('checked_purchases', [])):
         return
     if status == 'pending_review':
         raise Conflict(
@@ -649,8 +654,6 @@ def require_checked(supplier, month, kind, purchases=None):
             f'该供应商 {month} {buy_kinds.LABELS[kind]}对账单已被采购经理退回，请采购重新核对并经采购经理复核后再确认。'
         )
     if purchases and 'checked_purchases' in state:
-        if set(state['checked_purchases']) == purchases:
-            return
         raise Conflict('所选采购单尚未对账或对账后有变动，请采购先核对并经采购经理复核这些 PO。')
     if status == 'partial':
         raise Conflict('本月仅部分对账，请勾选已对账的 PO 或等待采购完成其余对账。')

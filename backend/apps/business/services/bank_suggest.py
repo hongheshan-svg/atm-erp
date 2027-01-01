@@ -21,6 +21,7 @@ doubt 写明为什么不确定；财务在银行流水页面逐条确认时不�
 
 import hashlib
 import re
+from collections import defaultdict
 from itertools import combinations
 
 from django.db import transaction
@@ -303,6 +304,29 @@ def _label(project):
     return f'{project.code} · {project.name}'
 
 
+def payment_evidence(entries):
+    """按供应商和未付余额找银行支出线索。多对多全部保留，绝不推定为已付。"""
+    from .finance import balance
+
+    candidates = defaultdict(list)
+    for entry in entries:
+        if balance(entry) > 0:
+            candidates[entry.purchase.supplier_id, balance(entry)].append(entry)
+    result = defaultdict(list)
+    if not candidates:
+        return result
+    banks = with_remaining(BankRecord.objects.filter(void_reason='', amount__lt=0))
+    ctx = Context()
+    for bank in banks.filter(net_remaining__in={amt for _, amt in candidates}).order_by('-date', '-pk'):
+        supplier, _ = ctx.partner(bank)
+        if not supplier:
+            continue
+        for entry in candidates[supplier.pk, bank.net_remaining]:
+            if not bank.project_id or bank.project_id == entry.project_id:
+                result[entry.pk].append(bank)
+    return result
+
+
 def _entries(partner, incoming):
     queryset = Entry.objects.filter(cancelled=False, project__status__in=OPEN_PROJECTS).annotate(
         net_paid=Coalesce(Sum('payments__amount'), Value(0), output_field=DecimalField(max_digits=18, decimal_places=2))
@@ -399,8 +423,8 @@ def suggest(bank, ctx=None, *, registered=True):
 
     partner, basis = ctx.partner(bank)
     if partner is not None:
-        found = by_partner(ctx, partner, basis, incoming, left, bank.project_id, memo)
-        if found and found['action']:
+        found = by_partner(ctx, partner, basis, incoming, left, bank.project_id, memo, bank.date)
+        if found and (found['action'] or found.get('review_required')):
             return _checked_account(bank, None if incoming else partner, found)
         if not incoming and not bank.project_id:
             expense = _company_expense(bank, left, ctx, memo)
@@ -435,7 +459,7 @@ def _checked_account(bank, supplier, found):
     return found
 
 
-def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
+def by_partner(ctx, partner, basis, incoming, left, project_id, memo, paid_on=None):
     """已知往来单位后找款项：单号 → 金额 → 唯一项目；银行流水和承兑汇票共用。"""
     entries = ctx.entries(partner, incoming)
     if project_id:
@@ -526,9 +550,9 @@ def by_partner(ctx, partner, basis, incoming, left, project_id, memo):
                     'sole_project': sole,
                 }
     else:
-        found = _settlement(entries, left, basis, bool(named))
+        found = _settlement(entries, left, basis, bool(named), paid_on)
         if found:
-            return {**found, 'exact': True, 'sole_project': sole}
+            return {**found, 'exact': not found.get('review_required'), 'sole_project': sole}
         pending = _pending_reconciliation(entries, left, basis, projects, sole)
         if pending:
             return pending
@@ -627,7 +651,56 @@ def _pending_reconciliation(entries, left, basis, projects, sole):
     return None
 
 
-def _settlement(entries, left, basis, named):
+def early_payment(statements, paid_on):
+    # 预付款有独立核准。按结算单补历史流水时，收货前已支出的款项还需核实归属。
+    from django.db.models import Min
+
+    from .common import live_receipts
+
+    purchases = {st.entry.purchase_id for st in statements if st.kind == 'settlement' and st.entry.purchase_id}
+    if not purchases or not paid_on:
+        return ''
+    if (
+        live_receipts()
+        .filter(purchase_line__purchase_id__in=purchases)
+        .values('purchase_line__purchase_id')
+        .annotate(first=Min('received_date'))
+        .filter(first__gt=paid_on)
+        .exists()
+    ):
+        return '支出早于首次有效收货，请核实预付款归属和历史核销记录'
+    return ''
+
+
+def _review_batch(found, rows, paid_on):
+    from .reconciliation import settlement_issues
+
+    issues = settlement_issues(st for st, _ in rows)
+    seen = set()
+    for statement, _ in rows:
+        issue = issues.get(statement.pk)
+        if statement.entry_id in seen:
+            issue = '同一应付有多份付款依据，请财务核对历史核销记录，不能合并重复付款。'
+        seen.add(statement.entry_id)
+        if issue:
+            return {
+                **found,
+                'action': '',
+                'project': None,
+                'project_label': '',
+                'target': None,
+                'sure': False,
+                'pending_reconciliation': True,
+                'review_required': True,
+                'label': f'待复核，暂停核销 · {found["label"]}',
+                'basis': f'{found["basis"]}；{issue}',
+            }
+    if doubt := early_payment((st for st, _ in rows), paid_on):
+        found.update(sure=False, doubt=doubt, basis=f'{found["basis"]}；{doubt}')
+    return {**found, **_batch(rows)}
+
+
+def _settlement(entries, left, basis, named, paid_on=None):
     """一笔付款对到已确认的付款对账单。月结给每张采购单各生成一张对账单，而付款常常一次付清几张。
 
     先认单张；没有单张相等时认整组（摘要写明的几张单、同一原 PO 全部、某个月的全部、全部未付），再认任意组合。
@@ -676,7 +749,15 @@ def _settlement(entries, left, basis, named):
         if groups:
             doubt = f'金额同时等于{"、".join(title for title, _ in groups.values())}，请核实付的是哪几张'
             found.update(doubt=doubt, basis=f'{found["basis"]}；注意：{doubt}')
-        return {**found, **_batch(singles)}
+        return _review_batch(found, singles, paid_on)
+    if len(singles) > 1 and len({row[0].entry_id for row in singles}) == 1:
+        found = {
+            'target': None,
+            'label': f'{_order(singles[0][0].entry)} 有 {len(singles)} 份同额付款依据，请财务核对，勿重复付款',
+            'basis': basis,
+            'sure': False,
+        }
+        return _review_batch(found, singles, paid_on)
     if singles or len(groups) > 1:
         return None
     if groups:
@@ -688,13 +769,16 @@ def _settlement(entries, left, basis, named):
             return None
     orders = [_order(statement.entry).removeprefix(' · ') or statement.code for statement, _ in rows]
     shown = '、'.join(orders[:5]) + (f' 等 {len(orders)} 张' if len(orders) > 5 else '')
-    return {
-        'target': None,
-        'label': f'核销 {len(rows)} 张对账单合计 {left:.2f}：{shown}',
-        'basis': f'{basis}，金额等于{title}',
-        'sure': True,
-        **_batch(rows),
-    }
+    return _review_batch(
+        {
+            'target': None,
+            'label': f'核销 {len(rows)} 张对账单合计 {left:.2f}：{shown}',
+            'basis': f'{basis}，金额等于{title}',
+            'sure': True,
+        },
+        rows,
+        paid_on,
+    )
 
 
 def _batch(rows):

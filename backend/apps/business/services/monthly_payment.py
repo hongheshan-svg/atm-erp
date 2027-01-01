@@ -79,6 +79,7 @@ def options(user, supplier, month, kind=''):
     )
     orders, blocked, projects = [], [], set()
     active = reconciliation.active_settlements({statement.entry_id for statement in statements})
+    issues = reconciliation.settlement_issues(statements)
     for statement in statements:
         entry = statement.entry
         left = min(statement.approved_amount - reconciliation.used(statement), finance.balance(entry))
@@ -97,6 +98,8 @@ def options(user, supplier, month, kind=''):
             blocked.append({**row, 'reason': '项目已结项，请先重新打开项目'})
         elif not reconciliation.current(statement):
             blocked.append({**row, 'reason': '对账后收退货、付款或发票有变动，请重新对账'})
+        elif issue := issues.get(statement.pk):
+            blocked.append({**row, 'available': '0.00', 'reason': issue})
         elif active.get(entry.pk) != statement:
             original = active.get(entry.pk)
             reason = (

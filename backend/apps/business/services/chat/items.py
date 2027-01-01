@@ -26,7 +26,7 @@ REASON_WAIT = timedelta(minutes=30)
 KEEP = timedelta(days=7)
 SHORT = 200  # 卡片里放得下的字数；更长的另发一条正文
 OPEN = ChatItem.Status.OPEN
-INFO = ('news', 'report', 'slip', 'reminder')  # 只是告诉一声，不算等人办的事
+INFO = ('news', 'report', 'slip', 'reminder', 'project_risk')  # 只是告诉一声，不算等人办的事
 
 
 @dataclass(frozen=True)
@@ -94,6 +94,7 @@ def offer(user, kind, key, title, detail='', *, buttons=CONFIRM, payload=None, l
 
 # 企微卡片顶部来源徽标颜色：0=灰 1=黑 2=红（告警/高风险） 3=蓝（业务待办）
 KIND_SOURCE = {
+    'project_risk': ('项目风险', 2),
     'purchase': ('采购审批', 3),
     'pochange': ('采购改单审批', 3),
     'poreversal': ('反审审批', 2),
@@ -446,6 +447,7 @@ def press(user, item_id, button, *, words='', round=None):
             return None, '这张卡片已不在你的权限范围内。', True
         if item.kind in {
             'monthly',
+            'project_risk',
             'pm_monthly',
             'purchase',
             'draft',

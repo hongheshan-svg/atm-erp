@@ -31,6 +31,8 @@ COUNT_EVERY = 10 * 60  # 没打开窗口时，十分钟找一次，角标才会�
 WHO = {'你是谁', '你好', '您好', '在吗', '你能帮我做什么', '你能做什么', '岗位助手是什么', '岗位助手怎么用'}
 BUYERS = PURCHASER_ROLES | {'purchase_manager'}
 IDEAS = (
+    ({'manager', 'general_manager', 'admin'}, '项目风险'),
+    ({'finance', 'admin'}, '付款风险'),
     (BUYERS, '催货清单'),
     (BUYERS, '怎么从 BOM 多选下单'),
     (BUYERS, '还没到货的采购明细，按交期排'),
@@ -180,7 +182,8 @@ def say(user, key, data, upload=None):
         message.reply = str(reply)[:5000]
         # 只改这两列：听懂时会把补充的话和上一句连起来存。
         ChatMessage.objects.filter(pk=message.pk).update(
-            reply=message.reply, incomplete=bool(getattr(reply, 'incomplete', False))
+            reply='风险明细仅当次展示，请重新查询。' if getattr(reply, 'private', False) else message.reply,
+            incomplete=bool(getattr(reply, 'incomplete', False)),
         )
         _seen(user, started)
     return {**_state(user), 'reply': message.reply or '上一次发送还在处理，请稍等。', 'file': file, 'form': form}

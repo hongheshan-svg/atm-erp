@@ -30,7 +30,7 @@ from ..models import (
     Partner,
     Reconciliation,
 )
-from . import bank_suggest, banking, bill_suggest, bills
+from . import bank_suggest, banking, bill_suggest, bills, reconciliation
 from .bank_suggest import AUTO_LIMIT, OPEN_PROJECTS, Context, _label, _memo, _order, _used, message, normalize
 from .common import ZERO, identity, text
 
@@ -194,7 +194,8 @@ def _open_reconciliations(partner, project_id=None, ctx=None):
         avail = statement.approved_amount - _used(statement)
         if avail > ZERO:
             rows.append((statement, avail))
-    return rows
+    issues = reconciliation.settlement_issues(st for st, _ in rows)
+    return [(st, avail) for st, avail in rows if st.pk not in issues]
 
 
 def _unique_target_match(rows, total, incoming):
@@ -409,6 +410,12 @@ def combo_candidates(project_id=None, limit=AUTO_LIMIT):
                     continue
                 total = sum((item['amount'] for item in bundle), ZERO)
                 matched_targets, match_desc = _unique_target_match(scoped_targets, total, incoming)
+                if (
+                    matched_targets
+                    and not incoming
+                    and len({st.entry_id for st, _ in matched_targets}) < len(matched_targets)
+                ):
+                    continue
                 if matched_targets:
                     matches.append((bundle, matched_targets, match_desc, total))
 
@@ -432,6 +439,11 @@ def combo_candidates(project_id=None, limit=AUTO_LIMIT):
             if overlapping:
                 doubts.append('存在多种流水与票据组合方式，请人工核对')
             if not incoming:
+                early = bank_suggest.early_payment(
+                    [st for st, _ in matched_targets], min(item['date'] for item in bundle)
+                )
+                if early:
+                    doubts.append(early)
                 for item in bundle:
                     if item['kind'] == 'bank':
                         acc_doubt = _account_mismatch_doubt(item['obj'], partner)
@@ -638,9 +650,10 @@ def _build_ai_candidates(items, project_id=None):
         )
         if project_id:
             rec_qs = rec_qs.filter(entry__project_id=project_id)
-        for st in rec_qs[:AI_MAX_CANDIDATES]:
-            avail = st.approved_amount - _used(st)
-            if avail <= ZERO:
+        open_rows = [(st, st.approved_amount - _used(st)) for st in rec_qs[:AI_MAX_CANDIDATES]]
+        issues = reconciliation.settlement_issues(st for st, avail in open_rows if avail > ZERO)
+        for st, avail in open_rows:
+            if avail <= ZERO or st.pk in issues:
                 continue
             reconciliations[st.pk] = (st, avail)
             if st.entry.purchase_id and st.entry.purchase.supplier_id:
@@ -860,6 +873,7 @@ def _validate_ai_row(row, source_map, candidates):
         if not allocs or len(allocs) > 20:
             return None
         validated_items, total_alloc, seen_ids, suppliers = [], ZERO, set(), {}
+        payable_targets = {}
         for a in allocs:
             tid = a.get('target_id')
             amt = _dec(a.get('amount'))
@@ -867,6 +881,9 @@ def _validate_ai_row(row, source_map, candidates):
             if not pair or tid in seen_ids or amt is None:
                 return None
             st, avail = pair
+            if st.entry_id in payable_targets:
+                return None
+            payable_targets[st.entry_id] = st
             if src['project_id'] and st.entry.project_id != src['project_id']:
                 return None
             if amt > avail:
@@ -887,6 +904,11 @@ def _validate_ai_row(row, source_map, candidates):
         if total_alloc < remaining:
             base['is_partial'] = True
             warnings.append(f'本次核销 ¥{total_alloc:.2f}，流水/票据仍余 ¥{remaining - total_alloc:.2f} 待后续处理')
+        paid_on = src['obj'].date if is_bank else src['obj'].trade_date
+        if early := bank_suggest.early_payment(payable_targets.values(), paid_on):
+            warnings.append(early)
+            if confidence == 'high':
+                confidence = 'medium'
         if is_bank:
             for supplier in suppliers.values():
                 acc_doubt = _account_mismatch_doubt(src['obj'], supplier)

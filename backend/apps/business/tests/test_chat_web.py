@@ -89,6 +89,19 @@ class WebTests(ChatFixtures, TestCase):
     def open(self, role):
         return self.post(role, 'assistant/open/')
 
+    def test_risk_lookup_is_read_only_and_does_not_replay_private_details(self):
+        self.order(self.active_project(), code='PO202679')
+        key = str(uuid.uuid4())
+        words = '联查 PO202679'
+        reply = self.talk('warehouse', words, key=key)
+        self.assertIn('净收货', reply['reply'])
+        self.assertNotIn('净收货', str(self.open('warehouse')['messages']))
+        self.assertNotIn('净收货', self.talk('warehouse', words, key=key)['reply'])
+        result = self.talk('member', '这笔生意有没有隐患', said('risk', excerpt='PO202679', project='A2601'))
+        self.assertNotIn('PO202679', result['reply'])
+        self.assertIn('准确项目编号', result['reply'])
+        self.assertIn('付款风险', self.open('finance')['ideas'])
+
     def test_say_then_press_saves_hours_with_own_account(self):
         project = self.active_project()
         self.project = project

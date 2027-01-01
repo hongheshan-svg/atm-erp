@@ -200,7 +200,7 @@ def _shortages(user, projects, tasks, today):
     return [row[3] for row in sorted(found, key=lambda row: row[:3])[:LIMIT]]
 
 
-def _budgets(projects):
+def budget_alerts(projects, *, limit=LIMIT):
     running = [project for project in projects if project.status in {'active', 'delivering'}]
     ids = [project.pk for project in running]
     actuals, committed, purchases = finance.costs(ids), budgets.commitments(ids), budgets.purchase_totals(ids)
@@ -233,7 +233,7 @@ def _budgets(projects):
                     link=link,
                 )
             )
-    return [*over[:LIMIT], *stale[:LIMIT]]
+    return [*over[:limit], *stale[:limit]]
 
 
 def _acceptance(ids, today):
@@ -343,7 +343,7 @@ def collect(user, today, desk=None):
         *_milestones(user, projects, tasks, today),
         *_overdue_tasks(user, projects, tasks, today),
         *_shortages(user, projects, tasks, today),
-        *_budgets(projects),
+        *budget_alerts(projects),
         *_acceptance(ids, today),
         *_punches(user, ids, today),
     ]

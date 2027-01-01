@@ -62,7 +62,9 @@ def suggest(bill, ctx=None, *, registered=True):
     partner, basis = ctx.partner_for(bill.counterparty, incoming)
     if partner is None:
         return None
-    return by_partner(ctx, partner, basis, incoming, left, bill.project_id, f'{bill.note} {bill.business_type}')
+    return by_partner(
+        ctx, partner, basis, incoming, left, bill.project_id, f'{bill.note} {bill.business_type}', bill.trade_date
+    )
 
 
 def tag_project(user, bill, ctx=None):
