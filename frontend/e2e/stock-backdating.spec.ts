@@ -1,4 +1,4 @@
-import { test, expect, api, businessDate, login, openRowAction, submitDialog, type Page } from './fixtures'
+import { supplierDetails, test, expect, api, businessDate, login, openRowAction, submitDialog, type Page } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
 
 const dialog = (page: Page) => page.getByRole('dialog')
@@ -7,7 +7,7 @@ test('补录往年领料：领料日期改成过去，领料单、流水和打�
   const suffix = `${Date.now()}${info.project.name}`, opened = businessDate(-400), past = businessDate(-300)
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const admin = await api(page, 'auth/me/')
-  const partner = await api(page, 'business/partners/', { name: `补录往来${suffix}`, kind: 'both' }, 201)
+  const partner = await api(page, 'business/partners/', { ...supplierDetails, name: `补录往来${suffix}`, kind: 'both' }, 201)
   const project = await api(page, 'business/projects/', { name: `往年补录${suffix}`, customer: partner.id, manager: admin.id }, 201)
   const item = await api(page, 'business/items/', { name: `补录气缸${suffix}`, unit: '件' }, 201)
   const demand = await api(page, `business/projects/${project.id}/demand/`)

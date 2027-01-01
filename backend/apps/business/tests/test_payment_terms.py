@@ -8,7 +8,7 @@ from django.test.utils import CaptureQueriesContext
 from apps.business.models import Entry, Payment, PurchaseOrder, Reconciliation, StockMove
 from apps.business.services import payment_terms, reports
 
-from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
+from .test_commercial_chain import SUPPLIER_DETAILS, TODAY, BusinessFixtures, freeze_today
 
 
 class PaymentTermsTests(BusinessFixtures, TestCase):
@@ -19,7 +19,7 @@ class PaymentTermsTests(BusinessFixtures, TestCase):
     def supplier_terms(self, term, days=30, status=200):
         result = self.clients['purchaser'].patch(
             f'/api/business/partners/{self.supplier.pk}/',
-            {'payment_term': term, 'payment_days': days},
+            {**SUPPLIER_DETAILS, 'payment_term': term, 'payment_days': days},
             format='json',
             HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
         )

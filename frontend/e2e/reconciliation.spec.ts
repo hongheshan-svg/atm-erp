@@ -1,5 +1,5 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, expectHttpError, login, approveApi, approverTokens, E2E_APPROVER, businessDate, cancelEditing, choose, detailAction, openRowAction, submitDialog, type Page, type Locator } from './fixtures'
+import { supplierDetails, test, expect, expectHttpError, login, approveApi, approverTokens, E2E_APPROVER, businessDate, cancelEditing, choose, detailAction, openRowAction, submitDialog, type Page, type Locator } from './fixtures'
 
 const dialog = (p: Page) => p.getByRole('dialog')
 async function action(p: Page, row: Locator, name: string) {
@@ -167,7 +167,7 @@ test('销售客户对账与采购供应商月度对账按岗位隔离并支持�
   const buyerToken = (await (await page.request.post('/api/auth/login/', { data: { username: buyerUser, password: userPass } })).json()).access as string
 
   const customer = await post('/api/business/partners/', { name: `对账客户${stamp}`, kind: 'customer', contact: '甲', phone: '13800112233', address: '上海' })
-  const supplier = await post('/api/business/partners/', { name: `对账供方${stamp}`, kind: 'supplier', contact: '乙', phone: '13800445566', address: '苏州' })
+  const supplier = await post('/api/business/partners/', { ...supplierDetails, name: `对账供方${stamp}`, kind: 'supplier', contact: '乙', phone: '13800445566', address: '苏州' })
   const item = await post('/api/business/items/', { name: `对账物料${stamp}`, part_type: 'standard', product_category: '21', specification: 'M1', unit: '件' })
   const today = businessDate()
   const sale = await post('/api/business/sales/', { name: `客户对账专机${stamp}`, customer: customer.id, manager: (await (await page.request.get('/api/auth/me/', { headers: { Authorization: `Bearer ${salesToken}` } })).json()).id, equipment_quantity: 1, warranty_months: 12, due_date: businessDate(15) }, salesToken)
@@ -345,7 +345,7 @@ test('三层智能对账：流水+承兑联合结算、待对账指引、AI 建�
   const customerName = `智能对账客户${stamp}`
   const supplierName = `智能对账供方${stamp}`
   const customer = await apiPost('partners/', { name: customerName, kind: 'customer' })
-  const supplier = await apiPost('partners/', { name: supplierName, kind: 'supplier' })
+  const supplier = await apiPost('partners/', { ...supplierDetails, name: supplierName, kind: 'supplier' })
   const item = await apiPost('items/', { name: `智能对账料${stamp}`, part_type: 'standard', product_category: '21', specification: 'S1', unit: '件' })
 
   const sale = await apiPost('sales/', { name: `智能对账项目${stamp}`, customer: customer.id, manager: me.id })

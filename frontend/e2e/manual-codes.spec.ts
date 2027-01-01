@@ -1,4 +1,4 @@
-import { businessDate } from './fixtures'
+import { supplierDetails, businessDate } from './fixtures'
 import { test, expect, login } from './fixtures'
 
 test('自编BOM编号保留前导零和厂家型号，确认后采购合同沿用原文', async ({ page }, info) => {
@@ -41,7 +41,7 @@ test('自编BOM编号保留前导零和厂家型号，确认后采购合同沿�
   const item = (await get('business/items/?search=' + encodeURIComponent(code))).results[0]
   expect(item.code).toBe(code)
   expect(item.specification).toBe(specification)
-  const supplier = await post('partners/', { name: '编号供应商' + suffix, kind: 'supplier' })
+  const supplier = await post('partners/', { ...supplierDetails, name: '编号供应商' + suffix, kind: 'supplier' })
   const po = await post('purchases/', {
     code: 'PO-' + suffix, project: project.id, supplier: supplier.id, due_date: businessDate(),
     lines: [{ item: item.id, quantity: '2', unit_price: '10' }],

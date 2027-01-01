@@ -1,4 +1,4 @@
-import { test, expect, login, approveApi, businessDate, cancelEditing } from './fixtures'
+import { supplierDetails, test, expect, login, approveApi, businessDate, cancelEditing } from './fixtures'
 
 test('概念图全部页面与子模块在真实数据下可查看，侧边详情可关闭', async ({ page }, info) => {
   test.setTimeout(240000)
@@ -16,7 +16,7 @@ test('概念图全部页面与子模块在真实数据下可查看，侧边详�
     return response.json()
   }
   const me = await (await page.request.get('/api/auth/me/', { headers })).json()
-  const partner = await post('partners/', { name: '星海自动化 · 界面验收', kind: 'both', address: '自动化产业园 8 号', phone: '010-12345678' })
+  const partner = await post('partners/', { ...supplierDetails, name: '星海自动化 · 界面验收', kind: 'both', address: '自动化产业园 8 号', phone: '010-12345678' })
   const item = await post('items/', { name: '伺服电机 · 界面验收', specification: '750W · 带制动器', brand: '三菱', unit: '台', part_type: 'standard', duplicate_reason: '隔离界面验收样本' })
   await post('stocks/opening/', { item: item.id, quantity: '6', unit_cost: '100', location: '主仓-A02', reason: '隔离界面验收期初样本' })
   const sale = await post('sales/', { name: '转子自动装配检测线 · 界面验收', customer: partner.id, manager: me.id, requirements: '工件转子；自动上料、装配、视觉检测；验收指标按技术协议确认。', equipment_quantity: 2, warranty_months: 12, due_date: businessDate(50) })

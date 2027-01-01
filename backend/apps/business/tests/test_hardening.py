@@ -30,7 +30,7 @@ from apps.business.models import (
 from apps.business.urls import router
 from apps.core.models import ActionReceipt, AuditLog, Company
 
-from .test_commercial_chain import BusinessFixtures, freeze_today
+from .test_commercial_chain import SUPPLIER_DETAILS, BusinessFixtures, freeze_today
 
 
 class HardeningTests(BusinessFixtures, TestCase):
@@ -532,7 +532,12 @@ class RoleResponsibilityTests(BusinessFixtures, TestCase):
         self.get('purchase_manager', 'items/import-schema/')
         self.get('purchase_manager', 'partners/import-schema/')
         self.post('purchase_manager', 'items/', {'name': '采购经理维护物料', 'code': 'PM-MATERIAL'}, status=201)
-        self.post('purchase_manager', 'partners/', {'name': '采购经理供应商', 'kind': 'supplier'}, status=201)
+        self.post(
+            'purchase_manager',
+            'partners/',
+            {**SUPPLIER_DETAILS, 'name': '采购经理供应商', 'kind': 'supplier'},
+            status=201,
+        )
 
     def test_purchase_manager_can_reject_and_approve_others_but_cannot_approve_own_submission(self):
         purchase = self.purchase(self.other_project, approve=False)

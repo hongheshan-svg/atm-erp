@@ -1,4 +1,4 @@
-import { test, expect, login, approveApi, businessDate } from './fixtures'
+import { supplierDetails, test, expect, login, approveApi, businessDate } from './fixtures'
 
 test('签署版本归档后保持原资料，整套打印且经营关注只读展开', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -17,7 +17,7 @@ test('签署版本归档后保持原资料，整套打印且经营关注只读�
   expect(configured.ok()).toBeTruthy()
   try {
     const me = await (await page.request.get('/api/auth/me/', { headers })).json()
-    const partner = await post('partners/', { name: prefix, kind: 'both', address: '归档前供应商地址', phone: '000-67890' })
+    const partner = await post('partners/', { ...supplierDetails, name: prefix, kind: 'both', address: '归档前供应商地址', phone: '000-67890' })
     const material = await post('items/', { name: prefix + '物料', unit: '件' })
     const sale = await post('sales/', { name: prefix, customer: partner.id, manager: me.id })
     await post(`sales/${sale.id}/quote/`, { amount: '1000', reason: '隔离测试' })

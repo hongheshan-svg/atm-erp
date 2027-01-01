@@ -1,5 +1,5 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, login, openRowAction, observePage, api, approveApi, submitDialog, businessDate, type Page } from './fixtures'
+import { supplierDetails, test, expect, login, openRowAction, observePage, api, approveApi, submitDialog, businessDate, type Page } from './fixtures'
 
 const row = (page: Page, code: string) => page.locator('.el-table__body tr:visible').filter({ hasText: code }).first()
 const save = (page: Page, title: string, path: string) => submitDialog(page, 'business/' + path, 200, page.getByRole('dialog', { name: title, exact: true }))
@@ -10,7 +10,7 @@ test('跨项目后缀单关联、收货图号候选与合并收票', async ({ pa
   const me = await api(page, 'auth/me/')
   const buyer = await api(page, 'auth/users/', { username: `buyer${suffix}`, display_name: '分单采购', roles: ['standard_purchaser'], password }, 201)
   const buyerPage = await session(buyer.username, password)
-  const partner = await api(page, 'business/partners/', { name: `示例五金${suffix}`, kind: 'both' }, 201)
+  const partner = await api(page, 'business/partners/', { ...supplierDetails, name: `示例五金${suffix}`, kind: 'both' }, 201)
   const item = await api(page, 'business/items/', { name: `定位板${suffix}`, unit: '件', part_type: 'standard', drawing_number: `D-${suffix}01A`, drawing_revision: 'A' }, 201)
   const other = await api(page, 'business/items/', { name: `调节座${suffix}`, unit: '件' }, 201)
   const original = 'P' + suffix
@@ -65,8 +65,8 @@ test('采购主动申请修改：独立审批人驳回或退回，修改后重�
   const buyer = await api(page, 'auth/users/', { username: `changebuyer${suffix}`, display_name: '采购申请人', roles: ['standard_purchaser'], password }, 201)
   const reviewer = await api(page, 'auth/users/', { username: `changereviewer${suffix}`, display_name: '采购审批人', roles: ['purchase_manager'], password }, 201)
   const me = await api(page, 'auth/me/')
-  const partner = await api(page, 'business/partners/', { name: `修改申请单位${suffix}`, kind: 'both' }, 201)
-  const newSupplier = await api(page, 'business/partners/', { name: `更正后供方${suffix}`, kind: 'supplier' }, 201)
+  const partner = await api(page, 'business/partners/', { ...supplierDetails, name: `修改申请单位${suffix}`, kind: 'both' }, 201)
+  const newSupplier = await api(page, 'business/partners/', { ...supplierDetails, name: `更正后供方${suffix}`, kind: 'supplier' }, 201)
   const project = await api(page, 'business/projects/', { name: `采购修改验收${suffix}`, customer: partner.id, manager: me.id }, 201)
   const material = await api(page, 'business/items/', { name: `修改验收电机${suffix}`, unit: '件' }, 201)
   await login(page, buyer.username, password)
@@ -148,7 +148,7 @@ test('采购反审：已收货采购退回草稿，采购在列表看到谁、�
   const buyer = await api(page, 'auth/users/', { username: `unapbuyer${suffix}`, display_name: '反审采购员', roles: ['standard_purchaser'], password }, 201)
   const reviewer = await api(page, 'auth/users/', { username: `unapreviewer${suffix}`, display_name: '反审审批人', roles: ['purchase_manager'], password }, 201)
   const me = await api(page, 'auth/me/')
-  const partner = await api(page, 'business/partners/', { name: `反审单位${suffix}`, kind: 'both' }, 201)
+  const partner = await api(page, 'business/partners/', { ...supplierDetails, name: `反审单位${suffix}`, kind: 'both' }, 201)
   const project = await api(page, 'business/projects/', { name: `采购反审验收${suffix}`, customer: partner.id, manager: me.id }, 201)
   const material = await api(page, 'business/items/', { name: `反审验收电机${suffix}`, unit: '件' }, 201)
   const location = `/erp/projects/${project.id}?tab=purchases`
@@ -216,7 +216,7 @@ async function receivedLastMonth(page: Page) {
   const createUser = (role: string) => api(page, 'auth/users/', { username: `rev${role}${suffix}`, roles: [role], password }, 201)
   const warehouse = await createUser('warehouse'), reviewer = await createUser('purchase_manager')
   const me = await api(page, 'auth/me/')
-  const partner = await api(page, 'business/partners/', { name: `反审测试供方${suffix}`, kind: 'both' }, 201)
+  const partner = await api(page, 'business/partners/', { ...supplierDetails, name: `反审测试供方${suffix}`, kind: 'both' }, 201)
   const project = await api(page, 'business/projects/', { code: `REV-${suffix}`, name: `跨月反审${suffix}`, customer: partner.id, manager: me.id }, 201)
   const item = await api(page, 'business/items/', { name: `测试螺丝${suffix}`, unit: '件' }, 201)
   const purchase = await api(page, 'business/purchases/', {

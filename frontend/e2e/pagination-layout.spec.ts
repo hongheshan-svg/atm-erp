@@ -1,4 +1,4 @@
-import { test, expect, login } from './fixtures'
+import { supplierDetails, test, expect, login } from './fixtures'
 
 test('业务列表序号跨页连续，宽表左右可查看且勾选仍对应原记录', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -6,7 +6,7 @@ test('业务列表序号跨页连续，宽表左右可查看且勾选仍对应�
   const headers = { Authorization: 'Bearer ' + token }
   const prefix = '表格验收' + Date.now() + info.project.name
   for (let i = 1; i <= 21; i++) {
-    const response = await page.request.post('/api/business/partners/', { headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() }, data: { name: prefix + '-' + i, kind: 'supplier' } })
+    const response = await page.request.post('/api/business/partners/', { ...supplierDetails, headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() }, data: { name: prefix + '-' + i, kind: 'supplier' } })
     expect(response.ok(), await response.text()).toBeTruthy()
   }
   // 选择列只在「批量管理」开启后出现。

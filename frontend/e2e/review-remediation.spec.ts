@@ -1,5 +1,5 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, login, approveApi, businessDate, cancelEditing, choose, detailAction, observePage, openRowAction, submitDialog, type Page, type Locator } from './fixtures'
+import { supplierDetails, fillSupplierDetails, test, expect, login, approveApi, businessDate, cancelEditing, choose, detailAction, observePage, openRowAction, submitDialog, type Page, type Locator } from './fixtures'
 import { selectRoles } from './role-helpers'
 
 test.use({ timezoneId: 'UTC' })
@@ -53,6 +53,7 @@ test('真实角色处理同料多单元、退回修改、隔离品、补充协�
   await fill(purchaser, '单位名称', `supplier${suffix}`)
   await expect(dialog(purchaser).getByLabel('类型', { exact: true }).locator('option[value="customer"]')).toHaveCount(0)
   await dialog(purchaser).getByLabel('类型', { exact: true }).selectOption('supplier')
+  await fillSupplierDetails(dialog(purchaser))
   await submitDialog(purchaser)
   await manager.goto('/erp/masterdata?section=partners')
   await manager.getByRole('button', { name: '新增往来单位', exact: true }).click()
@@ -302,7 +303,7 @@ test('整单取消55条采购未收余量，只填一次原因并保留已收货
   }
   const me = await (await page.request.get('/api/auth/me/', { headers })).json()
   const customer = await request('business/partners/', { name: `整单客户${suffix}`, kind: 'customer' })
-  const supplier = await request('business/partners/', { name: `整单供应商${suffix}`, kind: 'supplier' })
+  const supplier = await request('business/partners/', { ...supplierDetails, name: `整单供应商${suffix}`, kind: 'supplier' })
   const project = await request('business/projects/', { name: `整单取消验收${suffix}`, customer: customer.id, manager: me.id })
   const lines = []
   for (let i = 0; i < 55; i++) {

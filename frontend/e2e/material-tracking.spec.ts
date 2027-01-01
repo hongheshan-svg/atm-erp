@@ -1,4 +1,4 @@
-import { test, expect, api, approveApi, businessDate, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
+import { supplierDetails, test, expect, api, approveApi, businessDate, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
 const dialog = (page: Page) => page.getByRole('dialog')
 
@@ -7,7 +7,7 @@ test('物料跟踪：跨项目一行看清需求、采购、到货、领料与�
   const suffix = `${Date.now()}${info.project.name}`
   const admin = await api(page, 'auth/me/')
   const customer = await api(page, 'business/partners/', { kind: 'customer', name: `跟踪客户${suffix}` }, 201)
-  const supplier = await api(page, 'business/partners/', { kind: 'supplier', name: `跟踪供方${suffix}` }, 201)
+  const supplier = await api(page, 'business/partners/', { ...supplierDetails, kind: 'supplier', name: `跟踪供方${suffix}` }, 201)
   const project = await api(page, 'business/projects/', { name: `物料跟踪${suffix}`, customer: customer.id, manager: admin.id }, 201)
   let plate = await api(page, 'business/items/', { name: `气缸安装板${suffix}`, specification: '6061 板厚8mm', drawing_number: `TRK-${suffix}`, drawing_revision: 'B', product_category: '11', part_type: 'custom', unit: 'PCS' }, 201)
   let tie = await api(page, 'business/items/', { name: `扎带${suffix}`, specification: `3x100-${suffix}`, brand: '通用', product_category: '21', part_type: 'standard', unit: '包' }, 201)

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { approveApi, businessDate, expect, expectHttpError, login, test } from './fixtures'
+import { supplierDetails, approveApi, businessDate, expect, expectHttpError, login, test } from './fixtures'
 
 test('管理员强制清空模块数据支持级联预览、密码拦截、清零复验与审计留痕', async ({ page }, info) => {
   const adminPassword = process.env.E2E_ADMIN_PASSWORD!
@@ -27,7 +27,7 @@ test('管理员强制清空模块数据支持级联预览、密码拦截、清�
   expect((await page.request.get('/api/business/module-purge/', { headers: { Authorization: `Bearer ${buyerToken}` } })).status()).toBe(403)
 
   const customer = await post('/api/business/partners/', { name: `清空客户${stamp}`, kind: 'customer', contact: '张', phone: '13800001111', address: '上海' })
-  const supplier = await post('/api/business/partners/', { name: `清空供方${stamp}`, kind: 'supplier', contact: '李', phone: '13800002222', address: '苏州' })
+  const supplier = await post('/api/business/partners/', { ...supplierDetails, name: `清空供方${stamp}`, kind: 'supplier', contact: '李', phone: '13800002222', address: '苏州' })
   const item = await post('/api/business/items/', { name: `清空物料${stamp}`, part_type: 'standard', product_category: '21', specification: 'S-1', unit: '件' })
   const today = businessDate()
   const project = await post('/api/business/projects/', { name: `清空项目${stamp}`, customer: customer.id, manager: me.id, members: [me.id], equipment_quantity: 1, warranty_months: 12, due_date: today })

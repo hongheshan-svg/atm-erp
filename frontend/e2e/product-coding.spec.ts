@@ -1,4 +1,4 @@
-import { test, expect, login } from './fixtures'
+import { supplierDetails, test, expect, login } from './fixtures'
 
 test('BOM空编码导入预览不建物料，确认后自动建码并关联BOM', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -70,7 +70,7 @@ test('物料表单按有图类别自动编码并分离图号版本和品牌', as
     return response.json()
   }
   const me = await (await page.request.get('/api/auth/me/', { headers })).json()
-  const partner = await post('partners/', { name: `图档验证${Date.now()}`, kind: 'both' })
+  const partner = await post('partners/', { ...supplierDetails, name: `图档验证${Date.now()}`, kind: 'both' })
   const sale = await post('sales/', { name: `图档验证${Date.now()}`, customer: partner.id, manager: me.id })
   await post(`sales/${sale.id}/quote/`, { amount: '1000', reason: '图档验收' })
   const signed = await post(`sales/${sale.id}/sign/`, { date: '2026-09-11', manager: me.id, milestones: [{ title: '合同款', amount: '1000', due_date: '2026-10-01' }] })

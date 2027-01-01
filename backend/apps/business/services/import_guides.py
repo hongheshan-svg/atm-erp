@@ -498,6 +498,21 @@ FIELDS.update(
 OVERRIDES = {
     ('items', 'name'): ('必填', '填写物料名称，不填写编码或规格。', '滑块'),
     ('partners', 'name'): ('必填', '填写往来单位名称，不填写联系人姓名。', '示例机械有限公司'),
+    ('partners', 'phone'): (
+        '供应商必填',
+        '供应商和双用途单位必填，纯客户可空。按文本填写，保留区号和前导零。',
+        '0755-12345678',
+    ),
+    ('partners', 'email'): (
+        '供应商必填',
+        '供应商和双用途单位必填，纯客户可空。填写一个可接收业务邮件的邮箱。',
+        'orders@example.com',
+    ),
+    ('partners', 'tax_id'): (
+        '供应商必填',
+        '供应商和双用途单位必填，纯客户可空。按文本填写纳税人识别号，避免科学计数和精度损失。',
+        '91320000EXAMPLE001',
+    ),
     ('sales', 'name'): ('必填', '填写本笔销售业务名称，最多150字符。', '输送线设备销售'),
     ('projects', 'name'): ('必填', '填写执行项目名称，最多150字符；项目编号可手填或留空自动生成。', '输送线改造项目'),
     ('partners', 'kind'): ('必填', '填写客户、供应商、客户及供应商（兼容customer/supplier/both）。', '供应商'),
@@ -901,6 +916,9 @@ def required_condition(resource, column, letters):
     key = column['key']
     if column['required'] == '必填':
         return 'TRUE'
+    if resource == 'partners' and key in ('phone', 'email', 'tax_id') and column['required'] == '供应商必填':
+        kind = f'TRIM(${letters["kind"]}2&"")'
+        return f'OR({kind}="供应商",{kind}="客户及供应商",{kind}="supplier",{kind}="both")'
     if resource == 'projects' and key == 'customer' and 'project_type' in letters:
         kind = f'TRIM(${letters["project_type"]}2&"")'
         return f'OR({kind}="",{kind}="销售项目",{kind}="sales")'
@@ -962,6 +980,7 @@ def input_controls(data, layout):
             'supplier',
             'project',
             'phone',
+            'tax_id',
             'reference',
             'account',
             'bill_no',

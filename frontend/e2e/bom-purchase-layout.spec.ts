@@ -1,5 +1,5 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, login, type Page } from './fixtures'
+import { supplierDetails, test, expect, login, type Page } from './fixtures'
 
 async function api(page: Page, path: string, data?: object, method: 'post' | 'patch' = 'post') {
   const token = await page.evaluate(() => localStorage.getItem('access_token'))
@@ -19,7 +19,7 @@ test('BOM 同屏采购桌面左右与移动上下布局，键盘纠错后仅保�
   const me = await api(page, 'auth/me/')
   // Each run creates only its own one partner, one project and six materials.
   // The authenticated business APIs provide fixtures; UI actions create the purchase.
-  const partner = await api(page, 'business/partners/', { name: '示例自动化供应商', kind: 'both', payment_term: 'month30' })
+  const partner = await api(page, 'business/partners/', { ...supplierDetails, name: '示例自动化供应商', kind: 'both', payment_term: 'month30' })
   const project = await api(page, 'business/projects/', {
     name: '电机转子自动装配检测线', customer: partner.id, manager: me.id,
     requirements: `隔离 BOM 界面验收 ${suffix}，非企业实际订单。`, due_date: '2026-09-30',

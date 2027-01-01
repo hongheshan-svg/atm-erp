@@ -1,4 +1,4 @@
-import { businessDate } from './fixtures'
+import { supplierDetails, businessDate } from './fixtures'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { test, expect, login } from './fixtures'
 
@@ -13,7 +13,7 @@ test('完整合同同页显示32行明细和行业条款，PDF自动分页且无
   }
   const me = await (await page.request.get('/api/auth/me/', { headers })).json()
   const address = '隔离验收供应商地址，车间与收货楼层须完整保留。'.repeat(5)
-  const partner = await post('partners/', { name: `非标自动化合同验收单位${suffix}`, kind: 'both', address, phone: '000-12345', contact: '验收联系人' })
+  const partner = await post('partners/', { ...supplierDetails, name: `非标自动化合同验收单位${suffix}`, kind: 'both', address, phone: '000-12345', contact: '验收联系人' })
   const project = await post('projects/', { name: `非标自动化装配线合同验收${suffix}`, customer: partner.id, manager: me.id })
   const lines = [], codes: string[] = []
   for (let i = 1; i <= 32; i++) {

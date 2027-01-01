@@ -1,4 +1,4 @@
-import { test, expect, api, approveApi, businessDate, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
+import { supplierDetails, test, expect, api, approveApi, businessDate, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
 const dialog = (page: Page) => page.getByRole('dialog')
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
@@ -7,7 +7,7 @@ test('仓管收货及项目出库展示完整物料资料并逐条保存备注',
   const suffix = `${Date.now()}${info.project.name}`
   const admin = await api(page, 'auth/me/')
   const customer = await api(page, 'business/partners/', { kind: 'customer', name: `明细客户${suffix}` }, 201)
-  const supplier = await api(page, 'business/partners/', { kind: 'supplier', name: `明细供方${suffix}` }, 201)
+  const supplier = await api(page, 'business/partners/', { ...supplierDetails, kind: 'supplier', name: `明细供方${suffix}` }, 201)
   let project = await api(page, 'business/projects/', { name: `明细验收${suffix}`, customer: customer.id, manager: admin.id }, 201)
   let item = await api(page, 'business/items/', { name: `坦克链安装板${suffix}`, specification: '板厚2mm', drawing_number: `A2608-01-00017-${suffix}`, drawing_revision: 'A', brand: '指定品牌', product_category: '12', part_type: 'custom', unit: 'PCS' }, 201)
   const demand = await api(page, `business/projects/${project.id}/demand/`)
@@ -89,7 +89,7 @@ test('按 BOM 领料：非标件和标准件分开筛，只领勾选的行，Shi
   const suffix = `${Date.now()}${info.project.name}`
   const admin = await api(page, 'auth/me/')
   const customer = await api(page, 'business/partners/', { kind: 'customer', name: `领料筛选客户${suffix}` }, 201)
-  const supplier = await api(page, 'business/partners/', { kind: 'supplier', name: `领料筛选供方${suffix}` }, 201)
+  const supplier = await api(page, 'business/partners/', { ...supplierDetails, kind: 'supplier', name: `领料筛选供方${suffix}` }, 201)
   const project = await api(page, 'business/projects/', { name: `领料筛选${suffix}`, customer: customer.id, manager: admin.id }, 201)
   const custom = ['底板', '侧板', '压板']
   const standard = ['气缸', '电磁阀']
@@ -164,7 +164,7 @@ test('一张采购单分次送货：粘贴送货单图号只收这几行，其�
   const suffix = `${Date.now()}${info.project.name}`
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const admin = await api(page, 'auth/me/')
-  const partner = await api(page, 'business/partners/', { name: `分批供应商${suffix}`, kind: 'both' }, 201)
+  const partner = await api(page, 'business/partners/', { ...supplierDetails, name: `分批供应商${suffix}`, kind: 'both' }, 201)
   const project = await api(page, 'business/projects/', { name: `分批送货${suffix}`, customer: partner.id, manager: admin.id }, 201)
   const drawing = (n: number) => `FP${suffix}-${n}`
   const items = []

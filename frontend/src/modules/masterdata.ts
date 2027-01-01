@@ -56,6 +56,8 @@ export const columns: Record<string, Column[]> = {
     C('is_active', '启用'),
   ],
 }
+const isSupplier = (data: Row) => data.kind === 'supplier' || data.kind === 'both'
+
 function partnerTypes(): Record<string, string> {
   const types: Record<string, string> = {}
   if (customerWriter()) types.customer = '客户'
@@ -102,16 +104,16 @@ export async function createCommand(resource: string, projectId?: number): Promi
         choices(partnerTypes()),
       ),
       t('contact', '联系人', true),
-      t('phone', '电话', true),
-      { ...t('email', '邮箱', true), hint: '岗位助手发催货、确认验收邮件时用。' },
+      { ...t('phone', '电话', true), requiredWhen: isSupplier },
+      { ...t('email', '邮箱', true), requiredWhen: isSupplier, hint: '岗位助手发催货、确认验收邮件时用。' },
       t('address', '地址', true),
       select('invoice_type', '常用发票类型', choices(partnerInvoiceTypes), true),
-      t('tax_id', '纳税人识别号（税号）', true),
+      { ...t('tax_id', '纳税人识别号（税号）', true), requiredWhen: isSupplier },
       t('bank_name', '开户银行', true),
       t('bank_account', '银行账号', true),
       ...(supplierWriter() ? termFields().map(field => ({
         ...field,
-        visibleWhen: (data: Row) => data.kind === 'supplier' || data.kind === 'both',
+        visibleWhen: isSupplier,
       })) : []),
     ]
   return {

@@ -4,6 +4,14 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { primaryActions } from '../src/row-actions'
 import { selectRemoteOption } from './remote-select-helpers'
 
+export const supplierDetails = { phone: '0755-12345678', email: 'orders@example.com', tax_id: '001234567890123456' }
+
+export async function fillSupplierDetails(form: Locator) {
+  await form.getByLabel('电话', { exact: true }).fill(supplierDetails.phone)
+  await form.getByLabel('邮箱', { exact: true }).fill(supplierDetails.email)
+  await form.getByLabel('纳税人识别号（税号）', { exact: true }).fill(supplierDetails.tax_id)
+}
+
 const expectedHttpErrors = new WeakMap<Page, { url: string; status: number }[]>()
 const expectedFailures = new WeakMap<Page, string[]>()
 

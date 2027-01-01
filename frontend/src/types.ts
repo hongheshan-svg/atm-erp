@@ -15,6 +15,7 @@ export type Field = {
   suggestions?: string[]
   fields?: Field[]
   optional?: boolean
+  requiredWhen?: (data: Row) => boolean
   initial?: any
   readonly?: boolean
   compact?: boolean

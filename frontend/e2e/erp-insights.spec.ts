@@ -1,4 +1,4 @@
-import { test, expect, login, openRowAction, api, approveApi, businessDate, type Page } from './fixtures'
+import { supplierDetails, test, expect, login, openRowAction, api, approveApi, businessDate, type Page } from './fixtures'
 
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
 
@@ -7,7 +7,7 @@ test('关联单据、收发存汇总与凭证导出', async ({ page }) => {
   const suffix = String(Date.now())
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const me = await api(page, 'auth/me/')
-  const partner = await api(page, 'business/partners/', { name: `洞察单位${suffix}`, kind: 'both' }, 201)
+  const partner = await api(page, 'business/partners/', { ...supplierDetails, name: `洞察单位${suffix}`, kind: 'both' }, 201)
   const project = await api(page, 'business/projects/', { name: `洞察验收${suffix}`, customer: partner.id, manager: me.id }, 201)
   const material = await api(page, 'business/items/', { name: `洞察验收导轨${suffix}`, unit: '件', lead_days: 30 }, 201)
   expect((await api(page, `business/items/${material.id}/`)).lead_days).toBe(30)

@@ -1,5 +1,5 @@
 import { selectRemoteOption } from './remote-select-helpers'
-import { test, expect, api, approveApi, approverTokens, E2E_APPROVER, businessDate, choose, login, detailAction, openRowAction, submitDialog, type Page } from './fixtures'
+import { fillSupplierDetails, test, expect, api, approveApi, approverTokens, E2E_APPROVER, businessDate, choose, login, detailAction, openRowAction, submitDialog, type Page } from './fixtures'
 
 const dialog = (page: Page) => page.getByRole('dialog')
 
@@ -23,6 +23,7 @@ test('供应商月结默认值带入采购，跨月收货显示各自到期金�
   await page.getByRole('button', { name: '新增往来单位', exact: true }).click()
   await dialog(page).getByLabel('单位名称', { exact: true }).fill(name + '供应商')
   await dialog(page).getByLabel('类型', { exact: true }).selectOption('supplier')
+  await fillSupplierDetails(dialog(page))
   await dialog(page).getByLabel('供应商默认采购账期', { exact: true }).selectOption('month30')
   const supplier = await submitDialog(page, 'business/partners/')
   await page.goto('/erp/purchases')

@@ -1,4 +1,4 @@
-import { businessDate } from './fixtures'
+import { supplierDetails, businessDate } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
 import { readFile } from 'node:fs/promises'
 import { test, expect, login, api, submitDialog, type Page, type Locator, openRowAction } from './fixtures'
@@ -111,7 +111,7 @@ test('采购经理从工作台审核采购与超预算摘要，本人申请仍�
   const current = await project(admin, '采购审核验收' + suffix)
   await api(admin, `business/projects/${current.id}/budget/`, { materials: '100', labor: '777', expenses: '888', expected_revision: 0, reason: '设置独立材料额度' })
   const item = await api(admin, 'business/items/', { name: '审核物料' + suffix }, 201)
-  const supplier = await api(admin, 'business/partners/', { name: '审核供应商' + suffix, kind: 'supplier' }, 201)
+  const supplier = await api(admin, 'business/partners/', { ...supplierDetails, name: '审核供应商' + suffix, kind: 'supplier' }, 201)
   const applicant = await session(buyer.username, password)
   const page = await session(person.username, password)
   const nav = page.getByRole('navigation', { name: '主导航', includeHidden: true })

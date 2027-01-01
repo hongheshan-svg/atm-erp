@@ -341,6 +341,16 @@ def masterdata(actor, key, model, data, object_id=None):
             if not isinstance(data['is_active'], bool):
                 raise ValidationError({'is_active': '必须为布尔值。'})
             obj.is_active = data['is_active']
+        if model is Partner and obj.kind in (Partner.Kind.SUPPLIER, Partner.Kind.BOTH):
+            # 不阻止单独停用旧档。按锁内合并后的实际值检查，局部修改无需重传已填资料。
+            if not (object_id and data == {'is_active': False}):
+                missing = {
+                    key: f'供应商必须填写{label}。'
+                    for key, label in (('phone', '电话'), ('email', '邮箱'), ('tax_id', '税号'))
+                    if not getattr(obj, key).strip()
+                }
+                if missing:
+                    raise ValidationError(missing)
         duplicate_reason = ''
         if model is Item:
             # 图号判重同样在 CodeRule('item') 锁内，建料和改料不会并发占用同一图号版本。

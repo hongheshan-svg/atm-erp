@@ -9,7 +9,7 @@ from rest_framework.exceptions import ValidationError
 from apps.business.models import Document, Entry, Project, SalesOrder
 from apps.core.models import ActionReceipt, AuditLog, CodeRule
 
-from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
+from .test_commercial_chain import SUPPLIER_DETAILS, TODAY, BusinessFixtures, freeze_today
 
 
 class SalesTests(BusinessFixtures, TestCase):
@@ -79,7 +79,9 @@ class SalesTests(BusinessFixtures, TestCase):
         self.assertEqual(client.get(f'/api/business/sales/{other.pk}/').status_code, 404)
         self.assertEqual(client.get('/api/business/purchases/').status_code, 200)
         self.assertEqual(client.get('/api/business/entries/').status_code, 403)
-        self.post('sales_manager', 'partners/', {'name': '兼岗供应商', 'kind': 'supplier'}, status=201)
+        self.post(
+            'sales_manager', 'partners/', {**SUPPLIER_DETAILS, 'name': '兼岗供应商', 'kind': 'supplier'}, status=201
+        )
         self.post('sales_manager', f'sales/{own}/quote/', {'amount': '100', 'reason': '兼岗报价'})
         work = client.get('/api/business/workbench/').data
         self.assertIn('sales', work)
@@ -190,6 +192,30 @@ class SalesTests(BusinessFixtures, TestCase):
             self.assertEqual(client.get(f'/api/business/{resource}/import-template/').status_code, 200)
         self.assertEqual(client.get('/api/business/projects/import-template/').status_code, 403)
 
+    def test_supplier_details_follow_effective_kind_and_preserve_legacy_records(self):
+        def edit(pk, data, status):
+            response = self.clients['admin'].patch(
+                f'/api/business/partners/{pk}/', data, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())
+            )
+            self.assertEqual(response.status_code, status, response.data)
+
+        for kind in ('supplier', 'both'):
+            data = {'name': '必填测试' + kind, 'kind': kind}
+            for field in SUPPLIER_DETAILS:
+                blank = {**data, **SUPPLIER_DETAILS, field: '  '}
+                self.post('admin', 'partners/', blank, status=400)
+            pk = self.post('admin', 'partners/', {**data, **SUPPLIER_DETAILS}, status=201)['id']
+            edit(pk, {'contact': '新联系人'}, 200)
+            for field in SUPPLIER_DETAILS:
+                edit(pk, {field: ''}, 400)
+                self.assertEqual(self.get('admin', f'partners/{pk}/')[field], SUPPLIER_DETAILS[field])
+        customer = self.post('admin', 'partners/', {'name': '纯客户', 'kind': 'customer'}, status=201)
+        edit(customer['id'], {'kind': 'both'}, 400)
+        edit(customer['id'], {'kind': 'both', **SUPPLIER_DETAILS}, 200)
+        edit(self.supplier.pk, {'is_active': False}, 200)
+        edit(self.supplier.pk, {'is_active': True}, 400)
+        edit(self.supplier.pk, {'is_active': True, **SUPPLIER_DETAILS}, 200)
+
     def test_service_supplier_writers_are_not_purchasers_or_customer_editors(self):
         from apps.business.models import Partner
 
@@ -202,7 +228,7 @@ class SalesTests(BusinessFixtures, TestCase):
                     f'/api/business/partners/{pk}/', data, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())
                 ).status_code
 
-            data = {'name': name, 'kind': 'supplier'}
+            data = {**SUPPLIER_DETAILS, 'name': name, 'kind': 'supplier'}
             key = str(uuid.uuid4())
             created = self.post(role, 'partners/', data, key=key, status=201)
             self.assertEqual(self.post(role, 'partners/', data, key=key, status=201), created)
@@ -229,7 +255,7 @@ class SalesTests(BusinessFixtures, TestCase):
         actor.additional_roles = ['sales_manager']
         actor.save()
         for kind in ('customer', 'supplier'):
-            self.post('hr_admin', 'partners/', {'name': f'兼岗{kind}', 'kind': kind}, status=201)
+            self.post('hr_admin', 'partners/', {**SUPPLIER_DETAILS, 'name': f'兼岗{kind}', 'kind': kind}, status=201)
         self.post('hr_admin', 'partners/', {'name': '双用途', 'kind': 'both'}, status=403)
         response = self.clients['hr_admin'].patch(
             f'/api/business/partners/{self.supplier.pk}/',
@@ -242,7 +268,7 @@ class SalesTests(BusinessFixtures, TestCase):
     def test_customer_records_hidden_from_purchasing_and_operation_roles(self):
         from apps.business.models import Partner
 
-        both = Partner.objects.create(code='B1', name='客户兼供应商', kind='both')
+        both = Partner.objects.create(code='B1', name='客户兼供应商', kind='both', **SUPPLIER_DETAILS)
 
         def names(role):
             rows = self.clients[role].get('/api/business/partners/?page_size=100').data['results']
@@ -273,7 +299,7 @@ class SalesTests(BusinessFixtures, TestCase):
             return self.clients['purchaser'].patch(url, data, format='json', HTTP_IDEMPOTENCY_KEY=key).status_code
 
         self.assertEqual(patch(self.supplier.pk, {'kind': 'customer'}), 403)
-        self.post('purchaser', 'partners/', {'name': '新供应商', 'kind': 'supplier'}, status=201)
+        self.post('purchaser', 'partners/', {**SUPPLIER_DETAILS, 'name': '新供应商', 'kind': 'supplier'}, status=201)
         self.assertEqual(patch(both.pk, {'contact': '张三'}), 200)
         self.post('manager', 'partners/', {'name': '经理新建客户', 'kind': 'customer'}, status=201)
 
@@ -284,7 +310,7 @@ class SalesTests(BusinessFixtures, TestCase):
         from apps.business.services import masterdata, sales
 
         actor = self.users['general_manager']
-        customer = {'name': '旧供应商', 'kind': 'supplier'}
+        customer = {**SUPPLIER_DETAILS, 'name': '旧供应商', 'kind': 'supplier'}
         order = {'name': '转交订单', 'customer': self.customer.pk, 'manager': self.users['admin'].pk}
         masterdata.masterdata(actor, 'old-supplier', Partner, customer)
         sales.create(actor, 'old-assignment', order)

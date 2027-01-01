@@ -22,7 +22,7 @@ from apps.business.services import boss_approval, finance
 from apps.core.models import Company
 
 from .test_chat import ChatFixtures
-from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
+from .test_commercial_chain import SUPPLIER_DETAILS, TODAY, BusinessFixtures, freeze_today
 from .test_monthly_payment import PAY, ConfirmedMonth
 
 LIST = 'boss-approvals/'
@@ -509,7 +509,7 @@ class StockReviewTests(BossFixtures, TestCase):
 
 class NewAccountTests(BossFixtures, TestCase):
     def create(self, code):
-        body = {'code': code, 'name': f'新供应商{code}', 'kind': 'supplier', 'bank_name': '甲行', 'bank_account': '6222', 'phone': '138'}  # fmt: skip
+        body = {**SUPPLIER_DETAILS, 'code': code, 'name': f'新供应商{code}', 'kind': 'supplier', 'bank_name': '甲行', 'bank_account': '6222', 'phone': '138'}  # fmt: skip
         return Partner.objects.get(pk=self.post('purchaser', 'partners/', body, status=201)['id'])
 
     def test_first_account_waits_for_someone_else(self):

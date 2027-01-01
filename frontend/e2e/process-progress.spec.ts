@@ -1,4 +1,4 @@
-import { test, expect, login, accountTokens, approverTokens, businessDate, openRowAction } from './fixtures'
+import { supplierDetails, test, expect, login, accountTokens, approverTokens, businessDate, openRowAction } from './fixtures'
 
 test('项目相关人员和销售可查看流程节点与跟进人员，原单权限继续隔离', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -21,7 +21,7 @@ test('项目相关人员和销售可查看流程节点与跟进人员，原单�
   expect(meResponse.ok()).toBeTruthy()
   const me = await meResponse.json()
   const customer = await post('business/partners/', { name: `进度客户${suffix}`, kind: 'customer' })
-  const supplier = await post('business/partners/', { name: `进度供应商${suffix}`, kind: 'supplier' })
+  const supplier = await post('business/partners/', { ...supplierDetails, name: `进度供应商${suffix}`, kind: 'supplier' })
   const sale = await post('business/sales/', { name: `流程可见${suffix}`, customer: customer.id, manager: staff.sales_manager!.id })
   await post(`business/sales/${sale.id}/quote/`, { amount: '98765', reason: '隔离页面验收夹具' })
   const signed = await post(`business/sales/${sale.id}/sign/`, {

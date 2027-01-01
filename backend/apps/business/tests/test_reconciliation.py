@@ -39,7 +39,7 @@ from apps.business.services import banking, finance, reconciliation
 from apps.core.api import Conflict
 from apps.core.models import ActionReceipt, AuditLog, CodeRule, Company
 
-from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
+from .test_commercial_chain import SUPPLIER_DETAILS, TODAY, BusinessFixtures, freeze_today
 
 
 class ReconciliationTests(BusinessFixtures, TestCase):
@@ -528,7 +528,7 @@ class ReconciliationTests(BusinessFixtures, TestCase):
     def test_master_data_renames_keep_confirmed_purchase_settlement_usable(self):
         entry = self.purchase_entry()
         statement = self.statement(entry)
-        self.patch('purchaser', f'partners/{self.supplier.pk}/', {'name': '供应商（更正名称）'})
+        self.patch('purchaser', f'partners/{self.supplier.pk}/', {**SUPPLIER_DETAILS, 'name': '供应商（更正名称）'})
         self.patch('purchaser', f'items/{self.item.pk}/', {'name': '伺服电机（更正名称）'})
         detail = self.detail(statement)
         self.assertTrue(detail['valid'])

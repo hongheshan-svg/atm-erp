@@ -1,4 +1,4 @@
-import { test, expect, api, approveApi, businessDate, login, openRowAction, submitDialog, type Page } from './fixtures'
+import { supplierDetails, test, expect, api, approveApi, businessDate, login, openRowAction, submitDialog, type Page } from './fixtures'
 
 const dialog = (page: Page) => page.getByRole('dialog')
 
@@ -6,7 +6,7 @@ test('仓管反审填错的领料单并改正重领，再冲回一次收货重�
   const suffix = `${Date.now()}${info.project.name}`, password = 'Reversal-QA-2026-only'
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const admin = await api(page, 'auth/me/')
-  const partner = await api(page, 'business/partners/', { name: `反审往来${suffix}`, kind: 'both' }, 201)
+  const partner = await api(page, 'business/partners/', { ...supplierDetails, name: `反审往来${suffix}`, kind: 'both' }, 201)
   const project = await api(page, 'business/projects/', { name: `单据反审${suffix}`, customer: partner.id, manager: admin.id }, 201)
   const item = await api(page, 'business/items/', { name: `反审气缸${suffix}`, unit: '件' }, 201)
   const demand = await api(page, `business/projects/${project.id}/demand/`)

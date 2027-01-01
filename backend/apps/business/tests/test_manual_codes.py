@@ -25,7 +25,7 @@ from apps.business.models import (
 from apps.business.services import bom_material_import, masterdata, transfers
 from apps.core.models import ActionReceipt, AuditLog, CodeRule
 
-from .test_commercial_chain import TODAY, BusinessFixtures
+from .test_commercial_chain import SUPPLIER_DETAILS, TODAY, BusinessFixtures
 
 
 class ManualCodeTests(BusinessFixtures, TestCase):
@@ -91,7 +91,7 @@ class ManualCodeTests(BusinessFixtures, TestCase):
     def samples(self):
         return {
             'items': (Item, 'item', {'name': '完整型号气缸', 'specification': 'ＭX-20  /  A(10)', 'unit': 'PCS'}),
-            'partners': (Partner, 'partner', {'name': '自编供应商', 'kind': '供应商'}),
+            'partners': (Partner, 'partner', {**SUPPLIER_DETAILS, 'name': '自编供应商', 'kind': '供应商'}),
             'sales': (SalesOrder, 'sale', {'name': '手工销售', 'customer': 'C1', 'manager': 'general_manager'}),
             'projects': (Project, 'project', {'name': '手工项目', 'customer': 'C1', 'manager': 'manager'}),
             'purchases': (
@@ -172,21 +172,36 @@ class ManualCodeTests(BusinessFixtures, TestCase):
     def test_optional_codes_keep_previous_templates_compatible(self):
         for resource in transfers.MANUAL_CODE_LABELS:
             with self.subTest(resource=resource):
-                preview = self.upload(resource, [self.samples()[resource][2]], previous=True)
+                row = self.samples()[resource][2]
+                if resource == 'partners':
+                    row = {'name': '旧版客户', 'kind': '客户'}
+                preview = self.upload(resource, [row], previous=True)
                 self.assertTrue(preview.data['can_import'], preview.data)
 
     def test_automatic_number_skips_manual_and_deleted_codes(self):
-        self.post('purchaser', 'partners/', {'name': '先行手编', 'kind': 'supplier', 'code': 'PTY000001'}, status=201)
-        auto = self.post('purchaser', 'partners/', {'name': '自动编号', 'kind': 'supplier'}, status=201)
+        self.post(
+            'purchaser',
+            'partners/',
+            {**SUPPLIER_DETAILS, 'name': '先行手编', 'kind': 'supplier', 'code': 'PTY000001'},
+            status=201,
+        )
+        auto = self.post(
+            'purchaser', 'partners/', {**SUPPLIER_DETAILS, 'name': '自动编号', 'kind': 'supplier'}, status=201
+        )
         self.assertEqual(Partner.objects.get(pk=auto['id']).code, 'PTY000002')
         Partner.objects.get(pk=auto['id']).soft_delete(self.users['admin'])
-        self.post('purchaser', 'partners/', {'name': '禁止占用', 'kind': 'supplier', 'code': 'PTY000002'}, status=400)
+        self.post(
+            'purchaser',
+            'partners/',
+            {**SUPPLIER_DETAILS, 'name': '禁止占用', 'kind': 'supplier', 'code': 'PTY000002'},
+            status=400,
+        )
         self.assertEqual(CodeRule.objects.get(key='partner').counter, 2)
 
     def test_import_duplicate_code_rolls_back_whole_batch_and_confirms_against_latest_state(self):
         rows = [
-            {'code': '000123', 'name': '甲', 'kind': 'supplier'},
-            {'code': '000123', 'name': '乙', 'kind': 'supplier'},
+            {**SUPPLIER_DETAILS, 'code': '000123', 'name': '甲', 'kind': 'supplier'},
+            {**SUPPLIER_DETAILS, 'code': '000123', 'name': '乙', 'kind': 'supplier'},
         ]
         bad = self.upload('partners', rows)
         self.assertFalse(bad.data['can_import'])
@@ -341,7 +356,7 @@ class ManualCodeConcurrencyTests(BusinessFixtures, TransactionTestCase):
                         self.users['admin'],
                         str(uuid.uuid4()),
                         Partner,
-                        {'code': '000-same', 'name': str(index), 'kind': 'supplier'},
+                        {**SUPPLIER_DETAILS, 'code': '000-same', 'name': str(index), 'kind': 'supplier'},
                     )
                 except ValidationError as exc:
                     return {'rejected': str(validation_detail(exc))}

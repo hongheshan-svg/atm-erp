@@ -2,6 +2,7 @@ import type { Field, Row } from './types'
 import { fromScaled, QUANTITY_SCALE, toScaled } from './utils/decimal'
 export function applicableFields(fields: Field[], data: Row): Field[] {
   return fields.filter(field => !field.visibleWhen || field.visibleWhen(data))
+    .map(field => field.requiredWhen ? { ...field, optional: !field.requiredWhen(data) } : field)
 }
 export function defaults(fields: Field[], initial: Row = {}): Row {
   return Object.fromEntries(

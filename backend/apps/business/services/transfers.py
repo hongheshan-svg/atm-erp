@@ -372,9 +372,11 @@ SCHEMAS['purchases'][1].append(('变更原因', 'cost_reason'))
 SCHEMAS['stocks'][1].append(('入库日期', 'date'))
 SCHEMAS['moves'][1].append(('领料日期', 'date'))
 
-# 邮箱列加在最后；不含此列的上一版模板仍可导入，邮箱留空。
+# 保留两个旧版表头。纯客户可继续使用，供应商缺项由建档服务逐行提示。
 PREVIOUS_PARTNER_COLUMNS = SCHEMAS['partners'][1][:]
 SCHEMAS['partners'][1].append(('邮箱', 'email'))
+PARTNER_EMAIL_COLUMNS = SCHEMAS['partners'][1][:]
+SCHEMAS['partners'][1].append(('税号', 'tax_id'))
 
 TABLE_KEYS = {
     'item': ['item_code', 'item_name'],
@@ -472,6 +474,14 @@ def layout(actor, resource):
             if kinds == {'supplier'}:
                 result['entry'] = '基础资料 → 供应商资料或客户与供应商 → 导入导出 → 导入'
                 result['quick_start']['example'] = '审计机构、培训机构、出租方均选“供应商”，有约定账期时按合同填写。'
+        if 'supplier' in kinds or 'both' in kinds:
+            result['quick_start']['minimum'] += '类型为“供应商”或“客户及供应商”时，电话、邮箱、税号必填。'
+        for column in result['columns']:
+            if column['key'] in {'phone', 'email', 'tax_id'}:
+                if kinds == {'supplier'}:
+                    column['required'] = '必填'
+                elif kinds == {'customer'}:
+                    column['required'] = '可空'
     if resource == 'tasks' and not has_role(actor, MANAGERS):
         result['quick_start']['prepare'] = '生产经理仅可导入本人参与项目的装配、调试任务；执行人员须已加入该项目。'
         result['quick_start']['example'] = (
@@ -879,7 +889,7 @@ def accepted_schemas(resource):
         SCHEMAS[resource][1],
         PREVIOUS_SCHEMAS[resource],
         *([PREVIOUS_CODE_COLUMNS[resource]] if resource in PREVIOUS_CODE_COLUMNS else []),
-        *([PREVIOUS_PARTNER_COLUMNS] if resource == 'partners' else []),
+        *([PREVIOUS_PARTNER_COLUMNS, PARTNER_EMAIL_COLUMNS] if resource == 'partners' else []),
         *([PREVIOUS_TASK_COLUMNS] if resource == 'tasks' else []),
         *([PREVIOUS_PROJECT_COLUMNS] if resource == 'projects' else []),
         *(

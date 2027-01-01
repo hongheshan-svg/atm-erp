@@ -1,4 +1,4 @@
-import { test, expect, api, approveApi, businessDate, cancelEditing, choose, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
+import { supplierDetails, test, expect, api, approveApi, businessDate, cancelEditing, choose, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
 
 const dialog = (page: Page) => page.getByRole('dialog')
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
@@ -9,7 +9,7 @@ test('BOM 升版后在途按新图改单，旧版在库报废，采购确认新�
   const suffix = `${Date.now()}${info.project.name}`
   const admin = await api(page, 'auth/me/')
   const customer = await api(page, 'business/partners/', { kind: 'customer', name: `换版客户${suffix}` }, 201)
-  const supplier = await api(page, 'business/partners/', { kind: 'supplier', name: `换版供方${suffix}` }, 201)
+  const supplier = await api(page, 'business/partners/', { ...supplierDetails, kind: 'supplier', name: `换版供方${suffix}` }, 201)
   const project = await api(page, 'business/projects/', { name: `换版验收${suffix}`, customer: customer.id, manager: admin.id }, 201)
   const drawing = `DWG-${suffix}`
   const created = await api(page, 'business/items/', { name: `夹爪安装板${suffix}`, specification: '6061 200x80', drawing_number: drawing, drawing_revision: 'A', product_category: '12', part_type: 'custom', unit: 'PCS' }, 201)
@@ -87,7 +87,7 @@ test('别的项目已升版时旧版行标出新版并一键换成已有新版�
     const suffix = `${Date.now()}${info.project.name}`
     const admin = await api(page, 'auth/me/')
     const customer = await api(page, 'business/partners/', { kind: 'customer', name: `版本链客户${suffix}` }, 201)
-    const supplier = await api(page, 'business/partners/', { kind: 'supplier', name: `版本链供方${suffix}`, address: '供方地址', phone: '000-67890' }, 201)
+    const supplier = await api(page, 'business/partners/', { ...supplierDetails, kind: 'supplier', name: `版本链供方${suffix}`, address: '供方地址', phone: '000-67890' }, 201)
     const first = await api(page, 'business/projects/', { name: `先升版${suffix}`, customer: customer.id, manager: admin.id }, 201)
     const second = await api(page, 'business/projects/', { name: `仍用旧版${suffix}`, customer: customer.id, manager: admin.id }, 201)
     const created = await api(page, 'business/items/', { name: `检测治具底板${suffix}`, specification: 'A3 钢板', drawing_number: `DWG-C-${suffix}`, drawing_revision: 'A', product_category: '12', part_type: 'custom', unit: 'PCS' }, 201)
@@ -169,7 +169,7 @@ test('历史采购由项目管理人员补关联指定单元，不增加收货',
   const suffix = String(Date.now()) + info.project.name
   const admin = await api(page, 'auth/me/')
   const customer = await api(page, 'business/partners/', { kind: 'customer', name: '追溯客户' + suffix }, 201)
-  const supplier = await api(page, 'business/partners/', { kind: 'supplier', name: '追溯供方' + suffix }, 201)
+  const supplier = await api(page, 'business/partners/', { ...supplierDetails, kind: 'supplier', name: '追溯供方' + suffix }, 201)
   const project = await api(page, 'business/projects/', { name: '追溯' + suffix, customer: customer.id, manager: admin.id }, 201)
   const item = await api(page, 'business/items/', { name: '定位脚' + suffix, specification: '支架', drawing_number: 'ZT' + suffix, drawing_revision: 'A', product_category: '12', part_type: 'custom', unit: 'PCS' }, 201)
   const root = 'business/projects/' + project.id

@@ -1,4 +1,4 @@
-import { test, expect, login, api, approveApi, businessDate, cancelEditing, openRowAction, selectExecutors, submitDialog, type Page, type Locator } from './fixtures'
+import { supplierDetails, test, expect, login, api, approveApi, businessDate, cancelEditing, openRowAction, selectExecutors, submitDialog, type Page, type Locator } from './fixtures'
 
 // The period-lock case changes an installation-wide setting (restored in finally). Run this file with
 // the configured single worker, without another E2E process sharing the database. Each case creates its
@@ -89,7 +89,7 @@ utcTest('仓管采购退货同步库存与应付抵减，超退失败不留重�
   const current = await project(page, suffix, admin.id)
   const itemName = `退货气缸${suffix}`
   const item = await api(page, 'business/items/', { code: `RETURN-${suffix}`, name: itemName }, 201)
-  const supplier = await api(page, 'business/partners/', { name: `退货供应商${suffix}`, kind: 'supplier' }, 201)
+  const supplier = await api(page, 'business/partners/', { ...supplierDetails, name: `退货供应商${suffix}`, kind: 'supplier' }, 201)
   const purchase = await api(page, 'business/purchases/', {
     project: current.id, supplier: supplier.id, due_date: day(),
     lines: [{ item: item.id, quantity: '3', unit_price: '100' }],

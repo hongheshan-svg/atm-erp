@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
-import { test, expect, login } from './fixtures'
+import { supplierDetails, test, expect, login } from './fixtures'
 
 test('BOM筛选81项标准件跨页导出保持准确，勾选与筛选范围分开且同料多单元不合并', async ({ page }, info) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
@@ -12,7 +12,7 @@ test('BOM筛选81项标准件跨页导出保持准确，勾选与筛选范围分
     return result.json()
   }
   const me = await (await page.request.get('/api/auth/me/', { headers })).json()
-  const partner = await post('partners/', { name: `BOM导出验收${suffix}`, kind: 'both' })
+  const partner = await post('partners/', { ...supplierDetails, name: `BOM导出验收${suffix}`, kind: 'both' })
   const project = await post('projects/', { name: `BOM按选择导出${suffix}`, customer: partner.id, manager: me.id })
   const lines = []
   for (let i = 0; i < 83; i++) {

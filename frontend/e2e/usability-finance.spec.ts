@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { test, expect, login, authenticate, approverClient, businessDate, detailAction, type Page } from './fixtures'
+import { supplierDetails, test, expect, login, authenticate, approverClient, businessDate, detailAction, type Page } from './fixtures'
 
 // Real API fixtures: prepare one approved, unreceived purchase; no sales/receiving UI chain.
 const fixturePassword = 'Finance-usability-isolated-2026-only'
@@ -23,7 +23,7 @@ async function fixture(page: Page) {
   const purchaser = await authenticate(page.request, purchaserName, fixturePassword)
   const pm = await authenticate(page.request, pmName, fixturePassword)
   const approver = await approverClient(page.request, admin)
-  const partner = await admin.post(business + 'partners/', { name: `付款验收单位-${suffix}`, kind: 'both' }, 201)
+  const partner = await admin.post(business + 'partners/', { ...supplierDetails, name: `付款验收单位-${suffix}`, kind: 'both' }, 201)
   const item = await admin.post(business + 'items/', { name: `付款验收物料-${suffix}`, unit: '件' }, 201)
   const project = await admin.post(business + 'projects/', {
     name: `付款易用性-${suffix}`, customer: partner.id, manager: me.id,

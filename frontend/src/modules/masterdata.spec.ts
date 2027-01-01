@@ -62,8 +62,14 @@ it.each(['supplier', 'both'])('%s 显示采购账期，切换类型保留未保�
   expect((wrapper.get(days).element as HTMLInputElement).value).toBe('45')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
+  expect(write).not.toHaveBeenCalled()
+  await wrapper.get('[aria-label="电话"]').setValue('0755-12345678')
+  await wrapper.get('[aria-label="邮箱"]').setValue('orders@example.com')
+  await wrapper.get('[aria-label="纳税人识别号（税号）"]').setValue('001234567890123456')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
   expect(write).toHaveBeenCalledWith('/business/partners/', {
-    name: '测试供应商', kind, payment_term: 'custom', payment_days: '45',
+    name: '测试供应商', kind, phone: '0755-12345678', email: 'orders@example.com', tax_id: '001234567890123456', payment_term: 'custom', payment_days: '45',
   }, expect.any(String), undefined)
   wrapper.unmount()
 })

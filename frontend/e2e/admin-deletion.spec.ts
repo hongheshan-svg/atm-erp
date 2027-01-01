@@ -1,4 +1,4 @@
-import { businessDate } from './fixtures'
+import { supplierDetails, businessDate } from './fixtures'
 import { test, expect, login, api, searchList, submitDialog, openRowAction, expectHttpError, goToListPage } from './fixtures'
 
 // 删除入口默认收起，本文件的用例都在「批量管理」开启的状态下进行；开关本身由下面第一条用例验证。
@@ -42,7 +42,7 @@ test('BOM删除失败自动定位具体单元，完整列始终可横向查看',
   }
   const get = async (path: string) => (await page.request.get('/api/' + path, { headers })).json()
   const me = await get('auth/me/')
-  const partner = await post('partners/', { name: '删除定位验收' + suffix, kind: 'both' })
+  const partner = await post('partners/', { ...supplierDetails, name: '删除定位验收' + suffix, kind: 'both' })
   const project = await post('projects/', { name: '删除定位项目' + suffix, customer: partner.id, manager: me.id })
   const item = await post('items/', { code: 'LOC-' + suffix, name: '定位测试滑块', specification: 'HGW20-' + suffix, unit: '件' })
   const demandPath = 'business/projects/' + project.id + '/demand/'

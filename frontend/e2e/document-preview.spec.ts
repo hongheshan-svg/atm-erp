@@ -1,4 +1,4 @@
-import { businessDate } from './fixtures'
+import { supplierDetails, businessDate } from './fixtures'
 import type { TestInfo } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -29,7 +29,7 @@ async function actors(page: Page, info: TestInfo, role: string) {
   expect(outsiderUser.roles).toEqual(['member'])
   const actor = await authenticate(page.request, username, fixturePassword)
   const outsider = await authenticate(page.request, outsiderName, fixturePassword)
-  const partner = await admin.post(business + 'partners/', { name: `附件预览单位-${suffix}`, kind: 'both' })
+  const partner = await admin.post(business + 'partners/', { ...supplierDetails, name: `附件预览单位-${suffix}`, kind: 'both' })
   return { admin, actor, outsider, person, username, partner, suffix }
 }
 

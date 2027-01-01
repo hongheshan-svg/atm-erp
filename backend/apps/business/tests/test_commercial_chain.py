@@ -42,6 +42,9 @@ def freeze_today(day=None):
     return patch('django.utils.timezone.localdate', return_value=day)
 
 
+SUPPLIER_DETAILS = {'phone': '0755-12345678', 'email': 'orders@example.com', 'tax_id': '001234567890123456'}
+
+
 class BusinessFixtures:
     """业务用例的公共数据与请求辅助。
 

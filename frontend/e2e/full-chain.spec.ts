@@ -1,4 +1,4 @@
-import { businessDate } from './fixtures'
+import { fillSupplierDetails, businessDate } from './fixtures'
 import { cancelEditing } from './fixtures'
 import { selectRemoteOption } from './remote-select-helpers'
 import { test, expect, observePage, expectHttpError, login as loginWithRetry, type Page, type Locator, openRowAction, selectExecutors, choose, submitDialog } from './fixtures'
@@ -135,6 +135,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
     await person.getByRole('button', { name: '新增往来单位', exact: true }).click()
     await fill(person, '单位名称', name)
     await dialog(person).getByLabel('类型', { exact: true }).selectOption(kind)
+    if (kind === 'supplier') await fillSupplierDetails(dialog(person))
     await submitDialog(person)
   }
   await salesperson.goto('/erp/sales')

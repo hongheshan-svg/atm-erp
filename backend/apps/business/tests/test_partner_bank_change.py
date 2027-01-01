@@ -5,7 +5,7 @@ from django.test import TestCase
 from apps.business.models import Partner, PartnerBankChange
 from apps.core.models import AuditLog
 
-from .test_commercial_chain import BusinessFixtures
+from .test_commercial_chain import SUPPLIER_DETAILS, BusinessFixtures
 
 
 class PartnerBankChangeTests(BusinessFixtures, TestCase):
@@ -15,6 +15,8 @@ class PartnerBankChangeTests(BusinessFixtures, TestCase):
             code='BANK-S',
             name='账号测试供应商',
             kind='supplier',
+            email=SUPPLIER_DETAILS['email'],
+            tax_id=SUPPLIER_DETAILS['tax_id'],
             contact='老王',
             phone='1380000',
             bank_name='甲行',
@@ -98,7 +100,10 @@ class PartnerBankChangeTests(BusinessFixtures, TestCase):
 
     def test_new_supplier_needs_no_confirmation_and_outsiders_see_nothing(self):
         made = self.post(
-            'purchaser', 'partners/', {'name': '新供应商', 'kind': 'supplier', 'bank_account': '123'}, status=201
+            'purchaser',
+            'partners/',
+            {**SUPPLIER_DETAILS, 'name': '新供应商', 'kind': 'supplier', 'bank_account': '123'},
+            status=201,
         )
         self.assertEqual(Partner.objects.get(pk=made['id']).bank_account, '123')
         self.assertEqual(PartnerBankChange.objects.count(), 0)
@@ -115,6 +120,8 @@ class PartnerBankChangeTests(BusinessFixtures, TestCase):
             code='BANK-S2',
             name='账号测试供应商2',
             kind='supplier',
+            email=SUPPLIER_DETAILS['email'],
+            tax_id=SUPPLIER_DETAILS['tax_id'],
             contact='老李',
             phone='1390000',
             bank_name='',
@@ -124,6 +131,8 @@ class PartnerBankChangeTests(BusinessFixtures, TestCase):
             code='BANK-S3',
             name='账号测试供应商3',
             kind='supplier',
+            email=SUPPLIER_DETAILS['email'],
+            tax_id=SUPPLIER_DETAILS['tax_id'],
             contact='老张',
             phone='1370000',
             bank_name='',

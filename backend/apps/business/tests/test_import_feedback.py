@@ -11,7 +11,7 @@ from apps.business.services import transfers
 from apps.business.services.import_guides import BOM_COLUMNS
 from apps.core.models import ActionReceipt, AuditLog, CodeRule
 
-from .test_commercial_chain import BusinessFixtures
+from .test_commercial_chain import SUPPLIER_DETAILS, BusinessFixtures
 
 
 class ImportFeedbackTests(BusinessFixtures, TestCase):
@@ -350,6 +350,46 @@ class ImportFeedbackTests(BusinessFixtures, TestCase):
         stock.refresh_from_db()
         self.assertEqual(str(stock.quantity), '1.000')
 
+    def test_supplier_template_missing_details_and_text_round_trip(self):
+        path = 'partners/import-file/'
+        headers = [label for label, _ in transfers.SCHEMAS['partners'][1]]
+        self.assertTrue({'电话', '邮箱', '税号'}.issubset(headers))
+        template = self.clients['admin'].get('/api/business/partners/import-template/', {'file_format': 'xlsx'})
+        sheet = load_workbook(io.BytesIO(template.content))['数据']
+        for label in ('电话', '邮箱', '税号'):
+            letter = sheet.cell(1, headers.index(label) + 1).column_letter
+            rule = sheet.conditional_formatting[f'{letter}2:{letter}1001'][0]
+            self.assertIn('客户及供应商', rule.formula[0])
+            if label != '邮箱':
+                self.assertEqual(sheet.column_dimensions[letter].number_format, '@')
+        old = self.upload(path, headers[:-1], [['旧版供应商', '供应商'] + [''] * (len(headers) - 3)], role='admin')
+        self.assertFalse(old.data['can_import'], old.data)
+        self.assertIsNone(old.data['recognized'])
+        self.assertEqual(set(old.data['rows'][0]['fields']), set(SUPPLIER_DETAILS))
+        row = {
+            '往来单位': '双用途导出核对',
+            '类型': '客户及供应商',
+            '电话': '0012345',
+            '邮箱': 'orders@example.com',
+            '税号': '001234567890123456',
+        }
+        values = [row.get(label, '') for label in headers]
+        preview = self.upload(path, headers, [values], role='admin', xlsx=True)
+        self.assertTrue(preview.data['can_import'], preview.data)
+        self.post('admin', 'partners/import-confirm/', {'token': preview.data['token']})
+        for fmt in ('xlsx', 'csv'):
+            response = self.clients['admin'].get(
+                '/api/business/partners/export/', {'file_format': fmt, 'search': row['往来单位']}
+            )
+            if fmt == 'xlsx':
+                rows = list(load_workbook(io.BytesIO(response.content)).active.values)
+            else:
+                rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))
+            self.assertEqual(len(rows), 2)
+            exported = dict(zip(rows[0], rows[1], strict=True))
+            for label in ('电话', '邮箱', '税号'):
+                self.assertEqual(exported[label], row[label])
+
     def test_finance_and_hr_partner_import_checks_each_row_before_commit(self):
         from apps.business.models import Partner
 
@@ -360,7 +400,7 @@ class ImportFeedbackTests(BusinessFixtures, TestCase):
             self.assertEqual(kind['example'], '供应商')
             headers = [column['label'] for column in columns]
             name = '服务机构' + role
-            valid = [{'name': name, 'kind': '供应商'}.get(column['key'], '') for column in columns]
+            valid = [{**SUPPLIER_DETAILS, 'name': name, 'kind': '供应商'}.get(column['key'], '') for column in columns]
             invalid = [{'name': '越权机构', 'kind': '客户'}.get(column['key'], '') for column in columns]
             result = self.upload('partners/import-file/', headers, [valid, invalid], role=role)
             self.assertFalse(result.data['can_import'], result.data)

@@ -74,7 +74,7 @@ class TransferTests(BusinessFixtures, TestCase):
         ):
             with self.subTest(headers=headers):
                 name = f'旧模板单位{number}'
-                values = {'名称': name, '往来单位': name, '类型': '供应商', **extra}
+                values = {'名称': name, '往来单位': name, '类型': '客户', **extra}
                 content = ','.join(headers) + '\n' + ','.join(values.get(label, '') for label in headers) + '\n'
                 preview = self.clients['admin'].post(
                     '/api/business/partners/import-file/',
@@ -209,7 +209,7 @@ class TransferTests(BusinessFixtures, TestCase):
         self.users['manager'].save()
         self.users['member'].display_name = '吴兴广'
         self.users['member'].save()
-        partners = self.preview('partners', [['往来', 'both', '联系人', '001234', '地址']])
+        partners = self.preview('partners', [['往来', 'customer', '联系人', '001234', '地址']])
         self.commit('partners', partners)
         self.assertEqual(Partner.objects.get(name='往来').phone, '001234')
         detail = ['导入需求', 'C1', '刘经理', '说明', TODAY, '2', '12']
@@ -511,7 +511,7 @@ class TransferTests(BusinessFixtures, TestCase):
         writer.writerows(
             [
                 {'往来单位': '错误类型一', '类型': 'unknown'},
-                {'往来单位': '有效但只预览', '类型': '供应商'},
+                {'往来单位': '有效但只预览', '类型': '客户'},
                 {'往来单位': '错误类型二', '类型': 'client'},
             ]
         )
@@ -640,7 +640,14 @@ class TransferTests(BusinessFixtures, TestCase):
                 '物料类别': '标准件',
                 '单位': '台',
             },
-            'partners': {'往来单位': '模板供应商', '类型': '供应商', '采购账期': '月结30天', '电话': '00123'},
+            'partners': {
+                '往来单位': '模板供应商',
+                '类型': '供应商',
+                '采购账期': '月结30天',
+                '电话': '00123',
+                '邮箱': 'orders@example.com',
+                '税号': '001234567890123456',
+            },
             'sales': {'销售名称': '模板销售', '客户编码': 'C1', '负责人姓名或账号': 'general_manager', '设备数量': '1'},
             'projects': {'项目名称': '模板项目', '客户编码': 'C1', '负责人姓名或账号': 'manager', '设备数量': '1'},
             'purchases': {

@@ -35,6 +35,7 @@ from apps.core.permissions import ALL_ROLES
 from .test_ask_data import plan
 from .test_chat import PNG, ChatFixtures, noted
 from .test_chat import said as row
+from .test_commercial_chain import SUPPLIER_DETAILS
 from .test_layouts import configure
 
 
@@ -714,7 +715,11 @@ class ImportTests(ChatFixtures, TestCase):
 
     def test_template_is_recognised_by_its_headings_and_saved_only_after_the_press(self):
         Company.objects.update(ai_settings={})
-        file = self.sheet('partners', {'name': '丙供应商', 'kind': '供应商'}, {'name': '丁供应商', 'kind': '供应商'})
+        file = self.sheet(
+            'partners',
+            {**SUPPLIER_DETAILS, 'name': '丙供应商', 'kind': '供应商'},
+            {**SUPPLIER_DETAILS, 'name': '丁供应商', 'kind': '供应商'},
+        )
         state = self.talk('purchaser', '', file=file)
         [card] = [card for card in state['cards'] if card['title'].startswith('导入客户、供应商资料')]
         self.assertIn('丙供应商', card['detail'])
@@ -723,14 +728,14 @@ class ImportTests(ChatFixtures, TestCase):
         self.assertEqual(Partner.objects.filter(name__in=['丙供应商', '丁供应商']).count(), 2)
 
     def test_wrong_rows_are_explained_and_nothing_is_saved(self):
-        file = self.sheet('partners', {'name': '丙供应商', 'kind': '供应商'}, {'name': '', 'kind': '供应商'}, name='供应商名单.csv')  # fmt: skip
+        file = self.sheet('partners', {**SUPPLIER_DETAILS, 'name': '丙供应商', 'kind': '供应商'}, {**SUPPLIER_DETAILS, 'name': '', 'kind': '供应商'}, name='供应商名单.csv')  # fmt: skip
         state = self.talk('purchaser', '', file=file)
         self.assertIn('还不能导入', state['reply'])
         self.assertIn('第 3 行', state['reply'])
         self.assertFalse(Partner.objects.filter(name='丙供应商').exists())
 
     def test_changed_data_is_not_imported_and_others_are_not_offered(self):
-        file = self.sheet('partners', {'name': '丙供应商', 'kind': '供应商'}, name='供应商名单.csv')
+        file = self.sheet('partners', {**SUPPLIER_DETAILS, 'name': '丙供应商', 'kind': '供应商'}, name='供应商名单.csv')
         self.talk('purchaser', '', file=file)
         item = ChatItem.objects.get(kind='sheet')
         item.payload['rows'] = 'x'

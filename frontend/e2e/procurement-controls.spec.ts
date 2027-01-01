@@ -1,4 +1,4 @@
-import { test, expect, login, api, businessDate, type Page } from './fixtures'
+import { supplierDetails, test, expect, login, api, businessDate, type Page } from './fixtures'
 
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
 
@@ -8,8 +8,8 @@ test('询价比价定标、协议价与管控规则', async ({ page }) => {
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const me = await api(page, 'auth/me/')
   const customer = await api(page, 'business/partners/', { name: `询价客户${suffix}`, kind: 'customer' }, 201)
-  const first = await api(page, 'business/partners/', { name: `询价甲${suffix}`, kind: 'supplier' }, 201)
-  const second = await api(page, 'business/partners/', { name: `询价乙${suffix}`, kind: 'supplier' }, 201)
+  const first = await api(page, 'business/partners/', { ...supplierDetails, name: `询价甲${suffix}`, kind: 'supplier' }, 201)
+  const second = await api(page, 'business/partners/', { ...supplierDetails, name: `询价乙${suffix}`, kind: 'supplier' }, 201)
   const project = await api(page, 'business/projects/', { name: `询价验收${suffix}`, customer: customer.id, manager: me.id }, 201)
   const material = await api(page, 'business/items/', { name: `询价导轨${suffix}`, unit: '件' }, 201)
   const inquiry = await api(page, 'business/inquiries/', { project: project.id, title: `导轨询价${suffix}`, due_date: businessDate(), lines: [{ item: material.id, quantity: '4' }] }, 201)

@@ -1,5 +1,5 @@
 import { searchRemote } from './remote-select-helpers'
-import { test, expect, login, loginThroughForm, expectHttpError, openRowAction, submitDialog, searchList, cancelEditing, type Page, type Locator } from './fixtures'
+import { supplierDetails, fillSupplierDetails, test, expect, login, loginThroughForm, expectHttpError, openRowAction, submitDialog, searchList, cancelEditing, type Page, type Locator } from './fixtures'
 
 const dialog = (page: Page) => page.getByRole('dialog')
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
@@ -50,6 +50,7 @@ for (const role of ['hr_admin', 'finance']) {
     await expect(kind.locator('option:not([value=""])')).toHaveCount(1)
     const name = (role === 'finance' ? '审计机构' : '培训机构') + Date.now()
     await dialog(page).getByLabel('单位名称', { exact: true }).fill(name)
+    await fillSupplierDetails(dialog(page))
     await page.screenshot({ path: info.outputPath(role + '-supplier.png'), animations: 'disabled' })
     const created = await submitDialog(page, '/api/business/partners/', 201)
     await searchList(page, title, name)
@@ -99,6 +100,7 @@ test('往来单位账期随客户和供应商类型切换并正确保存', async
   await kind.selectOption('customer')
   await expect(term).toHaveCount(0)
   await kind.selectOption('both')
+  await fillSupplierDetails(dialog(page))
   await expect(term).toHaveValue('custom')
   await expect(days).toHaveValue('45')
   await page.screenshot({ path: info.outputPath('supplier-payment-fields.png'), animations: 'disabled' })
@@ -162,7 +164,7 @@ test('物料和往来单位编辑停用后退出新单选项，原采购关联�
   await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
   const admin = await api(page), suffix = `${Date.now()}-${info.project.name}`
   const me = await admin.get('auth/me/')
-  const partner = await admin.post('business/partners/', { name: `停用前单位${suffix}`, kind: 'both', contact: '旧联系人' })
+  const partner = await admin.post('business/partners/', { ...supplierDetails, name: `停用前单位${suffix}`, kind: 'both', contact: '旧联系人' })
   const material = await admin.post('business/items/', { code: `INACTIVE-${suffix}`, name: `停用前物料${suffix}`, unit: '件', specification: '旧规格' })
   const project = await admin.post('business/projects/', { name: `资料停用验收${suffix}`, customer: partner.id, manager: me.id })
   const day = new Date().toLocaleDateString('sv-SE')
