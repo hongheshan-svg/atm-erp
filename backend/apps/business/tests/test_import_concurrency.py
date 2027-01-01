@@ -18,7 +18,7 @@ from apps.business.services import bom_import, bom_material_import, execution, m
 from apps.core.api import Conflict
 from apps.core.models import ActionReceipt, AuditLog
 
-from .test_commercial_chain import TODAY, BusinessFixtures, ConcurrencyHelpers
+from .test_commercial_chain import SUPPLIER_DETAILS, TODAY, BusinessFixtures, ConcurrencyHelpers
 
 
 class ImportConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, TransactionTestCase):
@@ -273,7 +273,7 @@ class ImportConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, TransactionTe
     def test_cross_user_equivalent_content_confirmation_is_serialized(self):
         stream = io.StringIO()
         columns = transfers.SCHEMAS['partners'][1]
-        row = {'name': '并发导入供应商', 'kind': 'supplier'}
+        row = {**SUPPLIER_DETAILS, 'name': '并发导入供应商', 'kind': 'supplier'}
         writer = csv.writer(stream)
         writer.writerow([label for label, _ in columns])
         writer.writerow([row.get(key, '') for _, key in columns])
