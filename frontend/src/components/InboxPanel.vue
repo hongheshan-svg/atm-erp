@@ -168,7 +168,11 @@ function record(row: Row) {
   return null
 }
 const summary = (row: Row) => [`共 ${row.rows} 行`, row.known ? `${row.known} 行以前已导入` : '', `${row.table ? '已导入' : '已入账'} ${row.posted}`, row.ready ? `等确认 ${row.ready}` : '', row.waiting ? `要人处理 ${row.waiting}` : ''].filter(Boolean).join(' · ')
-function edit(row: Row | null) { folder.value = row; editing.value = true }
+const initialFlow = ref('')
+const missing = computed<Row[]>(() => (data.value?.flows || []).filter((flow: Row) =>
+  ['bank', 'invoice', 'statement', 'quote', 'delivery', 'contract'].includes(flow.value)
+  && !folders.value.some(item => item.is_active && item.flow === flow.value)))
+function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.value = row; editing.value = true }
 </script>
 
 <template>
@@ -185,12 +189,17 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
       <ol><li v-for="(line, i) in trial.sample" :key="i">{{ line }}</li></ol>
       <el-button @click="trial = null">关闭试识别结果</el-button>
     </div>
+    <div v-if="data?.editable && missing.length" class="panel">
+      <strong>自动收件检查</strong>
+      <p>以下流程还没有启用的目录。请选择要接收的单据，再设置岗位和来源。邮件中的发票和银行流水须由财务确认。</p>
+      <div class="toolbar"><el-button v-for="flow in missing" :key="flow.value" size="small" @click="edit(null, flow.value)">新建{{ flow.label }}目录</el-button></div>
+    </div>
     <div class="inbox-folders">
       <article v-for="item in folders" :key="item.id" class="panel inbox-folder" :class="{ dragging: dragging === item.id, off: !item.is_active }" @dragover.prevent="dragging = item.id" @dragleave="dragging = 0" @drop.prevent="drop(item, $event)">
         <h3>{{ item.name }}<small>{{ item.flow_label }}{{ item.is_active ? '' : ' · 已停用' }}</small></h3>
         <p class="muted">{{ item.hint }}</p>
         <p>{{ item.paper ? '读出后由人核对保存' : item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
-        <p v-if="data?.editable && !item.drop_user && item.flow !== 'ticket'" class="muted">仅网页上传。自动接收需配置投递人和文件来源。</p>
+        <p v-if="data?.editable && item.intake" class="muted">{{ item.intake }}</p>
         <p v-if="item.drop_user && data?.drop && !data.drop.problem" class="muted">服务器文件夹：{{ item.drop_place }}</p>
         <div v-if="item.is_active && ['bank', 'invoice', 'statement'].includes(item.flow)">
           <label class="file-button">试识别<input type="file" :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="'试识别' + item.name" @change="tryFile(item, $event)" /></label>
@@ -247,7 +256,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
     <ListPagination :page="entryPage" :total="entries.count" @change="entryPage = $event" />
     </template>
 
-    <InboxFolderDialog v-if="data" v-model="editing" :folder="folder" :flows="data.flows" :trial="data.trial" :drop="data.drop" @saved="load" />
+    <InboxFolderDialog v-if="data" v-model="editing" :folder="folder" :initial-flow="initialFlow" :flows="data.flows" :trial="data.trial" :drop="data.drop" @saved="load" />
     <el-dialog :model-value="!!undoing" title="整份撤销入账" width="min(520px, 94vw)" @update:model-value="undoing = null">
       <p>撤销“{{ undoing?.name }}”入账产生的匹配、收付款和发票登记；人工另外做的不受影响。</p>
       <label class="field">原因<input v-model="undo.reason" maxlength="300" aria-label="撤销原因" /></label>

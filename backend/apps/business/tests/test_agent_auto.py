@@ -352,6 +352,8 @@ class AutoTests(AgentFixtures, TestCase):
         self.assertEqual(comment.author, self.users['manager'])
         self.run_auto('manager', 'project', enable=False)
         self.assertEqual(Comment.objects.count(), 1)
+        rows = self.get('admin', 'agents/settings/')['agents']
+        self.assertEqual(next(r for r in rows if r['name'] == 'project')['outcomes']['项目内部提醒'], 1)
 
     def test_people_who_cannot_open_the_project_are_left_to_the_owner(self):
         project = self.active_project()

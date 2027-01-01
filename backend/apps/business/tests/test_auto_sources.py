@@ -14,7 +14,7 @@ from apps.business.models import (
     InboxFolder,
     MailMessage,
 )
-from apps.business.services import mailroom
+from apps.business.services import bank_suggest, mailroom
 from apps.core.models import Company
 from apps.core.tests.imap_server import letter
 
@@ -60,6 +60,7 @@ class MailFolderTests(MailFixtures, InboxFixtures, TestCase):
         self.assertEqual(file.status, 'done')
         self.assertEqual(BankRecord.objects.count(), 1)
         self.assertFalse(BankMatch.objects.exists())
+        self.assertTrue(BankRecord.objects.filter(bank_suggest.by_hand()).exists())
         # 重新处理也不会自动入账，只有点「入账」才会。
         self.act(file.pk)
         self.assertFalse(BankMatch.objects.exists())

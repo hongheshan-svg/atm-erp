@@ -110,6 +110,7 @@ onMounted(load)
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <details v-if="activity" class="settings-fold">
       <summary>近 30 天识别与办理记录 · 收件 {{ activity.files }} 份 · 仍待处理 {{ activity.pending }} 份</summary>
+      <p v-if="activity.analyses">跨模块分析按请求统计（自启用结果记录起） · 完成 {{ activity.analyses.complete }} · 达到上限后汇总 {{ activity.analyses.bounded }} · 部分完成 {{ activity.analyses.partial }} · 未取得结果 {{ activity.analyses.failed }}。其中无效工具请求 {{ activity.analyses.invalid }} 次。一次分析可能多次调用模型。</p>
       <p>模型对账确认 {{ activity.reconciled }} 笔（从启用确认回执后统计），发票转费用 {{ activity.expense }} 张（含规则建议）。这里统计办理时的记录，撤销后仍保留。</p>
       <p>下列是模型调用次数。标准模板和已知表头可以通过规则读取，不需要调用模型。</p>
       <ul><li v-for="item in activity.calls" :key="item.label">{{ item.label }} · 调用 {{ item.count }} 次 · 失败 {{ item.failed }} 次</li></ul>

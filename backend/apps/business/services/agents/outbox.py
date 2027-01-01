@@ -12,9 +12,10 @@ from django.utils import timezone
 from apps.core import mail, wecom
 from apps.core.models import Company
 
-from ...models import AgentSuggestion, Partner
-from .. import mailroom
+from ...models import AgentSetting, AgentSuggestion, Partner
+from .. import buy_kinds, mailroom
 from ..common import audit, save
+from .desk import eligible
 from .registry import AGENTS
 
 logger = logging.getLogger(__name__)
@@ -134,7 +135,18 @@ def _mail(owner, rows):
 
 
 def deliver(owner, ids):
-    rows = list(AgentSuggestion.objects.filter(pk__in=ids, status='open').order_by('id'))
+    owner = get_user_model().objects.filter(pk=owner.pk, is_active=True).first()
+    if not owner:
+        return
+    active = AgentSetting.objects.filter(enabled=True, auto=True).values('name')
+    rows = [
+        row
+        for row in AgentSuggestion.objects.filter(pk__in=ids, owner=owner, status='open', agent__in=active).order_by(
+            'id'
+        )
+        if row.agent in AGENTS and eligible(owner, AGENTS[row.agent]) and buy_kinds.allowed(owner, row.buy_kind)
+    ]
+
     try:
         letters = [row for row in rows if row.payload['to'] == 'partner']
         if letters:

@@ -24,7 +24,7 @@ from ...models import AgentRun, AgentSetting, AgentSuggestion
 from ...serializers import ambiguous_people, person_name
 from .. import buy_kinds
 from ..common import audit, fields, identity, save, text
-from . import outbox
+from . import notify, outbox
 from .desk import choose, desk_for, eligible, lead, share_out, staff, team_of, uncovered, unseen
 from .registry import AGENTS
 
@@ -202,6 +202,10 @@ def _act(agent, ids):
                 if row.status != 'open':
                     continue
                 owner = row.owner
+                if not eligible(owner, agent) or not buy_kinds.allowed(owner, row.buy_kind):
+                    continue
+                if not AgentSetting.objects.filter(name=agent.name, enabled=True, auto=True).exists():
+                    continue
                 result = agent.apply[row.kind](owner, _child_key(row), row.payload)
                 row.status, row.handled_at, row.result = 'auto', timezone.now(), result
                 save(row, owner)
@@ -336,6 +340,32 @@ def _row(row):
         'blocked': row.result.get('blocked', ''),
         'actionable': bool(row.payload) and row.kind in agent.apply,
     }
+
+
+def review(user):
+    # 与后台巡查共用规则，但只查本人有权看的数据。不分派、不认领、不触发自动操作。
+    from collections import Counter
+
+    from .. import ask_data, inbox
+
+    user = ask_data.current_reader(user)
+    sources = [dataset.label for dataset, _, _ in ask_data._available(user).values()]
+    checks = []
+    today = timezone.localdate()
+    for agent in AGENTS.values():
+        if not eligible(user, agent):
+            continue
+        counts = Counter(
+            item.kind
+            for item in agent.collect(user, today)
+            if buy_kinds.allowed(user, item.buy) and item.holder in (None, user.pk)
+        )
+        summary = '、'.join(f'{label} {counts[kind]} 项' for kind, label in agent.kinds.items() if counts[kind])
+        checks.append({'label': agent.label, 'summary': summary or '本次未发现待跟进事项'})
+    if has_role(user, inbox.ROLES):
+        checks.append({'label': '收件目录', 'summary': f'待处理文件 {inbox.pending_files(user).count()} 份'})
+    ask_data.current_reader(user)
+    return {'sources': sources, 'checks': checks}
 
 
 def mine(user):
@@ -520,6 +550,7 @@ def _setting_row(agent, setting, users, stats, ambiguous):
         'last_run': {'finished_at': last.finished_at.isoformat(), 'count': last.count, 'error': last.error}
         if last
         else None,
+        'blocked': AgentSuggestion.objects.filter(agent=agent.name, status='open', result__has_key='blocked').count(),
         'stats': {status: stats.get((agent.name, status), 0) for status in AgentSuggestion.Status.values},
     }
 
@@ -533,6 +564,8 @@ def _outcome(agent, kind, result):
         return '采购草稿'
     if kind == 'inquiry':
         return '询价'
+    if AGENTS[agent].apply.get(kind) is notify.tell:
+        return '项目内部提醒'
     if kind in AGENTS[agent].send:
         return '通知'
     return '其他处理'

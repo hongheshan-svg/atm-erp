@@ -126,13 +126,22 @@ def _route(setting, message, index, name):
         return '', f'{"有多个" if folders else "没有启用"}“{label}”收件目录'
     if not inbox.can_drop(setting.actor, folders[0]):
         return '', f'{setting.actor.display_name or setting.actor.username} 不能使用“{folders[0].name}”目录'
+    if not message.sender:
+        return '', '缺少发件邮箱，请人工核对'
     _, content = mailroom.attachment(setting.actor, message.pk, index)
     try:
         result = inbox.upload(
-            setting.actor, child_key('file', message.pk, index), folders[0].pk, content, unattended=True
+            setting.actor,
+            child_key('file', message.pk, index),
+            folders[0].pk,
+            content,
+            unattended=True,
+            mailed_from=message.sender,
         )
     except Conflict as exc:
         return '', reason_of(exc)
+    if result['status'] == 'rejected':
+        return '', f'附件已接收，识别未通过，请到收件目录核对：{result["message"]}'
     return f'已放进“{folders[0].name}”：{result["message"]}', ''
 
 

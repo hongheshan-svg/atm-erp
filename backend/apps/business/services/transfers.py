@@ -1348,7 +1348,7 @@ def preview(actor, resource, upload, *, mapping=None):
     )
 
 
-def confirm(actor, resource, token, *, allow_duplicate=False, confirm_rows=(), key=None):
+def confirm(actor, resource, token, *, allow_duplicate=False, confirm_rows=(), key=None, only_invoice_rows=None):
     schema(actor, resource)
     if not isinstance(allow_duplicate, bool):
         raise ValidationError({'allow_duplicate': '必须明确选择是否再次导入。'})
@@ -1421,6 +1421,14 @@ def confirm(actor, resource, token, *, allow_duplicate=False, confirm_rows=(), k
                 for row, (verdict, reason) in sorted(rows.items())
                 if verdict == 'skip' or row not in confirmed
             ]
+            if resource == 'invoices' and only_invoice_rows is not None:
+                allowed = set(only_invoice_rows)
+                dropped = {item['row'] for item in skipped}
+                skipped.extend(
+                    {'row': r['row'], 'message': '非本次待登记行'}
+                    for r in records
+                    if r['row'] not in allowed and r['row'] not in dropped
+                )
             dropped = {item['row'] for item in skipped}
             records = [record for record in records if record['row'] not in dropped]
             skipped = sorted([*skipped, *batch.get('excluded', [])], key=lambda item: item['row'])

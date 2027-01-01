@@ -243,7 +243,18 @@ def book(actor, key, payload):
     """按此刻的数据重新核对，还是同一种对法才入账。"""
     # 不先锁流水：原有入账按项目、款项、流水的顺序加锁并重新核对余额，先锁流水会和人工认领互相等待。
     bank = BankRecord.objects.get(pk=payload['bank'])
+    if BankRecord.objects.filter(pk=bank.pk).filter(_by_hand()).exists():
+        raise ValidationError('这笔流水需要人工核对。')
     found = bank_suggest.suggest(bank)
+    if (
+        found
+        and found['action'] == 'internal_transfer'
+        and (
+            found['target'] != payload.get('counterpart')
+            or BankRecord.objects.filter(pk=found['target']).filter(_by_hand()).exists()
+        )
+    ):
+        raise ValidationError('互转对方流水需要重新核对。')
     if not (found and found['sure'] and (found['action'], found['label']) == (payload['action'], payload['label'])):
         raise ValidationError('这笔流水的对应关系有变化，请到银行流水核对。')
     matches = bank_suggest.apply(actor, key, bank, found, f'财务助手入账：{found["basis"]}'[:500])
@@ -257,6 +268,8 @@ def book(actor, key, payload):
 def book_bill(actor, key, payload):
     """按此刻的数据重新核对承兑汇票，还是同一种对法才核销。"""
     bill = AcceptanceBill.objects.get(pk=payload['bill'])
+    if AcceptanceBill.objects.filter(pk=bill.pk).filter(bill_suggest.by_hand()).exists():
+        raise ValidationError('这张票据需要人工核对。')
     found = bill_suggest.suggest(bill)
     if not (found and found['sure'] and (found['action'], found['label']) == (payload['action'], payload['label'])):
         raise ValidationError('这张票据的对应关系有变化，请到承兑汇票核对。')
@@ -431,6 +444,27 @@ def _differences(user, today, projects):
     return rows[:LIMIT]
 
 
+def _unlinked(user):
+    # 包含规则启用前登记的单据，沿用发票页排重和匹配逻辑。只提示，不补跑历史自动入账。
+    from .. import invoices
+
+    if not invoices.waiting_invoices().exists():
+        return
+    suggestions = invoices.match_suggestions(user)
+    for group, text in [('results', '有可核对的关联建议'), ('unmatched', '需人工查找对应单据')]:
+        rows = suggestions[group]
+        if rows:
+            yield Suggestion(
+                kind='invoice_review',
+                key=f'invoice:{group}',
+                title=f'{len(rows)} 张未关联发票{text}',
+                reason='包括历史发票。请核对原单及已付记录，关联发票无需再次付款。',
+                facts=(('待核对', str(len(rows))),),
+                link='/finance?section=invoices',
+                members=tuple(str(row['invoice']) for row in rows),
+            )
+
+
 def collect(user, today, desk=None):
     if not has_role(user, FINANCE):
         return []
@@ -447,6 +481,7 @@ def collect(user, today, desk=None):
         *_payables(user, today, projects),
         *_unclaimed_bank(today, settled_ids),
         *_missing_invoices(today, projects),
+        *_unlinked(user),
         *_differences(user, today, projects),
     ]
 
@@ -464,6 +499,7 @@ AGENT = Agent(
         'payable_due': '到期应付',
         'unclaimed_bank': '未认领流水',
         'missing_invoice': '缺发票',
+        'invoice_review': '发票关联复核',
         'reconciliation_diff': '对账差异',
     },
     collect=collect,

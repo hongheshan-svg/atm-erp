@@ -6,7 +6,7 @@ import type { Row } from '../types'
 import { message, requestKey } from '../utils/request'
 
 // 收件目录设置（管理员）：一个目录只走一种流程，自动入账默认关闭。
-const props = defineProps<{ modelValue: boolean; folder: Row | null; flows: Row[]; trial: Row | null; drop?: Row | null }>()
+const props = defineProps<{ modelValue: boolean; initialFlow?: string; folder: Row | null; flows: Row[]; trial: Row | null; drop?: Row | null }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 const form = ref({ name: '', flow: 'bank', roles: [] as string[], account: '', auto_post: false, is_active: true, drop_user: '' as string | number, mail_from: '' })
 const busy = ref(false)
@@ -15,9 +15,10 @@ watch(() => props.modelValue, open => {
   if (!open) return
   error.value = ''
   const row = props.folder
+  const preset = props.flows.find(item => item.value === props.initialFlow) || props.flows[0]
   form.value = row
     ? { name: row.name, flow: row.flow, roles: [...row.roles], account: row.account, auto_post: row.auto_post, is_active: row.is_active, drop_user: row.drop_user || '', mail_from: (row.mail_from || []).join('\n') }
-    : { name: '', flow: props.flows[0]?.value || 'bank', roles: (props.flows[0]?.roles || []).map((role: Row) => role.value), account: '', auto_post: false, is_active: true, drop_user: '', mail_from: '' }
+    : { name: props.initialFlow ? preset?.label || '' : '', flow: preset?.value || 'bank', roles: (preset?.roles || []).map((role: Row) => role.value), account: '', auto_post: false, is_active: true, drop_user: '', mail_from: '' }
 }, { immediate: true })
 const flow = computed(() => props.flows.find(item => item.value === form.value.flow))
 const roles = computed<Row[]>(() => flow.value?.roles || [])

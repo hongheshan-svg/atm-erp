@@ -101,7 +101,14 @@ def by_hand():
         | Q(pk__in=reversed_offsets.values('returned'))
         | Q(
             pk__in=InboxEntry.objects.filter(bank__isnull=False)
-            .filter(Q(state=InboxEntry.State.HELD) | ~Q(dismissed='') | Q(file__summary__review=True))
+            .filter(
+                Q(state=InboxEntry.State.HELD)
+                | ~Q(dismissed='')
+                | Q(file__summary__review=True)
+                | ~Q(file__mailed_from='')
+                | Q(file__folder__auto_post=False)
+                | Q(file__folder__is_active=False)
+            )
             .values('bank')
         )
     )

@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from apps.core import ai, mail, wecom_bot
+from apps.core import ai, mail, mailbox, wecom_bot
 
 from ...models import AgentSetting, AutoRule, BOMLine, InboxFolder, Partner, Project, PurchaseOrder
 
@@ -45,6 +45,8 @@ def gaps():
     if not mail.ready():
         lack('没有配置公司邮箱', '订单、催货、对账单不能自动收发', company)
 
+    if not mailbox.ready():
+        lack('公司邮箱未开启收信', '不能自动收取供应商回复和指定邮箱发来的附件', company)
     today = timezone.localdate()
     ordered = PurchaseOrder.objects.filter(order_date__gte=today - RECENT).exclude(status='cancelled')
     silent = list(
@@ -89,14 +91,22 @@ def gaps():
     folders = list(InboxFolder.objects.filter(is_active=True).select_related('drop_user'))
     if not folders:
         lack('没有启用收件目录', '银行流水、发票和对账单要人逐份导入', '/inbox')
-    for flow, label in ((inbox.BANK, '银行流水'), (inbox.INVOICE, '发票')):
+    for flow, label in (
+        (inbox.BANK, '银行流水'),
+        (inbox.INVOICE, '发票'),
+        (InboxFolder.Flow.STATEMENT, '供应商对账单'),
+    ):
         active = [f for f in folders if f.flow == flow]
         if not active:
             lack(f'缺少{label}收件目录', '请管理员添加目录并指定可操作岗位', '/inbox')
             continue
+        if flow == InboxFolder.Flow.STATEMENT:
+            if len(active) > 1:
+                lack('供应商对账单目录不唯一', '来信附件无法自动选择目录，请检查流程设置', '/inbox')
+            continue
         for folder in active:
             if not folder.drop_user:
-                lack(f'{folder.name} 仅支持网页上传', '如需自动接收文件，请设置投递人和来源', '/inbox')
+                lack(f'{folder.name} 未设置投递人', '如需自动接收文件，请设置投递人和来源', '/inbox')
             elif not folder.drop_user.is_active or not inbox.can_drop(folder.drop_user, folder):
                 lack(f'{folder.name} 投递人无权办理', '请检查账号和目录岗位', '/inbox')
             elif inbox_drop.problem() and not folder.mail_from:

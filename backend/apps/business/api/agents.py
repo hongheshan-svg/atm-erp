@@ -19,6 +19,8 @@ class AgentView(PermissionMixin, APIView):
 
 class AgentSuggestionView(AgentView):
     def get(self, request):
+        if request.query_params.get('review') == '1':
+            return Response(runner.review(request.user))
         return Response(runner.mine(request.user))
 
 

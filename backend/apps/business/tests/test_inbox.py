@@ -341,6 +341,21 @@ class InboxBankTests(InboxFixtures, TestCase):
         self.assertRegex(self.entries()[0]['note'], '认领到.*但没能入账：业务已锁账至 2026-09-05')
         self.assertEqual((finance.balance(order.entry), finance.balance(self.receivable())), (0, 10000))
 
+    def test_retry_after_reversal_does_not_post_again(self):
+        folder = self.folder(auto=True)
+        user = self.users['finance']
+        data = bank_file([('2026-09-01', '10000', '客户')]).read()
+        key = str(uuid.uuid4())
+
+        def upload():
+            return inbox.upload(user, key, folder, SimpleUploadedFile('流水.xlsx', data))
+
+        result = upload()
+        self.assertEqual(result['posted'], 1)
+        self.act(result['id'], 'revert', {'reason': '错账期'})
+        self.assertEqual(upload()['status'], 'reverted')
+        self.assertFalse(BankMatch.objects.filter(reversal_of=None, reversal=None).exists())
+
     def test_whole_file_is_reverted_and_can_be_processed_again(self):
         orders = [self.settled_order(amount) for amount in ('120', '230')]
         folder = self.folder(auto=True)
@@ -494,6 +509,24 @@ class InboxInvoiceTests(InboxFixtures, TestCase):
 
     def tax_file(self, *rows, name='发票.xlsx'):
         return SimpleUploadedFile(name, workbook(list(rows)))
+
+    def test_review_of_existing_invoices_creates_no_new_documents(self):
+        folder = self.folder('invoice', auto=True)
+        self.put(folder, self.tax_file(invoice(1)))
+        for _ in range(2):
+            review = self.get('finance', 'agents/suggestions/', {'review': 1})
+            self.assertIn('发票关联复核', str(review['checks']))
+        self.assertEqual(Invoice.objects.count(), 1)
+        self.assertNotIn('财务助手', str(self.get('purchaser', 'agents/suggestions/', {'review': 1})['checks']))
+
+    def test_dismissed_invoice_is_not_imported_with_another_row(self):
+        folder = self.folder('invoice')
+        self.put(folder, self.tax_file(invoice(1)))
+        entry = self.entries()[0]
+        self.post('finance', 'inbox/entries/dismiss/', {'ids': [entry['id']], 'reason': '仅作留档'})
+        InboxFolder.objects.filter(pk=folder).update(auto_post=True)
+        self.put(folder, self.tax_file(invoice(1), invoice(2)))
+        self.assertEqual(Invoice.objects.get().invoice_number, number(2))
 
     def test_click_registers_and_exceptions_say_why(self):
         folder = self.folder('invoice')

@@ -27,6 +27,15 @@ class InboxDropTests(InboxFixtures, TestCase):
             folder = self.folder(name='工行/流水', drop_user=self.users['finance'].pk, **extra)
         return folder, self.root / f'{folder}-工行_流水'
 
+    def test_drop_user_is_rechecked_after_scan(self):
+        pk, _ = self.shared()
+        folder = InboxFolder.objects.select_related('drop_user').get(pk=pk)
+        InboxFolder.objects.filter(pk=pk).update(drop_user=None)
+        self.assertTrue(inbox_drop.receive(folder, '测试.xlsx', bank_file(ROWS).read()))
+        self.assertFalse(InboxFile.objects.exists())
+        self.assertIn('未指定', self.get('admin', 'inbox/folders/')['folders'][0]['intake'])
+        self.assertFalse(self.get('finance', 'inbox/folders/')['folders'][0]['intake'])
+
     def test_file_is_taken_in_the_chosen_persons_name_and_only_once(self):
         folder, place = self.shared()
         self.assertTrue(place.is_dir())

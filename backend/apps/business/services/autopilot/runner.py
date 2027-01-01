@@ -214,6 +214,7 @@ def _activity(user):
         'invoice-match',
         'reconcile-match',
         'bank-triage',
+        'business-tools',
     )
     calls = {
         r['resource']: r
@@ -225,6 +226,10 @@ def _activity(user):
     receipts = ActionReceipt.objects.filter(created_at__gte=since, result__isnull=False)
     files = _visible(user).filter(created_at__gte=since)
     return {
+        'analyses': AuditLog.objects.filter(operation='ai.analysis', created_at__gte=since).aggregate(
+            **{key: Count('pk', filter=Q(detail__outcome=key)) for key in ('complete', 'partial', 'failed', 'bounded')},
+            invalid=Count('pk', filter=Q(detail__reason='invalid_tool')),
+        ),
         'files': files.count(),
         'pending': pending_files(user).filter(created_at__gte=since).count(),
         'reconciled': receipts.filter(operation='ai.reconcile.confirm').count(),

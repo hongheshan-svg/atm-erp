@@ -121,7 +121,7 @@ def _require(user, folder):
 
 def can_drop(user, folder):
     """能不能以这个人的名义收服务器文件夹里的文件；报销票据要认本人，只能自己上传。"""
-    return folder.flow != Flow.TICKET and _allowed(user, folder)
+    return user is not None and user.is_active and folder.flow != Flow.TICKET and _allowed(user, folder)
 
 
 def _drop_view():
@@ -140,7 +140,40 @@ def _drop_view():
 
 def folders_for(user):
     require_role(user, ROLES)
-    return [folder for folder in InboxFolder.objects.all() if _allowed(user, folder)]
+    return [folder for folder in InboxFolder.objects.select_related('drop_user') if _allowed(user, folder)]
+
+
+def _intake(folders, drop):
+    from ..models import AutoRule
+    from .autopilot import letters
+    from .autopilot.runner import problem
+
+    rule = AutoRule.objects.filter(name=letters.FILES.name, enabled=True).select_related('actor').first()
+    checks = {}
+    for folder in folders:
+        if not folder.is_active or folder.flow == Flow.TICKET:
+            continue
+        sources = []
+        if not can_drop(folder.drop_user, folder):
+            sources.append('未指定有效投递人，共享文件夹不可用')
+        elif drop['problem']:
+            sources.append('共享文件夹未就绪')
+        else:
+            sources.append('共享文件夹已配置')
+        if folder.mail_from:
+            ready = drop['mail_ready'] and can_drop(folder.drop_user, folder)
+            sources.append('指定邮箱收件已配置' if ready else '请检查公司收信设置及投递人')
+        if folder.flow in letters.WORDS:
+            if sum(f.is_active and f.flow == folder.flow for f in folders) > 1:
+                sources.append('同类目录不唯一，来信附件需人工分配')
+            elif not drop['mail_ready']:
+                sources.append('公司收信未开启')
+            elif not rule or problem(rule, letters.FILES) or not can_drop(rule.actor, folder):
+                sources.append('请检查来信附件规则及执行人权限')
+            else:
+                sources.append('来信附件分配已配置')
+        checks[folder.pk] = ' · '.join(sources)
+    return checks
 
 
 def overview(user):
@@ -155,9 +188,11 @@ def overview(user):
     connected = dict(_grouped(files.filter(summary__balance=bank_balance.OK), 'folder'))
     names = dict(User.Role.choices)
     admin = has_role(user, ADMIN)
+    drop = _drop_view() if admin else None
+    intake = _intake(folders, drop) if admin else {}
     return {
         'editable': admin,
-        'drop': _drop_view() if admin else None,
+        'drop': drop,
         'folders': [
             {
                 'id': folder.pk,
@@ -171,6 +206,7 @@ def overview(user):
                 'is_active': folder.is_active,
                 'drop_user': folder.drop_user_id if admin else None,
                 'mail_from': folder.mail_from if admin else [],
+                'intake': intake.get(folder.pk, ''),
                 'drop_place': inbox_drop.place(folder) if admin and folder.drop_user_id else '',
                 'suffixes': sheets.SUFFIXES,
                 'hint': FLOWS[folder.flow]['hint'],
@@ -343,7 +379,14 @@ def trial_file(actor, folder_id, file):
     return {'source': source, 'rows': len(rows), 'known': known, 'notes': notes, 'sample': examples}
 
 
-def upload(actor, key, folder_id, file, account='', *, unattended=False, mailed_from=''):
+def _check_drop(user, folder, sender):
+    if not folder.is_active or folder.drop_user_id != user.pk or not can_drop(user, folder):
+        raise Conflict('投递人或目录权限已变更，请检查目录设置。')
+    if sender and sender not in folder.mail_from:
+        raise Conflict('发件邮箱已不属于该目录。')
+
+
+def upload(actor, key, folder_id, file, account='', *, unattended=False, mailed_from='', designated=False):
     """收下一份文件并马上处理。同一份内容在一个目录里只收一次。unattended：不是本人在页面上放的。"""
     folder = lookup(InboxFolder, folder_id, 'folder')
     _require(actor, folder)
@@ -356,7 +399,9 @@ def upload(actor, key, folder_id, file, account='', *, unattended=False, mailed_
         # 锁住目录：和停用、改岗位互斥，同一份文件同时传两次时后一次能查到前一次。
         current = InboxFolder.objects.select_for_update().get(pk=folder.pk)
         _require(user, current)
-        if not current.is_active:
+        if designated:
+            _check_drop(user, current, mailed_from)
+        if current.flow != folder.flow or not current.is_active:
             raise Conflict('这个目录已停用，请放到其他目录。')
         same = current.files.filter(sha256=digest).select_related('created_by').first()
         if same and not _visible(user).filter(pk=same.pk).exists():
@@ -386,7 +431,7 @@ def upload(actor, key, folder_id, file, account='', *, unattended=False, mailed_
         for stored in written:
             stored.storage.delete(stored.name)
         raise
-    return process(actor, result['id'], {}, unattended=unattended)
+    return process(actor, result['id'], {}, unattended=unattended, initial=True, designated=designated)
 
 
 def _content(folder, file):
@@ -486,7 +531,7 @@ def _exclusive(folder):
             cursor.execute('SELECT pg_advisory_unlock(%s, %s)', [LOCK, folder.pk])
 
 
-def process(actor, file_id, data, *, unattended=False):
+def process(actor, file_id, data, *, unattended=False, initial=False, designated=False):
     """读取文件、登记、入账。一次没做完时返回 more 和 since，带着 since 再调一次接着做。
 
     post：目录没开自动入账时，由财务点「入账」传入；account：文件里没有本方账号时补填；
@@ -500,9 +545,20 @@ def process(actor, file_id, data, *, unattended=False):
     file = _file(actor, file_id)
     folder, more = file.folder, False
     asked = data.get('post', False)
-    post, mapping = asked or (folder.auto_post and not file.mailed_from), data.get('mapping')
     with _exclusive(folder):
-        file.refresh_from_db(fields=['status', 'account', 'summary', 'processed_at'])
+        from .ask_data import current_reader
+
+        actor = current_reader(actor)
+        file = _file(actor, file_id)
+        folder = file.folder
+        if designated:
+            _check_drop(actor, folder, file.mailed_from)
+        if unattended and not folder.is_active:
+            raise Conflict('目录已停用，自动处理已停止。')
+        if (initial or unattended) and (file.processed_at or file.status == Status.REVERTED):
+            # 同一请求重放只返回当前状态。整份撤销后，只有人主动重新处理才能恢复。
+            return {**file_views([file])[0], 'more': False, 'since': None}
+        post, mapping = asked or (folder.auto_post and not file.mailed_from), data.get('mapping')
         if data.get('account'):
             file.account = bank_import.own_account(text(data, 'account', maximum=40))
         try:
@@ -737,13 +793,27 @@ def _read_invoices(actor, file, post, asked, mapping):
     entries = {entry.row: entry for entry in file.entries.select_related('invoice')}
     # 整份撤销时作废过的发票，重新处理就是要重新登记，不再当作疑似重复。
     again = [row for row, verdict in verdicts.items() if verdict['kind'] == 'suspect' and _held(entries.get(row))]
-    fresh = [row['row'] for row in preview['rows'] if row['row'] not in verdicts or row['row'] in again]
-    fresh = [row for row in fresh if not (row in entries and entries[row].dismissed)]
+    candidates = {row['row'] for row in preview['rows'] if row['row'] not in verdicts or row['row'] in again}
+    dismissed = set(
+        InboxEntry.objects.filter(file__folder=file.folder, invoice=None)
+        .exclude(dismissed='')
+        .exclude(number='')
+        .values_list('number', flat=True)
+    )
+    fresh = [
+        row['row']
+        for row in preview['rows']
+        if row['row'] in candidates
+        and not (row['row'] in entries and entries[row['row']].dismissed)
+        and str(row['data'].get('invoice_number') or '') not in dismissed
+    ]
     try:
         with transaction.atomic():
             created = {}
             if post and fresh:
-                result = transfers.confirm(actor, 'invoices', preview['token'], confirm_rows=again)
+                result = transfers.confirm(
+                    actor, 'invoices', preview['token'], confirm_rows=again, only_invoice_rows=fresh
+                )
                 skipped = {row['row'] for row in result['skipped_rows']}
                 order = [row['row'] for row in preview['rows'] if row['row'] not in skipped]
                 created = dict(zip(order, result['results'], strict=True))

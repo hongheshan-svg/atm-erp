@@ -384,6 +384,7 @@ class FileTests(RuleFixtures, InboxFixtures, TestCase):
         quote = InquiryQuote.objects.get()
         self.assertEqual((quote.supplier, quote.unit_price), (self.supplier, Decimal('120.5')))
         self.assertEqual(InboxFile.objects.get().status, 'done')
+        self.assertEqual(InboxFile.objects.get().mailed_from, 'a@b.example.com')
         self.assertIn('目前只有', self.record(rule='quote').detail)
         self.inquiry.refresh_from_db()
         # 只登记报价，不替人定标。

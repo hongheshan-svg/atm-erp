@@ -248,7 +248,9 @@ def file_letters():
         problems, waiting, taken = [], False, 0
         for item in message.attachments:
             suffix = Path(item['name']).suffix.lower()
-            if suffix in PICTURES:
+            if suffix in PICTURES and not (
+                folder.flow == 'invoice' and ('发票' in item['name'] or 'invoice' in item['name'].lower())
+            ):
                 continue  # 多半是签名里的图标
             if suffix not in sheets.SUFFIXES:
                 problems.append(f'{item["name"]}：不支持这种格式，压缩包请解压后放入')
@@ -428,4 +430,7 @@ def to_folder(actor, key, pk, data):
     if not isinstance(index, int) or isinstance(index, bool):
         raise ValidationError({'attachment': '请选择附件。'})
     _, content = attachment(actor, pk, index)
-    return inbox.upload(actor, key, identity(data.get('folder'), 'folder'), content)
+    sender = _message(actor, pk).sender
+    if not sender:
+        raise ValidationError('发件邮箱不明，请核对原件。')
+    return inbox.upload(actor, key, identity(data.get('folder'), 'folder'), content, mailed_from=sender)

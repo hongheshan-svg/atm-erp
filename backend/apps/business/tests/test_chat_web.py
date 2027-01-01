@@ -119,6 +119,37 @@ class AnalysisTests(ChatFixtures, TestCase):
         self.assertEqual(logs.first().detail['tokens_in'], 43)
         self.assertNotIn('资金预测', ChatMessage.objects.latest('id').reply)
 
+    def test_three_turns_finish_locally_without_fourth_request(self):
+        self.active_project()
+        answer = self.say(
+            'general_manager',
+            '综合分析近期业务情况',
+            said('query'),
+            tool_reply(('my_access', {})),
+            tool_reply(('cashflow', {'days': 30})),
+            tool_reply(('project_risk', {'code': ''})),
+        )
+        self.assertIn('查询上限', answer)
+        self.assertEqual(len([r for r in self.ai.requests if r['body'].get('tools')]), 3)
+        self.assertEqual(
+            AuditLog.objects.filter(operation='ai.analysis').latest('id').detail,
+            {'outcome': 'bounded', 'reads': 3, 'reason': 'limit'},
+        )
+
+    def test_review_is_scoped_and_invalid_followup_is_counted(self):
+        answer = self.say(
+            'member',
+            '综合分析近期业务情况',
+            said('query'),
+            tool_reply(('erp_review', {})),
+            tool_reply(('payment_risk', {})),
+        )
+        self.assertIn('存量业务巡检', answer)
+        self.assertNotIn('财务助手', answer)
+        self.assertIn('只展示已核实', answer)
+        row = AuditLog.objects.filter(operation='ai.analysis').latest('id')
+        self.assertEqual(row.detail, {'outcome': 'partial', 'reads': 1, 'reason': 'invalid_tool'})
+
     def test_previous_project_order_requires_current_membership(self):
         project = self.active_project()
         code = project.code

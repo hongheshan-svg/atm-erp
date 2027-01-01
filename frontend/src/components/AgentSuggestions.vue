@@ -32,6 +32,22 @@ async function load() {
   }
 }
 
+const scan = ref<Row>()
+const reviewing = ref(false)
+async function review() {
+  if (reviewing.value) return
+  reviewing.value = true
+  error.value = ''
+  scan.value = undefined
+  try {
+    scan.value = await read('/business/agents/suggestions/?review=1')
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    reviewing.value = false
+  }
+}
+
 async function check(auto: boolean) {
   if (checking.value) return
   checking.value = true
@@ -95,8 +111,16 @@ onBeforeUnmount(() => { generation++ })
   <section v-if="data?.enabled || alerts.length" class="panel agent-box" aria-labelledby="agent-heading">
     <header>
       <h2 id="agent-heading">岗位助手<template v-if="items.length">（{{ items.length }} 件要你处理）</template></h2>
-      <el-button v-if="data?.enabled" size="small" :loading="checking" @click="check(false)">现在查一遍</el-button>
+      <div class="toolbar">
+        <el-button size="small" :loading="reviewing" @click="review">存量巡检（只读）</el-button>
+        <el-button v-if="data?.enabled" size="small" :loading="checking" title="会执行已启用的自动办理" @click="check(false)">现在查一遍</el-button>
+      </div>
     </header>
+    <div v-if="scan" role="status">
+      <strong>存量业务巡检</strong>
+      <p v-for="row in scan.checks" :key="row.label">{{ row.label }} · {{ row.summary }}</p>
+      <p class="muted">本人可查询的数据包括{{ scan.sources.join('、') }}。巡检按岗位规则检查，含历史记录，可能与待办重叠。未执行入账、审批或发信。</p>
+    </div>
     <el-alert v-for="text in alerts" :key="text" :title="text" type="warning" :closable="false" show-icon />
     <el-alert v-for="row in failures" :key="row.name" :title="`${row.label}：${row.error}`" type="error" :closable="false" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />

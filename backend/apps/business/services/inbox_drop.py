@@ -99,18 +99,30 @@ def _finish(user, result):
     """流水多时一次入不完，接着做完。"""
     for _ in range(MAX_ROUNDS):
         if not result['more']:
-            return
-        result = inbox.process(user, result['id'], {'since': result['since']}, unattended=True)
+            return True
+        result = inbox.process(user, result['id'], {'since': result['since']}, unattended=True, designated=True)
+    return not result['more']
 
 
 def receive(folder, name, content, mailed_from=''):
     """以目录指定的人的名义收下一份。返回收不了的原因；返回 None 表示已经收下、下一轮接着处理。"""
+    folder = (
+        InboxFolder.objects.select_related('drop_user')
+        .filter(pk=folder.pk, is_active=True, drop_user_id=folder.drop_user_id, drop_user__is_active=True)
+        .first()
+    )
+    if (
+        not folder
+        or not inbox.can_drop(folder.drop_user, folder)
+        or (mailed_from and mailed_from not in folder.mail_from)
+    ):
+        return '投递人、来源或目录权限已变更，请检查目录设置'
     digest = hashlib.sha256(content).hexdigest()
     saved = InboxFile.objects.filter(folder=folder, sha256=digest).first()
     user = folder.drop_user
     try:
         if saved is None:
-            _finish(
+            finished = _finish(
                 user,
                 inbox.upload(
                     user,
@@ -119,11 +131,16 @@ def receive(folder, name, content, mailed_from=''):
                     ContentFile(content, name=name),
                     unattended=True,
                     mailed_from=mailed_from,
+                    designated=True,
                 ),
             )
         elif saved.processed_at is None:
             # 上次收下了但没处理完（目录正忙或服务中断）。
-            _finish(user, inbox.process(user, saved.pk, {}, unattended=True))
+            finished = _finish(user, inbox.process(user, saved.pk, {}, unattended=True, designated=True))
+        else:
+            return ''
+        if not finished:
+            return None
     except APIException as exc:
         if InboxFile.objects.filter(folder=folder, sha256=digest).exists():
             return None
