@@ -114,14 +114,15 @@ class AskTests(RecognitionFixtures, TestCase):
             result = ask_data.ask(member, {'question': '看项目'}, chat=True)
         self.assertEqual((result['title'], result['matched']), ('项目', 0))
         self.assertNotIn(self.project.name, str(result['rows']))
-        for attempt in (
-            plan('bank_records'),
-            plan('purchases', columns=['amount']),
-            plan('purchases', answerable=False, reason='虚构金额'),
+        for attempt, expected in (
+            (plan('bank_records'), '查询类别不在本次可用范围'),
+            (plan('purchases', columns=['amount']), '查询字段或条件不在当前可用范围'),
+            (plan('purchases', answerable=False, reason='虚构金额'), '未识别出具体的业务查询'),
         ):
             with patch.object(ask_data.ai, 'ask', return_value=[attempt]):
                 refused = ask_data.ask(self.users['warehouse'], {'question': '采购金额'}, chat=True)
                 self.assertFalse(refused['answered'])
+                self.assertIn(expected, refused['reason'])
                 self.assertNotIn('虚构金额', str(refused))
         with patch.object(ask_data.ai, 'ask', return_value=[plan('projects')]):
             self.assertFalse(

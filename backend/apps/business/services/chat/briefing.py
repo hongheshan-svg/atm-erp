@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict
 from datetime import timedelta
+from decimal import Decimal
 
 from django.core.cache import cache
 from django.db.models import DecimalField, F, Min, Q, Sum
@@ -12,7 +13,7 @@ from django.utils import timezone
 from apps.core.permissions import FINANCE, MANAGERS, PURCHASE_READERS, has_role, scope_by_project
 
 from ...models import AgentSetting, ChatItem, Delivery, Entry, PurchaseOrder, Reconciliation, Task, TimeEntry
-from .. import bank_suggest, buy_kinds, finance, procurement_rules, reconciliation, workbench
+from .. import bank_suggest, buy_kinds, cashflow_forecast, finance, procurement_rules, reconciliation, workbench
 from ..agents import project as project_agent
 from ..common import live_receipts
 from . import items
@@ -249,7 +250,7 @@ def spoken(user, words, *, classified=False):
         return payment_risks(user)
     if classified and not PROJECT.search(text) and re.search('重付|付重|重复付|重复打款|疑似已付', text):
         return payment_risks(user)
-    if classified or re.search('项目体检|项目风险|项目预警', text):
+    if classified or re.fullmatch(r'(?:查一下|查看|查|我的)?(?:[A-Za-z]+\d[\w-]*\s*)?项目(?:体检|风险|预警)', text):
         ids = PROJECT.findall(text)
         if len(ids) == 1:
             return project_risks(user, ids[0])
@@ -266,6 +267,76 @@ def _enabled(user):
     )
 
 
+def cash_review(user, days=30):
+    """现金流页面同口径。逾期池单列，承兑、应收和流水不再相加。"""
+    report = cashflow_forecast.forecast(user, {'horizon': days})
+    opening, summary, overdue = report['opening_cash'], report['summary'], report['overdue']
+    complete = opening['complete'] and opening['amount'] is not None
+    lines = [
+        f'**资金预测 · {report["as_of"]} 起 {days} 天**',
+        f'预计流入 ¥{summary["total_inflow"]}（含待确认 ¥{summary["pending_inflow"]}），'
+        f'预计流出 ¥{summary["total_outflow"]}，净流量 ¥{summary["net_cashflow"]}。',
+        f'不计待确认流入时净流量 ¥{summary["conservative_net"]}。',
+        f'另列逾期应收 ¥{overdue["receivable"]}、逾期应付 ¥{overdue["payable"]}，未重复加入预测。',
+    ]
+    signals = []
+    if complete:
+        low = Decimal(opening['amount']) + Decimal(summary['min_cumulative_net'])
+        lines.append(
+            f'期初可用 ¥{opening["amount"]}，预计周末余额最低 ¥{low:.2f}（{summary["min_cumulative_week"]}）。'
+        )
+        if low < 0:
+            signals.append('预计周末资金不足，请先核对回款日期和到期应付。')
+    else:
+        lines.append('账户余额资料不完整，无法判断资金是否足够。请财务核对期初和流水覆盖。')
+    if Decimal(overdue['receivable']) > 0:
+        signals.append('存在逾期应收，请核对催收进度。')
+    if Decimal(overdue['payable']) > 0:
+        signals.append('存在逾期应付，请先核实付款记录。')
+    return '\n'.join([*lines, *signals, '[现金流预测](/finance?section=cashflow)']), signals
+
+
+def _cash_enabled(user):
+    return (
+        has_role(user, {'finance', 'general_manager'})
+        and cashflow_forecast.can_view_cashflow(user)
+        and AgentSetting.objects.filter(name='finance', enabled=True).exists()
+    )
+
+
+def cash_ready(user, now):
+    if now.weekday() > 4 or not 8 <= now.hour < 18 or not _cash_enabled(user):
+        return
+    day = now.date().isoformat()
+    key = f'cash-risk:{day}'
+    if not cache.add(f'chat:{key}:{user.pk}', 1, 1800) or ChatItem.objects.filter(user=user, key=key).exists():
+        return
+    if cash_review(user)[1]:
+        items.offer(
+            user,
+            'cash_risk',
+            key,
+            '资金风险待查看',
+            '核对未来 30 天资金和逾期往来。仅提醒，不会发起付款。',
+            buttons=[['check', '查看风险', 1], ['no', '知道了', 2]],
+            payload={'day': day},
+            link='/finance?section=cashflow',
+        )
+
+
+@items.register(
+    'cash_risk',
+    visible=lambda user, item: _cash_enabled(user),
+    waiting=lambda user, item: item.payload['day'] == timezone.localdate().isoformat(),
+)
+def _check_cash(user, item, button, words, key):
+    return cash_review(user)[0] if button == 'check' else '已收起今日提醒。'
+
+
+def _managed_only(user):
+    return not has_role(user, {'general_manager'})
+
+
 def ready(user, now):
     if now.weekday() > 4 or not 8 <= now.hour < 18 or not _enabled(user):
         return
@@ -274,12 +345,13 @@ def ready(user, now):
         return
     if ChatItem.objects.filter(user=user, key=f'project-risk:{day}').exists():
         return
-    if project_rows(user, now.date(), mine=True):
+    mine = _managed_only(user)
+    if project_rows(user, now.date(), mine=mine):
         items.offer(
             user,
             'project_risk',
             f'project-risk:{day}',
-            '负责项目有风险待查看',
+            '负责项目有风险待查看' if mine else '在办或质保项目有风险待查看',
             '点击查看当前缺料、交期、成本和售后风险。仅提示，不更改单据。',
             buttons=[['check', '查看风险', 1], ['no', '知道了', 2]],
             payload={'day': day},
@@ -292,8 +364,8 @@ def ready(user, now):
     visible=lambda user, item: _enabled(user),
     waiting=lambda user, item: (
         item.payload['day'] == timezone.localdate().isoformat()
-        and bool(project_rows(user, timezone.localdate(), mine=True))
+        and bool(project_rows(user, timezone.localdate(), mine=_managed_only(user)))
     ),
 )
 def _check(user, item, button, words, key):
-    return project_risks(user, mine=True) if button == 'check' else '已收起今日提醒。'
+    return project_risks(user, mine=_managed_only(user)) if button == 'check' else '已收起今日提醒。'

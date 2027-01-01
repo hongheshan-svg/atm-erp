@@ -81,6 +81,9 @@ TODO = {
     '查询待办',
     '查看我的待办',
     '我有哪些待办',
+    '我有什么待办',
+    '今天有什么待办',
+    '今天有我需要处理的事情吗',
     '我的待审批',
     '待审批',
 }
@@ -99,11 +102,23 @@ MY_ROLES = {
     '我的岗位',
     '我有哪些角色',
     '我是什么权限',
+    '我的权限',
     '我是谁',
     '查看我的角色',
 }
 HELPS = {'帮助', '怎么用', '你能干什么', '功能', 'help', '?', '？'}
 SUFFIX = {b'\xff\xd8\xff': '.jpg', b'\x89PNG': '.png', b'%PDF': '.pdf', b'\xd0\xcf\x11\xe0': '.xls'}
+
+
+def shortcut(words):
+    short = words.lower().strip('。.!！~？? \t\r\n') or words
+    if re.fullmatch(
+        r'(?:请问[，,]?|请帮我|帮我|请)?(?:查看|查询|查一下|看一下|看看)?'
+        r'我(?:现在|目前|当前)?(?:有(?:什么|哪些)权限|的权限(?:是什么|有哪些)?|能(?:查|查看)(?:什么|哪些数据))',
+        re.sub(r'\s+', '', short),
+    ):
+        return '我的权限'
+    return short
 
 
 def person(body):
@@ -141,7 +156,7 @@ def receive(bot, frame):
     message = _keep(user, body)
     if message is None:
         return
-    short = message.text.lower().strip('。.!！~？? ') or message.text
+    short = shortcut(message.text)
     if body.get('msgtype') in {'text', 'voice'} and short in HELPS | TODO | MY_ROLES | SHORTCUTS:
         try:
             if short in SHORTCUTS:
@@ -195,7 +210,8 @@ def receive(bot, frame):
         _say(bot, number, stream, '账号或权限已变更，请重新查询。')
         return
     incomplete = bool(getattr(reply, 'incomplete', False))
-    ChatMessage.objects.filter(pk=message.pk).update(reply=str(reply)[:5000], incomplete=incomplete)
+    stored = '分析明细仅当次展示，请重新查询。' if getattr(reply, 'private', False) else str(reply)[:5000]
+    ChatMessage.objects.filter(pk=message.pk).update(reply=stored, incomplete=incomplete)
     if not outgoing.reply_with_item(bot, user, number, stream, items.linked(str(reply)), offered):
         hint = '请按上方提示补充信息，也可以点下面的按钮查看其他事项。' if incomplete else ''
         _say(bot, number, stream, str(reply), user, card=desk.home(user, hint=hint))
@@ -300,9 +316,9 @@ def respond(user, message):
     words = message.text
     if not words:
         return '我能看文字、语音、照片和文件，这一条看不了。'
-    short = words.strip('。.!！~？? ') or words
+    short = shortcut(words)
     if short in MY_ROLES:
-        return desk.identity(user)
+        return desk.permission_summary(user)
     waiting = items.expecting(user)
     if waiting:
         if short in {'取消', '算了'}:
@@ -331,17 +347,21 @@ def respond(user, message):
     fast_hours = hours_fast.try_handle(user, short, words)
     if fast_hours is not None:
         return fast_hours
-    recent = list(
-        ChatMessage.objects.filter(user=user, created_at__gte=timezone.now() - FOLLOW, pk__lt=message.pk)
-        .exclude(text='')
-        .order_by('-pk')[:4]
-    )
+    history = ChatMessage.objects.filter(user=user, created_at__gte=timezone.now() - FOLLOW, pk__lt=message.pk)
+    web = message.msgid.startswith(ChatMessage.WEB)
+    channel = history.filter if web else history.exclude
+    recent = list(channel(msgid__startswith=ChatMessage.WEB).exclude(text='').order_by('-pk')[:4])
     last = recent[0] if recent else None
     if last and last.incomplete:
         recent = recent[1:]
         words = f'{last.text}，{words}'
         ChatMessage.objects.filter(pk=message.pk).update(text=words[:5000])
-    return talk.listen(user, words, [row.text[:300] for row in reversed(recent[:3])])
+    return talk.listen(
+        user,
+        words,
+        [row.text[:300] for row in reversed(recent[:3])],
+        turn=(message.pk, last.pk if last else None),
+    )
 
 
 def _join(replies):

@@ -350,6 +350,7 @@ PURPOSES = {
     'table': '抄录 PDF、照片里的表格',
     'invoice': '识别发票',
     'data-question': '问数据',
+    'business-tools': '跨模块业务分析',
     'field-note': '现场速记',
     'requirements': '整理客户技术要求',
     'supplier-reply': '识别供应商回复',
@@ -981,8 +982,37 @@ def _parsed(text, schema):
     return fit(json.loads(text[start : end + 1]), schema)
 
 
+@dataclass(frozen=True)
+class ToolTurn:
+    messages: list
+    tools: list
+
+
+def _tool_turn(config, turn, timeout):
+    # 只解析调用请求。工具白名单、参数、数据范围和结果呈现由业务端控制。
+    if config.provider.key != 'deepseek':
+        raise AIError('当前模型不支持这组业务工具。')
+    body = {
+        'model': config.model,
+        'stream': False,
+        'thinking': {'type': 'disabled'},
+        'messages': turn.messages,
+        'tools': turn.tools,
+        'tool_choice': 'required',
+        'max_tokens': 1800,
+    }
+    result = _http(config, '/chat/completions', body, timeout)
+    _, used_in, used_out = _openai_answer(result)
+    calls = result['choices'][0]['message'].get('tool_calls') or []
+    if not isinstance(calls, list):
+        raise AIError('工具调用格式无效。').after(used_in, used_out)
+    return calls, used_in, used_out
+
+
 def _call(config, system, content, images, schema, timeout, until):
     """一次调用；不访问数据库，可以放进线程。返回 (结果, 输入 token, 输出 token)。"""
+    if isinstance(content, ToolTurn):
+        return _tool_turn(config, content, timeout)
     send = _claude if config.provider.kind == ANTHROPIC else _openai
     used_in = used_out = 0
     for attempt in (1, 2):
@@ -1056,6 +1086,14 @@ def ask(
         for outcome in outcomes:
             if isinstance(outcome, AIError):
                 raise outcome
+        if purpose == 'business-tools' and isinstance(contents[0], ToolTurn):
+            allowed = {tool['function']['name'] for tool in contents[0].tools}
+            detail['tools'] = [
+                name if isinstance(name, str) and name in allowed else 'invalid'
+                for call in outcomes[0][0][:6]
+                if isinstance(call, dict) and isinstance(call.get('function'), dict)
+                for name in [call['function'].get('name')]
+            ]
         return [outcome[0] for outcome in outcomes]
     except AIError as exc:
         detail['error'] = exc.detail or exc.message

@@ -1,6 +1,7 @@
 """网页右下角的助手：不绑定企业微信也能说话、发文件、点卡片，并按使用手册回答操作问题。数据均为虚构。"""
 
 import base64
+import json
 import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -28,9 +29,10 @@ from apps.business.services.chat import actions, guide, items, outgoing, papers,
 from apps.business.services.chat.catalog import SKILLS
 from apps.business.services.chat.items import offer
 from apps.core import ai
-from apps.core.models import Company
+from apps.core.models import AuditLog, Company
 from apps.core.permissions import ALL_ROLES
 
+from .test_ask_data import plan
 from .test_chat import PNG, ChatFixtures, noted
 from .test_chat import said as row
 from .test_layouts import configure
@@ -60,6 +62,151 @@ class GuideTests(SimpleTestCase):
         self.assertIn('来自使用手册：「发货日期填错」', text)
         table = guide.plain('| 甲 | 乙 |\n| --- | --- |\n| [一](x.md) | `二` |')
         self.assertEqual(table, '• 甲｜乙\n• 一｜二')
+
+
+def tool_reply(*tools):
+    calls = [
+        {
+            'id': 'call_' + uuid.uuid4().hex,
+            'type': 'function',
+            'function': {'name': name, 'arguments': json.dumps(args, ensure_ascii=False)},
+        }
+        for name, args in tools
+    ]
+    return 200, {
+        'choices': [
+            {'message': {'role': 'assistant', 'content': None, 'tool_calls': calls}, 'finish_reason': 'tool_calls'}
+        ],
+        'usage': {'prompt_tokens': 43, 'completion_tokens': 12},
+    }
+
+
+def query_tool(dataset, **kwargs):
+    return 'query_data', {
+        k: v for k, v in plan(dataset, **kwargs).items() if k not in ('title', 'reason', 'answerable')
+    }
+
+
+class AnalysisTests(ChatFixtures, TestCase):
+    def setUp(self):
+        super().setUp()
+        configure(self.ai.url, provider='deepseek', model='deepseek-flash')
+
+    def test_bot_uses_native_tools_and_returns_only_computed_evidence(self):
+        self.active_project()
+        answer = self.say(
+            'general_manager',
+            '综合分析近期业务情况',
+            said('query'),
+            tool_reply(('cashflow', {'days': 30}), query_tool('projects', columns=['code'])),
+            tool_reply(('project_risk', {'code': ''})),
+            tool_reply(('finish', {'order': [1, 3, 2], 'action': 'cash'})),
+        )
+        self.assertIn('资金预测', answer)
+        self.assertIn('在办及质保项目', answer)
+        self.assertIn('项目**', answer)
+        self.assertIn('按周核对', answer)
+        bodies = [r['body'] for r in self.ai.requests if r['body'].get('tools')]
+        self.assertEqual(len(bodies), 3)
+        self.assertEqual(bodies[0]['thinking'], {'type': 'disabled'})
+        self.assertEqual([m['role'] for m in bodies[1]['messages'][-3:]], ['assistant', 'tool', 'tool'])
+        self.assertEqual(bodies[1]['messages'][-2]['tool_call_id'], bodies[1]['messages'][-3]['tool_calls'][0]['id'])
+        self.assertNotIn('期初可用', str(bodies))
+        logs = AuditLog.objects.filter(resource='ai:business-tools').order_by('pk')
+        self.assertEqual(logs.count(), 3)
+        self.assertEqual(logs.first().detail['tools'], ['cashflow', 'query_data'])
+        self.assertEqual(logs.first().detail['tokens_in'], 43)
+        self.assertNotIn('资金预测', ChatMessage.objects.latest('id').reply)
+
+    def test_previous_project_order_requires_current_membership(self):
+        project = self.active_project()
+        code = project.code
+        finish = tool_reply(('finish', {'order': [1], 'action': 'none'}))
+        for still_member in (True, False):
+            reply = self.say(
+                'member',
+                '请列出参与的业务清单',
+                said('query'),
+                tool_reply(query_tool('projects', columns=['code'], sort_by='code', descending=True, limit=1)),
+                finish,
+            )
+            self.assertIn(code, reply)
+            if not still_member:
+                project.members.clear()
+            response = self.say(
+                'member',
+                '刚才排第一的那条呢',
+                said('query'),
+                tool_reply(
+                    query_tool('projects', columns=['code'], filters=[{'field': 'code', 'op': 'eq', 'values': [code]}])
+                ),
+                finish,
+            )
+            prompt = [r['body'] for r in self.ai.requests if r['body'].get('tools')][-1]['messages'][1]['content']
+            self.assertEqual(json.loads(prompt)['上次项目顺序'], [code] if still_member else [])
+            self.assertEqual(code in response, still_member)
+
+    def test_unauthorized_tools_and_forged_fields_never_execute(self):
+        for call in [
+            ('cashflow', {'days': 30}),
+            ('change_bank_account', {}),
+            query_tool('purchases', columns=['amount']),
+            ('query_data', {'dataset': 'projects'}),
+            ('my_work', {'user': 'admin'}),
+        ]:
+            with patch('apps.business.services.ask_data._run') as run:
+                reply = self.say('warehouse', '帮我综合分析一下', said('query'), tool_reply(call))
+                self.assertIn('没有取得可核验', reply)
+                run.assert_not_called()
+        offered = self.ai.requests[-1]['body']['tools']
+        self.assertFalse({'cashflow', 'project_risk', 'payment_risk'} & {r['function']['name'] for r in offered})
+        self.assertFalse(ChatItem.objects.exists())
+
+    def test_no_model_free_text_or_repeated_execution(self):
+        response = self.say('member', '概括一下情况', said('query'), {'text': '虚构合计999999'})
+        self.assertNotIn('999999', response)
+        call = tool_reply(('my_access', {}))
+        response = self.say('member', '说说我的岗位范围', said('query'), call, call)
+        self.assertIn('只展示已核实', response)
+        self.assertEqual(response.count('普通成员'), 1)
+
+    def test_revoke_during_model_turn(self):
+        from rest_framework.exceptions import PermissionDenied
+
+        from apps.business.services.chat import analysis
+
+        user = self.users['general_manager']
+
+        def revoked(*args, **kwargs):
+            get_user_model().objects.filter(pk=user.pk).update(role='member')
+            return [tool_reply(('cashflow', {'days': 30}))[1]['choices'][0]['message']['tool_calls']]
+
+        with patch.object(ai, 'ask', side_effect=revoked), patch.object(analysis, '_read') as read:
+            with self.assertRaises(PermissionDenied):
+                analysis.answer(user, '资金', [], ai.current())
+            read.assert_not_called()
+
+    def test_proactive_cash_notice_is_opt_in_and_rechecks_scope(self):
+        from apps.business.services.chat import briefing
+
+        user = self.users['general_manager']
+        now = datetime(2026, 12, 21, 10)
+        with (
+            patch.object(briefing, 'cash_review', return_value=('当日实时数据', ['有风险'])),
+            patch.object(briefing.timezone, 'localdate', return_value=now.date()),
+        ):
+            briefing.cash_ready(user, now)
+            self.assertFalse(ChatItem.objects.exists())
+            self.enable('finance', 'finance')
+            briefing.cash_ready(user, now)
+            briefing.cash_ready(user, now)
+            briefing.cash_ready(self.users['warehouse'], now)
+            card = ChatItem.objects.get(kind='cash_risk')
+            self.assertEqual(card.user, user)
+            self.assertNotIn('当日实时数据', card.detail)
+            user.role = 'member'
+            user.save()
+            self.assertNotIn('当日实时数据', str(items.press(user, card.pk, 'check')))
 
 
 class WebTests(ChatFixtures, TestCase):
@@ -101,6 +248,46 @@ class WebTests(ChatFixtures, TestCase):
         self.assertNotIn('PO202679', result['reply'])
         self.assertIn('准确项目编号', result['reply'])
         self.assertIn('付款风险', self.open('finance')['ideas'])
+
+    def test_deepseek_skills_and_followup_are_scoped_by_user_and_channel(self):
+        configure(self.ai.url, provider='deepseek', model='deepseek-flash')
+        allowed = AssistantSkill.objects.create(
+            title='试制件处置', when='试制件', body='通知试制主管', roles=['member']
+        )
+        AssistantSkill.objects.create(title='隐藏制度', when='工资', body='受限资料', roles=['finance'])
+        ChatMessage.objects.create(user=self.users['member'], msgid='wecom-only', text='不同会话')
+        answer = self.talk(
+            'member',
+            '试制件咋办',
+            said('howto'),
+            tool_reply(('read_skill', {'key': f'company_{allowed.pk}'})),
+            tool_reply(('finish', {'order': [1], 'action': 'none'})),
+        )
+        self.assertIn('通知试制主管', answer['reply'])
+        self.assertNotIn('通知试制主管', str(answer['messages']))
+        reply = self.talk(
+            'member',
+            '刚才那个有哪些要求',
+            said('query'),
+            tool_reply(('read_skill', {'key': 'builtin_0'})),
+            tool_reply(('finish', {'order': [1], 'action': 'none'})),
+        )
+        self.assertIn('来自使用手册', reply['reply'])
+        prompt = str(self.ai.requests[-1]['body']['messages'])
+        self.assertIn('试制件咋办', prompt)
+        for hidden in ('隐藏制度', '不同会话', '通知试制主管'):
+            self.assertNotIn(hidden, prompt)
+
+    def test_permission_and_inbox_questions_do_not_need_ai_or_wecom(self):
+        reply = self.talk('general_manager', '我有什么权限？')['reply']
+        self.assertIn('总经理', reply)
+        self.assertIn('经营报表', reply)
+        reply = self.talk('member', '我的权限')['reply']
+        self.assertIn('普通成员', reply)
+        self.assertNotIn('经营报表', reply)
+        self.assertNotIn('项目成本与毛利', reply)
+        self.assertIn('等你处理', self.talk('member', '今天有我需要处理的事情吗？')['reply'])
+        self.assertFalse(self.ai.requests)
 
     def test_say_then_press_saves_hours_with_own_account(self):
         project = self.active_project()

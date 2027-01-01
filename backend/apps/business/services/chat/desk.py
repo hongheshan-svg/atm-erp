@@ -9,12 +9,14 @@ from apps.core import ai
 from apps.core.permissions import (
     BUSINESS_FINANCE,
     FINANCE,
+    GENERAL_MANAGERS,
     MANAGERS,
     OPERATION_ROLES,
     PURCHASERS,
     SALES,
     WAREHOUSE,
     has_role,
+    reports_allowed,
     role,
     roles,
 )
@@ -80,12 +82,31 @@ def identity(user):
     return '当前岗位为' + user.Role(primary).label + ('，兼任' + '、'.join(other) if other else '') + '。'
 
 
+def permission_summary(user):
+    text = identity(user)
+    if has_role(user, GENERAL_MANAGERS):
+        text += '可管理全部项目和销售合同。'
+    if reports_allowed(user):
+        text += '可查看经营报表。'
+    labels = [source.label for source, _, _ in ask_data._available(user).values()]
+    if not labels:
+        return text + '当前没有可用的问数类别。'
+    text += f'\n可查 {len(labels)} 类数据，明细和操作另按权限核验。'
+    examples = labels.copy()
+    while examples:
+        result = text + '\n' + '、'.join(examples) + ('等。' if len(examples) < len(labels) else '。')
+        if len(result) <= items.SHORT:
+            return result
+        examples.pop()
+    return text
+
+
 def profile(user, task=''):
     return _card(
         user,
         task,
         '我的 ERP 角色',
-        identity(user),
+        permission_summary(user),
         [button('我的待办', 'refresh', 1), button('岗位帮助', 'help_0')],
         source={'desc': '角色与权限', 'desc_color': 3},
         fields=_role_fields(user),
@@ -254,7 +275,7 @@ def questions(user, task):
     else:
         layout = buttons[:4]
     text = (
-        '按你的 ERP 数据范围查询，也可直接发项目编号或名称；回复“首页”返回。'
+        '按本人权限查询。可直接问“综合分析项目进度、到货和库存”，再追问“哪些最急”。回复“首页”返回。'
         if buttons
         else '当前没有可用的 AI 快捷查询。'
     )

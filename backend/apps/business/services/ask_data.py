@@ -976,8 +976,13 @@ def ask(user, data, *, chat=False, dataset=None):
         if chat:
             user = current_reader(user)
             # 只采纳查询条件，拒绝模型补写的业务结论或将无权访问的查询换成其他数据。
-            if not plan['answerable'] or plan['dataset'] not in available:
-                return {'answered': False, 'reason': '没有可查询的数据或当前账号无权查看。'}
+            if not plan['answerable']:
+                return {
+                    'answered': False,
+                    'reason': '未识别出具体的业务查询。查本人权限请发“我的权限”，查待办请发“待办”。',
+                }
+            if plan['dataset'] not in available:
+                return {'answered': False, 'reason': '查询类别不在本次可用范围内。请发“我的权限”查看可查类别。'}
             available = {name: source for name, source in _available(user).items() if name in available}
         if not plan['answerable']:
             return {'answered': False, 'reason': plan['reason'][:300] or '系统里没有能回答这个问题的数据。'}

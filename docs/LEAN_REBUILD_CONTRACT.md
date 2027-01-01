@@ -543,6 +543,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET /api/business/auto-rules/`，`POST …/auto-rules/{name}/` | 仅管理员；自动办理规则（`purchase`、`reply`、`mail_file`、`quote`、`claim`、`time`、`statement`、`invoice`、`plan`、`delay`、`stock`、`weekly`）：`{enabled, actor, options}`；`gaps` 列出还缺的配置和资料 |
 | `GET/POST /api/core/wecom/bot/` | 仅管理员；聊天助手 `{enabled, bot_id, secret, reports}`，`reports` 为自动发报表，默认关，密钥加密保存不回显，换机器人须重填；另返回连接状态和未绑定企业微信的人 |
 | `GET /api/business/assistant/`，`POST …/open\|say\|press/` | 网页上的助手对话，在职账号；只返回本人的对话和卡片，`say` 须带 `Idempotency-Key` |
+| 网页助手和企业微信单聊的多步分析 | 主模型 DeepSeek 使用 `business-tools` 只读工具，沿用本人字段、项目和单据范围。工具参数按白名单验证，模型不直接返回业务事实或执行写操作。仅同渠道短期延续问题和可见项目顺序，明细不在历史重放。资金和项目提醒沿用岗位助手开关，点击重新查询 |
 | `auxiliary-purchases/` GET、POST，`allocation/`、`cancel/`、`export/`、`import-*` | 生产辅料：PURCHASERS 登记、导入、作废，PURCHASE_MONEY_READERS 查看；按月照各项目 MATERIAL_KINDS 净额分摊，实时计算不落库，计入 `cost` 的 `auxiliary` 和 `total`，不产生应付和库存 |
 | `POST …/assistant/fill/` | 从一句话里摘出表单各栏的内容，只返回给本人，不保存；网页据此打开原有表单，由本人提交 |
 | `POST …/assistant/terms/`、`…/terms/<id>/delete/` | 记住公司叫法指哪个项目、物料或单位（在职账号，只能指向自己看得到的）；删除限管理员 |

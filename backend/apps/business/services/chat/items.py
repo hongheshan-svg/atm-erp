@@ -26,7 +26,7 @@ REASON_WAIT = timedelta(minutes=30)
 KEEP = timedelta(days=7)
 SHORT = 200  # 卡片里放得下的字数；更长的另发一条正文
 OPEN = ChatItem.Status.OPEN
-INFO = ('news', 'report', 'slip', 'reminder', 'project_risk')  # 只是告诉一声，不算等人办的事
+INFO = ('news', 'report', 'slip', 'reminder', 'project_risk', 'cash_risk')  # 只是告诉一声，不算等人办的事
 
 
 @dataclass(frozen=True)
@@ -95,6 +95,7 @@ def offer(user, kind, key, title, detail='', *, buttons=CONFIRM, payload=None, l
 # 企微卡片顶部来源徽标颜色：0=灰 1=黑 2=红（告警/高风险） 3=蓝（业务待办）
 KIND_SOURCE = {
     'project_risk': ('项目风险', 2),
+    'cash_risk': ('资金风险', 2),
     'purchase': ('采购审批', 3),
     'pochange': ('采购改单审批', 3),
     'poreversal': ('反审审批', 2),
@@ -448,6 +449,7 @@ def press(user, item_id, button, *, words='', round=None):
         if item.kind in {
             'monthly',
             'project_risk',
+            'cash_risk',
             'pm_monthly',
             'purchase',
             'draft',
@@ -506,8 +508,8 @@ def expecting(user):
     )
 
 
-def current(item):
-    """发送或展示前重验收件人和业务状态，过期卡片按原轮次收起。"""
+def live(item):
+    """只读核验，分析待办时不关闭卡片。"""
     if item.kind not in KINDS:
         # 定时推送可能早于进程收到的第一条消息，先完成业务卡片注册。
         from . import batch, boms, customers, fixes, inbound, quotes, receiving, signed, tables, which
@@ -525,7 +527,12 @@ def current(item):
         )
     except (Http404, KeyError, PermissionDenied):
         alive = False
-    if alive:
+    return bool(alive)
+
+
+def current(item):
+    """发送或展示前重验收件人和业务状态，过期卡片按原轮次收起。"""
+    if live(item):
         return True
     ChatItem.objects.filter(pk=item.pk, status=OPEN, round=item.round).update(
         status=ChatItem.Status.CLOSED, result='已在别处处理、已过期或不再由你办理。', updated_at=timezone.now()

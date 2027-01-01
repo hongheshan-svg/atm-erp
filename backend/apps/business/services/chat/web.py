@@ -33,6 +33,7 @@ BUYERS = PURCHASER_ROLES | {'purchase_manager'}
 IDEAS = (
     ({'manager', 'general_manager', 'admin'}, '项目风险'),
     ({'finance', 'admin'}, '付款风险'),
+    ({'general_manager', 'finance', 'admin'}, '综合分析未来30天资金、回款和项目风险'),
     (BUYERS, '催货清单'),
     (BUYERS, '怎么从 BOM 多选下单'),
     (BUYERS, '还没到货的采购明细，按交期排'),
@@ -124,7 +125,7 @@ def open_panel(user):
 def _answer(user, message):
     if message.file:
         return papers.arrive(user, message)
-    short = message.text.strip('。.!！~？? ')
+    short = inbound.shortcut(message.text)
     if not items.expecting(user):
         if short in WHO:
             return f'{_intro(user)}\n\n{talk.help_for(user)}'

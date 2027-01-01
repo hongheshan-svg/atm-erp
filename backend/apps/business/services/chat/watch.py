@@ -82,6 +82,7 @@ def run_for(person):
         nodes.morning,
         costs.ready,
         briefing.ready,
+        briefing.cash_ready,
         payments.ready,
         reports.due,
         reminders.ready,

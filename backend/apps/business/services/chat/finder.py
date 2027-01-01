@@ -315,7 +315,8 @@ def spoken(user, words):
     match = PROJECT_QUERY.match(cleaned)
     if not match:
         return ''
-    explicit = bool(match['tag'] or match['tail'])
+    # 单有“情况、进度”等结尾不能断定这是项目名，找不到时交给语义分析。
+    explicit = bool(match['tag'] or '项目' in (match['tail'] or ''))
     target = match['target'].strip(' ：:的')
     if not target or GENERIC_TARGET.fullmatch(target):
         return ''

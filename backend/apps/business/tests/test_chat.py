@@ -295,6 +295,21 @@ class DeskTests(ChatFixtures, TestCase):
         self.assertNotIn('仓管', str(self.bot.updated[-1]))
         self.assertFalse(self.ai.requests)
 
+    def test_own_permissions_use_the_live_account_without_ai(self):
+        with patch.object(self.bot, 'stream') as stream:
+            for question in ('我有什么权限', '请问，我现在有哪些权限？', '查看我的权限', '我能查看哪些数据'):
+                frame = self.frame('general_manager', {'msgtype': 'text', 'text': {'content': question}})
+                inbound.receive(self.bot, frame)
+                detail = self.bot.cards[-1][1]['sub_title_text']
+                for expected in ('总经理', '全部项目', '经营报表', '项目成本与毛利'):
+                    self.assertIn(expected, detail)
+                self.assertLessEqual(len(detail), items.SHORT)
+            stream.assert_not_called()
+        self.assertEqual(len(self.bot.cards), 4)
+        self.assertFalse(self.ai.requests)
+        for other in ('他有什么权限', '帮我修改我的权限', '我有权限审批采购单吗', '我有什么权限查看别人的工资'):
+            self.assertNotIn(inbound.shortcut(other), inbound.MY_ROLES)
+
     def test_short_role_answer_falls_back_to_text_when_card_is_rejected(self):
         with patch.object(self.bot, 'reply_card', side_effect=NotSent('拒收')):
             reply = self.say('general_manager', '我是什么角色')

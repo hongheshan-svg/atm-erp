@@ -51,7 +51,7 @@ FIX = re.compile(r'改成|改为|换成|不对|错了|应该是|说错')
 WORDS = ('excerpt', 'task', 'project', 'item', 'count', 'start', 'end', 'length', 'place', 'reason')
 RULES = (
     '你负责给员工发来的话分类，供程序办理。\n'
-    '1. 一件事一条，按原话顺序列出。kind：query 想查数据或问情况；'
+    '1. 一件事一条，按原话顺序列出。kind：query 想查数据或问情况，含跨模块综合分析、本人权限、待办、资金概况、延续上文的追问；'
     'howto 问系统怎么操作、某个功能或名词是什么意思、该找谁办、助手能做什么；record 记工时、安排任务、登记整改问题；'
     'done 说某项任务或整改问题已经做完、改好；leave 请假、出差、外出、加班；issue 从仓库领料，一种料一条；'
     'return 把领过的料退回仓库，一种料一条；report 要日报、周报、月报；'
@@ -170,7 +170,7 @@ def ask_again(text):
     return reply
 
 
-def listen(user, words, before=()):
+def listen(user, words, before=(), *, turn=None):
     """返回要回给本人的话；需要确认的另外建卡片。"""
     from . import (
         batch,
@@ -233,6 +233,13 @@ def listen(user, words, before=()):
     except ai.AIError as exc:
         raise ValidationError(exc.message) from exc
     user = ask_data.current_reader(user)
+    # 只读分析不参与办理分支。使用主模型做多轮调用，轻量分类仍可单独配置。
+    if rows and all(row['kind'] in {'query', 'risk', 'howto', 'other'} for row in rows):
+        from . import analysis
+
+        config = ai.current()
+        if config and config.provider.key == 'deepseek':
+            return analysis.answer(user, words, before, config, turn)
     # 只读风险问题不与模型提出的写入意图混办，不从历史套用单号。
     if any(row['kind'] == 'risk' for row in rows):
         return briefing.RiskReply(briefing.spoken(user, words, classified=True))
@@ -399,13 +406,17 @@ def _query(user, row, words, *, dataset=None):
     result = ask_data.ask(user, {'question': (row['excerpt'] or words)[:300]}, chat=True, dataset=dataset)
     if not result['answered']:
         return result['reason']
+    return format_result(result)
+
+
+def format_result(result, limit=15):
     lines = [f'**{result["title"]}**（共 {result["matched"]} 条）']
     lines += [f'{total["label"]}：{total["value"]}' for total in result['totals']]
     labels = [column['label'] for column in result['columns']]
-    for values in result['rows'][:15]:
+    for values in result['rows'][:limit]:
         lines.append('• ' + '｜'.join(f'{k} {v}' for k, v in zip(labels, values, strict=True) if v not in ('', None)))
-    if result['count'] > 15:
-        lines.append(f'只列前 15 条，共 {result["count"]} 条；全部请到工作台“问数据”里看。')
+    if result['count'] > limit:
+        lines.append(f'只列前 {limit} 条，共 {result["count"]} 条；全部请到工作台“问数据”里看。')
     if result['conditions']:
         lines.append(f'查询条件：{"；".join(result["conditions"])}')
     lines += [
