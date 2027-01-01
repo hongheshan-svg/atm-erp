@@ -69,7 +69,7 @@ void load()
     <div class="el-head">
       <div>
         <h2>已交付设备与质保台账</h2>
-        <p class="muted">跨项目汇总已发货/已验收设备的出厂序列号、物流单号、质保到期与整改状态，便于提前 30/60 天提醒续保及快速追溯售后。</p>
+        <p class="muted">点击项目查看交付记录。保内换件请先登记售后，再关联采购明细，领料时选同一售后任务。</p>
       </div>
       <div class="toolbar"><el-button :loading="loading" @click="load">刷新</el-button></div>
     </div>
@@ -83,7 +83,7 @@ void load()
         <option value="expired">已过保</option>
         <option value="unaccepted">待验收</option>
       </select>
-      <input v-model="search" type="search" aria-label="搜索设备序列号或项目" placeholder="搜索批次号、序列号、项目或客户" />
+      <input v-model="search" type="search" aria-label="搜索设备序列号或项目" placeholder="搜索批次、原凭证、序列号、项目或客户" />
       <el-button native-type="submit" :loading="loading">筛选</el-button>
       <el-button :disabled="loading" @click="resetFilters">重置</el-button>
     </form>
@@ -97,6 +97,7 @@ void load()
       <el-table-column label="台数" width="66"><template #default="{ row }">{{ row.is_trade ? '—' : row.quantity }}</template></el-table-column>
       <el-table-column label="设备序列号 / 物流" min-width="180">
         <template #default="{ row }">
+          <div v-if="row.historical_reference">原凭证 {{ row.historical_reference }}</div>
           <div v-if="row.serial_numbers" class="sn-text">{{ row.serial_numbers }}</div>
           <small v-if="row.logistics_info" class="muted">{{ row.logistics_info }}</small>
           <span v-if="!row.serial_numbers && !row.logistics_info" class="muted">—</span>
@@ -110,10 +111,10 @@ void load()
           <div v-if="row.warranty_until" class="muted"><small>{{ row.warranty_until }}<template v-if="row.days_left != null">（{{ row.days_left >= 0 ? `剩 ${row.days_left} 天` : `已过 ${-row.days_left} 天` }}）</template></small></div>
         </template>
       </el-table-column>
-      <el-table-column label="整改/售后" width="110">
+      <el-table-column label="整改/售后" width="154">
         <template #default="{ row }">
           <span>待整改 {{ row.open_punch || 0 }}</span><br />
-          <small class="muted">售后 {{ row.service_count || 0 }} 次</small>
+          <small class="muted">售后 {{ row.service_count || 0 }} 次 · 关联采购 {{ row.service_lines || 0 }} 行</small>
         </template>
       </el-table-column>
       <el-table-column label="单据" width="110" fixed="right">

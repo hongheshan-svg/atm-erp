@@ -631,6 +631,20 @@ class DayTests(ChatFixtures, TestCase):
         outgoing.flush(self.bot, self.users['member'])
         self.assertEqual((len(self.bot.cards), len(self.bot.said)), (1, 1))
 
+    def test_unconfirmed_card_is_not_marked_sent_or_automatically_retried(self):
+        from apps.core.mail import Uncertain
+
+        cache.clear()
+        person = self.users['member']
+        item = items.offer(person, 'news', 'unsure', '待办')
+        with patch.object(self.bot, 'card', side_effect=Uncertain('回执超时')) as send:
+            outgoing.flush(self.bot)
+            outgoing.flush(self.bot)
+            self.assertEqual(send.call_count, 1)
+        item.refresh_from_db()
+        self.assertIsNone(item.sent_at)
+        self.assertEqual(item.delivery_status, 'uncertain')
+
     def test_many_cards_are_sent_in_batches(self):
         cache.clear()
         for number in range(8):

@@ -5,7 +5,7 @@ import json
 from decimal import Decimal, InvalidOperation
 
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db.models import F, OuterRef, Subquery
+from django.db.models import Exists, OuterRef
 from rest_framework.exceptions import ValidationError
 
 from apps.core.api import Conflict
@@ -187,15 +187,15 @@ def contract_changes(archived, current):
 
 def stale_contracts(actor, queryset):
     """换版改单确认或取消余量后合同内容已变化、还没归档新版本的采购单 ID（工作台提醒采购重签）。"""
-    archived = PurchaseContractVersion.objects.filter(purchase=OuterRef('purchase_id')).order_by('-version')
+    # 补录或时钟偏差可能使确认时间不晚于归档时间。是否需要重签只看最新签署内容。
+    archived = PurchaseContractVersion.objects.filter(purchase=OuterRef('purchase_id'))
     candidates = (
         PurchaseLine.objects.filter(
             purchase__in=queryset,
             revision_role='converted',
             revision_pending=False,
         )
-        .annotate(archived_at=Subquery(archived.values('created_at')[:1]))
-        .filter(archived_at__isnull=False, updated_at__gt=F('archived_at'))
+        .filter(Exists(archived))
         .values_list('purchase_id', flat=True)
         .distinct()
     )

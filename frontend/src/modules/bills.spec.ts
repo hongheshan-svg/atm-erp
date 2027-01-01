@@ -47,10 +47,10 @@ const outBill = {
 it('承兑汇票列表列、创建按钮和行动作按收票/付票与核销状态切换', async () => {
   expect(columns['acceptance-bills']?.map(c => c.key)).toContain('bill_no')
   expect(createLabel('acceptance-bills')).toBe('登记承兑汇票')
-  expect(actionNames('acceptance-bills', inBill)).toEqual(['查看票据明细', '调整归属项目', '认领到账', '匹配已有收付款', '作废误录票据'])
+  expect(actionNames('acceptance-bills', { ...inBill, maturity_date: '2020-01-01' })).toEqual(['查看票据明细', '调整归属项目', '关联到期兑付', '登记背书', '关联已有背书', '认领到账', '匹配已有收付款', '作废误录票据'])
   expect(actionNames('acceptance-bills', outBill)).toEqual(['查看票据明细', '调整归属项目', '批量核销多笔应付', '匹配已有收付款', '作废误录票据'])
   const matched = { ...inBill, remaining_amount: '0.00', matches: [{ id: 1, payment_id: 20, amount: '92000.00', reversal_of: null, reversal__id: null }] }
-  expect(actionNames('acceptance-bills', matched)).toEqual(['查看票据明细', '撤销票据核销'])
+  expect(actionNames('acceptance-bills', { ...matched, maturity_date: '2099-10-25' })).toEqual(['查看票据明细', '登记背书', '关联已有背书', '撤销票据核销'])
   const cmd = await createCommand('acceptance-bills')
   expect(cmd.path).toBe('/business/acceptance-bills/')
   expect(cmd.fields.find(f => f.key === 'bill_type')?.options?.map(o => o.value)).toEqual(['bank_acceptance', 'commercial_acceptance'])
@@ -130,4 +130,17 @@ it('票据列表补取匹配建议，有可入账建议时提供确认操作', a
   expect(read).toHaveBeenLastCalledWith('/business/acceptance-bills/suggestions/', { ids: '7' })
   expect((await import('./bills')).actionNames('acceptance-bills', row!)).toContain('确认匹配建议')
   expect((await import('./bills')).actionNames('acceptance-bills', done!)).not.toContain('确认匹配建议')
+})
+
+it('已核销收款后仍能按票额兑付，历史背书只关联原付票', async () => {
+  vi.mocked(read).mockResolvedValueOnce({ available: '60.00' })
+  const command = await actionCommand('acceptance-bills', { ...inBill, remaining_amount: '0.00' }, '关联到期兑付')
+  expect(command.fields.find(f => f.key === 'amount')?.numeric?.max).toBe(60)
+  expect(command.path).toBe('/business/acceptance-bills/11/redeem/')
+  vi.mocked(read).mockResolvedValueOnce({ rows: [{ id: 8, amount: '40.00', counterparty: '乙' }] })
+  const link = await actionCommand('acceptance-bills', inBill, '关联已有背书')
+  expect(link.fields.map(f => f.key)).toEqual(['outgoing', 'reason'])
+  expect(link.fields[0].options?.[0].value).toBe(8)
+  user.value = { id: 10, roles: ['warehouse'] }
+  expect(actionNames('acceptance-bills', inBill)).toEqual([])
 })

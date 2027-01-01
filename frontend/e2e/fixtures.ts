@@ -428,7 +428,9 @@ export async function choosePeople(page: Page, field: Locator, names: string[]) 
   for (const name of names) {
     await field.fill(name)
     await expect(popper).not.toHaveClass(/-enter-active/)
-    const option = popper.getByRole('option').filter({ hasText: name })
+    // 兼岗与独立角色验收中，manager123 也可能是 sales_manager123 的后缀。
+    const keyword = /^[a-zA-Z0-9_]+$/.test(name) ? new RegExp(`(?:^|[^a-zA-Z0-9_])${name}(?![a-zA-Z0-9_])`) : name
+    const option = popper.getByRole('option').filter({ hasText: keyword })
     await expect(option, `人员选项需唯一：${name}`).toHaveCount(1)
     await option.click()
     if (multiple) await expect(option).toHaveAttribute('aria-selected', 'true')

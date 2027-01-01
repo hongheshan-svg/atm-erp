@@ -29,6 +29,7 @@ from ...models import (
     SupplierStatement,
 )
 from .. import (
+    approval_flows,
     buy_kinds,
     document_reversal,
     logistics,
@@ -305,11 +306,16 @@ def _offer_bomrev(user):
 def _pending_pm_monthly(user, item):
     if not has_role(user, BUSINESS_PURCHASE_MANAGER):
         return False
-    return SupplierStatement.objects.filter(
+    stmt = SupplierStatement.objects.filter(
         pk=item.payload['id'],
         void_reason='',
         review_status=SupplierStatement.ReviewStatus.PENDING_REVIEW,
-    ).exists()
+    ).first()
+    return bool(
+        stmt
+        and item.payload.get('review_token') == monthly.review_token(stmt)
+        and monthly.may_review(user, stmt, approval_flows.active_instance(f'supplierstatement:{stmt.pk}'))
+    )
 
 
 @register('pm_monthly', waiting=_pending_pm_monthly, asks={'no': '请回复退回重对的原因。'})
@@ -319,6 +325,7 @@ def _pm_monthly(user, item, button, words, key):
             user,
             key,
             {
+                'review_token': item.payload.get('review_token'),
                 'supplier': item.payload['supplier'],
                 'month': item.payload['month'],
                 'kind': item.payload['kind'],
@@ -330,12 +337,15 @@ def _pm_monthly(user, item, button, words, key):
         user,
         key,
         {
+            'review_token': item.payload.get('review_token'),
             'supplier': item.payload['supplier'],
             'month': item.payload['month'],
             'kind': item.payload['kind'],
             'reason': '企业微信采购经理复核通过',
         },
     )
+    if result.get('review_status') == 'pending_review':
+        return f'已完成 {item.payload["supplier_name"]} 本节点复核，仍待后续复核。'
     linked = result.get('linked') or 0
     extra = f'，已自动关联 {linked} 张先到发票' if linked else ''
     return f'已复核通过 {item.payload["supplier_name"]} {item.payload["month"]} 月度对账单{extra}，已流转至财务确认。'
@@ -350,9 +360,19 @@ def _offer_pm_monthly(user):
             review_status=SupplierStatement.ReviewStatus.PENDING_REVIEW,
         )
         .select_related('supplier', 'created_by')
-        .order_by('-month', 'id')[:20]
+        .exclude(created_by=user)
+        .order_by('month', 'id')
+    )
+    statements = list(statements)
+    instances = approval_flows.active_instances(f'supplierstatement:{stmt.pk}' for stmt in statements)
+    codes = dict(
+        PurchaseOrder.objects.filter(pk__in={int(pk) for stmt in statements for pk in stmt.order_checks}).values_list(
+            'pk', 'code'
+        )
     )
     for stmt in statements:
+        if not monthly.may_review(user, stmt, instances.get(f'supplierstatement:{stmt.pk}')):
+            continue
         kind = stmt.kind or 'standard'
         kind_label = buy_kinds.LABELS.get(stmt.kind, '全部') if stmt.kind else '全部'
         submitter = (stmt.created_by.display_name or stmt.created_by.username) if stmt.created_by else '采购'
@@ -362,18 +382,21 @@ def _offer_pm_monthly(user):
             f'期初：{stmt.opening:.2f}　收货：{stmt.received:.2f}　退货：{stmt.returned:.2f}',
             f'期末应付：{stmt.closing:.2f} 元　说明：{stmt.reason or "无"}',
         ]
+        if stmt.order_checks:
+            facts.append('本批采购单 ' + '、'.join(codes.get(int(pk), '已变更') for pk in stmt.order_checks))
         link = f'/purchases?section=monthly&supplier={stmt.supplier_id}&month={stmt.month}'
         if stmt.kind:
             link += f'&kind={stmt.kind}'
         offer(
             user,
             'pm_monthly',
-            f'pm_monthly:{stmt.pk}',
+            f'pm_monthly:{stmt.pk}:{monthly.review_token(stmt)[:12]}',
             f'月度对账待采购经理复核：{stmt.supplier.name} {stmt.closing:.2f} 元',
             '\n'.join(facts),
             buttons=[['ok', '复核通过', 1], ['no', '退回重对', 2]],
             payload={
                 'id': stmt.pk,
+                'review_token': monthly.review_token(stmt),
                 'supplier': stmt.supplier_id,
                 'supplier_name': stmt.supplier.name,
                 'month': stmt.month,
@@ -503,7 +526,17 @@ def _pending_monthly(user, item):
         report = monthly.summary(user, item.payload['supplier'], item.payload['month'], item.payload['kind'])
     except Exception:
         return False
-    return report['snapshot_hash'] == item.payload['snapshot'] and Decimal(report['totals']['closing']) > ZERO
+    state = monthly.statement_of(report['supplier'], report['month'], report['kind'])
+    if (
+        report['snapshot_hash'] != item.payload['snapshot']
+        or state['status'] != 'confirmed'
+        or not item.payload.get('review_token')
+        or state.get('review_token') != item.payload.get('review_token')
+    ):
+        return False
+
+    entries = {row['entry'] for row in report['rows'] if Decimal(row['closing']) > ZERO}
+    return bool(entries - reconciliation.active_settlements(entries).keys())
 
 
 @register('monthly', waiting=_pending_monthly)
@@ -518,18 +551,22 @@ def _monthly(user, item, button, words, key):
             'month': item.payload['month'],
             'kind': item.payload['kind'],
             'expected_snapshot': item.payload['snapshot'],
+            'review_token': item.payload.get('review_token'),
             'counterparty_balance': item.payload['closing'],
             'reason': '企业微信确认月度对账',
         },
     )
     count = len(result.get('reconciliations') or [])
-    return f'已确认 {item.payload["supplier_name"]} {item.payload["month"]} 月度对账单，生成 {count} 笔付款授权。'
+    reused = len(result.get('reused') or [])
+    note = f'沿用 {reused} 笔已有付款依据，未重复生成。' if reused else ''
+    return f'已确认 {item.payload["supplier_name"]} {item.payload["month"]} 月度对账单，生成 {count} 笔付款授权。{note}'
 
 
 def _offer_monthly(user, now):
     if not has_role(user, BUSINESS_FINANCE):
         return
     today = now.date() if now else timezone.localdate()
+    seen = set()
     for month in _recent_months(today):
         try:
             board = monthly.overview(user, month)
@@ -545,24 +582,27 @@ def _offer_monthly(user, now):
             pos_entries = [r['entry'] for r in report['rows'] if Decimal(r['closing']) > ZERO]
             if not pos_entries:
                 continue
-            settled = set(
-                Reconciliation.objects.filter(
-                    entry_id__in=pos_entries, kind='settlement', settlement_month=month, status='confirmed'
-                ).values_list('entry_id', flat=True)
-            )
+
+            settled = reconciliation.active_settlements(pos_entries).keys()
             if set(pos_entries) <= settled:
                 continue
+            # 两个提醒月份沿用同一批复核，且待处理应付相同，只推最近一期。
+            key = (row['supplier'], row['kind'], row['review_token'], frozenset(set(pos_entries) - settled))
+            if key in seen:
+                continue
+            seen.add(key)
             facts = [
                 f'供应商：{row["supplier_name"]}（{row["kind_label"]}）',
                 f'账期：{month}　单据数：{len(report["rows"])} 张',
                 f'期初：{row["opening"]}　收货：{row["received"]}　退货：{row["returned"]}',
+                '请先与供应商回函核对，以下余额由系统计算。',
                 f'已付：{row["paid"]}　期末应付：{row["closing"]} 元',
                 f'未收票：{row["uninvoiced"]} 元　采购经理复核：{row.get("reviewed_by") or row.get("confirmed_by") or "已复核"}',
             ]
             offer(
                 user,
                 'monthly',
-                f'monthly:{row["supplier"]}:{month}:{row["kind"]}:{report["snapshot_hash"][:12]}',
+                f'monthly:{row["supplier"]}:{month}:{row["kind"]}:{report["snapshot_hash"][:12]}:{row["review_token"][:12]}',
                 f'月度对账待确认：{row["supplier_name"]} {row["closing"]} 元',
                 '\n'.join(facts),
                 buttons=[['ok', '确认月度对账', 1], ['no', '暂不确认', 2]],
@@ -573,6 +613,7 @@ def _offer_monthly(user, now):
                     'kind': row['kind'],
                     'closing': report['totals']['closing'],
                     'snapshot': report['snapshot_hash'],
+                    'review_token': row.get('review_token'),
                 },
                 link='/purchases?section=monthly',
             )

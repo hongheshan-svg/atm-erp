@@ -200,6 +200,16 @@ def current(statement):
     return economic_facts(snapshot(statement)) == economic_facts(statement.snapshot)
 
 
+def active_settlements(entries):
+    # 每笔应付只采用一份仍有效的结算依据。已发生的核销、冲销和旧凭证全部保留。
+    rows = Reconciliation.objects.filter(entry_id__in=entries, status='confirmed', kind='settlement')
+    result = {}
+    for row in with_snapshot_sources(rows.order_by('pk')):
+        if row.entry_id not in result and row.approved_amount > used(row) and current(row):
+            result[row.entry_id] = row
+    return result
+
+
 def check_allowance(statement):
     eligible = Decimal(statement.snapshot['eligible'])
     if statement.approved_amount > eligible:
@@ -292,9 +302,11 @@ def create(actor, key, data, *, prepared=None, from_monthly=None):
         if is_supplier:
             if from_monthly is not None:
                 init_status = 'draft'
-                pm_by = from_monthly.reviewed_by or from_monthly.created_by
-                pm_at = from_monthly.reviewed_at or from_monthly.created_at
-                pm_note = from_monthly.review_note or '月度对账已由采购经理复核'
+                pm_by = from_monthly.reviewed_by
+                pm_at = from_monthly.reviewed_at
+                pm_note = from_monthly.review_note or (
+                    '月度对账已由采购经理复核' if pm_by else '历史沿用，未记录复核人'
+                )
             elif has_role(user, BUSINESS_PURCHASE_MANAGER):
                 init_status = 'draft'
                 pm_by = user
@@ -550,6 +562,10 @@ def authorize_payment(entry, data, amount, refund):
         raise Conflict('对账未确认或原业务已变化，请重新对账。')
     if (statement.kind == 'refund') != refund:
         raise Conflict('对账类型与收付款方向不一致。')
+    if entry.purchase_id and statement.kind == 'settlement':
+        active = active_settlements([entry.pk]).get(entry.pk)
+        if active and active != statement:
+            raise Conflict(f'该应付已有有效结算依据 {active.code}，请使用原依据办理。')
     if abs(amount) > statement.approved_amount - used(statement):
         raise Conflict('本次金额超过对账剩余核准额度。')
     return statement

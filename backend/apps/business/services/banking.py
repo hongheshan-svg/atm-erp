@@ -864,6 +864,7 @@ def unmatch(actor, key, match_id, data):
                     payroll_period=source.payroll_period,
                     payroll_part=source.payroll_part,
                     company_expense=source.company_expense,
+                    bill_id=source.bill_id,
                     non_operating_kind=source.non_operating_kind,
                     amount=-source.amount,
                     reversal_of=source,
@@ -873,7 +874,8 @@ def unmatch(actor, key, match_id, data):
             )
             from .boss_approval import other_unmatched
 
-            other_unmatched(user, source)
+            if not source.bill_id:
+                other_unmatched(user, source)
             return audit(user, 'bank.unmatch', reverse)
 
         return bank_action(actor, key, 'bank.unmatch', {'match': match_id, 'data': data}, execute_non_payment)

@@ -73,6 +73,14 @@ class ReportTests(BusinessFixtures, TestCase):
         self.assertEqual(current['bank_net'], '3800.00')
         self.assertEqual(current['bank_unmatched'], '6200.00')
 
+    def test_cancelled_project_shows_signed_and_effective_amounts_separately(self):
+        day = self.project.sale.contract_date
+        self.post('manager', f'projects/{self.project.pk}/cancel/', {'reason': '取消'})
+        row = reports.company_overview(day)['monthly_trend'][-1]
+        self.assertEqual(
+            (row['signed'], row['cancelled_signed'], row['effective_signed']), ('10000.00', '10000.00', '0.00')
+        )
+
     def test_role_boundaries(self):
         for role in ['manager', 'finance', 'purchaser', 'warehouse', 'member']:
             self.assertEqual(self.clients[role].get('/api/business/reports/').status_code, 403)

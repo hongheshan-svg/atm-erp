@@ -18,6 +18,7 @@ from apps.core.permissions import (
     BUSINESS_FINANCE,
     BUSINESS_MANAGERS,
     BUSINESS_PURCHASE_APPROVERS,
+    MANAGERS,
     PURCHASE_APPROVERS,
     PURCHASERS,
     SUPPLIER_CHECKERS,
@@ -27,7 +28,7 @@ from apps.core.permissions import (
     require_role,
 )
 
-from ..models import BOMLine, Entry, Partner, Project, PurchaseLine, PurchaseOrder, StockMove
+from ..models import BOMLine, Entry, Partner, Project, PurchaseLine, PurchaseOrder, StockMove, Task
 from . import approval_flows, buy_kinds
 from .approval import independent_approval
 from .bom import ItemSupply, allocation, check_line_limit, demand, issued, shortage
@@ -1569,3 +1570,71 @@ def quality_return(actor, key, purchase_id, data):
         return audit(user, 'purchase.quality_return', purchase, lines=data['lines'], reason=reason)
 
     return purchase_action(actor, key, 'purchase.quality_return', purchase_id, data, WAREHOUSE, execute)
+
+
+def trace_choices(user, purchase):
+    require_role(user, MANAGERS)
+    require_project(user, purchase.project, MANAGERS)
+    buy_kinds.require_purchase(user, purchase)
+    state(purchase, {'approved', 'partial', 'received'})
+    lines = purchase.lines.filter(
+        bom_line=None, service_task=None, revision_role='', quantity__gt=F('cancelled_quantity')
+    ).select_related('item')
+    bom = {}
+    for row in (
+        BOMLine.objects.filter(project=purchase.project, item_id__in=lines.values('item_id'))
+        .exclude(pk__in=purchase.lines.exclude(bom_line=None).values('bom_line_id'))
+        .order_by('pk')
+    ):
+        bom.setdefault(row.item_id, []).append(
+            {'id': row.pk, 'label': f'{row.assembly_unit or "未分单元"} · 需求 {row.quantity:g} · #{row.pk}'}
+        )
+    tasks = (
+        Task.objects.filter(
+            project=purchase.project,
+            kind='service',
+            delivery__project=purchase.project,
+            delivery__accepted_date__isnull=False,
+            delivery__is_deleted=False,
+        )
+        .exclude(status='cancelled')
+        .select_related('delivery')
+    )
+    return {
+        'lines': [
+            {
+                'id': row.pk,
+                'label': f'#{row.pk} {row.item.code} {row.item.name} {row.item.drawing_number} '
+                f'{row.item.drawing_revision} × {row.quantity:g}',
+                'units': bom.get(row.item_id, []),
+            }
+            for row in lines
+        ],
+        'services': [{'id': row.pk, 'label': f'{row.delivery.code} · {row.title} #{row.pk}'} for row in tasks],
+    }
+
+
+def link_trace(actor, key, purchase_id, data):
+    def execute(user, purchase):
+        fields(data, {'line', 'bom_line', 'service_task', 'reason'})
+        reason = text(data, 'reason')
+        if bool(data.get('bom_line')) == bool(data.get('service_task')):
+            raise ValidationError('请选择一个 BOM 单元或一个售后任务。')
+        line = get_object_or_404(purchase.lines.select_for_update(), pk=identity(data.get('line'), 'line'))
+        choices = trace_choices(user, purchase)
+        source = next((row for row in choices['lines'] if row['id'] == line.pk), None)
+        if not source:
+            raise Conflict('明细已关联或不可补录，请刷新采购单核实。')
+        target = 'bom_line' if data.get('bom_line') else 'service_task'
+        target_id = identity(data[target], target)
+        candidates = source['units'] if target == 'bom_line' else choices['services']
+        if not any(row['id'] == target_id for row in candidates):
+            raise Conflict('关联目标不属于本项目、物料不一致或已失效，请刷新后重选。')
+        model = BOMLine if target == 'bom_line' else Task
+        setattr(
+            line, target, get_object_or_404(model.objects.select_for_update(), pk=target_id, project=purchase.project)
+        )
+        save(line, user)
+        return audit(user, 'purchase.trace', purchase, line=line.pk, reason=reason, **{target: target_id})
+
+    return purchase_action(actor, key, 'purchase.trace', purchase_id, data, MANAGERS, execute)

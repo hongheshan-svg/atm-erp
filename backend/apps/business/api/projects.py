@@ -142,12 +142,32 @@ class ProjectView(ImportableMixin, ReadView):
             return progress.readable_projects(self.request.user, super().get_queryset())
         # 列表直接给出任务完成进度和逾期任务数，不必逐个打开项目；已取消和已删除的任务不计入。
         today = timezone.localdate()
-        counted = Q(tasks__is_deleted=False) & ~Q(tasks__status='cancelled')
+        from django.db.models import OuterRef, Subquery, Sum
+        from django.db.models.functions import Coalesce
+
+        from ..models import Delivery
+
+        counted = Q(tasks__is_deleted=False, tasks__status__in=['open', 'done'])
+        engineering = counted & Q(tasks__kind__in=execution.STAGES)
+        batches = Delivery.objects.filter(project_id=OuterRef('pk')).values('project_id')
+
+        def units(rows):
+            return Coalesce(Subquery(rows.annotate(total=Sum('quantity')).values('total')), 0)
+
         queryset = projects_for(self.request.user, super().get_queryset()).annotate(
+            shipped_units=units(batches),
+            accepted_units=units(batches.filter(accepted_date__isnull=False)),
+            engineering_total=Count('tasks', filter=engineering, distinct=True),
+            engineering_done=Count('tasks', filter=engineering & Q(tasks__status='done'), distinct=True),
+            service_open=Count('tasks', filter=counted & Q(tasks__kind='service', tasks__status='open'), distinct=True),
             task_total=Count('tasks', filter=counted, distinct=True),
             task_done=Count('tasks', filter=counted & Q(tasks__status='done'), distinct=True),
             task_overdue=Count(
-                'tasks', filter=counted & Q(tasks__status='open', tasks__due_date__lt=today), distinct=True
+                'tasks',
+                filter=counted
+                & Q(tasks__status='open', tasks__due_date__lt=today)
+                & ~Q(status__in=['closed', 'cancelled']),
+                distinct=True,
             ),
         )
         params = self.request.query_params
@@ -496,6 +516,10 @@ class ProjectView(ImportableMixin, ReadView):
     @action(detail=True, methods=['post'])
     def close(self, request, pk=None):
         return Response(execution.close(request.user, key(request), self.get_object().pk, request.data))
+
+    @action(detail=True, methods=['post'])
+    def carry_delivery(self, request, pk=None):
+        return Response(execution.carry_delivery(request.user, key(request), self.get_object().pk, request.data))
 
     @action(detail=True, methods=['post'])
     def ship(self, request, pk=None):

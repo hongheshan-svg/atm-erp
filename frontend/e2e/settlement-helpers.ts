@@ -1,12 +1,12 @@
 import { expect, openRowAction, type Locator, type Page } from './fixtures'
 
-export async function confirmSettlement(finance: Page, approver: Page, entry: Locator, prepayment = false) {
-  const financeUrl = finance.url(), approverUrl = approver.url()
-  await openRowAction(finance, entry, prepayment ? '申请预付款核准' : '生成对账单')
-  let dialog = finance.getByRole('dialog')
+export async function confirmSettlement(initiator: Page, approver: Page, entry: Locator, prepayment = false) {
+  const initiatorUrl = initiator.url(), approverUrl = approver.url()
+  await openRowAction(initiator, entry, prepayment ? '申请预付款核准' : '发起供应商对账')
+  let dialog = initiator.getByRole('dialog')
   if (prepayment) await dialog.getByLabel('合同编号及付款条款依据', { exact: true }).fill('HT-E2E 合同约定付款额度，经理核准后执行')
   await dialog.getByLabel('原因 / 说明', { exact: true }).fill('核对双方原始业务记录')
-  const created = finance.waitForResponse(r => r.url().endsWith('/reconciliations/') && r.request().method() === 'POST')
+  const created = initiator.waitForResponse(r => r.url().endsWith('/reconciliations/') && r.request().method() === 'POST')
   await dialog.locator('button[type="submit"]').click()
   const response = await created
   expect(response.status(), await response.text()).toBe(201)
@@ -22,7 +22,7 @@ export async function confirmSettlement(finance: Page, approver: Page, entry: Lo
   const confirmedResponse = await confirmed
   expect(confirmedResponse.status(), await confirmedResponse.text()).toBe(200)
   await expect(dialog).not.toBeVisible()
-  if (approver !== finance) await approver.goto(approverUrl)
-  await finance.goto(financeUrl)
+  if (approver !== initiator) await approver.goto(approverUrl)
+  await initiator.goto(initiatorUrl)
   return statement.id as number
 }

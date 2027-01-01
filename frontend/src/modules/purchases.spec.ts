@@ -238,3 +238,14 @@ it('采购列表展示整单说明，新建、修改草稿及审批内容支持�
   const approval = approvalContent({ ...detail, lines: [{ ...detail.lines[0], remark: '赠品按0计' }] }, {})
   expect(approval.initial.approval_lines).toContain('备注：赠品按0计')
 })
+
+it('只有项目管理范围内可补关联，切换采购行清空原单元', async () => {
+  user.value = { id: 31, roles: ['manager'] }
+  expect(actionNames('purchases', { ...detail, can_manage: true, can_approve: false })).toContain('补关联 BOM')
+  expect(actionNames('purchases', { ...detail, can_manage: false, can_approve: true })).not.toContain('补关联 BOM')
+  vi.mocked(read).mockResolvedValueOnce({ lines: [{ id: 3, label: '上料脚', units: [{ id: 20, label: '单元一' }] }], services: [] })
+  const command = await actionCommand('purchases', detail, '补关联 BOM')
+  expect(command.fields[1].optionsFor?.({ line: 3 })).toEqual([{ value: 20, label: '单元一' }])
+  expect(await command.onChange?.run({ line: 3 }, 'line')).toEqual({ bom_line: null })
+  expect(purchaseDetailLine({ ...detail.lines[0], service_task: 12 }, detail).project_unit).toContain('售后任务 #12')
+})

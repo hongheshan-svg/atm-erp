@@ -229,6 +229,53 @@ class AcceptanceBillTests(BusinessFixtures, TestCase):
     def _suggestion(self, bill_id):
         return self.get('finance', 'acceptance-bills/suggestions/', {'ids': str(bill_id)}).get(str(bill_id))
 
+    def test_historical_endorsement_keeps_total_and_caps_each_sub_bill(self):
+        first = self._bill('in', '60', '甲', bill_no='B2026', sub_range='1')
+        other = self._bill('in', '40', '甲', bill_no='B2026', sub_range='2')
+        out = self._bill('out', '50', '乙', bill_no='B2026', sub_range='A')
+        url = f'acceptance-bills/{first}/'
+        before = self.get('finance', 'acceptance-bills/summary/')
+        self.assertEqual(self.get('finance', url + 'endorse/')['rows'][0]['id'], out)
+        data = {'outgoing': out, 'reason': '旧背书回单'}
+        self.post('finance', f'acceptance-bills/{other}/endorse/', data, status=409)
+        self.post('finance', url + 'endorse/', data)
+        self.post('finance', url + 'endorse/', data, status=409)
+        self.assertEqual(before, self.get('finance', 'acceptance-bills/summary/'))
+        self.assertEqual(Decimal(self.get('finance', url + 'redeem/')['available']), 10)
+        self.post(
+            'finance',
+            url + 'endorse/',
+            {'trade_date': TODAY, 'amount': '11', 'counterparty': '丙', 'reason': '超单票上限'},
+            status=409,
+        )
+        self.post('finance', url + 'void/', {'reason': '误作废'}, status=409)
+
+    def test_redemption_and_endorsement_do_not_repeat_customer_cash(self):
+        from apps.business.models import BankRecord
+
+        bill = self._bill('in', '100', '甲', maturity_date=TODAY)
+        bank = BankRecord.objects.create(
+            date=TODAY, amount='100', account='公司', reference='银行凭证', reason='托收', counterparty='承兑行'
+        )
+        url = f'acceptance-bills/{bill}/'
+        endorsement = {'trade_date': TODAY, 'amount': '40', 'counterparty': '乙', 'reason': '历史背书'}
+        self.post('finance', url + 'endorse/', endorsement)
+        data = {'amount': '60', 'bank': bank.pk, 'reason': '银行兑付回单'}
+        self.post('warehouse', url + 'redeem/', data, status=403)
+        self.post('finance', url + 'redeem/', {**data, 'amount': '61'}, status=409)
+        match = self.post('finance', url + 'redeem/', data)['id']
+        self.post('finance', url + 'redeem/', data, status=409)
+        self.post('finance', url + 'endorse/', endorsement, status=409)
+        self.assertEqual(self.get('finance', 'acceptance-bills/summary/')['on_hand_total'], '0.00')
+        self.assertEqual(self.get('finance', url)['redemptions'][0]['reference'], '银行凭证')
+        bank.refresh_from_db()
+        self.assertEqual(banking.remaining(bank), 40)
+        self.assertEqual(self.get('finance', url)['remaining_amount'], '100.00')
+        self.post('finance', f'bank-records/{bank.pk}/unmatch/', {'match': match, 'reason': '撤销误配'})
+        self.assertEqual(self.get('finance', 'acceptance-bills/summary/')['on_hand_total'], '60.00')
+        self.assertEqual(banking.remaining(bank), 100)
+        self.assertFalse(Payment.objects.exists())
+
     def test_bills_are_matched_to_receivable_and_purchase_then_confirmed(self):
         project_id, entry = self._make_project_with_receivable('150000.00')
         _, rec_id = self._make_confirmed_payable(project_id, '50000.00')

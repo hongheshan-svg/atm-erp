@@ -68,18 +68,18 @@ async function rejectSelfApproval(p: Page, purchase: { id: number; code: string 
 }
 
 for (const combinedRoles of [false, true]) {
-test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至结项，双岗本人采购禁止自批' : '七角色完成销售交接采购生产分批交付售后与结算', async ({ browser, page }, info) => {
+test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至结项，双岗本人采购禁止自批' : '八角色完成销售交接采购生产分批交付售后与结算', async ({ browser, page }, info) => {
   test.setTimeout(300000)
   const adminPassword = process.env.E2E_ADMIN_PASSWORD
   expect(adminPassword, '必须显式提供隔离测试管理员密码').toBeTruthy()
-  const suffix = String(Date.now()).slice(-9)
+  const suffix = String(Date.now()).slice(-9) + info.workerIndex
   const names = {
     item: '电机' + suffix,
     customer: '客户' + suffix,
     supplier: '供应商' + suffix,
     project: (combinedRoles ? '项目采购双岗' : '完整交付') + suffix,
   }
-  const roles = ['sales_manager', 'general_manager', 'manager', 'purchaser', 'warehouse', 'finance', 'member']
+  const roles = ['sales_manager', 'general_manager', 'manager', 'purchaser', 'warehouse', 'finance', 'member', 'purchase_manager']
   const people: Record<string, Page> = {}
   const errors: string[] = []
   page.setDefaultTimeout(15000)
@@ -110,7 +110,7 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
     people[role] = p
     await login(p, (samePerson ? 'manager' : role) + suffix)
   }
-  const { sales_manager: salesperson, general_manager: gm, manager, purchaser, warehouse, finance, member } = people
+  const { sales_manager: salesperson, general_manager: gm, manager, purchaser, warehouse, finance, member, purchase_manager: procurementLead } = people
   if (combinedRoles) {
     const identity = await read(manager, 'auth/me/')
     expect(identity.roles.slice().sort()).toEqual(['manager', 'standard_purchaser'])
@@ -249,7 +249,9 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await submitDialog(manager)
   await manager.goto('/erp/purchases')
   await finance.goto(`/erp/finance?project=${id}`)
-  await confirmSettlement(finance, manager, row(finance, po.code, '应收应付与费用'), true)
+  await procurementLead.goto('/erp/purchases')
+  await confirmSettlement(procurementLead, manager, row(procurementLead, po.code), true)
+  await finance.reload()
   await action(finance, row(finance, po.code, '应收应付与费用'), '登记收付款')
   await reason(finance)
   await transfer(finance)
@@ -269,7 +271,9 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await expect(finance.locator(`[id="${paymentMenuId}"]`).getByRole('menuitem', { name: '补录凭证', exact: true })).toBeVisible()
   await finance.keyboard.press('Escape')
   await finance.getByRole('tab', { name: '应收应付与费用', exact: true }).click()
-  await confirmSettlement(finance, manager, row(finance, po.code, '应收应付与费用'), true)
+  await procurementLead.goto('/erp/purchases')
+  await confirmSettlement(procurementLead, manager, row(procurementLead, po.code), true)
+  await finance.reload()
   await action(finance, row(finance, po.code, '应收应付与费用'), '登记收付款')
   await reason(finance, '重新登记付款')
   await transfer(finance)
@@ -291,7 +295,8 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
   await reason(purchaser)
   await submitDialog(purchaser)
   await finance.reload()
-  await confirmSettlement(finance, finance, row(finance, po.code, '应收应付与费用'))
+  await procurementLead.reload()
+  await confirmSettlement(procurementLead, finance, row(procurementLead, po.code))
   await action(finance, row(finance, po.code, '应收应付与费用'), '退款')
   await reason(finance)
   await transfer(finance)
@@ -467,7 +472,10 @@ test(combinedRoles ? '项目经理兼采购员同一账号完成销售交接至�
       .locator('.el-table__body tr:visible')
       .filter({ hasText: entry.title })
       .first()
-    if (entry.purchase) await confirmSettlement(finance, finance, target)
+    if (entry.purchase) {
+      await procurementLead.reload()
+      await confirmSettlement(procurementLead, finance, row(procurementLead, entry.purchase === po.id ? po.code : po2.code))
+    }
     await action(finance, target, '登记收付款')
     await reason(finance)
     await transfer(finance)

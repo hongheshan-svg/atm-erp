@@ -356,7 +356,7 @@ def cost(project):
     return costs([project.pk])[project.pk]
 
 
-def costs(project_ids):
+def costs(project_ids, *, work=None):
     """Shared grouped projection for project detail, budgets and management reports."""
     from django.db.models import Q
 
@@ -388,14 +388,26 @@ def costs(project_ids):
         result[row['project_id']]['materials'] = -(row['materials'] or ZERO)
         result[row['project_id']]['service_materials'] = -(row['service_materials'] or ZERO)
         result[row['project_id']]['purchase_return_variance'] = -(row['returned'] or ZERO) - (row['credit'] or ZERO)
+    effective = Q(reversal=None, reversal_of=None)
+    coverage = (
+        {
+            'total_hours': Sum('hours', filter=effective),
+            'missing': Sum('hours', filter=effective & Q(hourly_cost=0)),
+        }
+        if work is not None
+        else {}
+    )
     for row in (
         TimeEntry.objects.filter(task__project_id__in=project_ids)
         .values('task__project_id')
         .annotate(
             total=Sum('cost'),
             service_total=Sum('cost', filter=Q(task__kind='service')),
+            **coverage,
         )
     ):
+        if work is not None and row['total_hours']:
+            work[row['task__project_id']] = row
         result[row['task__project_id']]['labor'] = row['total'] or ZERO
         result[row['task__project_id']]['service_labor'] = row['service_total'] or ZERO
     for row in (

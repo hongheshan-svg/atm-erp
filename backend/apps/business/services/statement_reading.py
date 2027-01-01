@@ -211,12 +211,30 @@ def _pair(theirs, ours):
             pairs.append((row, best))
             theirs.remove(row)
             ours.remove(best)
-    # 对方合并成一行或分成几行写：数量和金额合计一致就算对上。
+
+    # 只有同质明细才可合并，不能以总额相同掩盖错单位、错单价、错规格。
+    def compatible(row, other):
+        if row['unit'] and other['unit'] and _key(row['unit']) != _key(other['unit']):
+            return False
+        if (
+            row['specification']
+            and other['specification']
+            and documents.spec_key(row['specification'])
+            not in {documents.spec_key(other[key]) for key in ('specification', 'item_code', 'drawing_number')}
+        ):
+            return False
+        price = row['unit_price']
+        return price is None or (
+            _same_price(price, other['unit_price'])
+            and _close(row['quantity'] * other['unit_price'], row['amount'], len(ours))
+        )
+
     if (
         theirs
         and ours
         and len(theirs) + len(ours) > 2
         and all(row['quantity'] is not None and row['amount'] is not None for row in theirs)
+        and all(compatible(row, other) for row in theirs for other in ours)
         and sum(row['quantity'] for row in theirs) == sum(row['quantity'] for row in ours)
         and _close(sum(row['amount'] for row in theirs), sum(row['amount'] for row in ours), len(theirs) + len(ours))
     ):
@@ -407,6 +425,16 @@ def compare(actor, data, upload, read=None):
     unresolved = 0
     if chosen is not None:
         theirs, unresolved = _selected_rows(theirs, report, chosen, skipped, notices)
+    else:
+        aliases = {}
+        for order in ours:
+            for code in (order['po_code'], order['original_po']):
+                if code:
+                    aliases.setdefault(_po_key(code), set()).add(order['po_code'])
+        for row in theirs:
+            key = _po_key(row['order'])
+            if key:
+                row['scope'] = frozenset(aliases.get(key, ()))
     tax = documents.tax_basis(head)
     if tax == '' and documents.basis(head.get('amount_header')):
         tax = documents.basis(head.get('amount_header'))
@@ -435,7 +463,14 @@ def compare(actor, data, upload, read=None):
             differences.append(_difference('only_theirs', row, None, [f'日期 {row["date"]} 不在 {month} 内']))
             continue
         scope = row.get('scope')
-        item = _item(row, [other for other in ours if not scope or other['po_code'] in scope])
+        if scope is not None and not scope:
+            differences.append(_difference('unsure', row, None, ['未找到对应采购单号，请核对原 PO 或分单号']))
+            continue
+        candidates = [other for other in ours if not scope or other['po_code'] in scope]
+        item = _item(row, candidates)
+        if not scope and len({r['po_code'] for r in candidates if r['item_code'] == item}) > 1:
+            differences.append(_difference('unsure', row, None, ['同料涉及多张采购单，请补充采购单号']))
+            continue
         if not item:
             details = ['系统里有几种物料都对得上，请人工核对'] if item is None else ['系统里没有找到这种物料的收退货']
             differences.append(_difference('unsure' if item is None else 'only_theirs', row, None, details))
@@ -443,7 +478,7 @@ def compare(actor, data, upload, read=None):
         groups.setdefault((item, row['sign'], scope), []).append(row)
     matched, left = 0, list(ours)
     # 指定分单的行先配对，原 PO 汇总行只可使用余下的收退货。
-    for item, sign, scope in sorted(groups, key=lambda key: len(key[2] or ())):
+    for item, sign, scope in sorted(groups, key=lambda key: len(key[2]) if key[2] else len(ours) + 1):
         rows = groups[item, sign, scope]
         pool = [
             other

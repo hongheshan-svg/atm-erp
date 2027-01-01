@@ -15,8 +15,8 @@ from apps.core.actions import perform
 from apps.core.api import Conflict
 from apps.core.permissions import FINANCE, require_role
 
-from ..models import AcceptanceBill, BillMatch, Entry, Payment, Project, Reconciliation
-from . import banking, bill_identity, finance
+from ..models import AcceptanceBill, BankMatch, BankRecord, BillMatch, Entry, Payment, Project, Reconciliation
+from . import bank_identity, banking, bill_identity, finance
 from .common import ZERO, audit, day, event_date, fields, identity, lookup, number, project_action, rounded, save, text
 from .reconciliation import used as reconciliation_used
 
@@ -73,7 +73,121 @@ def _optional_date(data, field):
     return day(data, field)
 
 
-def insert_bill(user, data, *, import_evidence=None, suggest_ctx=None):
+def _package(bill_type, bill_no):
+    return AcceptanceBill.objects.filter(bill_type=bill_type, bill_no=bill_no, void_reason='')
+
+
+def _redeemed(query):
+    return BankMatch.objects.filter(bill__in=query).aggregate(total=Sum('amount'))['total'] or ZERO
+
+
+def _available(query):
+    values = query.aggregate(
+        received=Sum('amount', filter=Q(direction='in')), sent=Sum('amount', filter=Q(direction='out'))
+    )
+    return (values['received'] or ZERO) - (values['sent'] or ZERO) - _redeemed(query)
+
+
+def _source_balance(bill, package):
+    used = package.filter(endorsed_from=bill).aggregate(total=Sum('amount'))['total'] or ZERO
+    return bill.amount - used - _redeemed(package.filter(pk=bill.pk))
+
+
+def unlinked(bill):
+    return (
+        _package(bill.bill_type, bill.bill_no).filter(direction='out', endorsed_from=None).order_by('trade_date', 'pk')
+    )
+
+
+def available(bill):
+    package = _package(bill.bill_type, bill.bill_no)
+    if package.filter(direction='in').exclude(pk=bill.pk).exists() and unlinked(bill).exists():
+        return ZERO
+    return max(ZERO, min(_source_balance(bill, package), _available(package)))
+
+
+def endorse(actor, key, bill_id, data):
+    def execute(user):
+        existing = data.get('outgoing')
+        fields(
+            data,
+            {'outgoing', 'reason'}
+            if existing
+            else {'amount', 'counterparty', 'trade_date', 'sub_range', 'project', 'reason'},
+        )
+        source = lookup(AcceptanceBill, bill_id)
+        bill_identity.lock(source.bill_no)
+        bill = AcceptanceBill.objects.select_for_update().get(pk=source.pk)
+        out = None
+        if existing:
+            out = unlinked(bill).select_for_update().filter(pk=identity(existing, 'outgoing')).first()
+            if not out or out.amount > _source_balance(bill, _package(bill.bill_type, bill.bill_no)):
+                raise Conflict('原付票已关联、票号不符或超过该张收票剩余额度。')
+        when = out.trade_date if out else event_date(data, 'trade_date')
+        if (
+            bill.void_reason
+            or bill.direction != 'in'
+            or when < bill.trade_date
+            or (bill.maturity_date and when > bill.maturity_date)
+        ):
+            raise Conflict('请核对原收票、背书日期和到期日。')
+        if out:
+            reason = text(data, 'reason')
+            out.endorsed_from = bill
+            save(out, user)
+            return audit(user, 'bill.link_endorsement', out, source=bill.pk, reason=reason)
+        if unlinked(bill).exists():
+            raise Conflict('同票号已有未关联的历史付票，请核对原背书，不要重复登记。')
+        if number(data.get('amount'), 'amount', positive=True) > available(bill):
+            raise Conflict('本次背书金额超过可用票额。')
+        record = {k: value for k, value in data.items() if k != 'reason'}
+        record.update(
+            bill_type=bill.bill_type,
+            bill_no=bill.bill_no,
+            maturity_date=str(bill.maturity_date) if bill.maturity_date else None,
+            direction='out',
+            business_type='背书转让',
+            acceptor=bill.acceptor,
+            note=text(data, 'reason'),
+        )
+        out = insert_bill(user, record, endorsed_from=bill)
+        return audit(user, 'bill.endorse', out, source=bill.pk, reason=out.note)
+
+    return bill_action(actor, key, 'bill.endorse', {'id': bill_id, 'data': data}, execute)
+
+
+def redeem(actor, key, bill_id, data):
+    # 到期到账只连接银行证据，应收由 BillMatch 独立核销。
+    def execute(user):
+        fields(data, {'bank', 'amount', 'reason'})
+        source = lookup(AcceptanceBill, bill_id)
+        evidence = lookup(BankRecord, data.get('bank'), 'bank')
+        amount = number(data.get('amount'), 'amount', positive=True)
+        bank_identity.lock_accounts([evidence.account])
+        bill_identity.lock(source.bill_no)
+        bank = BankRecord.objects.select_for_update().get(pk=evidence.pk)
+        bill = AcceptanceBill.objects.select_for_update().get(pk=source.pk)
+        banking.check_review(bank)
+        if bill.direction != 'in' or bill.void_reason or bank.void_reason or bank.amount <= ZERO:
+            raise Conflict('请选择有效收票和已核实的银行入账流水。')
+        if not bill.maturity_date or not max(bill.maturity_date, bill.trade_date) <= bank.date <= timezone.localdate():
+            raise Conflict('请核对到期日和银行到账日，提前贴现不能作为到期兑付。')
+        if bank.project_id and bank.project_id != bill.project_id:
+            raise Conflict('银行流水的项目与收票不一致，请先核对归属。')
+        if BankMatch.objects.filter(bill=bill, bank=bank, reversal_of=None, reversal=None).exists():
+            raise Conflict('本票已关联该流水，不能重复兑付。')
+        reserved = sum((abs(p.amount) for p in bank_identity.unmatched(bank_identity.bank_payments(bank))), ZERO)
+        if amount > banking.remaining(bank) - reserved:
+            raise Conflict('银行待核销余额不足或已有手工收付登记，请先核对原凭证。')
+        if amount > available(bill):
+            raise Conflict('兑付金额超过本票或票据包扣除背书、已兑付后的在手余额。')
+        link = save(BankMatch(bank=bank, bill=bill, amount=amount, reason=text(data, 'reason')), user)
+        return audit(user, 'bill.redeem', link, bill=bill.pk, bank=bank.pk, amount=str(amount))
+
+    return bill_action(actor, key, 'bill.redeem', {'id': bill_id, 'data': data}, execute)
+
+
+def insert_bill(user, data, *, import_evidence=None, suggest_ctx=None, endorsed_from=None):
     fields(
         data,
         {
@@ -123,9 +237,15 @@ def insert_bill(user, data, *, import_evidence=None, suggest_ctx=None):
         extra['import_fingerprint'] = import_evidence.get('fingerprint')
         extra['source'] = import_evidence.get('source') or {}
 
+    bill_identity.lock(bill_no)
+    if direction == 'out':
+        package = _package(bill_type, bill_no)
+        if package.filter(direction='in').exists() and amount > _available(package):
+            raise Conflict('付票超过本票据包的在手余额，请核对背书和兑付记录。')
     with duplicate_bill():
         bill = save(
             AcceptanceBill(
+                endorsed_from=endorsed_from,
                 bill_type=bill_type,
                 direction=direction,
                 bill_no=bill_no,
@@ -173,7 +293,11 @@ def create(actor, key, data):
 def set_project(actor, key, bill_id, data):
     def execute(user):
         fields(data, {'project', 'reason'})
-        bill = AcceptanceBill.objects.select_for_update().get(pk=lookup(AcceptanceBill, bill_id).pk)
+        initial = lookup(AcceptanceBill, bill_id)
+        bill_identity.lock(initial.bill_no)
+        bill = AcceptanceBill.objects.select_for_update().get(pk=initial.pk)
+        if bill.bank_redemptions.filter(reversal_of=None, reversal=None).exists():
+            raise Conflict('已关联兑付流水，请先在银行流水撤销匹配。')
         if bill.void_reason or remaining(bill) != bill.amount:
             raise Conflict('已作废或已核销的承兑汇票不能直接调整归属项目，请先撤销票据核销。')
         project = lookup(Project, data['project'], 'project') if data.get('project') not in (None, '') else None
@@ -189,9 +313,18 @@ def set_project(actor, key, bill_id, data):
 def void(actor, key, bill_id, data):
     def execute(user):
         fields(data, {'reason'})
-        bill = AcceptanceBill.objects.select_for_update().get(pk=lookup(AcceptanceBill, bill_id).pk)
+        initial = lookup(AcceptanceBill, bill_id)
+        bill_identity.lock(initial.bill_no)
+        bill = AcceptanceBill.objects.select_for_update().get(pk=initial.pk)
+        if bill.bank_redemptions.filter(reversal_of=None, reversal=None).exists():
+            raise Conflict('已关联兑付流水，请先在银行流水撤销匹配。')
         if bill.void_reason or remaining(bill) != bill.amount:
             raise Conflict('承兑汇票已作废或还有有效核销，请先撤销票据核销。')
+        if bill.direction == 'in' and (
+            bill.endorsements.filter(void_reason='').exists()
+            or _available(_package(bill.bill_type, bill.bill_no)) < bill.amount
+        ):
+            raise Conflict('该票据包已背书或兑付，请先核实并撤销下游记录。')
         bill.void_reason = text(data, 'reason')
         save(bill, user)
         return audit(user, 'bill.void', bill, reason=bill.void_reason)
@@ -454,10 +587,16 @@ def pool_snapshot(today=None):
     unmatched_out = ZERO
     unmatched_out_count = 0
     by_bill_no = {}
+    redemptions = {
+        (r['bill__bill_type'], r['bill__bill_no']): r['total']
+        for r in BankMatch.objects.filter(bill__void_reason='')
+        .values('bill__bill_type', 'bill__bill_no')
+        .annotate(total=Sum('amount'))
+    }
 
     for bill in active:
         rem = max(ZERO, bill.net_remaining)
-        slot = by_bill_no.setdefault(bill.bill_no, {'in': ZERO, 'out': ZERO, 'rep': None})
+        slot = by_bill_no.setdefault((bill.bill_type, bill.bill_no), {'in': ZERO, 'out': ZERO, 'rep': None})
         if bill.direction == AcceptanceBill.Direction.IN:
             in_total += bill.amount
             slot['in'] += bill.amount
@@ -482,8 +621,8 @@ def pool_snapshot(today=None):
     matured_on_hand = ZERO
     items = []
 
-    for bill_no, slot in by_bill_no.items():
-        on_hand = max(ZERO, slot['in'] - slot['out'])
+    for (kind, bill_no), slot in by_bill_no.items():
+        on_hand = max(ZERO, slot['in'] - slot['out'] - redemptions.get((kind, bill_no), ZERO))
         rep = slot['rep']
         if on_hand <= ZERO or rep is None:
             continue
@@ -518,6 +657,7 @@ def pool_snapshot(today=None):
         'as_of': today,
         'in_total': rounded(in_total),
         'out_total': rounded(out_total),
+        'redeemed': rounded(sum(redemptions.values(), ZERO)),
         'on_hand_total': rounded(on_hand_total),
         'on_hand_bank': rounded(on_hand_bank),
         'on_hand_commercial': rounded(on_hand_commercial),
@@ -539,6 +679,7 @@ def pool_summary(today=None):
         'as_of': snap['as_of'].isoformat(),
         'in_total': _money(snap['in_total']),
         'out_total': _money(snap['out_total']),
+        'redeemed': _money(snap['redeemed']),
         'on_hand_total': _money(snap['on_hand_total']),
         'on_hand_bank': _money(snap['on_hand_bank']),
         'on_hand_commercial': _money(snap['on_hand_commercial']),

@@ -166,6 +166,10 @@ class ReconciliationTests(BusinessFixtures, TestCase):
         self.assertFalse(Payment.objects.exists())
         self.assertEqual(self.history([cash])['created'], 1)
         self.assertEqual(self.history([cash])['skipped'], 1)
+        other = self.active_project().entries.get(kind='receivable')
+        reuse = {**cash, 'entry': other.pk, 'reference': 'ＣＡＳＨ-１'}
+        self.request('finance', 'entries/history-preview/', {'items': [reuse]}, 409)
+        self.assertEqual(Payment.objects.count(), 1)
         self.assertEqual(finance.balance(e), 9975)
         self.request('finance', 'entries/history-preview/', {'items': [{**cash, 'amount': '26'}]}, 409)
 
@@ -1240,6 +1244,9 @@ class DataCheckTests(BusinessFixtures, TestCase):
         'unmatched-bills',
         'warranty-links',
         'deleted-open',
+        'duplicate-settlements',
+        'bom-links',
+        'unpriced-work',
     )
 
     def setUp(self):
@@ -1409,6 +1416,9 @@ class DataCheckTests(BusinessFixtures, TestCase):
                 'unmatched-bills': 1,
                 'warranty-links': 2,
                 'deleted-open': 7,
+                'duplicate-settlements': 0,
+                'bom-links': 1,
+                'unpriced-work': 0,
             },
         )
         body = self.checks().data
@@ -1556,7 +1566,7 @@ class DataCheckTests(BusinessFixtures, TestCase):
         )
         # In progress but never deleted.
         self.entry('未删除未结款项', amount='100')
-        self.assertEqual(self.counts(), dict.fromkeys(self.CATEGORIES, 0))
+        self.assertEqual(self.counts(), {**dict.fromkeys(self.CATEGORIES, 0), 'bom-links': 1})
 
     def test_bank_balance_drift_warranty_and_overmatched_bill_checks(self):
         d1 = self.today - timedelta(days=2)

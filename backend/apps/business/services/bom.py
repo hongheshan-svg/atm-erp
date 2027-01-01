@@ -90,7 +90,9 @@ def stale_stock_by_item(item_ids, days=STALE_STOCK_DAYS):
 
 def incoming(project, item_id):
     return (
-        PurchaseLine.objects.filter(purchase__project=project, purchase__is_deleted=False, item_id=item_id)
+        PurchaseLine.objects.filter(
+            service_task=None, purchase__project=project, purchase__is_deleted=False, item_id=item_id
+        )
         .exclude(purchase__status='cancelled')
         .aggregate(total=Sum(F('quantity') + F('replace_quantity') - F('received_quantity') - F('cancelled_quantity')))[
             'total'
@@ -117,7 +119,9 @@ def linked_incoming(bom_line, *, exclude_line=None):
 def open_purchases(queryset):
     """未收完的采购单号和状态，拼进拦截提示：工程师要知道是哪张单、该找采购处理什么。"""
     found = (
-        queryset.filter(purchase__is_deleted=False, quantity__gt=F('received_quantity') + F('cancelled_quantity'))
+        queryset.filter(
+            service_task=None, purchase__is_deleted=False, quantity__gt=F('received_quantity') + F('cancelled_quantity')
+        )
         .exclude(purchase__status='cancelled')
         .values_list('purchase__code', 'purchase__status')
         .distinct()
@@ -130,7 +134,9 @@ def open_purchases_by(queryset, field):
     """open_purchases 按 field（如 item_id、bom_line_id）分组的版本：{分组值: 同样拼好的单号与状态}，一次查询。"""
     found = {}
     for key, code, status in (
-        queryset.filter(purchase__is_deleted=False, quantity__gt=F('received_quantity') + F('cancelled_quantity'))
+        queryset.filter(
+            service_task=None, purchase__is_deleted=False, quantity__gt=F('received_quantity') + F('cancelled_quantity')
+        )
         .exclude(purchase__status='cancelled')
         .values_list(field, 'purchase__code', 'purchase__status')
         .distinct()
@@ -160,7 +166,9 @@ def incoming_by_item(project, item_ids):
     totals = dict.fromkeys(item_ids, ZERO)
     if totals:
         for row in (
-            PurchaseLine.objects.filter(purchase__project=project, purchase__is_deleted=False, item_id__in=list(totals))
+            PurchaseLine.objects.filter(
+                service_task=None, purchase__project=project, purchase__is_deleted=False, item_id__in=list(totals)
+            )
             .exclude(purchase__status='cancelled')
             .values('item_id')
             .annotate(
@@ -383,21 +391,26 @@ def claimed_by_others(project, item_id):
 def purchase_groups(queryset, *keys):
     """allocation 用的采购分组合计：按 (物料, BOM 行) 的在途、其中未批准部分、已收扣除退货、待检隔离与未到货承诺交期。"""
     remaining = F('quantity') + F('replace_quantity') - F('received_quantity') - F('cancelled_quantity')
-    return queryset.values(*keys, 'item_id', 'bom_line_id').annotate(
-        pending=Sum(remaining, filter=~Q(purchase__status='cancelled')),
-        unapproved=Sum(remaining, filter=Q(purchase__status__in=UNAPPROVED)),
-        received=Sum(F('received_quantity') - F('returned_quantity')),
-        quarantine=Sum('pending_quantity', filter=~Q(purchase__status='cancelled')),
-        promised_due=Max(
-            Coalesce('due_date', 'purchase__due_date'),
-            filter=~Q(purchase__status='cancelled')
-            & Q(
-                quantity__gt=F('received_quantity')
-                + F('cancelled_quantity')
-                + F('pending_quantity')
-                - F('replace_quantity')
+    # 售后备件的在途不能抵扣生产用料。实际库存和售后领退仍按原流水核算。
+    return (
+        queryset.filter(service_task=None)
+        .values(*keys, 'item_id', 'bom_line_id')
+        .annotate(
+            pending=Sum(remaining, filter=~Q(purchase__status='cancelled')),
+            unapproved=Sum(remaining, filter=Q(purchase__status__in=UNAPPROVED)),
+            received=Sum(F('received_quantity') - F('returned_quantity')),
+            quarantine=Sum('pending_quantity', filter=~Q(purchase__status='cancelled')),
+            promised_due=Max(
+                Coalesce('due_date', 'purchase__due_date'),
+                filter=~Q(purchase__status='cancelled')
+                & Q(
+                    quantity__gt=F('received_quantity')
+                    + F('cancelled_quantity')
+                    + F('pending_quantity')
+                    - F('replace_quantity')
+                ),
             ),
-        ),
+        )
     )
 
 

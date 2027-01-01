@@ -41,7 +41,9 @@ def reply_with_item(bot, user, number, stream, text, offered):
                 return False
             except Uncertain:
                 logger.warning('企业微信未确认组合卡片送达，不重复发送')
-            rows.update(sent_at=timezone.now())
+                rows.update(delivery_status='uncertain')
+                return True
+            rows.update(sent_at=timezone.now(), delivery_status='accepted')
             return True
     return False
 
@@ -52,16 +54,52 @@ def flush(bot, user=None):
 
 
 def _flush(bot, user):
-    rows = ChatItem.objects.filter(status=OPEN, sent_at=None).select_related('user').order_by('user', 'pk')
+    from . import desk
+
+    rows = (
+        ChatItem.objects.filter(status=OPEN, sent_at=None)
+        .exclude(delivery_status='uncertain')
+        .select_related('user')
+        .order_by('user', 'pk')
+    )
     rows = rows.filter(user=user) if user else rows.filter(user__is_active=True)
     count = {}
+    # 大量月结只推一张本人可翻页的待办卡。只回写本轮实际覆盖的版本。
+    batches = {}
+    for item in rows:
+        if item.kind in {'pm_monthly', 'monthly'}:
+            batches.setdefault(item.user_id, []).append(item)
+    grouped = set()
     for item in rows:
         person = item.user.wecom_userid.strip()
         if not person or count.get(person, 0) >= PER_PERSON:
             continue
         if not user and cache.get(f'wecom-bot:pause:{item.user_id}'):
             continue
-        if not current(item):
+        if item.pk in grouped or not current(item):
+            continue
+        batch = batches.get(item.user_id, []) if item.kind in {'pm_monthly', 'monthly'} else []
+        if len(batch) > PER_PERSON:
+            grouped.update(r.pk for r in batch)
+            payload = desk.inbox(item.user, notice='多笔月结已合并提醒，请逐项核对。')
+            candidates = {}
+            for r in batch:
+                candidates.setdefault(r.round, []).append(r.pk)
+            try:
+                bot.card(person, payload)
+                status = 'digest'
+            except NotSent:
+                status = 'retry'
+                count[person] = PER_PERSON
+                cache.set(f'wecom-bot:pause:{item.user_id}', True, PAUSE)
+            except Uncertain:
+                status = 'uncertain'
+            for version, ids in candidates.items():
+                ChatItem.objects.filter(pk__in=ids, round=version, status=OPEN, sent_at=None).update(
+                    delivery_status=status,
+                    sent_at=timezone.now() if status == 'digest' else None,
+                )
+            count[person] = count.get(person, 0) + 1
             continue
         count[person] = count.get(person, 0) + 1
         round = item.round
@@ -81,12 +119,14 @@ def _flush(bot, user):
         except NotSent as exc:
             # 本人还没打开过机器人时发不出去；等本人进来会补发。
             logger.info('卡片没有发出：%s', exc)
+            ChatItem.objects.filter(pk=item.pk, round=round).update(delivery_status='retry')
             count[person] = PER_PERSON
             cache.set(f'wecom-bot:pause:{item.user_id}', True, PAUSE)
             continue
         except Uncertain:
-            pass
-        ChatItem.objects.filter(pk=item.pk, round=round).update(sent_at=timezone.now())
+            ChatItem.objects.filter(pk=item.pk, round=round).update(delivery_status='uncertain')
+            continue
+        ChatItem.objects.filter(pk=item.pk, round=round).update(sent_at=timezone.now(), delivery_status='accepted')
         if count[person] >= PER_PERSON:
             cache.set(f'wecom-bot:pause:{item.user_id}', True, BREATH)
 
@@ -96,5 +136,5 @@ def resend(user):
     return (
         ChatItem.objects.filter(user=user, status=OPEN)
         .exclude(kind__in=INFO)
-        .update(sent_at=None, round=F('round') + 1)
+        .update(sent_at=None, delivery_status='', round=F('round') + 1)
     )

@@ -55,7 +55,9 @@ class AssistantSkillView(AssistantView):
 
     write_roles = ADMIN
 
-    def get(self, request):
+    def get(self, request, pk=None):
+        if pk is not None:
+            return self.http_method_not_allowed(request)
         return Response(skills.listing(request.user))
 
     def post(self, request, pk=None):

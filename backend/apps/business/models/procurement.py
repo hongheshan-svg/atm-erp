@@ -136,6 +136,7 @@ class PurchaseOrder(StatusFlow, BaseModel):
 
 
 class PurchaseLine(BaseModel):
+    service_task = models.ForeignKey('Task', models.PROTECT, null=True, blank=True, related_name='service_purchases')
     purchase = models.ForeignKey(PurchaseOrder, models.PROTECT, related_name='lines')
     item = models.ForeignKey('Item', models.PROTECT)
     bom_line = models.ForeignKey('BOMLine', models.PROTECT, null=True, blank=True)

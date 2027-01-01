@@ -172,7 +172,8 @@ class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
         path = 'reconciliations/supplier-monthly/'
         [row] = self.get('purchaser', path, {'month': month})['rows']
         data = {'supplier': self.supplier.pk, 'month': month, 'expected_snapshot': row['check_hash']}
-        self.post('purchaser', path + 'check/', data)
+        sent = self.post('purchaser', path + 'check/', data)
+        data['review_token'] = sent['review_token']
         # 采购员提交后待采购经理复核，尚未复核通过前仍不向供应商催票。
         self.assertEqual(self.chase(), [])
         self.post('purchase_manager', path + 'review/', data)

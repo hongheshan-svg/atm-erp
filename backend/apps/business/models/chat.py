@@ -95,6 +95,8 @@ class ChatItem(BaseModel):
     asked_at = models.DateTimeField(null=True, blank=True)
     # 为空表示卡片还没发出去；重发一次加一，企业微信不允许同一张卡片编号用两次。
     sent_at = models.DateTimeField(null=True, blank=True)
+    # 既有 sent_at 只表示系统处理过，不推断历史平台回执。
+    delivery_status = models.CharField(max_length=16, blank=True, default='')
     reminded = models.PositiveSmallIntegerField(default=0)
     round = models.PositiveIntegerField(default=0)
 

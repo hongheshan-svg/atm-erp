@@ -476,8 +476,9 @@ def process(actor, file_id, data, *, unattended=False):
                 raise Conflict(exc.message) from exc
             _conclude(actor, file, Status.REJECTED, exc.message, exc.flags)
         else:
+            resume = since
             since = since or timezone.now()
-            more = folder.flow == BANK and _post_bank(actor, file, post, since, asked)
+            more = folder.flow == BANK and _post_bank(actor, file, post, resume, asked)
         if not more and file.processed_at is None:
             file.processed_at = timezone.now()
             file.save(update_fields=['processed_at', 'updated_at'])
@@ -577,9 +578,10 @@ def _post_bank(actor, file, post, since, asked):
 
     开了自动入账的目录，以前的文件里没对上的也一起再试：客户、供应商或对账单可能是后来才补齐的。
     """
-    rows = waiting(
-        InboxEntry.objects.filter(bank__isnull=False, state__in=[State.OPEN, State.READY], updated_at__lt=since)
-    )
+    rows = waiting(InboxEntry.objects.filter(bank__isnull=False, state__in=[State.OPEN, State.READY]))
+    # 时间戳只用于续跑。首次处理在目录锁内按待办状态取数，同刻写入或时钟回拨也不能漏行。
+    if since is not None:
+        rows = rows.filter(updated_at__lt=since)
     rows = rows.filter(file__folder=file.folder) if file.folder.auto_post else rows.filter(file=file)
     first = Case(When(file=file, then=0), default=1, output_field=IntegerField())
     ctx, deadline = bank_suggest.Context(), time.monotonic() + BUDGET

@@ -926,6 +926,10 @@ class ContractUpdateTests(RevisionFixtures, TestCase):
             preview['changes_since_archive'],
             ['JG-001（A 版） 数量 4 → 0', '新增 JG-001B（B 版） 夹爪安装板 4 件，单价 12.00'],
         )
+        from apps.business.models import PurchaseContractVersion
+
+        archived = PurchaseContractVersion.objects.get(purchase=self.purchase)
+        PurchaseLine.objects.filter(pk=converted.pk).update(updated_at=archived.created_at)
         workbench = self.get('purchaser', 'workbench/')
         self.assertEqual([row['id'] for row in workbench['contract_updates']['results']], [self.purchase.pk])
         self.assertNotIn('contract_updates', self.get('warehouse', 'workbench/'))

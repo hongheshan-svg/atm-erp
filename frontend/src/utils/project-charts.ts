@@ -36,7 +36,8 @@ function dateAt(base: string, days: number) {
   return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
 }
 export function ganttRisk(project: Row, today: string) {
-  return num(project.task_overdue) > 0 || (project.status === 'active' && String(project.end) < today)
+  if (['closed', 'cancelled'].includes(project.status)) return false
+  return num(project.task_overdue) > 0 || (['active', 'delivering'].includes(project.status) && !!project.end && String(project.end) < today)
 }
 
 // 多项目排期：每个项目一条从开始到交期的横条，已完成比例画深色段，剩余画浅色段；逾期或超期项目用红色系。

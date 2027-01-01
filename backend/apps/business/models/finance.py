@@ -158,6 +158,8 @@ class SupplierStatement(LedgerModel):
     paid_outside = money()
     # 分批对账按采购单保存收退货和外部付款快照。空字典沿用旧版整月核对。
     order_checks = models.JSONField(default=dict, blank=True)
+    # 前批已复核的 PO → [原始快照、批准该行的月结单 ID]。本批退回不撤销前批。
+    prior_checks = models.JSONField(default=dict, blank=True)
     # 对账确认、当时还没开票的金额，即供应商应开票金额；为空表示旧版本登记。
     uninvoiced = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     reason = models.CharField(max_length=500)
@@ -239,6 +241,7 @@ class BankMatch(ImmutableLedger):
     company_expense = models.ForeignKey(
         'CompanyExpense', models.PROTECT, null=True, blank=True, related_name='bank_matches'
     )
+    bill = models.ForeignKey('AcceptanceBill', models.PROTECT, null=True, blank=True, related_name='bank_redemptions')
     non_operating_kind = models.CharField(max_length=30, choices=NonOperatingKind.choices, blank=True, default='')
     # 工资表的哪一部分：空为实发工资代发；社保、公积金、个税按单位加个人合计代缴。
     payroll_part = models.CharField(max_length=20, choices=PayrollPart.choices, blank=True, default='')
@@ -256,26 +259,41 @@ class BankMatch(ImmutableLedger):
             models.CheckConstraint(
                 condition=(
                     Q(
+                        bill__isnull=True,
                         payment__isnull=False,
                         payroll_period__isnull=True,
                         company_expense__isnull=True,
                         non_operating_kind='',
                     )
                     | Q(
+                        bill__isnull=True,
                         payment__isnull=True,
                         payroll_period__isnull=False,
                         company_expense__isnull=True,
                         non_operating_kind='',
                     )
                     | Q(
+                        bill__isnull=True,
                         payment__isnull=True,
                         payroll_period__isnull=True,
                         company_expense__isnull=False,
                         non_operating_kind='',
                     )
                     | (
-                        Q(payment__isnull=True, payroll_period__isnull=True, company_expense__isnull=True)
+                        Q(
+                            bill__isnull=True,
+                            payment__isnull=True,
+                            payroll_period__isnull=True,
+                            company_expense__isnull=True,
+                        )
                         & ~Q(non_operating_kind='')
+                    )
+                    | Q(
+                        bill__isnull=False,
+                        payment__isnull=True,
+                        payroll_period__isnull=True,
+                        company_expense__isnull=True,
+                        non_operating_kind='',
                     )
                 ),
                 name='lean_bank_match_one_target',
@@ -321,6 +339,7 @@ class AcceptanceBill(LedgerModel):
 
     bill_type = models.CharField(max_length=30, choices=BillType.choices)
     direction = models.CharField(max_length=10, choices=Direction.choices)
+    endorsed_from = models.ForeignKey('self', models.PROTECT, null=True, blank=True, related_name='endorsements')
     bill_no = models.CharField(max_length=64)
     sub_range = models.CharField(max_length=35, blank=True, default='')
     amount = money()

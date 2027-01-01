@@ -255,6 +255,17 @@ def _plan(rows, project=None):
         {r[1] for r in rows if r[1]}
     )
     claimed, added, authorized = Counter(), Counter(), Counter()
+    # 同一现金原凭证跨项目或跨应付重复出现，不能自动拆成多笔新收付。
+    refs = {_name(ref) for _, bid, _, _, _, ref in rows if not bid}
+    occupied = {}
+    if refs:
+        for owner, ref in (
+            Payment.objects.filter(reversal_of=None, reversal=None, method='cash')
+            .exclude(reference='')
+            .values_list('entry_id', 'reference')
+        ):
+            if _name(ref) in refs:
+                occupied.setdefault(_name(ref), set()).add(owner)
     evidence = set()
     plan = []
     for idx, (eid, bid, amount, rid, date, ref) in enumerate(rows, 1):
@@ -300,6 +311,9 @@ def _plan(rows, project=None):
                     raise Conflict(f'{label}分配总额超过银行待认领余额。')
         else:
             # 非银行历史现金必须有原始凭据，绝不把银行流水再次作为现金补录。
+            if not _name(ref) or occupied.get(_name(ref), set()) - {eid}:
+                raise Conflict(f'{label}历史现金凭证为空或已用于其他款项，请核对原始凭证，不能重复登记。')
+            occupied.setdefault(_name(ref), set()).add(eid)
             prior = Payment.objects.filter(entry=e, reversal_of=None, reversal=None)
             # 相同票据换大小写、全半角或空格仍为同一凭证。
             prior_ids = [p.pk for p in prior.only('pk', 'reference') if _name(p.reference) == _name(ref)]

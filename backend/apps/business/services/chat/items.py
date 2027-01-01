@@ -81,6 +81,7 @@ def offer(user, kind, key, title, detail='', *, buttons=CONFIRM, payload=None, l
     row.kind, row.title, row.detail, row.link = kind, title, detail, link
     row.buttons, row.payload = [list(button) for button in buttons], payload or {}
     row.status, row.result, row.sent_at, row.asking, row.reminded = OPEN, '', None, '', 0
+    row.delivery_status = ''
     row.round += 1
     row = save(row, user)
     pending = _reply_items.get()
@@ -444,6 +445,8 @@ def press(user, item_id, button, *, words='', round=None):
         if not kind or (kind.visible and not kind.visible(user, item)):
             return None, '这张卡片已不在你的权限范围内。', True
         if item.kind in {
+            'monthly',
+            'pm_monthly',
             'purchase',
             'draft',
             'hr',

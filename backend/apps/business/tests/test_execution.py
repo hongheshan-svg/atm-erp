@@ -877,6 +877,28 @@ class ExecutionTests(ExecutionFixtures, TestCase):
         self.deliver(project)
         self.assertEqual(project.deliveries.count(), 2)
 
+    def test_zero_rate_correction_keeps_net_hours_and_rejects_replay(self):
+        from django.utils import timezone
+
+        from apps.business.services import reports
+
+        project = self.active_project()
+        person = self.users['member']
+        User.objects.filter(pk=person.pk).update(hourly_cost=0)
+        entry_id = self.time(self.task(project), '3')['id']
+        original = TimeEntry.objects.get(pk=entry_id)
+        path = f'time/{entry_id}/amend/'
+        data = {'hours': '3', 'date': str(original.date), 'reason': '核对原标准', 'verified_hourly_cost': '50'}
+        self.assertIn('labor_rate', [r['key'] for r in reports.data_health(timezone.localdate())['issues']])
+        self.post('manager', path, data, status=403)
+        self.post('admin', path, data, status=409)
+        User.objects.filter(pk=person.pk).update(hourly_cost=50)
+        self.post('admin', path, data)
+        self.post('admin', path, data, status=409)
+        self.assertEqual(sum(TimeEntry.objects.values_list('hours', flat=True)), 3)
+        self.assertEqual(sum(TimeEntry.objects.values_list('cost', flat=True)), 150)
+        self.assertNotIn('labor_rate', [r['key'] for r in reports.data_health(timezone.localdate())['issues']])
+
     def test_time_amend_keeps_original_rate_and_rejects_repeat(self):
         project = self.active_project()
         task = self.task(project)
@@ -2311,3 +2333,101 @@ class ProjectAttentionTests(ExecutionFixtures, TestCase):
         outsider_pm = User.objects.create_user(username='pm_outside', password='x', role='manager')
         self.attention(project, client=self.client_for(outsider_pm), status=404)
         self.attention(project, 'sales_manager', status=403)
+
+
+class HistoryTraceTests(ExecutionFixtures, TestCase):
+    def setUp(self):
+        self.setup_execution()
+
+    def test_trace_exact_unit_and_legacy_delivery_without_extra_posting(self):
+        project = self.ready_project()
+        po = self.purchase(project, '2')
+        line = po.lines.get()
+        po.lines.update(bom_line=None)
+        path = f'purchases/{po.pk}/trace-links/'
+        original = (Entry.objects.count(), StockMove.objects.count())
+        self.get('warehouse', path, status=403)
+        unit = self.get('manager', path)['lines'][0]['units'][0]['id']
+        link = {'line': line.pk, 'bom_line': unit, 'reason': '凭原图确认'}
+        self.post('manager', path, {**link, 'bom_line': unit + 1}, status=409)
+        self.post('manager', path, link)
+        self.post('manager', path, link, status=409)
+        line.refresh_from_db()
+        self.assertEqual(line.bom_line_id, unit)
+        history = f'projects/{project.pk}/carry_delivery/'
+        data = {
+            'quantity': 1,
+            'shipped_date': '2025-09-01',
+            'accepted_date': '2025-10-01',
+            'warranty_until': '2027-10-01',
+            'historical_reference': 'FH-25',
+            'serial_numbers': 'SN-1',
+            'reason': '原验收单',
+        }
+        self.post('manager', history, data, status=403)
+        self.post('admin', history, data)
+        self.post('admin', history, {**data, 'historical_reference': 'ＦＨ-25'}, status=409)
+        delivery = project.deliveries.get()
+        task = self.post(
+            'manager',
+            f'projects/{project.pk}/service/',
+            {'delivery': delivery.pk, 'date': TODAY, 'title': '质保换件', 'assignee': self.users['member'].pk},
+        )['id']
+        detail = self.get('manager', f'projects/{project.pk}/')
+        self.assertEqual(
+            [
+                detail[k]
+                for k in ('shipped_units', 'accepted_units', 'engineering_done', 'engineering_total', 'service_open')
+            ],
+            [1, 1, 3, 3, 1],
+        )
+        self.assertEqual((Entry.objects.count(), StockMove.objects.count()), original)
+        spare = self.purchase(project, '1', over_bom_reason='售后')
+        spare.lines.update(bom_line=None)
+        path = f'purchases/{spare.pk}/trace-links/'
+        self.post('manager', path, {'line': spare.lines.get().pk, 'service_task': task, 'reason': '保内更换'})
+        self.assertEqual(spare.lines.get().service_task_id, task)
+        ledger = self.get('manager', 'deliveries/ledger/', {'search': 'FH-25'})['results']
+        self.assertEqual(len(ledger), 1)
+        self.assertEqual((ledger[0]['service_lines'], ledger[0]['service_count']), (1, 1))
+        self.post('manager', f'tasks/{task}/cancel/', {'reason': '取消已有采购的售后'}, status=409)
+        from apps.business.services import bom, finance
+
+        self.assertEqual(bom.incoming(project, self.item.pk), 2)
+        self.assertEqual(finance.cost(project)['service_materials'], '0.00')
+        self.post(
+            'admin', 'stocks/opening/', {'item': self.item.pk, 'quantity': '2', 'unit_cost': '85', 'reason': '历史库存'}
+        )
+        self.post(
+            'warehouse',
+            'stocks/issue/',
+            {
+                'project': project.pk,
+                'stock': Stock.objects.get().pk,
+                'task': task,
+                'quantity': '1',
+                'reason': '售后换件',
+            },
+        )
+        self.assertEqual(finance.cost(project)['service_materials'], '85.00')
+        self.assertEqual(bom.issued(project, self.item.pk), 0)
+
+    def test_existing_batch_keeps_identity_and_balance(self):
+        p = self.active_project(equipment=2)
+        delivery = Delivery.objects.create(
+            project=p, code='LH025', quantity=1, shipped_date='2025-01-01', accepted_date='2025-02-01'
+        )
+        data = {
+            'delivery': delivery.pk,
+            'quantity': 1,
+            'shipped_date': '2025-01-01',
+            'accepted_date': '2025-02-01',
+            'warranty_until': '2027-01-01',
+            'historical_reference': 'YS-25',
+            'reason': '补历史质保',
+        }
+        url = f'projects/{p.pk}/carry_delivery/'
+        self.post('admin', url, data)
+        self.post('admin', url, data, status=409)
+        self.assertEqual(p.deliveries.get().pk, delivery.pk)
+        self.assertEqual(p.deliveries.get().historical_reference, 'YS-25')
