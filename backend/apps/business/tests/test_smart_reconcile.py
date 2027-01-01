@@ -18,11 +18,13 @@ from apps.business.models import (
 from apps.business.services import bank_suggest, banking, bills
 from apps.core import ai
 
-from .test_commercial_chain import TODAY, BusinessFixtures
+from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
 
 
 class SmartReconcileTests(BusinessFixtures, TestCase):
     def setUp(self):
+        # 收货和流水使用同一个业务日，避免测试随执行日期变成先付款后收货。
+        self.enterContext(freeze_today(TODAY))
         self.setup_business()
         self.project = self.active_project()
 
@@ -181,15 +183,34 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         self.assertEqual(bills.remaining(bl_next), Decimal('0.00'))
         self.assertEqual(Payment.objects.filter(entry=e_bill).count(), 1)
 
+    def test_joint_payment_before_receipt_is_never_auto_booked(self):
+        self._confirmed_payable(self.project)
+        self._bank(
+            date=date.fromisoformat(TODAY) - timedelta(days=1),
+            counterparty=self.supplier.name,
+            amount=Decimal('-200.00'),
+        )
+        self._bill(direction=AcceptanceBill.Direction.OUT, counterparty=self.supplier.name, amount=Decimal('300.00'))
+        combo = self.get('finance', 'smart-reconcile/overview/')['combos']
+        self.assertEqual(combo['ready_count'], 0)
+        self.assertIn('早于首次有效收货', combo['doubt'][0]['doubt'])
+        self.assertEqual(self.post('finance', 'smart-reconcile/apply-combos/', {})['count'], 0)
+        self.assertFalse(Payment.objects.exists())
+
     def test_layer1_joint_bank_and_bill_combo_for_receivable_and_payable(self):
         # 1) 销售应收：应收 10800 = 银行转入 4800 + 银承收票 6000（避免与默认 10000 合同款重额）
         e_sale = self._receivable(self.project, '设备发货款', '10800.00')
-        b_in = self._bank(counterparty=self.customer.name, amount=Decimal('4800.00'), reason='现金部分')
+        b_in = self._bank(
+            date=date.fromisoformat(TODAY) - timedelta(days=3),
+            counterparty=self.customer.name,
+            amount=Decimal('4800.00'),
+            reason='现金部分',
+        )
         bl_in = self._bill(
             direction=AcceptanceBill.Direction.IN,
             counterparty=self.customer.name,
             amount=Decimal('6000.00'),
-            trade_date=date.fromisoformat(TODAY) + timedelta(days=3),
+            trade_date=date.fromisoformat(TODAY),
         )
 
         # 2) 采购应付：两张已确认对账单 500 + 300 = 800；银行付出 350 + 银承付票 450

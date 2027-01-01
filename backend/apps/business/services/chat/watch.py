@@ -17,7 +17,20 @@ from .. import approval_flows, boss_approval, buy_kinds, expenses, hr, supply, w
 from ..autopilot import runner
 from ..autopilot.base import reason_of
 from ..task_supervision import supervisor_id
-from . import approvals, awards, costs, nodes, payments, punches, reminders, reports, shipping, slips, stocktakes
+from . import (
+    approvals,
+    awards,
+    briefing,
+    costs,
+    nodes,
+    payments,
+    punches,
+    reminders,
+    reports,
+    shipping,
+    slips,
+    stocktakes,
+)
 from .actions import my_tasks, name_of, stamp
 from .items import offer, tidy
 
@@ -68,6 +81,7 @@ def run_for(person):
         nodes.ready,
         nodes.morning,
         costs.ready,
+        briefing.ready,
         payments.ready,
         reports.due,
         reminders.ready,

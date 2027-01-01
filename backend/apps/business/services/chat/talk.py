@@ -41,7 +41,7 @@ from .items import CONFIRM, OPEN, offer
 
 KINDS = (
     'query', 'howto', 'record', 'done', 'leave', 'issue', 'return', 'report', 'ship', 'slip', 'due', 'stocktake', 'quote',
-    'card', 'open', 'remind', 'do', 'why', 'undo', 'reconcile', 'ai_reconcile', 'other',
+    'card', 'open', 'remind', 'do', 'why', 'risk', 'undo', 'reconcile', 'ai_reconcile', 'other',
 )  # fmt: skip
 # 这几样可以从前面几句话里接过来；数量、日期一定要这一句说的。
 CARRIED = ('project', 'task', 'item', 'place')
@@ -59,6 +59,7 @@ RULES = (
     'card 要处理、批准或不同意某张等他办的单据；open 要打开或进入某个项目、页面；remind 要到时候提醒他做某件事；'
     'do 要在系统里新建、修改、作废、核销某张单据或资料，上面各类都不合适时用，例如改计划日期、下采购单、结项、登记费用、改客户资料；'
     'why 问某个项目或某张单据为什么办不了、卡在哪一步、还差什么（问一般规定的用 howto）；'
+    'risk 只读查项目交期、缺料、成本、售后综合风险或核查 PO 是否付过、付款证据。多个 PO 放同一条，保留原话全部编号，不生成金额和结论；'
     'undo 发货、验收登记错了要撤销（只改发货日期的用 do）；'
     'reconcile 自动匹配或一键核销确定的银行流水、承兑汇票及流水加承兑联合结算（问规则或怎么操作的用 howto，单条认领或撤销的用 do）；'
     'ai_reconcile 用 AI 智能对账分析规则未命中的银行流水或承兑汇票（识别代付、简称、摘要语义、承兑背书与部分收付款拆分；问怎么用的用 howto）；'
@@ -93,6 +94,8 @@ SCHEMA = _object(
     },
 )
 HELP = (
+    (MANAGERS, '**项目风险**：发“项目风险”或“A2601 项目体检”，查缺料、交期、成本和售后'),
+    (FINANCE, '**付款风险**：发“付款风险”或“核对付款 PO26010101 PO26010102”，查应付、收票和流水'),
     (ALL_ROLES, '**记工时**：今天 A 项目接线 5 小时'),
     (ALL_ROLES, '**报完工**：A 项目的机械装配做完了，护罩松动改好了'),
     (PRODUCTION_MANAGERS, '**派任务、记整改**：让小王明天去 A 项目换传感器'),
@@ -171,6 +174,7 @@ def listen(user, words, before=()):
     """返回要回给本人的话；需要确认的另外建卡片。"""
     from . import (
         batch,
+        briefing,
         customers,
         diagnose,
         files_ops,
@@ -188,6 +192,9 @@ def listen(user, words, before=()):
     if new:
         return customers.propose(user, new[1])
     # 说得明白的不用经过 AI：批量批、撤销、自动/AI 对账、假期工资条与审批进度、查状态、文件直传、财务/销售/高频与长尾业务卡片、全单据直查。
+    risk = briefing.spoken(user, words)
+    if risk:
+        return briefing.RiskReply(risk)
     direct = (
         batch.spoken(user, words)
         or fixes.spoken(user, words)
@@ -226,6 +233,9 @@ def listen(user, words, before=()):
     except ai.AIError as exc:
         raise ValidationError(exc.message) from exc
     user = ask_data.current_reader(user)
+    # 只读风险问题不与模型提出的写入意图混办，不从历史套用单号。
+    if any(row['kind'] == 'risk' for row in rows):
+        return briefing.RiskReply(briefing.spoken(user, words, classified=True))
     from . import dues, quotes, reminders, shipping, slips, stocktakes
 
     said, past = _plain(words), _plain('\n'.join(before))

@@ -108,9 +108,11 @@ class InboxFixtures(BusinessFixtures):
 
     def settled_order(self, amount, *, confirmed=True):
         """已收货的采购单；confirmed 时付款对账单也已确认。"""
-        purchase = self.purchase(self.project, qty='1', price=amount)
-        lines = [{'line': purchase.lines.get().pk, 'quantity': '1'}]
-        self.post('warehouse', f'purchases/{purchase.pk}/receive/', {'lines': lines})
+        # 这些入账用例导入 9 月初的流水，普通结算须有此前的收货依据。
+        with freeze_today('2026-08-31'):
+            purchase = self.purchase(self.project, qty='1', price=amount)
+            lines = [{'line': purchase.lines.get().pk, 'quantity': '1'}]
+            self.post('warehouse', f'purchases/{purchase.pk}/receive/', {'lines': lines})
         if confirmed:
             self.reconciliation_data(purchase.entry)
         return purchase
@@ -196,6 +198,14 @@ class InboxBankTests(InboxFixtures, TestCase):
             done = self.act(file, data={'post': True})
             self.assertEqual((done['posted'], done['ready'], done['waiting']), (1, 0, 0))
         self.assertEqual(Payment.objects.count(), 1)
+
+    def test_earlier_transfer_is_kept_for_review_without_booking(self):
+        order = self.settled_order('500')
+        result = self.put(self.folder(auto=True), bank_file([('2026-08-30', '-500', '供应商')]))
+        self.assertEqual((result['posted'], result['waiting']), (0, 1))
+        self.assertIn('早于首次有效收货', self.entries()[0]['note'])
+        self.assertEqual(finance.balance(order.entry), 500)
+        self.assertFalse(Payment.objects.exists())
 
     def test_auto_posting_covers_income_and_one_transfer_for_several_orders(self):
         orders = [self.settled_order(amount) for amount in ('120', '230', '310')]

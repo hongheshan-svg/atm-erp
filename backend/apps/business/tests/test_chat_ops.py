@@ -72,6 +72,96 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         )
         return po, line
 
+    def test_po_evidence_across_projects_never_books_or_leaks(self):
+        first, _ = self._approved_po()
+        second = self.order(self.active_project(), code='PO20260002')
+        PurchaseOrder.objects.filter(pk__in=[first.pk, second.pk]).update(source_po='PO20260001')
+        entry = Entry.objects.create(
+            project=self.project,
+            purchase=first,
+            kind='payable',
+            title='测试采购款',
+            amount=Decimal('500.00'),
+            due_date=self.today(),
+        )
+        bank = BankRecord.objects.create(
+            date=self.today(),
+            account='622200010001',
+            reference='TEST-1',
+            counterparty=self.supplier.name,
+            amount=Decimal('-500.00'),
+            reason='货款',
+        )
+        query = '核对付款 PO20260001 PO20260002 PO999999'
+        reply = self.say('finance', query)
+        self.assertIn(first.code, reply)
+        self.assertIn(second.code, reply)
+        self.assertIn(f'#{bank.pk}', reply)
+        self.assertIn('未找到或不可见 PO999999', reply)
+        self.assertIn('勿重复付款', reply)
+        self.assertIn(first.code, self.say('finance', '付款风险'))
+        Entry.objects.create(
+            project=second.project,
+            purchase=second,
+            kind='payable',
+            title='另一笔同额款',
+            amount=Decimal('500.00'),
+            due_date=self.today(),
+        )
+        finance = self.users['finance']
+        page = desk.navigate(finance, '', 'payment_risks')
+        self.assertIn(first.code, page['sub_title_text'])
+        self.assertIn('勿重复付款', page['sub_title_text'])
+        following = next(b['key'] for b in page['button_list'] if b['text'] == '下一页')
+        self.assertIn(second.code, desk.navigate(finance, '', following)['sub_title_text'])
+        self.assertNotIn(second.code, str(desk.navigate(self.users['warehouse'], '', following)))
+        self.assertIn('无权', self.say('warehouse', query))
+        trace = self.say('warehouse', '联查 PO20260001')
+        self.assertIn('未关联 BOM', trace)
+        self.assertNotIn('500.00', trace)
+        self.assertNotIn('同额', trace)
+        self.assertNotIn(first.code, self.say('member', '联查 PO20260001'))
+        Project.objects.filter(pk=second.project_id).update(manager=self.users['general_manager'])
+        second.project.members.remove(self.users['manager'])
+        scoped = self.say('manager', '联查 PO20260001')
+        self.assertIn(first.code, scoped)
+        self.assertNotIn(second.code, scoped)
+        self.assertFalse(Payment.objects.filter(entry=entry).exists())
+        self.assertFalse(BankMatch.objects.exists())
+
+    def test_project_risk_cards_refresh_and_obey_scope(self):
+        from datetime import datetime
+        from unittest.mock import patch
+
+        from apps.business.services.chat import briefing
+
+        manager = self.users['manager']
+        Project.objects.filter(pk=self.project.pk).update(manager=manager, code='A2612', due_date=self.today(-1))
+        self.shortage(self.project)
+        self.task('现场整改', role='member', kind='service')
+        Delivery.objects.create(
+            code='DL-TEST', project=self.project, quantity=1, shipped_date=self.today(-50), warranty_until=self.today(6)
+        )
+        result = self.say('manager', 'A2612 项目体检')
+        for term in ['缺料', '交期', '售后', '质保']:
+            self.assertIn(term, result)
+        self.assertNotIn('A2612', self.say('manager', 'A261 项目体检'))
+        self.assertIn('无权', self.say('member', 'A2612 项目体检'))
+        self.assertIn('风险检查', str(desk.quick(manager)))
+        self.assertIn('A2612', str(desk.navigate(manager, '', 'project_risks')))
+        self.assertNotIn('A2612', str(desk.navigate(self.users['member'], '', 'project_risks')))
+        self.enable('project', 'manager')
+        now = datetime(2026, 12, 21, 10)
+        with patch('apps.business.services.chat.briefing.timezone.localdate', return_value=now.date()):
+            briefing.ready(manager, now)
+            briefing.ready(manager, now)
+            notice = self.pending('manager', kind='project_risk')
+            self.assertTrue(items.current(notice))
+            Project.objects.filter(pk=self.project.pk).update(manager=self.users['general_manager'])
+            self.project.members.remove(manager)
+            self.assertNotIn('A2612', self.say('manager', '项目风险'))
+            self.assertFalse(items.current(notice))
+
     def test_role_based_home_and_quick_menu_keep_two_column_layout(self):
         for role_name, user in self.users.items():
             home = desk.home(user)

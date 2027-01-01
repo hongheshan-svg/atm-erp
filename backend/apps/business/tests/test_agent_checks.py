@@ -114,6 +114,18 @@ class FinanceAgentTests(AgentFixtures, TestCase):
         self.assertIn(('缺口', '¥400.00'), gap.facts)
         BankAccount.objects.update(opening_balance='100000')
         self.assertNotIn(('cash_gap', self.week), self.collect('finance', 'finance'))
+        bank = BankRecord.objects.create(
+            amount='-500',
+            date=self.ago(2),
+            account='A',
+            reference='POSSIBLE',
+            counterparty=self.supplier.name,
+            reason='历史货款',
+        )
+        risk = self.collect('finance', 'finance')[('payable_due', f'supplier:{self.supplier.pk}')]
+        self.assertIn('勿重复付款', risk.reason)
+        self.assertIn(f'#{bank.pk}', str(risk.facts))
+        self.assertTrue(risk.urgent)
 
     def test_old_unclaimed_bank_lines_missing_invoices_and_differences(self):
         def bank(reference, days, amount='300'):

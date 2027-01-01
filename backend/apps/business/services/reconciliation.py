@@ -1,6 +1,7 @@
 """Settlement evidence is a snapshot of existing facts, never a second balance ledger."""
 
 import json
+from collections import defaultdict
 from decimal import Decimal
 
 from django.core.serializers.json import DjangoJSONEncoder
@@ -204,8 +205,10 @@ def active_settlements(entries):
     # 每笔应付只采用一份仍有效的结算依据。已发生的核销、冲销和旧凭证全部保留。
     rows = Reconciliation.objects.filter(entry_id__in=entries, status='confirmed', kind='settlement')
     result = {}
-    for row in with_snapshot_sources(rows.order_by('pk')):
-        if row.entry_id not in result and row.approved_amount > used(row) and current(row):
+    candidates = [row for row in with_snapshot_sources(rows.order_by('pk')) if row.approved_amount > used(row)]
+    issues = settlement_issues(candidates)
+    for row in candidates:
+        if row.pk not in issues and row.entry_id not in result and current(row):
             result[row.entry_id] = row
     return result
 
@@ -238,6 +241,31 @@ def require_purchasing_check(purchase, month):
         raise Conflict(
             '该采购单账期为月结：请采购先在「采购 → 供应商月度对账」完成对账，再由财务在该供应商明细里「确认月度对账」后付款。'
         )
+
+
+def settlement_issues(statements):
+    """按供应商、月份、类别合查。仅在本次读取内复用，付款时仍须在锁内重验。"""
+    from . import monthly
+
+    groups = defaultdict(list)
+    for st in statements:
+        if st.kind == 'settlement' and st.entry.purchase_id:
+            po = st.entry.purchase
+            groups[po.supplier_id, st.settlement_month, po.kind].append(st)
+    issues = {}
+    for (supplier, month, kind), group in groups.items():
+        if month:
+            state = monthly.statement_of(supplier, month, kind, visible={st.entry.purchase_id for st in group})
+        for st in group:
+            po = st.entry.purchase
+            try:
+                if month:
+                    monthly.validate_checked(state, month, kind, {po.pk})
+                else:
+                    require_purchasing_check(po, month)
+            except Conflict as exc:
+                issues[st.pk] = f'{po.code} · {exc.detail}'
+    return issues
 
 
 def create(actor, key, data, *, prepared=None, from_monthly=None):
@@ -563,6 +591,8 @@ def authorize_payment(entry, data, amount, refund):
     if (statement.kind == 'refund') != refund:
         raise Conflict('对账类型与收付款方向不一致。')
     if entry.purchase_id and statement.kind == 'settlement':
+        # 财务确认后，采购仍可能撤回重对。所有付款入口在项目和应付锁内重新核对这一张 PO。
+        require_purchasing_check(entry.purchase, statement.settlement_month)
         active = active_settlements([entry.pk]).get(entry.pk)
         if active and active != statement:
             raise Conflict(f'该应付已有有效结算依据 {active.code}，请使用原依据办理。')

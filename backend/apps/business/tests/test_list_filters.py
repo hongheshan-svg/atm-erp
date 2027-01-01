@@ -18,10 +18,10 @@ from apps.business.models import (
     Task,
     TimeEntry,
 )
-from apps.business.services import banking, finance, reconciliation
+from apps.business.services import banking, finance
 from apps.business.services.bank_suggest import normalize
 
-from .test_commercial_chain import TODAY, BusinessFixtures
+from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
 
 
 class ListFilterTests(BusinessFixtures, TestCase):
@@ -340,22 +340,40 @@ class BankSuggestionTests(BusinessFixtures, TestCase):
         self.assertEqual(self.post('finance', 'bank-records/confirm-suggestions/', {'ids': [bank_id]})['count'], 1)
         self.assertEqual(finance.balance(purchase.entry), 0)
 
-    def statement(self, amount, project=None, month=''):
-        """一张已收货、已确认付款对账单的采购单；month 模拟月结生成的对账单。"""
-        purchase = self.purchase(project or self.project, qty='1', price=amount)
-        self.post(
-            'warehouse',
-            f'purchases/{purchase.pk}/receive/',
-            {'lines': [{'line': purchase.lines.get().pk, 'quantity': '1'}], 'reason': '收货核对'},
-        )
-        pk = self.reconciliation_data(purchase.entry)['reconciliation']
-        if month:
-            record = Reconciliation.objects.get(pk=pk)
-            record.settlement_month = month
-            facts = reconciliation.snapshot(record)
-            Reconciliation.objects.filter(pk=pk).update(settlement_month=month, snapshot=facts)
-        purchase.statement = pk
+    def received_order(self, amount, day, project=None):
+        with freeze_today(day):
+            purchase = self.purchase(project or self.project, qty='1', price=amount)
+            self.post(
+                'warehouse',
+                f'purchases/{purchase.pk}/receive/',
+                {'lines': [{'line': purchase.lines.get().pk, 'quantity': '1'}], 'reason': '收货核对'},
+            )
         return purchase
+
+    def statement(self, amount, project=None):
+        purchase = self.received_order(amount, TODAY, project)
+        purchase.statement = self.reconciliation_data(purchase.entry)['reconciliation']
+        return purchase
+
+    def monthly_orders(self, month, *amounts):
+        # 使用真实的采购复核和财务确认，单独填月份不能证明当月已复核。
+        orders = [self.received_order(amount, month + '-01') for amount in amounts]
+        path = 'reconciliations/supplier-monthly/'
+        params = {'supplier': self.supplier.pk, 'month': month}
+        self.check_month(month)
+        report = self.get('finance', path, params)
+        self.post(
+            'finance',
+            path,
+            {
+                **params,
+                'expected_snapshot': report['snapshot_hash'],
+                'counterparty_balance': report['totals']['closing'],
+            },
+        )
+        for order in orders:
+            order.statement = Reconciliation.objects.get(entry=order.entry, settlement_month=month).pk
+        return orders
 
     def suggestion(self, amount, counterparty='供应商有限公司', **extra):
         bank_id = self.bank(amount, counterparty, **extra)
@@ -400,8 +418,8 @@ class BankSuggestionTests(BusinessFixtures, TestCase):
         self.assertEqual([finance.balance(order.entry) for order in orders], [0, 0, 0])
 
     def test_one_month_total_is_found_among_other_months(self):
-        august = [self.statement(amount, month='2026-08') for amount in ('100', '250')]
-        self.statement('900', month='2026-09')
+        august = self.monthly_orders('2026-08', '100', '250')
+        self.monthly_orders('2026-09', '900')
         _, found = self.suggestion('-350')
         self.assertEqual((self.planned(found), found['sure']), ({order.statement for order in august}, True))
         self.assertIn('2026-08 月结合计', found['basis'])
@@ -422,9 +440,8 @@ class BankSuggestionTests(BusinessFixtures, TestCase):
         self.assertIn(second.code, self.suggestion('-200', reason=f'货款 {second.code}')[1]['label'])
 
     def test_single_statement_equal_to_a_month_total_needs_a_person(self):
-        single = self.statement('350', month='2026-07')
-        for amount in ('100', '250'):
-            self.statement(amount, month='2026-08')
+        [single] = self.monthly_orders('2026-07', '350')
+        self.monthly_orders('2026-08', '100', '250')
         bank_id, found = self.suggestion('-350')
         self.assertEqual((self.planned(found), found['sure']), ({single.statement}, False))
         self.assertIn('2026-08 月结合计', found['doubt'])
