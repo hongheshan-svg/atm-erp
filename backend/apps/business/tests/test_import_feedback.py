@@ -365,7 +365,7 @@ class ImportFeedbackTests(BusinessFixtures, TestCase):
         old = self.upload(path, headers[:-1], [['旧版供应商', '供应商'] + [''] * (len(headers) - 3)], role='admin')
         self.assertFalse(old.data['can_import'], old.data)
         self.assertIsNone(old.data['recognized'])
-        self.assertEqual(set(old.data['rows'][0]['fields']), set(SUPPLIER_DETAILS))
+        self.assertEqual(set(old.data['errors'][0]['fields']), set(SUPPLIER_DETAILS))
         row = {
             '往来单位': '双用途导出核对',
             '类型': '客户及供应商',

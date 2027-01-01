@@ -41,6 +41,7 @@ from apps.business.services.chat import approvals, desk, items, outgoing, report
 from apps.core.models import Company
 
 from .test_chat import ChatFixtures
+from .test_commercial_chain import SUPPLIER_DETAILS
 
 
 class WeComPhase1OpsTests(ChatFixtures, TestCase):
@@ -672,7 +673,14 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         created_item.refresh_from_db()
         self.assertEqual(created_item.safety_stock, Decimal('15'))
 
-        self.say('purchaser', f'把 {self.supplier.name} 的联系人改成 赵工 13900139000')
+        request = f'把 {self.supplier.name} 的联系人改成 赵工 13900139000'
+        self.assertIn('邮箱', self.say('purchaser', request))
+        self.supplier.refresh_from_db()
+        self.assertNotEqual(self.supplier.contact, '赵工')
+        self.supplier.email = SUPPLIER_DETAILS['email']
+        self.supplier.tax_id = SUPPLIER_DETAILS['tax_id']
+        self.supplier.save()
+        self.say('purchaser', request)
         self.press('purchaser', self.pending('purchaser', kind='editpartner'), 'ok')
         self.supplier.refresh_from_db()
         self.assertEqual((self.supplier.contact, self.supplier.phone), ('赵工', '13900139000'))
