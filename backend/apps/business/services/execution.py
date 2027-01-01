@@ -23,6 +23,7 @@ from apps.accounts.models import User
 from apps.core.api import Conflict
 from apps.core.models import CodeRule
 from apps.core.permissions import (
+    ADMIN,
     ALL_ROLES,
     GLOBAL_PROJECT_ROLES,
     MANAGERS,
@@ -1132,7 +1133,7 @@ def amend_time(actor, key, entry_id, data):
         require_confirmation(user, task)
 
     def execute(user, project, task):
-        fields(data, {'hours', 'date', 'reason'})
+        fields(data, {'hours', 'date', 'reason', 'verified_hourly_cost'})
         person = User.objects.select_for_update(no_key=True).get(pk=original.user_id)
         user.refresh_from_db(fields=['role', 'additional_roles', 'is_active', 'is_superuser'])
         require_project(user, project, ALL_ROLES)
@@ -1148,6 +1149,15 @@ def amend_time(actor, key, entry_id, data):
         if recorded - (source.hours if source.date == date else ZERO) + hours > 24:
             raise Conflict('更正后同一人员当天净工时超过 24 小时。')
         reason = text(data, 'reason')
+        rate = source.hourly_cost
+        if data.get('verified_hourly_cost') not in (None, ''):
+            if not has_role(user, ADMIN):
+                raise PermissionDenied('只有管理员核实历史人工标准后才能补正零费率。')
+            if rate or source.cost or date != source.date or hours != source.hours:
+                raise Conflict('仅可补正零费率记录，不能同时改变工时或日期。')
+            rate = number(data['verified_hourly_cost'], 'verified_hourly_cost', positive=True)
+            if rate != person.hourly_cost:
+                raise Conflict('费率与人员档案不一致，请核对历史生效标准后再补正。')
         reversal = save(
             TimeEntry(
                 task=task,
@@ -1169,8 +1179,8 @@ def amend_time(actor, key, entry_id, data):
                     user=person,
                     date=date,
                     hours=hours,
-                    hourly_cost=source.hourly_cost,
-                    cost=rounded(hours * source.hourly_cost),
+                    hourly_cost=rate,
+                    cost=rounded(hours * rate),
                     reason=reason,
                     correction_of=source,
                 ),
@@ -1182,6 +1192,7 @@ def amend_time(actor, key, entry_id, data):
             source,
             reversal=reversal.pk,
             replacement=replacement.pk if replacement else None,
+            rate_corrected=rate != source.hourly_cost,
             reason=reason,
         )
         return {'id': replacement.pk if replacement else reversal.pk}
@@ -1233,6 +1244,101 @@ def finish_acceptance(user, project):
     if shipped == project.equipment_quantity and not project.deliveries.filter(accepted_date__isnull=True).exists():
         project.status = 'warranty'
         save(project, user)
+
+
+def carry_delivery(actor, key, project_id, data):
+    """仅接续上线前已验收的设备，不重走发货、出库和应收触发。"""
+    from unicodedata import normalize
+
+    from .delivery_ledger import serial_text
+
+    def norm(value):
+        return ''.join(normalize('NFKC', value).casefold().split())
+
+    def execute(user, project):
+        fields(
+            data,
+            {
+                'historical_reference',
+                'quantity',
+                'shipped_date',
+                'accepted_date',
+                'warranty_until',
+                'serial_numbers',
+                'reason',
+                'delivery',
+            },
+        )
+        state(project, {'active', 'delivering', 'warranty', 'closed'})
+        if not project.requires_delivery or project.is_trade:
+            raise Conflict('仅正式设备项目可接续历史质保。')
+        reference = text(data, 'historical_reference', maximum=120)
+        reason = text(data, 'reason')
+        qty = integer(data, 'quantity', None, minimum=1)
+        shipped = day(data, 'shipped_date')
+        accepted = day(data, 'accepted_date')
+        until = day(data, 'warranty_until')
+        if (
+            not shipped <= accepted <= until
+            or accepted >= timezone.localdate(project.created_at)
+            or accepted > timezone.localdate()
+        ):
+            raise Conflict('仅可接续项目建档日前已验收的设备，请核实发货、验收和保修截止日期。')
+        serials = serial_text(data)
+        numbers = {norm(sn) for sn in serials.splitlines()}
+        if serials and (len(numbers) != qty or len(numbers) != len(serials.splitlines())):
+            raise Conflict('设备序列号请按台逐行填写，不能重复。')
+        existing = list(project.deliveries.select_for_update())
+        target = identity(data['delivery'], 'delivery') if data.get('delivery') else None
+        delivery = None
+        for row in existing:
+            if row.pk == target:
+                if row.historical_reference or (row.quantity, row.shipped_date, row.accepted_date) != (
+                    qty,
+                    shipped,
+                    accepted,
+                ):
+                    raise Conflict('原批次已有凭证或台数、发货和验收日期不一致。')
+                if (row.warranty_until and row.warranty_until != until) or (
+                    row.serial_numbers and serials and serials != row.serial_numbers
+                ):
+                    raise Conflict('保修期或序列号与原批次冲突，请先核实原单。')
+                delivery = row
+                continue
+            if norm(reference) in {norm(row.code), norm(row.historical_reference)} or numbers.intersection(
+                norm(sn) for sn in row.serial_numbers.splitlines()
+            ):
+                raise Conflict('凭证或序列号已登记，请核对设备质保台账。')
+            if not target and row.shipped_date == shipped and (not numbers or not row.serial_numbers):
+                raise Conflict('同日已有发货批次，请核对台账并选择原批次，或补齐各批次序列号。')
+        if target and not delivery:
+            raise Conflict('未找到本项目的原交付批次。')
+        if not delivery:
+            if (
+                project.status not in {'active', 'delivering'}
+                or shipped_quantity(project) + qty > project.equipment_quantity
+            ):
+                raise Conflict('项目已完成交付或超过剩余台数，请核对已有发货批次。')
+            delivery = Delivery(
+                code=CodeRule.generate_code('delivery'),
+                project=project,
+                quantity=qty,
+                shipped_date=shipped,
+                accepted_date=accepted,
+                material_requirements=[],
+            )
+        delivery.historical_reference = reference
+        delivery.serial_numbers = serials or delivery.serial_numbers
+        delivery.warranty_until = until
+        save(delivery, user)
+        if not target:
+            if project.status == 'active':
+                project.status = 'delivering'
+                save(project, user)
+            finish_acceptance(user, project)
+        return audit(user, 'delivery.carry', delivery, reason=reason, reference=reference, existing=bool(target))
+
+    return project_action(actor, key, 'delivery.carry', project_id, data, {'admin'}, execute)
 
 
 def ship(actor, key, project_id, data):

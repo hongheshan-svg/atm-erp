@@ -195,6 +195,7 @@ export function actionNames(resource: string, r: Row): string[] {
     if (editable && ['approved', 'partial'].includes(r.status)) a.push('更新到货计划')
     // 已批准采购改单价（只限尚未收货的明细）和补充说明不用反审：前者同步应付、调高由审批人办理，后者不影响金额。
     if (editable && readableMoney && ['approved', 'partial'].includes(r.status)) a.push('变更单价')
+    if (can(['admin', 'manager', 'general_manager']) && r.can_manage === true && ['approved', 'partial', 'received'].includes(r.status)) a.push('补关联 BOM', '关联售后任务')
     if (editable && ['approved', 'partial', 'received'].includes(r.status)) a.push('补充说明')
     if (canSupplierReconcile(r) && ['approved', 'partial', 'received'].includes(r.status)) a.push('发起供应商对账', '申请预付款核准')
     if (editable && r.project && r.status !== 'cancelled') a.push('变更原因')
@@ -262,6 +263,25 @@ export async function actionCommand(resource: string, r: Row, name: string): Pro
     if (!prepayment && Number(info.balance) === 0) return { title: name, subject: r.code, path: '/business/reconciliations/', fields: [], blocked: '该采购单当前待结算余额为 0，无需发起对账。' }
     if (prepayment && Number(info.balance) <= 0) return { title: name, subject: r.code, path: '/business/reconciliations/', fields: [], blocked: '该采购单当前没有可申请预付的待付余额。' }
     return reconciliationCommand(info, prepayment)
+  }
+  if (name === '补关联 BOM' || name === '关联售后任务') {
+    const path = endpoint(resource) + r.id + '/trace-links/'
+    const info = await read(path)
+    const service = name === '关联售后任务'
+    const choices = info.lines.filter((line: Row) => service ? info.services.length : line.units.length)
+    const option = (item: Row) => ({ label: item.label, value: item.id })
+    const targets = (data: Row) => service ? info.services : choices.find((line: Row) => line.id === data.line)?.units || []
+    return {
+      path, title: name, subject: r.code,
+      onChange: { keys: ['line'], run: async () => ({ [service ? 'service_task' : 'bom_line']: null }) },
+      blocked: choices.length ? undefined : service ? '没有可关联的采购行或售后任务。请先在项目下登记售后，再核对采购明细。' : '没有同项目、同物料且未关联的明细。请先核对 BOM 和采购单。',
+      notice: { type: 'warning', text: service ? '请按原凭证选择。关联仅供追溯，领料时仍须指定该售后任务，成本按实际净领料归集。' : '按原图纸核实单元。确认后不可覆盖，不补记收货、库存或应付。' },
+      fields: [
+        select('line', '采购明细', choices.map(option)),
+        { ...select(service ? 'service_task' : 'bom_line', service ? '交付批次与售后任务' : '对应 BOM 单元', []), optionsFor: data => targets(data).map(option) },
+        reason,
+      ],
+    }
   }
   if (name === '修改合同信息') return contractInfoCommand(r.id)
   if (['申请修改', '处理修改申请', '查看修改申请'].includes(name)) {
@@ -754,7 +774,7 @@ export function purchaseDetailLine(line: Row, detail: Row): Row {
       [drawing, line.brand && `品牌 ${line.brand}`].filter(Boolean).join(' · '),
       revisionTag(line),
     ].filter(Boolean).join('\n'),
-    project_unit: [detail.project_code || '—', line.assembly_unit || '未分单元'].join('\n'),
+    project_unit: [detail.project_code || '—', (line.service_task ? '售后任务 #' + line.service_task : line.assembly_unit || '未分单元')].join('\n'),
     remaining: remaining.startsWith('-') ? '0' : remaining,
     // 首行是最近入库日期；分批到货时逐批列出日期和数量，批次多时只列最近 3 批，单元格不被撑得过高。
     received_label: !receipts.length ? '—' : receipts.length === 1 ? receipts[0]!.received_date : [

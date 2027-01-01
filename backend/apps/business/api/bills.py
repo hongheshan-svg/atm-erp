@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from apps.core import ai
 from apps.core.permissions import FINANCE
 
-from ..models import AcceptanceBill, BillMatch
+from ..models import AcceptanceBill, BankMatch, BillMatch
 from ..services import bank_suggest, bill_suggest, bills, bills_import
 from ..services.common import fields, identity, lookup
 from .common import ImportThrottle, ReadView, key
@@ -24,6 +24,20 @@ class AcceptanceBillSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source='project.name', read_only=True, default='未指定')
     remaining_amount = serializers.SerializerMethodField()
     matches = serializers.SerializerMethodField()
+    redemptions = serializers.SerializerMethodField()
+
+    def get_redemptions(self, obj):
+        return [
+            {
+                'match': r.pk,
+                'bank': r.bank_id,
+                'reference': r.bank.reference,
+                'date': r.bank.date,
+                'amount': str(r.amount),
+            }
+            for r in obj.bank_redemptions.all()
+            if not r.reversal_of_id and not hasattr(r, 'reversal')
+        ]
 
     def get_remaining_amount(self, obj):
         return str(bills.remaining(obj))
@@ -53,6 +67,7 @@ class AcceptanceBillSerializer(serializers.ModelSerializer):
             'id',
             'bill_type',
             'bill_type_label',
+            'endorsed_from',
             'direction',
             'direction_label',
             'bill_no',
@@ -75,17 +90,19 @@ class AcceptanceBillSerializer(serializers.ModelSerializer):
             'source',
             'void_reason',
             'matches',
+            'redemptions',
             'created_at',
         ]
 
 
 def bill_list(queryset):
     return queryset.prefetch_related(
+        Prefetch('bank_redemptions', queryset=BankMatch.objects.select_related('bank', 'reversal')),
         Prefetch(
             'matches',
             queryset=BillMatch.objects.select_related('payment__entry', 'reversal').order_by('pk'),
             to_attr='list_matches',
-        )
+        ),
     )
 
 
@@ -119,6 +136,28 @@ class AcceptanceBillView(ReadView):
         if state and state not in self.STATES:
             raise ValidationError({'state': '未知的票据核销状态。'})
         return self.STATES[state](queryset) if state else queryset
+
+    @action(detail=True, methods=['get', 'post'])
+    def redeem(self, request, pk=None):
+        if request.method == 'GET':
+            bill = self.get_object()
+            return Response(
+                {'available': str(bills.available(bill)) if not bill.void_reason and bill.direction == 'in' else '0.00'}
+            )
+        return Response(bills.redeem(request.user, key(request), pk, request.data))
+
+    @action(detail=True, methods=['get', 'post'])
+    def endorse(self, request, pk=None):
+        if request.method == 'GET':
+            bill = self.get_object()
+            return Response(
+                {
+                    'rows': list(bills.unlinked(bill).values('id', 'trade_date', 'sub_range', 'counterparty', 'amount'))
+                    if bill.direction == 'in' and not bill.void_reason
+                    else []
+                }
+            )
+        return Response(bills.endorse(request.user, key(request), pk, request.data))
 
     def create(self, request):
         return Response(bills.create(request.user, key(request), request.data), status=201)

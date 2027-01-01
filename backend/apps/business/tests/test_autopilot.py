@@ -3,6 +3,7 @@
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.test import TestCase
 from django.utils import timezone
@@ -43,7 +44,19 @@ from .test_supplier_reply import row
 
 
 class RuleFixtures:
+    def _start_rule_clock(self):
+        # 规则只处理启用后产生的记录。隔离机同步系统时钟可能回拨，测试按真实经过时间生成有序时间戳。
+        from time import monotonic_ns
+
+        start, origin = timezone.now(), monotonic_ns()
+        self.enterContext(
+            patch.object(timezone, 'now', new=lambda: start + timedelta(microseconds=(monotonic_ns() - origin) // 1000))
+        )
+
     def rule(self, name, role='manager', *, enabled=True, status=200, **options):
+        if not getattr(self, '_rule_clock_started', False):
+            self._start_rule_clock()
+            self._rule_clock_started = True
         return self.post(
             'admin',
             f'auto-rules/{name}/',
@@ -267,7 +280,7 @@ class ReplyTests(RuleFixtures, AgentFixtures, TestCase):
     def letter(self, text, **values):
         return MailMessage.objects.create(
             **{
-                'number': f'<{timezone.now().timestamp()}>',
+                'number': f'<{uuid4().hex}@example.test>',
                 'received_at': timezone.now(),
                 'sender': self.supplier.email,
                 'subject': '回复：请确认订单发货进度',

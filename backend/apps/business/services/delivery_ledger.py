@@ -379,6 +379,7 @@ def ledger(user, params):
             | Q(project__name__icontains=search)
             | Q(project__customer__name__icontains=search)
             | Q(serial_numbers__icontains=search)
+            | Q(historical_reference__icontains=search)
         )
     wanted = params.get('warranty_status') or ''
     if wanted and wanted not in WARRANTY_FILTERS:
@@ -394,8 +395,21 @@ def ledger(user, params):
     elif wanted == 'in_warranty':
         deliveries = deliveries.filter(warranty_until__gte=today)
     deliveries = deliveries.annotate(
-        open_punch=Count('punch_items', filter=Q(punch_items__status='open', punch_items__is_deleted=False)),
-        service_count=Count('tasks', filter=Q(tasks__kind='service', tasks__is_deleted=False)),
+        open_punch=Count(
+            'punch_items', filter=Q(punch_items__status='open', punch_items__is_deleted=False), distinct=True
+        ),
+        service_count=Count('tasks', filter=Q(tasks__kind='service', tasks__is_deleted=False), distinct=True),
+        service_lines=Count(
+            'tasks__service_purchases',
+            distinct=True,
+            filter=Q(
+                tasks__is_deleted=False,
+                tasks__kind='service',
+                tasks__service_purchases__is_deleted=False,
+                tasks__service_purchases__purchase__is_deleted=False,
+                tasks__service_purchases__purchase__status__in=['approved', 'partial', 'received'],
+            ),
+        ),
     ).order_by('warranty_until', '-shipped_date', '-pk')
     try:
         page = max(1, int(params.get('page', 1)))
@@ -414,6 +428,8 @@ def ledger(user, params):
                 'project_code': delivery.project.code,
                 'project_name': delivery.project.name,
                 'project_status': delivery.project.status,
+                'historical_reference': delivery.historical_reference,
+                'service_lines': delivery.service_lines,
                 'customer': delivery.project.customer_id,
                 'customer_name': delivery.project.customer.name,
                 'quantity': delivery.quantity,

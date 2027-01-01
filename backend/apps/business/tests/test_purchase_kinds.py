@@ -83,6 +83,7 @@ class PurchaseKindFixtures(AgentFixtures):
                 'purchase_manager',
                 MONTHLY + 'review/',
                 {
+                    'review_token': res['review_token'],
                     'supplier': self.supplier.pk,
                     'month': self.month,
                     'kind': rows[0]['kind'],

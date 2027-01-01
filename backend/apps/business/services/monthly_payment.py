@@ -78,6 +78,7 @@ def options(user, supplier, month, kind=''):
         .order_by('pk')
     )
     orders, blocked, projects = [], [], set()
+    active = reconciliation.active_settlements({statement.entry_id for statement in statements})
     for statement in statements:
         entry = statement.entry
         left = min(statement.approved_amount - reconciliation.used(statement), finance.balance(entry))
@@ -96,6 +97,14 @@ def options(user, supplier, month, kind=''):
             blocked.append({**row, 'reason': '项目已结项，请先重新打开项目'})
         elif not reconciliation.current(statement):
             blocked.append({**row, 'reason': '对账后收退货、付款或发票有变动，请重新对账'})
+        elif active.get(entry.pk) != statement:
+            original = active.get(entry.pk)
+            reason = (
+                f'该应付已有结算依据 {original.code}（{original.settlement_month or "单笔"}），额度不重复累计'
+                if original
+                else '请刷新对账状态'
+            )
+            blocked.append({**row, 'available': '0.00', 'reason': reason})
         else:
             projects.add(entry.project_id)
             orders.append({**row, 'due': _due(entry, left)})
@@ -141,11 +150,15 @@ def options(user, supplier, month, kind=''):
         if statement.pk == row['reconciliation']
     ]
     missing = [] if boss_approval.is_boss(user) else boss_approval.missing(planned)
+    # 已经用过的额度保留，尚未使用的额度只累计本月唯一有效依据。
+    approved = sum(
+        (s.approved_amount if active.get(s.entry_id) == s else reconciliation.used(s) for s in statements), ZERO
+    )
     return {
         'supplier': supplier,
         'month': month,
         'approval_notice': boss_approval.why_not(missing) if missing else '',
-        'approved': f'{sum((s.approved_amount for s in statements), ZERO):.2f}',
+        'approved': f'{approved:.2f}',
         'available': f'{sum((Decimal(row["available"]) for row in orders), ZERO):.2f}',
         'paid': by_method(on_statements),
         'orders': orders,
@@ -283,6 +296,14 @@ def pay(actor, key, data):
             .filter(pk__in=[order['statement'].entry_id for order in orders])
             .order_by('pk')
         )
+        ids = [order['statement'].entry_id for order in orders]
+        if len(ids) != len(set(ids)):
+            raise Conflict('同一应付存在重复付款依据，请刷新并按采购单核对。')
+        active = reconciliation.active_settlements(ids)
+        for order in orders:
+            statement = order['statement']
+            if statement != active.get(statement.entry_id):
+                raise Conflict('付款依据已失效或与原应付重复，请刷新核对。')
         total = sum((line['amount'] for line in lines), ZERO)
         planned = sum((order['left'] for order in orders), ZERO)
         if total != planned:

@@ -243,10 +243,19 @@ class StatementCompareTests(RecognitionFixtures, TestCase):
         self.assertEqual((result['ours_total'], result['theirs_total']), ('1300.00', '1300.00'))
         self.assertIn('未勾选', ''.join(result['skipped']))
         rows[0][2], rows[-1][2] = rows[-1][2], rows[0][2]
+        self.assertTrue(self.compare(rows)['differences'])
         result = self.compare(rows, purchases=ids)
         self.assertEqual(result['difference'], '0.00')
         self.assertTrue(result['differences'])
         self.assertFalse(SupplierStatement.objects.exists() or Reconciliation.objects.exists())
+
+    def test_combined_receipts_must_match_unit_and_price(self):
+        line = self.row(10, amount=1000)
+        self.assertFalse(self.compare([line])['differences'])
+        for column, value in [(4, '箱'), (6, 200)]:
+            changed = line.copy()
+            changed[column] = value
+            self.assertTrue(self.compare([changed], purchases=self.order.pk)['differences'])
 
     def test_selected_statement_reads_original_po_and_explicit_export_amount(self):
         header = list(self.header)
@@ -298,8 +307,13 @@ class StatementCompareTests(RecognitionFixtures, TestCase):
         row = self.row(4, amount=400)
         row[2] = ''
         result = self.compare([row, self.row(6, amount=600)])
-        self.assertEqual([item['kind'] for item in result['differences']], ['only_ours'])
-        self.assertEqual((result['matched'], result['our_rows']), (2, 3))
+        # 缺少单号且两张 PO 同料同量，不能任意挑一张匹配。
+        self.assertEqual([item['kind'] for item in result['differences']], ['unsure', 'only_ours', 'only_ours'])
+        self.assertEqual((result['matched'], result['our_rows']), (1, 3))
+        row[2] = second.code
+        exact = self.compare([row, self.row(6, amount=600)])
+        self.assertEqual([item['kind'] for item in exact['differences']], ['only_ours'])
+        self.assertEqual((exact['matched'], exact['our_rows']), (2, 3))
         self.assertIsNotNone(second)
 
     def test_photo_statement_is_transcribed_and_checked_by_the_program(self):

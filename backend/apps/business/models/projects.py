@@ -156,6 +156,7 @@ class Project(StatusFlow, BaseModel):
 
 
 class Delivery(BaseModel):
+    historical_reference = models.CharField(max_length=120, blank=True, default='')
     material_requirements = models.JSONField(null=True, blank=True)
     code = models.CharField(max_length=30, unique=True)
     project = models.ForeignKey(Project, models.PROTECT, related_name='deliveries')

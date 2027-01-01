@@ -159,12 +159,12 @@ MODULES = (
         'tables': (
             ('boss_approval_lines', '总经理审批明细', models.BossApprovalLine),
             ('boss_approvals', '总经理审批', models.BossApproval),
+            ('bank_matches', '银行匹配', models.BankMatch),
             ('bill_matches', '承兑汇票核销', models.BillMatch),
             ('acceptance_bills', '承兑汇票', models.AcceptanceBill),
             ('inbox_entries', '收件目录处理明细', models.InboxEntry),
             ('inbox_files', '收件目录收到的文件', models.InboxFile),
             ('inbox_folders', '收件目录设置', models.InboxFolder),
-            ('bank_matches', '银行匹配', models.BankMatch),
             ('bank_offsets', '银行退回登记', models.BankOffset),
             ('bank_records', '银行流水', models.BankRecord),
             ('bank_accounts', '本公司银行账户', models.BankAccount),

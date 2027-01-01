@@ -26,7 +26,7 @@ class ConfirmedMonth:
             for row in self.get('finance', PATH, {'month': self.month})['rows']
             if row['supplier'] == self.supplier.pk
         )
-        self.post(
+        res = self.post(
             'purchaser',
             PATH + 'check/',
             {
@@ -40,6 +40,7 @@ class ConfirmedMonth:
             'purchase_manager',
             PATH + 'review/',
             {
+                'review_token': res['review_token'],
                 'supplier': self.supplier.pk,
                 'month': self.month,
                 'expected_snapshot': row['check_hash'],
@@ -193,6 +194,7 @@ class MonthlyPaymentTests(ConfirmedMonth, BusinessFixtures, TestCase):
     def test_partial_payment_then_the_rest(self):
         self.pay([self.transfer('150')], amounts=(150, 0))
         left = self.options()
+        self.assertEqual(left['approved'], '500.00')
         self.assertEqual((left['available'], left['orders'][0]['available']), ('350.00', '50.00'))
         self.pay([self.line('commercial_acceptance', '350', reference='C-1')], amounts=(50, 300))
         self.assertEqual(self.options()['available'], '0.00')

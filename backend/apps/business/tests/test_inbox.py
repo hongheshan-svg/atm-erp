@@ -4,6 +4,7 @@ import io
 import re
 import tempfile
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 from openpyxl import Workbook
 
 from apps.business.models import (
@@ -184,6 +186,15 @@ class InboxBankTests(InboxFixtures, TestCase):
         self.assertIn('确认入账：流水.xlsx第3行', payment.reason)
         # 再点一次不会重复入账。
         self.act(result['id'], data={'post': True})
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_manual_post_after_clock_adjustment_does_not_skip_or_repeat(self):
+        folder = self.folder()
+        file = self.put(folder, bank_file([('2026-09-01', '10000', '客户')]))['id']
+        InboxEntry.objects.filter(file_id=file).update(updated_at=timezone.now() + timedelta(minutes=3))
+        for _ in range(2):
+            done = self.act(file, data={'post': True})
+            self.assertEqual((done['posted'], done['ready'], done['waiting']), (1, 0, 0))
         self.assertEqual(Payment.objects.count(), 1)
 
     def test_auto_posting_covers_income_and_one_transfer_for_several_orders(self):

@@ -197,7 +197,14 @@ class SupplierMonthlyView(PermissionMixin, APIView):
         if purchases is not None:
             return Response(report)
         visible = {row['purchase'] for row in report['rows']}
-        state = monthly.statement_of(report['supplier'], month, report['kind'], visible=visible)
+        state = monthly.statement_of(report['supplier'], month, report['kind'], visible=visible, viewer=request.user)
+        pending = set(state.get('pending_review_purchases', []))
+        if pending:
+            from decimal import Decimal
+
+            selected = [r for r in report['rows'] if r['purchase'] in pending]
+            state['batch_closing'] = format(sum(Decimal(r['closing']) for r in selected), '.2f')
+            state['batch_codes'] = [r['code'] for r in selected]
         return Response({**report, 'statement': state})
 
     def post(self, request):
@@ -375,6 +382,8 @@ class BankSerializer(serializers.ModelSerializer):
                 )
             if rec.company_expense_id:
                 return f'公司费用 · {rec.company_expense.title}'
+            if rec.bill_id:
+                return f'承兑到期兑付 · {rec.bill.reference_code}'
             if rec.non_operating_kind:
                 return f'非经营往来 · {rec.get_non_operating_kind_display()}'
             return ''
@@ -382,9 +391,9 @@ class BankSerializer(serializers.ModelSerializer):
         rows = (
             obj.list_matches
             if hasattr(obj, 'list_matches')
-            else obj.matches.select_related('payment__entry', 'payroll_period', 'company_expense', 'reversal').order_by(
-                'pk'
-            )
+            else obj.matches.select_related(
+                'payment__entry', 'payroll_period', 'company_expense', 'bill', 'reversal'
+            ).order_by('pk')
         )
         return [
             {
@@ -432,7 +441,7 @@ def bank_list(queryset):
         Prefetch(
             'matches',
             queryset=BankMatch.objects.select_related(
-                'payment__entry', 'payroll_period', 'company_expense', 'reversal'
+                'payment__entry', 'payroll_period', 'company_expense', 'bill', 'reversal'
             ).order_by('pk'),
             to_attr='list_matches',
         ),
@@ -653,6 +662,7 @@ class BankMatchSerializer(serializers.ModelSerializer):
             'id',
             'bank',
             'payment',
+            'bill',
             'payroll_period',
             'company_expense',
             'non_operating_kind',
@@ -666,4 +676,4 @@ class BankMatchView(ReadView):
     read_roles = write_roles = FINANCE
     queryset = BankMatch.objects.all().order_by('-id')
     serializer_class = BankMatchSerializer
-    filterset_fields = ['bank', 'payment', 'payroll_period', 'company_expense']
+    filterset_fields = ['bank', 'payment', 'bill', 'payroll_period', 'company_expense']

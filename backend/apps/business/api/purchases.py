@@ -116,6 +116,13 @@ class PurchaseView(ImportableMixin, ReadView):
             return Response(supply.link_po(request.user, key(request), request.data))
         return Response({'rows': supply.po_candidates(request.user)})
 
+    @action(detail=True, methods=['get', 'post'], url_path='trace-links')
+    def trace_links(self, request, pk=None):
+        purchase = self.get_object()
+        if request.method == 'GET':
+            return Response(supply.trace_choices(request.user, purchase))
+        return Response(supply.link_trace(request.user, key(request), purchase.pk, request.data))
+
     def export_size(self, queryset):
         # 导出按明细展开：每行明细一行，没有明细的采购单占一行。
         empty = queryset.exclude(Exists(PurchaseLine.objects.filter(purchase=OuterRef('pk'))))

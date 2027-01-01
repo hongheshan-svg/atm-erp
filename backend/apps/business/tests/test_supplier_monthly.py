@@ -60,6 +60,7 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
                 'purchase_manager',
                 PATH + 'review/',
                 {
+                    'review_token': res['review_token'],
                     'supplier': row['supplier'],
                     'month': data['month'],
                     **({'kind': data['kind']} if 'kind' in data else {}),
@@ -331,6 +332,8 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         row = self.row()
         submitted = self.check(row, review=False)
         self.assertTrue(submitted['needs_pm_review'])
+        self.assertTrue(self.row('purchase_manager')['can_review'])
+        self.assertFalse(self.row('purchaser')['can_review'])
         self.assertEqual(submitted['linked'], 0)
         self.assertEqual(self.row()['status'], 'pending_review')
         # 待采购经理复核期间财务不能确认，先到发票也不自动关联。
@@ -349,7 +352,12 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.post(
             'purchase_manager',
             PATH + 'reject/',
-            {'supplier': self.supplier.pk, 'month': self.month, 'reason': '单价差异请重核'},
+            {
+                'review_token': self.row()['review_token'],
+                'supplier': self.supplier.pk,
+                'month': self.month,
+                'reason': '单价差异请重核',
+            },
         )
         rejected_row = self.row()
         self.assertEqual(rejected_row['status'], 'rejected')
@@ -359,7 +367,12 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         reviewed = self.post(
             'purchase_manager',
             PATH + 'review/',
-            {'supplier': self.supplier.pk, 'month': self.month, 'expected_snapshot': row['check_hash']},
+            {
+                'review_token': self.row()['review_token'],
+                'supplier': self.supplier.pk,
+                'month': self.month,
+                'expected_snapshot': row['check_hash'],
+            },
         )
         self.assertEqual(reviewed['linked'], 1)
         self.assertEqual(self.shares(purchase), [200])
@@ -418,6 +431,109 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.assertEqual(self.get('finance', PATH, {'month': last_month})['rows'][0]['uninvoiced'], '200.00')
         self.assertEqual(self.row()['uninvoiced'], '300.00')
 
+    def test_review_targets_only_new_batch_and_preserves_previous_approval(self):
+        a, b = self.received(), self.received(self.active_project(), '3')
+        params = {'supplier': self.supplier.pk, 'month': self.month}
+        report = self.get('purchaser', PATH, params)
+
+        def submit(po):
+            sent = self.post(
+                'purchaser',
+                PATH + 'check/',
+                {**params, 'purchases': [po.pk], 'expected_snapshot': report['snapshot_hash']},
+            )
+            return {**params, 'review_token': sent['review_token'], 'reason': '核对本批'}
+
+        old = submit(a)
+        self.post('purchase_manager', PATH + 'reject/', old)
+        current = submit(b)
+        for action in ('review/', 'reject/'):
+            self.post('purchase_manager', PATH + action, old, status=409)
+        self.post('purchase_manager', PATH + 'review/', current)
+        next_batch = submit(a)
+        self.assertEqual(self.row()['batch_closing'], '200.00')
+        for pending in (True, False):
+            state = self.get('finance', PATH, params)['statement']
+            self.assertEqual(state['checked_purchases'], [b.pk])
+            self.assertEqual(monthly.confirmed_uninvoiced(self.supplier.pk), [(self.month, {b.pk: 300})])
+            if pending:
+                self.post('purchase_manager', PATH + 'reject/', next_batch)
+        self.post(
+            'finance',
+            PATH,
+            {
+                **params,
+                'expected_snapshot': report['snapshot_hash'],
+                'purchases': [b.pk],
+                'counterparty_balance': '300',
+            },
+        )
+        self.assertEqual(Reconciliation.objects.get().entry_id, b.entry.pk)
+
+    def test_bot_has_no_twenty_batch_cutoff_and_finance_stops_after_confirmation(self):
+        from apps.business.models import ChatItem
+        from apps.business.services.chat import approvals, items
+
+        self.received()
+        self.check(review=False)
+        pm, finance = self.users['purchase_manager'], self.users['finance']
+        for n in range(21):
+            SupplierStatement.objects.create(
+                supplier=self.supplier,
+                kind='standard',
+                month=f'{2020 + n // 12}-{n % 12 + 1:02}',
+                review_status='pending_review',
+                created_by=self.users['purchaser'],
+                reason='历史待复核',
+            )
+        approvals._offer_pm_monthly(pm)
+        approvals._offer_pm_monthly(pm)
+        from unittest.mock import Mock
+
+        from apps.business.services.chat import outgoing
+
+        pm.wecom_userid = 'audit-pm'
+        pm.save(update_fields=['wecom_userid'])
+        bot = Mock()
+        outgoing.flush(bot, pm)
+        bot.card.assert_called_once()
+        self.assertEqual(ChatItem.objects.filter(user=pm, kind='pm_monthly', delivery_status='digest').count(), 22)
+        card = ChatItem.objects.get(user=pm, kind='pm_monthly', payload__month=self.month)
+        self.assertTrue(items.current(card))
+        self.post(
+            'purchase_manager',
+            PATH + 'review/',
+            {'supplier': self.supplier.pk, 'month': self.month, 'review_token': card.payload['review_token']},
+        )
+        self.assertFalse(items.current(card))
+        approvals._offer_monthly(finance, timezone.localtime())
+        reminder = ChatItem.objects.get(user=finance, kind='monthly', payload__month=self.month)
+        self.assertTrue(items.current(reminder))
+        self.confirm()
+        self.assertFalse(items.current(reminder))
+
+    def test_confirmation_deduplicates_retries_and_legacy_rows(self):
+        from apps.business.services import monthly_payment
+
+        self.received()
+        self.check()
+        first = self.confirm()['reconciliations']
+        self.assertEqual(self.confirm()['reused'], first)
+        rec = Reconciliation.objects.get()
+        rec.pk = None
+        rec.code = 'OLD-SECOND'
+        rec.save()
+        result = monthly_payment.options(self.users['finance'], self.supplier.pk, self.month)
+        self.assertEqual((len(result['orders']), result['available'], result['approved']), (1, '200.00', '200.00'))
+        self.assertEqual(len(result['blocked']), 1)
+        from apps.business.services import data_checks, reconciliation
+        from apps.core.api import Conflict
+
+        with self.assertRaises(Conflict):
+            reconciliation.authorize_payment(rec.entry, {'reconciliation': rec.pk}, Decimal('10'), False)
+        self.assertEqual(data_checks.duplicate_settlements()[0]['amount'], '200.00')
+        self.assertFalse(Payment.objects.exists())
+
     def test_partial_po_check_batches_gate_invoices_and_settlements(self):
         a, b, c = self.received(), self.received(self.active_project(), '3'), self.received(self.active_project(), '1')
         params = {'supplier': self.supplier.pk, 'month': self.month}
@@ -430,7 +546,11 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.assertEqual(self.post('purchaser', PATH + 'check/', first)['to_invoice'], '500.00')
         self.assertEqual(self.row()['status'], 'pending_review')
         self.post('purchaser', PATH + 'check/', first, status=409)
-        self.post('purchase_manager', PATH + 'review/', {**params, 'reason': '复核首批'})
+        self.post(
+            'purchase_manager',
+            PATH + 'review/',
+            {**params, 'review_token': self.row()['review_token'], 'reason': '复核首批'},
+        )
         self.post('purchaser', PATH + 'check/', first, status=409)
         self.assertEqual(self.row()['status'], 'partial')
         self.assertEqual(monthly.confirmed_uninvoiced(self.supplier.pk), [(self.month, {a.pk: 200, b.pk: 300})])
@@ -446,7 +566,11 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.assertSetEqual(set(Reconciliation.objects.values_list('entry_id', flat=True)), {a.entry.pk, b.entry.pk})
         second = {**first, 'purchases': [c.pk]}
         self.assertEqual(self.post('purchaser', PATH + 'check/', second)['to_invoice'], '100.00')
-        self.post('purchase_manager', PATH + 'review/', {**params, 'reason': '复核第二批'})
+        self.post(
+            'purchase_manager',
+            PATH + 'review/',
+            {**params, 'review_token': self.row()['review_token'], 'reason': '复核第二批'},
+        )
         self.assertEqual(self.row()['status'], 'confirmed')
         self.post('finance', PATH, {**second, 'counterparty_balance': '100'})
         self.assertEqual(Reconciliation.objects.count(), 3)
@@ -458,7 +582,11 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         detail = self.get('purchaser', PATH, params)
         first = {**params, 'purchases': [a.pk, b.pk], 'expected_snapshot': detail['snapshot_hash']}
         self.post('purchaser', PATH + 'check/', first)
-        self.post('purchase_manager', PATH + 'review/', {**params, 'reason': '复核'})
+        self.post(
+            'purchase_manager',
+            PATH + 'review/',
+            {**params, 'review_token': self.row()['review_token'], 'reason': '复核'},
+        )
         self.receive(a, '1')
         self.post('purchaser', PATH + 'check/', first, status=409)
         report = self.get('finance', PATH, params)
@@ -752,6 +880,13 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
                 (detail['statement']['status'], detail['statement']['carried_from']),
                 ('confirmed', prev_m2),
             )
+        from apps.business.models import ChatItem
+        from apps.business.services.chat import approvals
+
+        finance = self.users['finance']
+        approvals._offer_monthly(finance, timezone.localtime())
+        card = ChatItem.objects.get(user=finance, kind='monthly')
+        self.assertEqual(card.payload['month'], self.month)
         # 财务直接在本月确认付款依据时，自动关联前期已复核的对账单。
         confirmed = self.confirm()
         self.assertEqual(len(confirmed['reconciliations']), 1)

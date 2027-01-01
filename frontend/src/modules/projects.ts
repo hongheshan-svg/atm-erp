@@ -101,6 +101,8 @@ export const columns: Record<string, Column[]> = {
     C('customer_name', '客户'),
     C('manager_name', '负责人'),
     C('status', '状态'),
+    { key: 'engineering_done', label: '设计 / 装配 / 调试', format: row => row.engineering_total ? row.engineering_done + ' / ' + row.engineering_total + ' 项完成' : '未排工程任务' },
+    { key: 'shipped_units', label: '交付与售后', format: row => row.requires_delivery === false ? '无需交付' : row.shipped_units == null ? '—' : '已发 ' + row.shipped_units + ' / ' + row.equipment_quantity + ' · 验收 ' + row.accepted_units + (row.service_open ? ' · 售后待办 ' + row.service_open : '') },
     { key: 'task_done', label: '任务进度', format: taskProgressLabel, flag: row => Number(row.task_overdue) > 0 ? { text: `${row.task_overdue} 项逾期`, risk: true } : undefined },
     { ...C('due_date', '计划交期'), flag: projectDueFlag },
   ],
@@ -201,6 +203,7 @@ export function actionNames(resource: string, r: Row): string[] {
       if (r.status === (r.requires_delivery === false ? 'active' : 'warranty')) a.push('结项')
       if (['closed', 'cancelled'].includes(r.status)) a.push('重新打开')
     }
+    if (can(['admin']) && r.requires_delivery !== false && !r.is_trade && ['active', 'delivering', 'warranty', 'closed'].includes(r.status)) a.push('接续历史质保')
     if (r.requires_delivery !== false && ((serviceRegistrar(r) && ['delivering', 'warranty'].includes(r.status)) || (manager() && r.can_manage !== false && r.status === 'closed'))) a.push('登记售后')
   }
   if (resource === 'tasks') {
@@ -378,6 +381,26 @@ export const shipNote = (result: Row) => [
   shipReceivableNote(result),
 ].filter(Boolean).join('')
 export async function actionCommand(resource: string, r: Row, name: string, withLeftovers = false): Promise<Command> {
+  if (name === '接续历史质保') {
+    const batches = (await all('/business/deliveries/', { project: r.id })).filter(d => d.accepted_date && !d.historical_reference)
+    return {
+      title: name, path: '/business/projects/' + r.id + '/carry_delivery/', subject: r.code,
+      onChange: { keys: ['delivery'], run: async data => {
+        const batch = batches.find(d => d.id === data.delivery)
+        if (batch) return {
+          quantity: batch.quantity, shipped_date: batch.shipped_date, accepted_date: batch.accepted_date,
+          warranty_until: batch.warranty_until || '', serial_numbers: batch.serial_numbers || '',
+        }
+      } },
+      notice: { type: 'warning', text: '仅限建档前已验收设备。已有批次请选原单，数量与日期须一致。新增批次会计入交付进度，全部验收后转已验收。不会补记出库、收款或应收。' },
+      fields: [
+        { ...select('delivery', '已有验收批次', batches.map(d => ({ value: d.id, label: [d.code, d.quantity + ' 台', d.shipped_date, d.accepted_date].join(' · ') })), true), hint: '台账中确实没有该批次时才留空。' },
+        t('historical_reference', '原发货或验收凭证号'), { ...qty, label: '本批台数' },
+        date('shipped_date', '原发货日'), date('accepted_date', '原验收日'), date('warranty_until', '保修截止日'),
+        { ...t('serial_numbers', '设备序列号', true), type: 'textarea', hint: '每台一行，同日多批请填写以防重复。' }, reason,
+      ],
+    }
+  }
   if (resource === 'projects' && (name === '关联待签销售单' || name === '解除待签关联')) {
     const unlink = name === '解除待签关联'
     return {
@@ -735,6 +758,12 @@ export async function actionCommand(resource: string, r: Row, name: string, with
       { key: 'hours', label: '更正后工时', hint: '填 0 撤销原工时，保留纠错记录。' },
       reason,
     ]
+    if (can(['admin']) && r.hourly_cost != null && Number(r.hourly_cost) === 0) {
+      fields.splice(2, 0, {
+        key: 'verified_hourly_cost', label: '补正历史小时成本（元）', optional: true, numeric: { scale: 2, min: 0.01 },
+        hint: '留空沿用原费率。仅当原工时当天适用标准与人员档案一致时填写，并保留原日期、工时，在原因中注明依据。系统冲销原行并重记一次。',
+      })
+    }
     // 更正原因必须由更正人填写：原记录的工作内容不能预填进来，否则不写原因也能提交。
     initial = { date: r.date, hours: r.hours }
   }

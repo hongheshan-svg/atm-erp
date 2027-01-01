@@ -526,6 +526,12 @@ def change_task(actor, key, task_id, data, operation):
                 raise Conflict(blocked)
             task.status = 'cancelled'
             if task.kind == 'service':
+                if (
+                    task.service_purchases.filter(purchase__is_deleted=False)
+                    .exclude(purchase__status='cancelled')
+                    .exists()
+                ):
+                    raise Conflict('已关联售后采购，请先核对采购单，不可直接取消任务。')
                 entry = Entry.objects.select_for_update().filter(task=task).first()
                 if entry:
                     entry.credit_amount, entry.cancelled = entry.amount, True

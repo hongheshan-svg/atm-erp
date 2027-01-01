@@ -222,6 +222,13 @@ it('采购员提交后待采购经理复核，采购经理可复核通过或退�
   expect(rejectCmd.path).toBe(`${PATH}reject/`)
   expect(rejectCmd.prepare!({ reason: '差异未清' })).toMatchObject({ supplier: 1, kind: 'standard', reason: '差异未清' })
   pmW.unmount()
+
+  vi.mocked(read).mockResolvedValue({ ...overview, rows: [{ ...pendingRow, can_review: false }] })
+  const other = mountPanel()
+  await flushPromises()
+  expect(button(other, '复核通过')).toHaveLength(0)
+  expect(button(other, '退回')).toHaveLength(0)
+  other.unmount()
 })
 
 it('两类都供货的供应商按类别分开对账', async () => {

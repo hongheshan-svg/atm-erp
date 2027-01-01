@@ -386,7 +386,7 @@ def _zero_rate_labor_items(user):
     """零时薪工时入账：已产生正式工时但核算时薪为 0，导致项目人工成本漏记，仅对 ADMIN | HR_ADMINS | FINANCE 开放。"""
     if not has_role(user, ADMIN | HR_ADMINS | FINANCE):
         return []
-    agg = TimeEntry.objects.filter(hourly_cost__lte=ZERO, hours__gt=ZERO).aggregate(
+    agg = TimeEntry.objects.filter(hourly_cost__lte=ZERO, hours__gt=ZERO, reversal=None).aggregate(
         total_hours=Sum('hours'),
         user_count=Count('user_id', distinct=True),
         entry_count=Count('pk'),

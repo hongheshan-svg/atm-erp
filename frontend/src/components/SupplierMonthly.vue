@@ -42,6 +42,7 @@ onMounted(() => { void load() })
 // 供应商月度对账：采购发起 -> 采购经理复核 -> 财务确认；纯管理员不参与业务发起/复核/确认。
 const canCheck = () => can([...BUYER_ROLES, 'purchase_manager'])
 const canPmReview = () => can(['purchase_manager'])
+const canReviewBatch = (row?: Row) => canPmReview() && row?.status === 'pending_review' && row.can_review !== false
 const canConfirm = () => can(['finance'])
 const canFinance = () => can(['admin', 'finance'])
 const canUncheck = (row: Row) => canCheck() && row.status !== 'pending' && !row.carried_from && (row.status !== 'confirmed' || canPmReview())
@@ -118,20 +119,20 @@ function check(row: Row, name: string, ids: number[] = []) {
 }
 function pmReview(row: Row, name: string) {
   command.value = {
-    title: '采购经理复核通过', submitLabel: '复核通过，转财务确认', path: '/business/reconciliations/supplier-monthly/review/',
-    subject: `${name} · ${row.kind_label} · ${month.value}`,
+    title: '采购经理复核通过', submitLabel: '确认本次复核', path: '/business/reconciliations/supplier-monthly/review/',
+    subject: `本批 ¥${money(row.batch_closing ?? row.closing)} · ${row.batch_codes?.join("、") || (row.batch_size ? row.batch_size + " 张 PO" : "整月")} · ${name} · ${row.kind_label} · ${month.value}`,
     fields: [{ key: 'reason', label: '复核意见', type: 'textarea', optional: true, placeholder: '选填；不填按「采购经理复核通过」记录' }],
-    prepare: values => ({ supplier: row.supplier, kind: row.kind, month: month.value, expected_snapshot: row.check_hash, ...(values.reason ? { reason: values.reason } : {}) }),
-    notice: { type: 'info', text: `核对金额：期初 ${money(row.opening)} ＋ 收货 ${money(row.received)} － 退货 ${money(row.returned)} － 净付款 ${money(row.paid)} ＝ 期末 ${money(row.closing)} 元${row.submitted_by ? `（由 ${row.submitted_by} 提交）` : ''}。复核通过后自动关联先到发票，并开放财务确认。` },
+    prepare: values => ({ review_token: row.review_token, supplier: row.supplier, kind: row.kind, month: month.value, expected_snapshot: row.check_hash, ...(values.reason ? { reason: values.reason } : {}) }),
+    notice: { type: 'info', text: row.batch_size || row.batch_codes?.length ? '仅复核本批所列采购单。请先在明细核对本批单号与金额，已复核的前批不受影响。' : `核对金额：期初 ${money(row.opening)} ＋ 收货 ${money(row.received)} － 退货 ${money(row.returned)} － 净付款 ${money(row.paid)} ＝ 期末 ${money(row.closing)} 元${row.submitted_by ? `（由 ${row.submitted_by} 提交）` : ''}。复核通过后自动关联先到发票，并开放财务确认。` },
   }
 }
 function pmReject(row: Row, name: string) {
   command.value = {
     title: '退回月度对账', submitLabel: '退回采购重对', path: '/business/reconciliations/supplier-monthly/reject/',
-    subject: `${name} · ${row.kind_label} · ${month.value}`,
+    subject: `本批 ¥${money(row.batch_closing ?? row.closing)} · ${row.batch_codes?.join("、") || (row.batch_size ? row.batch_size + " 张 PO" : "整月")} · ${name} · ${row.kind_label} · ${month.value}`,
     fields: [{ key: 'reason', label: '退回原因', type: 'textarea', placeholder: '请写明核对差异或需补充的凭证，采购据此重新核对提交' }],
-    prepare: values => ({ supplier: row.supplier, kind: row.kind, month: month.value, reason: values.reason }),
-    notice: { type: 'warning', text: '退回后财务不可确认本月付款，须由采购重新核对并再次提交采购经理复核。' },
+    prepare: values => ({ review_token: row.review_token, supplier: row.supplier, kind: row.kind, month: month.value, reason: values.reason }),
+    notice: { type: 'warning', text: '退回仅影响本批，前批已复核的采购单继续有效，须由采购重新核对并再次提交采购经理复核。' },
   }
 }
 function uncheck(row: Row, name: string) {
@@ -228,12 +229,12 @@ function confirm() {
         label: '供应商确认的期末余额',
         initial: closing,
         numeric: { scale: 2, signed: true },
-        hint: '系统已根据「上期结余（期初）＋ 本期收货 － 本期退货 － 本期净付款」自动生成期末余额；核对无误可直接确认，若对方账单金额不同请先核查原收退货或付款记录。',
+        hint: '系统已根据「上期结余（期初）＋ 本期收货 － 本期退货 － 本期净付款」自动生成期末余额；此数为系统推算，请与供应商原始回函独立核对后确认，若对方账单金额不同请先核查原收退货或付款记录。',
       },
       { key: 'reason', label: '核对依据与说明', type: 'textarea', optional: true, placeholder: '选填；不填按「月结确认」记录' },
     ],
     initial: { counterparty_balance: closing },
-    prepare: values => ({ ...values, supplier: report.supplier, kind: report.kind, month: report.month, expected_snapshot: report.snapshot_hash, ...(ids.length ? { purchases: ids } : {}) }),
+    prepare: values => ({ ...values, supplier: report.supplier, kind: report.kind, month: report.month, expected_snapshot: report.snapshot_hash, ...(report.statement?.review_token ? { review_token: report.statement.review_token } : {}), ...(ids.length ? { purchases: ids } : {}) }),
     notice: { type: missing(report.totals) ? 'warning' : 'info', text: `${formula}${ids.length ? '仅确认所选单据。' : ''}${missing(report.totals) ? `还有 ${money(report.totals.uninvoiced)} 元没有收到发票，请核对见票付款规则。` : ''}差异为零时，按各原应付当前可结算金额生成已确认对账单，作为付款依据；不新增款项或付款。负余额和未收货预付继续从原应付处理。` },
   }
 }
@@ -251,6 +252,7 @@ function saved(result: Row) {
     const path = command.value?.path || ''
     if (path.endsWith('/uncheck/')) feedback.value = '已撤销对账。'
     else if (path.endsWith('/reject/')) feedback.value = '已退回该月度对账单，由采购重新核对后提交。'
+    else if (path.endsWith('/review/') && result.review_status === 'pending_review') feedback.value = '已完成本节点复核，仍待后续复核。'
     else if (path.endsWith('/review/')) feedback.value = `采购经理已复核通过。${result.linked ? `已把先到的 ${result.linked} 张发票关联到采购单。` : ''}${Number(result.to_invoice) > 0 ? `请供应商按 ${money(result.to_invoice)} 元开票，财务可继续确认。` : '已流转至财务确认。'}`
     else if (result.needs_pm_review) feedback.value = '已提交采购经理复核，复核通过后将自动关联先到发票并流转至财务确认。'
     else feedback.value = `对账并复核已完成。${result.linked ? `已把先到的 ${result.linked} 张发票关联到采购单。` : ''}${Number(result.to_invoice) > 0 ? `请供应商按 ${money(result.to_invoice)} 元开票。` : '财务可以确认并付款。'}`
@@ -266,6 +268,7 @@ function saved(result: Row) {
   } else {
     feedback.value = `月度核对已记录，生成 ${result.reconciliations.length} 笔原应付对账授权。`
   }
+  if (result.reused?.length) feedback.value += `沿用 ${result.reused.length} 笔已有付款依据，未重复生成。`
   const sameReport = String(data.value?.supplier) === String(supplier.value) && data.value?.month === month.value
   void load(sameReport ? selected.value : undefined)
 }
@@ -293,9 +296,9 @@ function saved(result: Row) {
         <el-table-column prop="kind_label" label="类别" width="80" />
         <el-table-column label="对账状态" min-width="170"><template #default="{ row }"><StatusBadge :value="tone(row.status)" :text="row.status_label" /><small v-if="checkedNote(row)" class="record-secondary">{{ checkedNote(row) }}</small><small v-if="invoiceNote(row)" class="record-secondary">{{ invoiceNote(row) }}</small></template></el-table-column>
         <el-table-column v-for="(label, key) in amountColumns" :key="key" :label="label" min-width="95" align="right"><template #default="{ row }">{{ money(row[key]) }}</template></el-table-column>
-        <el-table-column label="操作" width="260" fixed="right"><template #default="{ row }"><el-button v-if="canPmReview() && row.status === 'pending_review'" link type="primary" @click="pmReview(row, row.supplier_name)">复核通过</el-button><el-button v-if="canPmReview() && row.status === 'pending_review'" link type="danger" @click="pmReject(row, row.supplier_name)">退回</el-button><el-button v-if="canCheck() && row.status !== 'confirmed' && row.status !== 'pending_review'" link type="primary" @click="check(row, row.supplier_name)">{{ row.status === 'changed' || row.status === 'rejected' ? '重新对账' : row.status === 'partial' ? '整月对账' : '对账' }}</el-button><el-button v-if="canUncheck(row)" link @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button link type="primary" @click="openDetail(row)">查看明细</el-button></template></el-table-column>
+        <el-table-column label="操作" width="260" fixed="right"><template #default="{ row }"><el-button v-if="canReviewBatch(row)" link type="primary" @click="pmReview(row, row.supplier_name)">复核通过</el-button><el-button v-if="canReviewBatch(row)" link type="danger" @click="pmReject(row, row.supplier_name)">退回</el-button><el-button v-if="canCheck() && row.status !== 'confirmed' && row.status !== 'pending_review'" link type="primary" @click="check(row, row.supplier_name)">{{ row.status === 'changed' || row.status === 'rejected' ? '重新对账' : row.status === 'partial' ? '整月对账' : '对账' }}</el-button><el-button v-if="canUncheck(row)" link @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button link type="primary" @click="openDetail(row)">查看明细</el-button></template></el-table-column>
       </BusinessTable>
-      <ul v-else-if="shownRows.length" class="monthly-cards" aria-label="当月供应商对账"><li v-for="row in shownRows" :key="`${row.supplier}:${row.kind}`"><strong>{{ row.supplier_name }} · {{ row.kind_label }}</strong><StatusBadge :value="tone(row.status)" :text="row.status_label" /> <small v-if="checkedNote(row)" class="muted">{{ checkedNote(row) }}</small><small v-if="invoiceNote(row)" class="record-secondary">{{ invoiceNote(row) }}</small><dl><template v-for="(label, key) in amountColumns" :key="key"><div><dt>{{ label }}</dt><dd>{{ money(row[key]) }}</dd></div></template></dl><div class="card-actions"><el-button v-if="canPmReview() && row.status === 'pending_review'" type="primary" plain @click="pmReview(row, row.supplier_name)">复核通过</el-button><el-button v-if="canPmReview() && row.status === 'pending_review'" type="danger" plain @click="pmReject(row, row.supplier_name)">退回</el-button><el-button v-if="canCheck() && row.status !== 'confirmed' && row.status !== 'pending_review'" type="primary" plain @click="check(row, row.supplier_name)">{{ row.status === 'changed' || row.status === 'rejected' ? '重新对账' : row.status === 'partial' ? '整月对账' : '对账' }}</el-button><el-button v-if="canUncheck(row)" @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button @click="openDetail(row)">查看明细</el-button></div></li></ul>
+      <ul v-else-if="shownRows.length" class="monthly-cards" aria-label="当月供应商对账"><li v-for="row in shownRows" :key="`${row.supplier}:${row.kind}`"><strong>{{ row.supplier_name }} · {{ row.kind_label }}</strong><StatusBadge :value="tone(row.status)" :text="row.status_label" /> <small v-if="checkedNote(row)" class="muted">{{ checkedNote(row) }}</small><small v-if="invoiceNote(row)" class="record-secondary">{{ invoiceNote(row) }}</small><dl><template v-for="(label, key) in amountColumns" :key="key"><div><dt>{{ label }}</dt><dd>{{ money(row[key]) }}</dd></div></template></dl><div class="card-actions"><el-button v-if="canReviewBatch(row)" type="primary" plain @click="pmReview(row, row.supplier_name)">复核通过</el-button><el-button v-if="canReviewBatch(row)" type="danger" plain @click="pmReject(row, row.supplier_name)">退回</el-button><el-button v-if="canCheck() && row.status !== 'confirmed' && row.status !== 'pending_review'" type="primary" plain @click="check(row, row.supplier_name)">{{ row.status === 'changed' || row.status === 'rejected' ? '重新对账' : row.status === 'partial' ? '整月对账' : '对账' }}</el-button><el-button v-if="canUncheck(row)" @click="uncheck(row, row.supplier_name)">撤销</el-button><el-button @click="openDetail(row)">查看明细</el-button></div></li></ul>
     </template>
     <template v-if="data">
       <el-button link type="primary" @click="backToAll">← 返回当月全部供应商</el-button>
@@ -303,7 +306,7 @@ function saved(result: Row) {
       <p>当前报告：{{ supplierName || `供应商 #${data.supplier}` }} · {{ data.kind_label }} · {{ data.month }}<template v-if="data.statement"> · <StatusBadge :value="tone(data.statement.status)" :text="data.statement.status_label" /> <small class="muted">{{ checkedNote(data.statement) }}</small></template></p>
       <p>截至 {{ data.through }}；期初 {{ data.totals.opening }} ＋ 收货 {{ data.totals.received }} － 退货 {{ data.totals.returned }} － 净付款 {{ data.totals.paid }} ＝ 期末 {{ data.totals.closing }} 元<template v-if="data.paid_methods?.length">；本月付款方式：{{ data.paid_methods.map((row: Row) => `${row.label} ${money(row.amount)}`).join('、') }}</template><template v-if="data.totals.invoiced != null">；累计已收票 {{ data.totals.invoiced }} 元，未收票 {{ data.totals.uninvoiced }} 元</template>。</p>
       <p v-if="data.statement?.status === 'confirmed' && data.rows.length" class="uninvoiced-note">{{ missing(data.totals) ? `对账金额已复核确认，还有 ${money(data.totals.uninvoiced)} 元没有收到发票。` : '对账金额已复核确认，发票已齐。' }}<template v-if="data.statement.check_reason"> 采购备注：{{ data.statement.check_reason }}</template><template v-if="data.statement.review_note"> · 复核意见：{{ data.statement.review_note }}</template></p>
-      <el-alert v-if="data.statement?.status === 'pending_review'" :title="`采购员${data.statement.submitted_by ? `（${data.statement.submitted_by}）` : ''}已提交本月对账，等待采购经理复核通过后流转至财务确认。`" type="warning" :closable="false" />
+      <el-alert v-if="data.statement?.status === 'pending_review'" :title="`采购员${data.statement.submitted_by ? `（${data.statement.submitted_by}）` : ''}已提交对账，等待采购经理复核。${data.statement.batch_codes ? '本批 ' + data.statement.batch_codes.join('、') + '，合计 ' + money(data.statement.batch_closing) + ' 元。' : ''}`" type="warning" :closable="false" />
       <el-alert v-else-if="data.statement?.status === 'rejected'" :title="`本月对账已被采购经理${data.statement.reviewed_by ? `（${data.statement.reviewed_by}）` : ''}退回${data.statement.review_note ? `：${data.statement.review_note}` : ''}，请采购重新核对后再次提交。`" type="error" :closable="false" />
       <el-alert v-else-if="canConfirm() && data.rows.length && data.statement && data.statement.status !== 'confirmed'" :title="data.statement.status === 'partial' || data.statement.checked_purchases?.length ? '请勾选已对账复核的采购单确认付款。尚未对账或有变动的单据请先由采购核对并经采购经理复核。' : data.statement.status === 'changed' ? '采购对账后收退货或付款有变动，请采购重新对账并经采购经理复核后再确认付款。' : '采购尚未完成本月对账与采购经理复核，完成后才能确认付款。'" type="warning" :closable="false" />
       <p class="muted">按该供应商跨项目汇总，不受外层项目筛选影响；仅具项目经理身份时查看负责或参与项目。以合格收货及退货供应商贷项计账，隔离品、未收货合同额不计入；负余额表示预付净额。流程：采购发起对账 → 采购经理复核通过 → 财务「确认月度对账」生成付款依据。</p>
@@ -320,8 +323,8 @@ function saved(result: Row) {
           <el-button v-if="canCheck()" :disabled="!rows.some(r => !checked(r))" @click="selectRows(rows.filter(r => !checked(r)))">选待对账</el-button>
           <el-button v-if="canConfirm()" :disabled="!rows.some(checked)" @click="selectRows(rows.filter(checked))">选已对账</el-button>
           <el-button :disabled="!chosen.length" @click="selectRows([])">清空选择</el-button>
-          <el-button v-if="canPmReview() && data.statement?.status === 'pending_review'" type="primary" @click="pmReview(detailRow, supplierName || `供应商 #${data.supplier}`)">复核通过</el-button>
-          <el-button v-if="canPmReview() && data.statement?.status === 'pending_review'" type="danger" plain @click="pmReject(detailRow, supplierName || `供应商 #${data.supplier}`)">退回重对</el-button>
+          <el-button v-if="canReviewBatch(data.statement)" type="primary" @click="pmReview(detailRow, supplierName || `供应商 #${data.supplier}`)">复核通过</el-button>
+          <el-button v-if="canReviewBatch(data.statement)" type="danger" plain @click="pmReject(detailRow, supplierName || `供应商 #${data.supplier}`)">退回重对</el-button>
           <el-button v-if="canCheck() && data.statement && data.statement.status !== 'confirmed' && data.statement.status !== 'pending_review'" type="primary" :disabled="!!chosen.length && !canCheckSelection" @click="checkDetail">{{ chosen.length ? '对账所选 PO' : data.statement.status === 'changed' || data.statement.status === 'rejected' ? '重新对账' : rows.length > 1 ? '整月对账' : '对账' }}</el-button>
           <el-button v-if="data.statement && canUncheck(data.statement)" @click="uncheck(detailRow, supplierName || `供应商 #${data.supplier}`)">撤销对账</el-button>
           <el-button v-if="canConfirm() && (data.statement?.status === 'confirmed' || canConfirmSelection)" type="primary" @click="confirm">{{ chosen.length ? '确认所选 PO' : '确认月度对账' }}</el-button>

@@ -238,6 +238,11 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
     customer_name = serializers.CharField(read_only=True)
     manager_name = PersonNameField(source='manager')
     # 仅项目列表、详情的查询带这些统计；其他入口（如删除快照）没有统计时返回空。
+    shipped_units = serializers.IntegerField(read_only=True)
+    accepted_units = serializers.IntegerField(read_only=True)
+    engineering_total = serializers.IntegerField(read_only=True)
+    engineering_done = serializers.IntegerField(read_only=True)
+    service_open = serializers.IntegerField(read_only=True)
     task_total = serializers.SerializerMethodField()
     task_done = serializers.SerializerMethodField()
     task_overdue = serializers.SerializerMethodField()
@@ -305,6 +310,11 @@ class ProjectSerializer(MoneyFilter, serializers.ModelSerializer):
             'contract_due_date',
             'equipment_quantity',
             'warranty_months',
+            'shipped_units',
+            'accepted_units',
+            'engineering_total',
+            'engineering_done',
+            'service_open',
             'task_total',
             'task_done',
             'task_overdue',
@@ -403,6 +413,7 @@ class PurchaseLineSerializer(MoneyFilter, serializers.ModelSerializer):
             'purchase_url',
             'bom_quantity',
             'bom_line',
+            'service_task',
             'assembly_unit',
             'due_date',
             'remark',
@@ -1252,6 +1263,7 @@ class DeliverySerializer(serializers.ModelSerializer):
             'material_requirements',
             'accepted_date',
             'warranty_until',
+            'historical_reference',
             'serial_numbers',
             'logistics_info',
             'open_punch',

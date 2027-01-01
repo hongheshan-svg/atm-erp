@@ -8,6 +8,7 @@ interface BillSummaryData {
   as_of: string
   in_total: string
   out_total: string
+  redeemed: string
   on_hand_total: string
   on_hand_bank: string
   on_hand_commercial: string
@@ -36,7 +37,7 @@ const cards = computed((): Card[] => {
       key: 'on_hand',
       label: '在手未背书票据',
       value: row.on_hand_total,
-      note: `银承 ${money(row.on_hand_bank)} · 商承 ${money(row.on_hand_commercial)}（${row.on_hand_count} 包）`,
+      note: `银承 ${money(row.on_hand_bank)} · 商承 ${money(row.on_hand_commercial)}（${row.on_hand_count} 包）· 已兑付 ${money(row.redeemed || 0)}`,
       muted: Number(row.on_hand_total || 0) === 0,
     },
     {

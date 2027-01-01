@@ -311,7 +311,9 @@ class HRAdminTests(BusinessFixtures, TestCase):
         )
         self.assertEqual(upload.status_code, 201, upload.data)
         doc_id = upload.data['id']
-        self.assertEqual(self.clients['hr_admin'].get(f'/api/business/documents/{doc_id}/download/').status_code, 200)
+        download = self.clients['hr_admin'].get(f'/api/business/documents/{doc_id}/download/')
+        self.assertEqual(download.status_code, 200)
+        self.assertTrue(b''.join(download.streaming_content))
         self.assertEqual(self.clients['warehouse'].get(f'/api/business/documents/{doc_id}/download/').status_code, 404)
 
         # 工作台：指定审批人（manager）与 hr_admin 均可在 hr_approvals 看到该待审出差单

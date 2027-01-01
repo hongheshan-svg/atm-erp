@@ -1,6 +1,6 @@
-import { all } from '../api'
+import { all, read } from '../api'
 import type { Column, Command, Field, Row } from '../types'
-import { C, date, finance, optionalReason, projectLink, reason, remote, t } from './shared'
+import { C, date, finance, optionalReason, projectLink, reason, remote, select, t } from './shared'
 import { money } from '../utils/money'
 import { today } from '../forms'
 import { confirmSuggestionsCommand, enrichSuggestions, suggestionColumn } from './settlement'
@@ -34,6 +34,7 @@ export const columns: Record<string, Column[]> = {
     { key: 'amount', label: '交易金额', format: r => money(r.amount) },
     { key: 'remaining_amount', label: '待核销金额', format: r => money(r.remaining_amount) },
     { key: 'maturity_date', label: '到期日', format: r => String(r.maturity_date || '—') },
+    { key: 'redemptions', label: '银行兑付', format: r => r.redemptions?.length ? money(r.redemptions.reduce((n: number, m: Row) => n + Number(m.amount), 0)) : '—' },
     { key: 'acceptor', label: '承兑行 / 人', format: r => String(r.acceptor || '—') },
     {
       key: 'void_reason',
@@ -89,7 +90,7 @@ export async function createCommand(_resource: string, projectId?: number): Prom
   }
 }
 
-const untouched = (r: Row) => !r.void_reason && Number(r.remaining_amount) === Number(r.amount)
+const untouched = (r: Row) => !r.void_reason && !r.redemptions?.length && Number(r.remaining_amount) === Number(r.amount)
 
 export function actionNames(_resource: string, r: Row): string[] {
   if (!finance()) return []
@@ -98,6 +99,8 @@ export function actionNames(_resource: string, r: Row): string[] {
     ...(r.suggestion?.action ? ['确认匹配建议'] : []),
     ...(untouched(r) ? ['调整归属项目'] : []),
     ...(!r.void_reason ? [
+      ...(r.direction === 'in' && r.maturity_date && r.maturity_date <= today() ? ['关联到期兑付'] : []),
+      ...(r.direction === 'in' ? ['登记背书', '关联已有背书'] : []),
       ...(Number(r.remaining_amount) > 0 ? [
         ...(r.direction === 'in' ? ['认领到账'] : ['批量核销多笔应付']),
         '匹配已有收付款',
@@ -112,15 +115,48 @@ export async function actionCommand(_resource: string, r: Row, name: string): Pr
   const path = `/business/acceptance-bills/${r.id}/`
   const billLabel = `${r.bill_type_label || billTypeLabels[String(r.bill_type)] || ''} · ${r.direction_label || directionLabels[String(r.direction)] || ''}`
 
+  if (name === '关联已有背书') {
+    const { rows } = await read(path + 'endorse/')
+    return {
+      title: name, subject: r.reference_code || r.bill_no, path: path + 'endorse/',
+      blocked: rows.length ? undefined : '该票号没有尚未关联的历史付票。请先核对付票明细。',
+      fields: [select('outgoing', '原付票', rows.map((o: Row) => ({ value: o.id, label: [o.trade_date, o.counterparty, o.sub_range, money(o.amount) + ' 元'].filter(Boolean).join(' · ') }))), reason],
+      notice: { type: 'info', text: '按银行回单核实子票区间。仅补原收票与付票之间的关联，已扣除的背书金额不会再次扣减。' },
+    }
+  }
+  if (name === '关联到期兑付' || name === '登记背书') {
+    const { available } = await read(`${path}redeem/`)
+    const redeem = name === '关联到期兑付'
+    const base = { title: name, subject: `${r.reference_code || r.bill_no} · 可用上限 ${money(available)} 元`, path: path + (redeem ? 'redeem/' : 'endorse/') }
+    if (!(Number(available) > 0)) return { ...base, fields: [], blocked: '暂无可用额度。请先用「关联已有背书」核实同票号历史付票，再检查银行兑付记录。' }
+    const amount: Field = { key: 'amount', label: '本次金额（元）', numeric: { scale: 2, min: 0.01, max: Number(available) } }
+    return {
+      ...base,
+      fields: redeem ? [
+        remote('bank', '兑付银行流水', '/business/bank-records/', {
+          remoteParams: { state: 'open' },
+          remoteFilter: b => Number(b.amount) > 0 && b.date >= r.maturity_date && (!b.project || b.project === r.project),
+          remoteLabel: b => `${b.date} · ${b.reference} · ${b.counterparty} · 待核销 ${money(b.remaining_amount)} 元`,
+        }), amount, reason,
+      ] : [date('trade_date', '实际背书日期'), t('counterparty', '被背书人'), t('sub_range', '转出子票区间', true), amount, remote('project', '付款所属项目', '/business/projects/', { optional: true }), reason],
+      initial: redeem ? {} : { trade_date: today() },
+      notice: { type: 'warning', text: redeem
+        ? '请核实原票号和银行回单。仅扣减在手票额及流水待匹配额，客户应收仍按收票核销。误配可到银行流水撤销匹配。'
+        : '按实际凭据登记同票号付票。已导入的背书请直接在付票行核销应付，勿再次登记。' },
+    }
+  }
+
   if (name === '查看票据明细') {
     const facts = [
       ['票据种类', r.bill_type_label || billTypeLabels[String(r.bill_type)] || ''],
       ['收付方向', r.direction_label || directionLabels[String(r.direction)] || ''],
       ['票据包号码', r.bill_no],
       ['子票区间', r.sub_range || '—'],
+      ...(r.endorsed_from ? [['原收票记录', '#' + r.endorsed_from]] : []),
       ['交易金额', money(r.amount)],
       ['待核销金额', money(r.remaining_amount)],
       ['交易日期', r.trade_date],
+      ...(r.redemptions || []).map((m: Row) => ['兑付银行流水', `${m.date} · ${m.reference} · ${money(m.amount)} 元`]),
       ['出票日期', r.issue_date || '—'],
       ['到期日期', r.maturity_date || '—'],
       ['交易对手', r.counterparty],

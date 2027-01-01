@@ -148,11 +148,18 @@ class BusinessFixtures:
         path, pk = 'reconciliations/supplier-monthly/', (supplier or self.supplier).pk
         row = next(row for row in self.get('purchaser', path, {'month': month})['rows'] if row['supplier'] == pk)
         data = {'supplier': pk, 'month': month, 'expected_snapshot': row['check_hash'], 'reason': '发票次月开具'}
-        self.post('purchaser', path + 'check/', data)
+        sent = self.post('purchaser', path + 'check/', data)
+        data['review_token'] = sent['review_token']
         return self.post(
             'purchase_manager',
             path + 'review/',
-            {'supplier': pk, 'month': month, 'expected_snapshot': row['check_hash'], 'reason': '采购经理复核通过'},
+            {
+                'review_token': sent['review_token'],
+                'supplier': pk,
+                'month': month,
+                'expected_snapshot': row['check_hash'],
+                'reason': '采购经理复核通过',
+            },
         )
 
     def active_project(self, amount='10000.00', equipment=1, warranty=12):

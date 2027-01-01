@@ -1,4 +1,4 @@
-import { test, expect, api, approveApi, businessDate, cancelEditing, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
+import { test, expect, api, approveApi, businessDate, cancelEditing, choose, login, openRowAction, searchList, submitDialog, type Page } from './fixtures'
 
 const dialog = (page: Page) => page.getByRole('dialog')
 const row = (page: Page, text: string) => page.locator('.el-table__body tr:visible').filter({ hasText: text }).first()
@@ -162,4 +162,33 @@ test('别的项目已升版时旧版行标出新版并一键换成已有新版�
     const restored = await page.request.patch('/api/core/company/1/', { headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() }, data: oldCompany })
     expect(restored.ok()).toBeTruthy()
   }
+})
+
+test('历史采购由项目管理人员补关联指定单元，不增加收货', async ({ page }, info) => {
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  const suffix = String(Date.now()) + info.project.name
+  const admin = await api(page, 'auth/me/')
+  const customer = await api(page, 'business/partners/', { kind: 'customer', name: '追溯客户' + suffix }, 201)
+  const supplier = await api(page, 'business/partners/', { kind: 'supplier', name: '追溯供方' + suffix }, 201)
+  const project = await api(page, 'business/projects/', { name: '追溯' + suffix, customer: customer.id, manager: admin.id }, 201)
+  const item = await api(page, 'business/items/', { name: '定位脚' + suffix, specification: '支架', drawing_number: 'ZT' + suffix, drawing_revision: 'A', product_category: '12', part_type: 'custom', unit: 'PCS' }, 201)
+  const root = 'business/projects/' + project.id
+  const revision = (await api(page, root + '/demand/')).revision
+  await api(page, root + '/revise-bom/', { expected_revision: revision, lines: ['上料', '下料'].map(assembly_unit => ({ item: item.id, assembly_unit, quantity: '2', change_note: '原始需求' })) })
+  const po = await api(page, 'business/purchases/', { project: project.id, supplier: supplier.id, due_date: businessDate(5), lines: [{ item: item.id, quantity: '2', unit_price: '25' }] }, 201)
+  const url = 'business/purchases/' + po.id + '/'
+  await api(page, url + 'submit/', {})
+  await approveApi(page, url + 'approve/', { reason: '核实采购' })
+  const original = await api(page, url)
+  await page.goto('/erp/purchases')
+  await searchList(page, '采购订单', original.code)
+  await openRowAction(page, row(page, original.code), '补关联 BOM')
+  await choose(page, '采购明细', '定位脚' + suffix)
+  await choose(page, '对应 BOM 单元', '下料')
+  await dialog(page).getByLabel('原因 / 说明').fill('原采购图纸为下料')
+  await submitDialog(page, url + 'trace-links/')
+  const after = await api(page, url)
+  expect(after.lines).toHaveLength(1)
+  expect(after.lines[0].assembly_unit).toBe('下料')
+  expect(after.lines[0].received_quantity).toBe(original.lines[0].received_quantity)
 })

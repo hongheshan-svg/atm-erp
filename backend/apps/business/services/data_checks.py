@@ -39,12 +39,15 @@ from ..models import (
     BankMatch,
     BankRecord,
     BillMatch,
+    BOMLine,
     Delivery,
     Entry,
     Payment,
+    PurchaseLine,
     PurchaseWarranty,
     Reconciliation,
     StockMove,
+    TimeEntry,
 )
 from . import bank_accounts, bank_identity, bills, deletions, finance, tabular
 from .banking import with_remaining
@@ -59,6 +62,9 @@ CATEGORIES = {
     'unmatched-bills': '未核销承兑汇票',
     'warranty-links': '采购质保关联异常',
     'deleted-open': '已删除但仍在办的记录',
+    'duplicate-settlements': '同一应付存在多份结算依据',
+    'bom-links': '采购明细缺少 BOM 关联',
+    'unpriced-work': '未计人工成本的有效工时',
 }
 NOTICE = '只读核查，不会修改任何数据；请用原单上的冲销、作废、取消等动作处理。'
 HEADERS = ['类别', '记录类型', '记录ID', '编号/标题', '项目编号', '金额', '问题说明', '原单路径']
@@ -70,6 +76,7 @@ INCOMING = bank_identity.incoming_payments()
 MANUAL_BANK = Q(import_fingerprint__isnull=True) & ~Q(source__has_key='bank') & ~Q(reference__startswith='IMPORT-')
 LABELS = {resource: label for resource, (_, label) in deletions.RESOURCES.items()} | {
     'warranties': '采购质保',
+    'time-entries': '工时',
     'acceptance-bills': '承兑汇票',
 }
 
@@ -491,6 +498,8 @@ def deleted_open():
                 target_label = match.payment.entry.title
             elif match.payroll_period_id:
                 target_label = f'月度工资 · {match.payroll_period.month} · {match.get_payroll_part_display()}'
+            elif match.bill_id:
+                target_label = f'承兑到期兑付 · {match.bill.reference_code}'
             elif match.company_expense_id:
                 target_label = f'公司费用 · {match.company_expense.title}'
             else:
@@ -540,6 +549,8 @@ def unmatched_bills():
             '认领到账或匹配已有收款' if bill.direction == AcceptanceBill.Direction.IN else '批量核销应付或匹配已有付款'
         )
         mat = f'，到期日 {bill.maturity_date}' if bill.maturity_date else ''
+        if bill.maturity_date and bill.maturity_date < timezone.localdate():
+            mat += '，已过到期日，请核对历史兑付、背书和银行凭证，勿重复登记'
         if bill.net_remaining < 0:
             problem = (
                 f'该承兑汇票原金额 {bill.amount:.2f} 元，累计核销超出票面 {-bill.net_remaining:.2f} 元'
@@ -565,6 +576,105 @@ def unmatched_bills():
     return rows
 
 
+def duplicate_settlements():
+    # 仅标记需要人工核对的历史凭据，不推定重复支付或作废有付款的记录。
+    from . import reconciliation
+
+    records = Reconciliation.objects.filter(kind='settlement', status='confirmed', entry__purchase__isnull=False)
+    entries = records.values('entry_id').annotate(n=Count('pk')).filter(n__gt=1).values('entry_id')
+    groups = {}
+    for rec in reconciliation.with_snapshot_sources(records.filter(entry_id__in=entries).order_by('pk')):
+        if rec.approved_amount > reconciliation.used(rec) and reconciliation.current(rec):
+            groups.setdefault(rec.entry_id, []).append(rec)
+    result = []
+    for group in groups.values():
+        first = group[0]
+        entry = first.entry
+        balance = finance.balance(entry)
+        if len(group) < 2 or balance <= 0:
+            continue
+        # 部分收货时整单余额可能远高于可付额。只统计去重后被排除的候选额度。
+        excess = sum(min(balance, r.approved_amount - reconciliation.used(r)) for r in group[1:])
+        result.append(
+            row(
+                'duplicate-settlements',
+                'reconciliations',
+                first.pk,
+                entry.purchase.code,
+                entry.project,
+                max(ZERO, excess),
+                f'所列金额为排除的候选额度，不能认定已重复付款。余额 {balance:.2f} 元，付款选择仅保留 {first.code}。请核对原付款、冲销和银行凭证，勿重复补录。'
+                + '涉及依据 '
+                + '、'.join(f'{r.settlement_month or "单笔"} {r.code}' for r in group),
+                finance_path('reconciliations', first.pk),
+            )
+        )
+    return result
+
+
+def bom_links():
+    from django.db.models import F
+
+    lines = (
+        PurchaseLine.objects.filter(
+            bom_line=None,
+            service_task=None,
+            revision_role='',
+            quantity__gt=F('cancelled_quantity'),
+            purchase__status__in=['approved', 'partial', 'received'],
+            purchase__is_deleted=False,
+        )
+        .select_related('purchase__project', 'item')
+        .order_by('pk')
+    )
+    indexed = {}
+    for project, item, unit in BOMLine.objects.values_list('project_id', 'item_id', 'assembly_unit'):
+        indexed.setdefault((project, item), []).append(unit or '未分单元')
+    result = []
+    for line in lines:
+        project = line.purchase.project
+        units = indexed.get((project.pk, line.item_id), [])
+        hint = (
+            '无同项目同料候选，核对备件或超 BOM 原因'
+            if not units
+            else (
+                ('唯一候选，仍需核图号和版本' if len(units) == 1 else '多个候选，需工程确认')
+                + ' · '
+                + '、'.join(sorted(units))
+            )
+        )
+        result.append(
+            row(
+                'bom-links',
+                'purchases',
+                line.purchase_id,
+                f'{line.purchase.code} / 行 {line.pk} / {line.item.code}',
+                project,
+                None,
+                hint + '。由项目负责人在采购单选择「补关联 BOM」或「关联售后任务」。',
+                f'/purchases?resource=purchases&focus={line.purchase_id}',
+            )
+        )
+    return result
+
+
+def unpriced_work():
+    items = TimeEntry.objects.filter(reversal=None, reversal_of=None, hourly_cost=0).select_related('task__project')
+    return [
+        row(
+            'unpriced-work',
+            'time-entries',
+            item.pk,
+            f'{item.date} · 工时 {item.pk}',
+            item.task.project,
+            None,
+            f'{item.hours} 小时未计人工。先核实适用标准和生效日期，禁止再次导入工时。',
+            f'/projects/{item.task.project_id}',
+        )
+        for item in items.order_by('date', 'pk')
+    ]
+
+
 CHECKS = {
     'duplicate-payments': duplicate_payments,
     'claim-manual': claim_manual,
@@ -574,6 +684,9 @@ CHECKS = {
     'unmatched-bills': unmatched_bills,
     'warranty-links': warranty_links,
     'deleted-open': deleted_open,
+    'duplicate-settlements': duplicate_settlements,
+    'bom-links': bom_links,
+    'unpriced-work': unpriced_work,
 }
 
 

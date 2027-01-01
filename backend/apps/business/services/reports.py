@@ -10,6 +10,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from ..models import (
+    AcceptanceBill,
     BankRecord,
     CompanyExpense,
     Entry,
@@ -20,6 +21,7 @@ from ..models import (
     PurchaseOrder,
     SalesOrder,
     Stock,
+    TimeEntry,
 )
 from . import budgets, finance
 from .common import ZERO, rounded
@@ -115,10 +117,21 @@ def data_health(today):
     )
     add('expenses', '近三个完整月缺公司费用的月份', 3 - months, 'expenses')
     # 只提示已有项目消耗迹象却没有登记人工的项目，避免把所有在执行项目当成异常。
-    from ..models import StockMove, TimeEntry
+    from ..models import StockMove
+    from . import bills
 
     issued = StockMove.objects.filter(kind='issue', project_id__isnull=False).values('project_id')
-    labor = TimeEntry.objects.filter(task__project_id__isnull=False).values('task__project_id')
+    labor = TimeEntry.objects.filter(task__project_id__isnull=False, reversal_of=None, reversal=None)
+    missing_rate = labor.filter(hourly_cost=0).aggregate(n=Count('task__project_id', distinct=True), hours=Sum('hours'))
+    if missing_rate['n']:
+        add('labor_rate', f'已登记 {missing_rate["hours"]:.2f} 小时但人工费率为零的项目', missing_rate['n'], 'projects')
+    expired = (
+        bills.with_remaining(AcceptanceBill.objects.filter(void_reason='', maturity_date__lt=today))
+        .filter(net_remaining__gt=0)
+        .aggregate(n=Count('pk'), amount=Sum('net_remaining'))
+    )
+    add('expired_bills', '已到期仍有未核销额的承兑（收票与付票合计）', expired['n'], 'bills', expired['amount'])
+    labor = labor.values('task__project_id')
     costs = Project.objects.filter(
         pk__in=issued,
         is_stock_pool=False,
@@ -159,8 +172,8 @@ def company_overview(today=None):
     stale_cutoff = today - timedelta(days=90)
     stale_stock_value = (
         Stock.objects.filter(quantity__gt=0)
-        .annotate(last_move=Max('moves__created_at'))
-        .alias(last_day=TruncDate(Coalesce('last_move', 'created_at')))
+        .annotate(last_move=Max(Coalesce('moves__received_date', TruncDate('moves__created_at'))))
+        .alias(last_day=Coalesce('last_move', TruncDate('created_at')))
         .filter(last_day__lte=stale_cutoff)
         .aggregate(total=Sum('value'))['total']
         or ZERO
@@ -210,13 +223,15 @@ def company_overview(today=None):
         months.append((m_start.strftime('%Y-%m'), m_start, (m_start + relativedelta(months=1)) - timedelta(days=1)))
     range_start = months[0][1]
 
-    signed_by_m = {}
-    for s_date, amt in SalesOrder.objects.filter(status='signed', contract_date__gte=range_start).values_list(
-        'contract_date', 'contract_amount'
-    ):
+    signed_by_m, cancelled_by_m = {}, {}
+    for s_date, amt, status in SalesOrder.objects.filter(
+        status='signed', contract_date__range=(range_start, today)
+    ).values_list('contract_date', 'contract_amount', 'project__status'):
         if s_date:
             key = s_date.strftime('%Y-%m')
             signed_by_m[key] = signed_by_m.get(key, ZERO) + amt
+            if status == 'cancelled':
+                cancelled_by_m[key] = cancelled_by_m.get(key, ZERO) + amt
 
     receipts_by_m = {}
     payments_by_m = {}
@@ -278,6 +293,8 @@ def company_overview(today=None):
             {
                 'month': m_key,
                 'signed': str(rounded(signed_by_m.get(m_key, ZERO))),
+                'cancelled_signed': str(rounded(cancelled_by_m.get(m_key, ZERO))),
+                'effective_signed': str(rounded(signed_by_m.get(m_key, ZERO) - cancelled_by_m.get(m_key, ZERO))),
                 'receipts': str(rounded(inflow)),
                 'payments': str(rounded(out_biz)),
                 'payroll_net': str(rounded(out_pay)),
@@ -342,7 +359,9 @@ def summary(params, *, export=False):
         projects = projects.filter(status=values['status'])
     projects = list(projects)
     ids = [project.pk for project in projects]
-    actuals, commitments, purchases = finance.costs(ids), budgets.commitments(ids), budgets.purchase_totals(ids)
+    work = {}
+    actuals = finance.costs(ids, work=work)
+    commitments, purchases = budgets.commitments(ids), budgets.purchase_totals(ids)
     balances = {pk: dict.fromkeys(finance.BALANCE_KEYS, ZERO) for pk in ids}
     today = timezone.localdate()
     for entry in with_balances(Entry.objects.filter(project_id__in=ids)):
@@ -371,14 +390,19 @@ def summary(params, *, export=False):
         service_val = Decimal(actuals[project.pk].get('service_total', '0.00'))
         delivery_val = Decimal(actuals[project.pk].get('delivery_total', budget['actual_total']))
         budget_total_dec = Decimal(budget['budget_total']) if budget['budget_total'] is not None else None
+        hours = work.get(project.pk, {})
+        unpriced = hours.get('missing') or ZERO
+        labor_gap = bool(unpriced or (not hours and Decimal(actuals[project.pk]['materials']) > 0))
         if (
             flags['over_budget']
             or flags['overdue']
             or (projected_margin is not None and Decimal(projected_margin) < Decimal('10'))
         ):
             risk_level = 'red'
-        elif flags['unbudgeted'] or (
-            budget_total_dec and budget_total_dec > ZERO and occupied_val / budget_total_dec >= Decimal('0.85')
+        elif (
+            labor_gap
+            or flags['unbudgeted']
+            or (budget_total_dec and budget_total_dec > ZERO and occupied_val / budget_total_dec >= Decimal('0.85'))
         ):
             risk_level = 'yellow'
         else:
@@ -407,6 +431,9 @@ def summary(params, *, export=False):
                 'projected_margin_pct': projected_margin,
                 'risk_level': risk_level,
                 'warnings': budget['warnings'],
+                'hours': str(hours.get('total_hours') or ZERO),
+                'unpriced_hours': str(unpriced),
+                'labor_incomplete': labor_gap,
                 **flags,
                 **{key: str(rounded(value)) for key, value in balances[project.pk].items()},
             }
