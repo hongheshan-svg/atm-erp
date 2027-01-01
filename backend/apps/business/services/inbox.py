@@ -317,7 +317,7 @@ def trial_file(actor, folder_id, file):
         rows = data['rows']
         known = sum(row.get('status') in bank_import.SKIPS for row in rows)
         examples = [
-            ' · '.join(str(row.get(key) or '') for key in ('date', 'counterparty', 'amount', 'status'))
+            ' · '.join((row['data']['date'], row['data']['counterparty'], row['data']['amount'], row['status']))
             for row in rows[:10]
         ]
         notes.extend(row['message'] for row in data['notices'][:5])
