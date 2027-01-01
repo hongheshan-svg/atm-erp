@@ -151,6 +151,18 @@ class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
             self.run_rules()
         return box.sent
 
+    def test_chase_preview_is_read_only_and_respects_already_sent(self):
+        self.later(16)
+        self.get('warehouse', 'auto-rules/', {'preview': 'invoice'}, status=403)
+        with FakeMail() as box:
+            result = self.get('admin', 'auto-rules/', {'preview': 'invoice'})['results']
+            self.assertEqual(result[0]['orders'], [self.order_.code])
+            self.assertFalse(box.sent)
+        self.assertEqual(len(self.chase()), 1)
+        again = self.get('admin', 'auto-rules/', {'preview': 'invoice'})['results']
+        self.assertIn('不重复', again[0]['reason'])
+        self.assertFalse(self.chase())
+
     def test_supplier_is_asked_weekly_after_the_waiting_days(self):
         self.assertEqual(self.chase(), [])
         self.later(16)

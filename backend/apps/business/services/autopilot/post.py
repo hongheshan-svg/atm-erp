@@ -56,22 +56,29 @@ def send_once(setting, key, title, link, data, send):
     return True
 
 
+def delivery_problem(setting, key, partner):
+    from ..agents.outbox import blocked
+
+    why = blocked({'to': 'partner', 'partner': partner.pk})
+    since = timezone.now() - timedelta(days=60)
+    sent = AutoRecord.objects.filter(
+        rule=setting.name, done=True, data__partner=partner.pk, data__has_key='message_id', created_at__gte=since
+    ).exclude(key=key)
+    if not why and sent.count() >= MAX_LETTERS:
+        why = f'60 天内已经发过 {MAX_LETTERS} 封还没解决，请你联系对方。'
+    return why
+
+
 def letter(setting, key, partner, *, title, subject, body, link, data=None):
     """给往来单位发一封邮件。回信凭编号认出，出现在来信里。"""
-    from ..agents.outbox import blocked, signature
+    from ..agents.outbox import signature
 
     data = {**(data or {}), 'partner': partner.pk}
     before = recorded(setting.name, key)
     if before and before.done:
         return False
     if before is None or 'sending' not in before.data:
-        why = blocked({'to': 'partner', 'partner': partner.pk})
-        since = timezone.now() - timedelta(days=60)
-        sent = AutoRecord.objects.filter(
-            rule=setting.name, done=True, data__partner=partner.pk, data__has_key='message_id', created_at__gte=since
-        ).exclude(key=key)
-        if not why and sent.count() >= MAX_LETTERS:
-            why = f'60 天内已经发过 {MAX_LETTERS} 封还没解决，请你联系对方。'
+        why = delivery_problem(setting, key, partner)
         if why:
             note(setting, key, title, why, done=False, link=link, data=data)
             return False

@@ -350,7 +350,9 @@ def spreadsheet_number(value):
     return Decimal(value)
 
 
-def document(name, headers, rows, file_format='csv', numeric=(), *, sheet_name='数据', extra_sheets=()):
+def document(
+    name, headers, rows, file_format='csv', numeric=(), *, sheet_name='数据', extra_sheets=(), text_columns=()
+):
     if file_format not in {'csv', 'xlsx'}:
         raise ValidationError({'file_format': '请选择 csv 或 xlsx。'})
     total_rows = len(rows) + sum(len(s_rows) for _, _, s_rows, _ in extra_sheets)
@@ -366,6 +368,8 @@ def document(name, headers, rows, file_format='csv', numeric=(), *, sheet_name='
         book = Workbook(write_only=True)
         for title, s_headers, s_rows, s_numeric in [(sheet_name, headers, rows, numeric), *extra_sheets]:
             sheet = book.create_sheet(title)
+            for letter in text_columns:
+                sheet.column_dimensions[letter].number_format = '@'
             sheet.append(s_headers)
             for row in s_rows:
                 values = [cell(v) for v in row]

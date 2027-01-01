@@ -36,7 +36,7 @@ def _link(setting):
             invoices.link_invoices(
                 setting.actor,
                 child_key('invoice', row['invoice'], chosen),
-                {'links': [{'invoice': row['invoice'], **link}]},
+                {'links': [{'invoice': row['invoice'], **link}], 'only_unlinked': True},
             )
         except Exception as exc:
             detail, done = f'没有自动关联：{reason_of(exc)}', False
@@ -94,7 +94,7 @@ def _owed(setting, days):
     return result
 
 
-def _chase(setting, days):
+def _recipients(setting, days):
     year, week, _ = timezone.localdate().isocalendar()
     for supplier_id, rows in _owed(setting, days).items():
         supplier = Partner.objects.get(pk=supplier_id)
@@ -102,6 +102,36 @@ def _chase(setting, days):
             continue
         total = sum((row[1] for row in rows), ZERO)
         key = f'chase:{supplier_id}:{year}-{week:02d}'
+        yield key, supplier, rows, total
+
+
+def preview(setting):
+    from .base import recorded
+    from .post import UNSURE, delivery_problem
+
+    result = []
+    for key, partner, rows, total in _recipients(setting, options_of(setting, RULE)['days']):
+        before = recorded(setting.name, key)
+        if before and before.done:
+            reason = '本周已经处理，不重复发送'
+        elif before and 'sending' in before.data:
+            reason = UNSURE
+        else:
+            reason = delivery_problem(setting, key, partner) or '待工作时段再次核验'
+        result.append(
+            {
+                'name': partner.name,
+                'email': partner.email,
+                'reason': reason,
+                'amount': str(total),
+                'orders': [p.code for p, _, _ in rows],
+            }
+        )
+    return result
+
+
+def _chase(setting, days):
+    for key, supplier, rows, total in _recipients(setting, days):
         yield key
         body = '\n'.join(
             [

@@ -519,7 +519,16 @@ def _recognised(preview, mapping):
         by = f'由{seen["provider"]}识别' if seen['by'] == 'ai' else '系统按表头'
         raise _Rejected(f'第一次收到这种格式，{by}了每一列，请核对一次；以后同样格式自动处理', recognized=seen)
     notices = [notice['message'] for notice in seen['notices'][:5]]
-    return ({'review': True} if seen['doubtful'] else {}), notices
+    return {
+        'review': bool(seen['doubtful']),
+        'recognition': (
+            '模型识别 · ' + seen.get('provider', '')
+            if seen.get('by') == 'ai'
+            else '复用已确认列'
+            if seen.get('confirmed')
+            else '表头规则'
+        ),
+    }, notices
 
 
 def _read_bank(actor, file, gap_reason, mapping):
@@ -538,7 +547,7 @@ def _read_bank(actor, file, gap_reason, mapping):
         raise _Rejected(_reason(exc), **({'account_required': True} if missing else {})) from exc
     review, seen = _recognised(preview, mapping)
     if preview['errors']:
-        raise _Rejected(_errors(preview['errors']))
+        raise _Rejected(_errors(preview['errors']), **review)
     records = preview['rows']
     fresh = [record for record in records if record['status'] not in bank_import.SKIPS]
     balance, message = bank_balance.check(records) if fresh else ('', '这份文件里的流水之前都已登记，没有新的')
@@ -547,7 +556,13 @@ def _read_bank(actor, file, gap_reason, mapping):
             raise _Rejected(f'余额接不上，整份没有导入：{message}', gap=True)
         file.gap_reason = gap_reason
         message = f'余额接不上，由{_person(actor)}核对后导入：{gap_reason}'
-    summary = {'rows': len(records), 'known': len(records) - len(fresh), 'balance': balance, **review}
+    summary = {
+        'rows': len(records),
+        'known': len(records) - len(fresh),
+        'balance': balance,
+        'recognition': '标准表头',
+        **review,
+    }
     notices = [*(notice['message'].rstrip('。') for notice in preview['notices'][:3]), *seen]
     try:
         with transaction.atomic():
@@ -589,7 +604,9 @@ def _post_bank(actor, file, post, since, asked):
         if index and time.monotonic() > deadline:
             return True
         # 有看不清或核对不上的地方，自动入账的目录也要等人点一下。
-        _try_bank(actor, entry, ctx, asked or (post and not entry.file.summary.get('review')))
+        explicit = asked and entry.file_id == file.pk
+        unattended = post and not entry.file.mailed_from and not entry.file.summary.get('review')
+        _try_bank(actor, entry, ctx, explicit or unattended)
     return False
 
 
@@ -670,9 +687,9 @@ def _read_invoices(actor, file, post, asked, mapping):
     except ValidationError as exc:
         raise _Rejected(_reason(exc)) from exc
     review, seen = _recognised(preview, mapping)
-    post = asked or (post and not review)
+    post = asked or (post and not review.get('review'))
     if preview['errors']:
-        raise _Rejected(_errors(preview['errors']))
+        raise _Rejected(_errors(preview['errors']), **review)
     verdicts = {row['row']: row for row in preview['duplicate_rows']}
     entries = {entry.row: entry for entry in file.entries.select_related('invoice')}
     # 整份撤销时作废过的发票，重新处理就是要重新登记，不再当作疑似重复。
@@ -688,7 +705,7 @@ def _read_invoices(actor, file, post, asked, mapping):
                 order = [row['row'] for row in preview['rows'] if row['row'] not in skipped]
                 created = dict(zip(order, result['results'], strict=True))
             known = _invoice_entries(actor, file, preview['rows'], verdicts, again, created, entries)
-            summary = {'rows': len(preview['rows']), 'known': known, **review}
+            summary = {'rows': len(preview['rows']), 'known': known, 'recognition': '标准表头', **review}
             message = '；'.join(
                 part for part in ((preview['source_notice'] or '').partition('注意：')[2], *seen) if part
             )
@@ -710,20 +727,20 @@ def _read_table(actor, file, post, asked, mapping):
         raise _Rejected(_reason(exc)) from exc
     review, seen = _recognised(preview, mapping)
     if preview['errors']:
-        raise _Rejected(_errors(preview['errors']))
+        raise _Rejected(_errors(preview['errors']), **review)
     # 疑似重复的不替人决定：不导入，写明在哪里处理。
     known = sum(row['kind'] == 'skip' for row in preview['duplicate_rows'])
     suspects = len(preview['duplicate_rows']) - known
     total = preview['count']
     ready = total - known - suspects
-    summary = {'rows': total, 'known': known, **review}
+    summary = {'rows': total, 'known': known, 'recognition': '标准表头', **review}
     notes = [*seen]
     if suspects:
         notes.append(f'{suspects} 行疑似重复，没有导入；确认不是重复的，请在对应模块用「导入」勾选后导入')
     if preview['duplicate_import']:
         ready, summary['known'] = 0, total
         notes.append('相同内容以前导入过，没有重复导入')
-    if ready and not (asked or (post and not review)):
+    if ready and not (asked or (post and not review.get('review'))):
         waiting_note = f'读出 {ready} 行，核对无误后点「导入」'
         summary.update(ready=ready, sample=_sample(resource, preview), **({'mapping': mapping} if mapping else {}))
         _conclude(actor, file, Status.PENDING, '；'.join([waiting_note, *notes]), summary)
@@ -840,7 +857,9 @@ def _annotated(queryset):
     """按业务记录的现状判断每一行是否还要人处理：在银行流水、发票台账里办完的，这里随之消失。"""
     bank = banking.with_remaining(BankRecord.objects.filter(pk=OuterRef('bank'), void_reason=''))
     live = Invoice.objects.filter(void_reason='')
-    unlinked = live.filter(sale=None, purchase=None, entry=None, allocations__isnull=True)
+    from .invoices import waiting_invoices
+
+    unlinked = waiting_invoices()
     return queryset.annotate(
         # 流水已作废或这一行没有流水时为 0。
         left=Coalesce(Subquery(bank.values('net_remaining')), Value(Decimal('0'))),
@@ -913,6 +932,7 @@ def file_views(files, *, sample=False):
                 'account_required': summary.get('account_required', False),
                 'gap': summary.get('gap', False),
                 'recognized': summary.get('recognized'),
+                'recognition': summary.get('recognition', ''),
                 'review': summary.get('review', False),
                 'table': file.folder.flow in TABLES,
                 'paper': file.folder.flow in PAPERS,

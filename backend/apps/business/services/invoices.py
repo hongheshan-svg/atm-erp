@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.core.actions import perform
 from apps.core.api import Conflict
+from apps.core.models import AuditLog
 from apps.core.permissions import (
     FINANCE,
     GLOBAL_PROJECT_ROLES,
@@ -691,13 +692,28 @@ def _kind(inv):
     return buy_kinds.limited(inv.created_by) if inv.created_by_id else None
 
 
+def expense_sources():
+    # 旧版长备注可能截断标记，保留不可编辑的历史审计作为第二条依据。
+    return {
+        int(resource[8:]): detail.get('company_expense')
+        for resource, detail in AuditLog.objects.filter(
+            operation='invoice.to_company_expense', resource__startswith='invoice:'
+        ).values_list('resource', 'detail')
+        if resource[8:].isdigit()
+    }
+
+
+def waiting_invoices():
+    return Invoice.objects.filter(
+        void_reason='', sale=None, purchase=None, entry=None, allocations__isnull=True
+    ).exclude(Q(note__contains='[已转公司费用') | Q(pk__in=expense_sources()))
+
+
 def match_suggestions(user):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
-    rows = Invoice.objects.filter(
-        void_reason='', sale=None, purchase=None, entry=None, allocations__isnull=True
-    ).select_related('partner')
+    rows = waiting_invoices().select_related('partner')
     for inv in rows.order_by('invoice_date', 'pk'):
         row = {
             'invoice': inv.pk,
@@ -714,12 +730,32 @@ def match_suggestions(user):
         else:
             incoming = inv.direction == Invoice.Direction.INPUT
             unmatched.append({**row, 'reason': matcher.why_not(inv.partner, inv.amount) if incoming else ''})
-    return {'results': results, 'unmatched': unmatched}
+    sources = expense_sources()
+    converted = Invoice.objects.filter(Q(pk__in=sources) | Q(note__contains='[已转公司费用')).select_related('partner')
+    review = [
+        {
+            'invoice': inv.pk,
+            'invoice_number': inv.invoice_number,
+            'partner_name': inv.partner.name,
+            'invoice_date': str(inv.invoice_date),
+            'amount': str(inv.amount),
+            'expense': sources.get(inv.pk),
+            'void': bool(inv.void_reason),
+            'also_linked': bool(inv.entry_id or inv.purchase_id or inv.sale_id),
+        }
+        for inv in converted.order_by('-invoice_date', '-pk')
+    ]
+    return {'results': results, 'unmatched': unmatched, 'expense_review': review}
 
 
 def _link(user, inv, row, **detail):
     """把一张发票挂到销售单 / 采购单，或分到几张采购单；调用方负责加锁和事务。"""
     label = f'发票 {inv.invoice_number}'
+    if (
+        '[已转公司费用' in inv.note
+        or AuditLog.objects.filter(operation='invoice.to_company_expense', resource=f'invoice:{inv.pk}').exists()
+    ):
+        raise Conflict(f'{label} 已转公司费用，请先核实原凭证，不能再次关联。')
     if inv.void_reason:
         raise Conflict(f'{label} 已作废，不能关联单据。')
     if inv.allocations.exists():
@@ -784,14 +820,7 @@ def _link(user, inv, row, **detail):
 
 
 def _unlinked_input():
-    return Invoice.objects.filter(
-        direction=Invoice.Direction.INPUT,
-        void_reason='',
-        sale=None,
-        purchase=None,
-        entry=None,
-        allocations__isnull=True,
-    ).select_related('partner', 'project', 'document')
+    return waiting_invoices().filter(direction=Invoice.Direction.INPUT).select_related('partner', 'project', 'document')
 
 
 def _auto_link(user, inv, matcher):
@@ -820,7 +849,7 @@ def link_waiting(user, supplier):
 
 def link_invoices(actor, key, data):
     """给已登记的发票补关联或更换销售单 / 采购单，任一张不合规则整批不保存。"""
-    fields(data, {'links'})
+    fields(data, {'links', 'only_unlinked'})
     links = data.get('links')
     if not isinstance(links, list) or not 1 <= len(links) <= 1000 or not all(isinstance(row, dict) for row in links):
         raise ValidationError({'links': '请选择 1 至 1000 张要关联的发票。'})
@@ -850,6 +879,24 @@ def link_invoices(actor, key, data):
             inv = found.get(pk)
             if inv is None:
                 raise ValidationError({'links': '有发票已不存在，请刷新后重试。'})
+            if data.get('only_unlinked'):
+                if inv.entry_id or inv.purchase_id or inv.sale_id or inv.allocations.exists():
+                    raise Conflict('发票归属已变化，请刷新后重新核对。')
+                if inv.direction == 'output':
+                    SalesOrder.objects.select_for_update().filter(pk=row.get('sale')).first()
+                limits = Matcher().balances(inv.direction, inv.partner, inv.project_id, _kind(inv))
+                parts = row.get('allocations') or [
+                    {'purchase': row.get('purchase') or row.get('sale'), 'amount': inv.amount}
+                ]
+                for part in parts:
+                    if not isinstance(part, dict) or not isinstance(part.get('purchase'), int):
+                        raise ValidationError('关联目标无效。')
+                    try:
+                        amount = Decimal(str(part.get('amount')))
+                    except ArithmeticError:
+                        raise ValidationError('分摊金额无效。') from None
+                    if not amount.is_finite() or amount <= 0 or amount > limits.get(part['purchase'], ZERO):
+                        raise Conflict('候选单据或可开收票额度已变化，请重新核对。')
             _link(user, inv, row)
         return {'count': len(ids)}
 

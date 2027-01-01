@@ -350,6 +350,45 @@ class ImportFeedbackTests(BusinessFixtures, TestCase):
         stock.refresh_from_db()
         self.assertEqual(str(stock.quantity), '1.000')
 
+    def test_supplement_only_fills_missing_values_from_my_preview(self):
+        from apps.business.models import CompanyExpense, Partner, Payment
+        from apps.business.services.masterdata import SUPPLIER_HEADERS
+
+        before = (Partner.objects.count(), Payment.objects.count(), CompanyExpense.objects.count())
+        template = '/api/business/partners/supplement-template/'
+        self.assertEqual(self.clients['sales_manager'].get(template).status_code, 403)
+        sheet = load_workbook(io.BytesIO(self.clients['purchaser'].get(template).content)).active
+        self.assertEqual(list(next(sheet.values)), SUPPLIER_HEADERS)
+        row = [self.supplier.code, self.supplier.name, *SUPPLIER_DETAILS.values()]
+
+        def preview(*rows):
+            response = self.upload('partners/supplement-preview/', SUPPLIER_HEADERS, rows, role='purchaser', xlsx=True)
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.data
+
+        path = 'partners/supplement-confirm/'
+        self.assertFalse(preview(row, row)['token'])
+        self.assertFalse(preview(row, ['未建档', '其他单位', '', '', ''])['token'])
+        self.assertFalse(preview([self.customer.code, self.customer.name, *row[2:]])['token'])
+        plan = preview(row)
+        self.assertEqual(len(plan['changes']), 1, plan)
+        self.supplier.refresh_from_db()
+        self.assertFalse(self.supplier.email)
+        self.post('admin', path, {'token': plan['token']}, status=403)
+        self.supplier.contact = '已修改'
+        self.supplier.save()
+        self.post('purchaser', path, {'token': plan['token']}, status=409)
+        token = preview(row)['token']
+        for _ in range(2):
+            self.assertEqual(self.post('purchaser', path, {'token': token}, key='fill-once')['changed'], 1)
+        self.supplier.refresh_from_db()
+        for field, value in SUPPLIER_DETAILS.items():
+            self.assertEqual(getattr(self.supplier, field), value)
+        self.assertFalse(preview(row)['token'])
+        self.assertTrue(preview([*row[:3], 'other@example.com', row[4]])['errors'])
+        self.assertEqual(before, (Partner.objects.count(), Payment.objects.count(), CompanyExpense.objects.count()))
+        self.assertEqual(AuditLog.objects.filter(operation='partner.save', detail__supplement=True).count(), 1)
+
     def test_supplier_template_missing_details_and_text_round_trip(self):
         path = 'partners/import-file/'
         headers = [label for label, _ in transfers.SCHEMAS['partners'][1]]

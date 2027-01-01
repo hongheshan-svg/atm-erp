@@ -276,6 +276,7 @@ async function applySelectedAi() {
       items: selectedAiItems.value.map(item => ({
         source_kind: item.source_kind,
         source_id: item.source_id,
+        remaining: item.remaining,
         action: item.action,
         target: item.target,
         kind: item.kind,

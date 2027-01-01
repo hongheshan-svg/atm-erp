@@ -59,6 +59,17 @@ for (const role of ['hr_admin', 'finance']) {
     await submitDialog(page, `/api/business/partners/${created.id}/`, 200)
     const client = await api(page)
     expect(await client.get(`business/partners/${created.id}/`)).toMatchObject({ kind: 'supplier', contact: '机构对接人' })
+    await page.getByRole('button', { name: '批量补齐供应商资料' }).click()
+    const supplement = page.getByRole('dialog', { name: '批量补齐供应商资料' })
+    const record = await client.get('business/partners/' + created.id + '/')
+    const headers = '往来单位编码,往来单位,电话,邮箱,税号'
+    const conflicting = [record.code, name, '', 'changed@example.com', ''].join(',')
+    await supplement.getByLabel('上传供应商补齐文件').setInputFiles({
+      name: 'partners.csv', mimeType: 'text/csv', buffer: Buffer.from([headers, conflicting].join('\n')),
+    })
+    await expect(supplement).toContainText('邮箱与已有资料冲突')
+    await expect(supplement.getByRole('button', { name: '确认补齐' })).toBeDisabled()
+    await supplement.getByRole('button', { name: '取消' }).click()
     const schema = await client.get('business/partners/import-schema/')
     expect(schema.columns.find((column: { key: string }) => column.key === 'kind').options).toEqual(['供应商'])
     const search = await client.get('business/search/?q=' + encodeURIComponent(name))

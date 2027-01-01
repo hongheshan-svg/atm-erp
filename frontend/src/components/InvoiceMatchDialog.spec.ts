@@ -23,7 +23,7 @@ it('合开几张采购单的票按各单金额提交', async () => {
   const wrapper = mount()
   await flushPromises()
   await wrapper.findAll('button').find(item => item.text().includes('关联所选 1 张'))!.trigger('click')
-  expect(write).toHaveBeenCalledWith('/business/invoices/match/', { links: [{ invoice: 2, allocations }] }, expect.any(String))
+  expect(write).toHaveBeenCalledWith('/business/invoices/match/', { only_unlinked: true, links: [{ invoice: 2, allocations }] }, expect.any(String))
 })
 
 it('默认全选匹配结果，按方向提交销售单或采购单', async () => {
@@ -31,11 +31,11 @@ it('默认全选匹配结果，按方向提交销售单或采购单', async () =
   vi.mocked(write).mockResolvedValue({ count: 2 })
   const wrapper = mount()
   await flushPromises()
-  expect(wrapper.text()).toContain('另有 1 张无法唯一确定')
+  expect(wrapper.text()).toContain('另有 1 张待分析或人工核对')
   const submit = wrapper.findAll('button').find(item => item.text().includes('关联所选 2 张'))!
   await submit.trigger('click')
   await flushPromises()
-  expect(write).toHaveBeenCalledWith('/business/invoices/match/', { links: [{ invoice: 1, sale: 8, entry: 5 }, { invoice: 2, purchase: 9 }] }, expect.any(String))
+  expect(write).toHaveBeenCalledWith('/business/invoices/match/', { only_unlinked: true, links: [{ invoice: 1, sale: 8, entry: 5 }, { invoice: 2, purchase: 9 }] }, expect.any(String))
   expect(wrapper.emitted('saved')).toHaveLength(1)
 })
 
@@ -45,4 +45,22 @@ it('取消全选后不能提交', async () => {
   await flushPromises()
   await wrapper.get('.match-all input').trigger('change')
   expect(wrapper.findAll('button').find(item => item.text().includes('关联所选 0 张'))!.attributes('disabled')).toBeDefined()
+})
+
+it('模型超时后只重试未完成项，已完成的建议不重复展示', async () => {
+  vi.mocked(read).mockResolvedValue({ results: [], unmatched: results })
+  vi.mocked(write)
+    .mockResolvedValueOnce({ results: [{ ...results[0], source: 'ai' }], unmatched: [results[1]], ai: { used: true, completed: [1], pending: 1 } })
+    .mockResolvedValueOnce({ results: [], unmatched: [results[1]], ai: { used: false, error: '超时', retry: 1 } })
+    .mockResolvedValueOnce({ results: [{ ...results[1], source: 'ai' }], unmatched: [], ai: { used: true, completed: [2] } })
+  const wrapper = mount()
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text().includes('AI 智能归属'))!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('待重试 1 张')
+  await wrapper.findAll('button').find(b => b.text().includes('继续分析'))!.trigger('click')
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls[2]?.[1]).toEqual({ use_ai: true, completed: [1] })
+  expect(wrapper.text()).toContain('模型建议 2 张')
+  expect(wrapper.text()).toContain('已选 0 / 2 张')
 })

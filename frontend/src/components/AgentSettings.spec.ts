@@ -24,7 +24,7 @@ it('写明不会做什么，详情里有负责人和效果；启用前先确认�
   const wrapper = await render()
   expect(wrapper.text()).toContain('不会发起新的付款、催款、审批、改收款账号、发工资或签合同')
   await wrapper.findAll('button').find(item => item.text() === '详情')!.trigger('click')
-  expect(wrapper.text()).toContain('自动办了 4 · 已采用 3 · 改后采用 1 · 不用处理 2')
+  expect(wrapper.text()).toContain('自动处理 4（含提醒） · 已采用 3 · 改后采用 1 · 不用处理 2')
   expect(wrapper.text()).toContain('王采购、小陈，各跟自己下的采购单；没有归属的同岗位共用，自动办时用王采购的账号')
   const box = wrapper.get('input[aria-label="启用采购助手"]')
   await box.setValue(true)

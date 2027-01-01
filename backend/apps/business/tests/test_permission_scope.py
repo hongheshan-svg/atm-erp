@@ -425,6 +425,7 @@ NARROW_ROLE_ROUTES = {
         'api/business/partners/export/',
         'api/business/partners/import-schema/',
         'api/business/partners/import-template/',
+        'api/business/partners/supplement-template/',
         'api/auth/directory/',
         'api/auth/me/',
         # 只返回本人提交或批过的单据。

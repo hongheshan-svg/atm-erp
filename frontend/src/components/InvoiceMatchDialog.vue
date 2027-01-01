@@ -15,6 +15,10 @@ const chosen = ref<number[]>([])
 const aiRows = ref<Row[]>([])
 const aiChosen = ref<number[]>([])
 const aiBusy = ref(false)
+const review = ref<Row[]>([])
+const progress = ref('')
+const completed = new Set<number>()
+const sourceName = (row: Row) => row.source === 'ai' ? '模型' : row.source === 'learned' ? '历史经验' : '规则'
 const busy = ref(false)
 const error = ref('')
 let generation = 0
@@ -25,6 +29,10 @@ const allChosen = computed(() => !!rows.value.length && chosen.value.length === 
 watch(opened, async value => {
   const id = ++generation
   if (!value) return
+  aiBusy.value = false
+  completed.clear()
+  review.value = []
+  progress.value = ''
   rows.value = []
   unmatched.value = []
   chosen.value = []
@@ -37,6 +45,7 @@ watch(opened, async value => {
   try {
     const data = await read('/business/invoices/match/')
     if (id !== generation) return
+    review.value = data.expense_review || []
     rows.value = data.results || []
     unmatched.value = data.unmatched || []
     chosen.value = rows.value.map(row => row.invoice)
@@ -54,16 +63,34 @@ async function runAiMatch() {
   if (aiBusy.value || busy.value) return
   aiBusy.value = true
   error.value = ''
+  const id = generation
+  const existingIds = new Set(rows.value.map(r => Number(r.invoice)))
+  const done = unmatched.value.filter(r => completed.has(r.invoice))
   try {
-    const data = await write('/business/invoices/ai-match/', { use_ai: true }, requestKey())
-    const existingIds = new Set(rows.value.map(r => Number(r.invoice)))
-    aiRows.value = ((data.results || []) as Row[]).filter(r => !existingIds.has(Number(r.invoice)))
-    aiChosen.value = aiRows.value.filter(r => r.default_checked).map(r => Number(r.invoice))
-    unmatched.value = data.unmatched || unmatched.value
+    while (id === generation) {
+      const data = await write('/business/invoices/ai-match/', { use_ai: true, completed: [...completed] }, requestKey())
+      if (id !== generation) return
+      const meta = data.ai || {}
+      const newlyDone = (meta.completed || []) as number[]
+      for (const pk of newlyDone) completed.add(pk)
+      const extra = ((data.results || []) as Row[]).filter(r => !existingIds.has(Number(r.invoice)))
+      aiRows.value = [...aiRows.value.filter(r => completed.has(r.invoice)), ...extra]
+      unmatched.value = [...done, ...(data.unmatched || [])]
+      done.push(...((data.unmatched || []) as Row[]).filter(r => newlyDone.includes(r.invoice)))
+      progress.value = [meta.used ? (meta.name || '已调用模型') : '本批未取得模型结果',
+        '模型已分析 ' + completed.size + ' 张', '待送 ' + (meta.pending || 0) + ' 张', '待重试 ' + (meta.retry || 0) + ' 张',
+        ...['规则', '历史经验', '模型'].map(label => label + '建议 ' + aiRows.value.filter(r => sourceName(r) === label).length + ' 张'),
+      ].join(' · ')
+      if (meta.error || meta.retry || meta.ready === false) {
+        error.value = meta.error || (meta.retry ? '部分发票未返回结果，请重试未完成项。' : '模型未就绪，请管理员检查 AI 配置。')
+        break
+      }
+      if (!meta.pending || !newlyDone.length) break
+    }
   } catch (e) {
-    error.value = message(e)
+    if (id === generation) error.value = message(e)
   } finally {
-    aiBusy.value = false
+    if (id === generation) aiBusy.value = false
   }
 }
 
@@ -104,7 +131,7 @@ async function submit() {
     ...(row.entry ? { entry: row.entry } : {}),
   }))
   try {
-    const data = await write('/business/invoices/match/', { links }, confirmationKey)
+    const data = await write('/business/invoices/match/', { links, only_unlinked: true }, confirmationKey)
     ElMessage.success(`已关联 ${data.count} 张发票。`)
     opened.value = false
     emit('saved')
@@ -135,12 +162,17 @@ async function submit() {
         <el-table-column prop="basis" label="匹配依据" min-width="170" />
       </BusinessTable>
     </template>
+    <details v-if="review.length" class="match-rest">
+      <summary>历史转费用复核 · {{ review.length }} 张（只读，已从待匹配中排除）</summary>
+      <p v-for="r in review" :key="r.invoice">{{ r.invoice_date }} · {{ r.invoice_number }} · {{ r.partner_name }} · ¥ {{ money(r.amount) }} · {{ r.expense ? '费用记录 #' + r.expense : '旧备注标记，核实原凭证' }} {{ r.void ? ' · 发票已作废' : '' }} {{ r.also_linked ? ' · 同时有关联单据，请复核' : '' }}</p>
+    </details>
+    <p v-if="progress" role="status">{{ progress }}</p>
     <details v-if="unmatched.length" class="match-rest">
-      <summary>另有 {{ unmatched.length }} 张无法唯一确定（可点下方「AI 智能归属 / 拆单 / 转费用」研判，或在发票台账逐张点「关联单据」）</summary>
+      <summary>另有 {{ unmatched.length }} 张待分析或人工核对（可点下方「AI 智能归属 / 拆单 / 转费用」研判，或在发票台账逐张点「关联单据」）</summary>
       <p v-for="row in unmatched" :key="row.invoice">{{ row.invoice_number }} · {{ row.partner_name }} · ¥ {{ money(row.amount) }}<template v-if="row.reason">：{{ row.reason }}</template></p>
     </details>
     <div v-if="aiRows.length" class="match-rest">
-      <h4>AI 智能归属、跨单分摊与转公司日常费用建议（已选 {{ aiChosen.length }} / {{ aiRows.length }} 张）</h4>
+      <h4>归属、跨单分摊与转费用建议（已选 {{ aiChosen.length }} / {{ aiRows.length }} 张）</h4>
       <BusinessTable label="AI 发票归属建议" :data="aiRows" max-height="320">
         <el-table-column label="选" width="46">
           <template #default="{ row }"><input v-model="aiChosen" type="checkbox" :value="row.invoice" :disabled="aiBusy || busy" :aria-label="`勾选 AI 发票建议 ${row.invoice_number}`" /></template>
@@ -153,13 +185,14 @@ async function submit() {
         <el-table-column label="建议处理" min-width="185">
           <template #default="{ row }">{{ row.target_code }} · {{ row.target_name }}</template>
         </el-table-column>
+        <el-table-column label="来源" width="94"><template #default="{ row }">{{ sourceName(row) }}</template></el-table-column>
         <el-table-column prop="basis" label="判断依据" min-width="175" />
       </BusinessTable>
     </div>
     <template #footer>
       <el-button :disabled="busy || aiBusy" @click="opened = false">关闭</el-button>
-      <el-button v-if="unmatched.length" type="warning" plain :loading="aiBusy" :disabled="busy" @click="runAiMatch">AI 智能归属 / 拆单 / 转费用</el-button>
-      <el-button v-if="aiRows.length" type="success" :loading="aiBusy" :disabled="busy || !aiChosen.length" @click="submitAi">执行 AI 建议 {{ aiChosen.length }} 张</el-button>
+      <el-button v-if="unmatched.some(r => !completed.has(r.invoice))" type="warning" plain :loading="aiBusy" :disabled="busy" @click="runAiMatch">{{ progress ? '继续分析未完成项' : 'AI 智能归属 / 拆单 / 转费用' }}</el-button>
+      <el-button v-if="aiRows.length" type="success" :loading="aiBusy" :disabled="busy || !aiChosen.length" @click="submitAi">确认处理 {{ aiChosen.length }} 张</el-button>
       <el-button type="primary" :loading="busy" :disabled="aiBusy || !chosen.length" @click="submit">关联所选 {{ chosen.length }} 张</el-button>
     </template>
   </el-dialog>

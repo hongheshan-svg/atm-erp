@@ -154,6 +154,50 @@ class AISuiteTests(BusinessFixtures, TestCase):
         recalled = ai_memory.recall_bank_dispositions()
         self.assertIn(ai_memory.norm_text('深圳供电局有限公司'), recalled)
 
+    def test_invoice_batch_timeout_and_resume_do_not_hide_unsent_rows(self):
+        from apps.core import ai
+
+        for i in range(27):
+            Invoice.objects.create(
+                direction='input',
+                invoice_type='vat_normal',
+                invoice_number=f'BATCH-{i}',
+                invoice_date=date.fromisoformat(TODAY),
+                partner=self.supplier,
+                amount=Decimal('15.00'),
+            )
+        path = 'invoices/ai-match/'
+        self.post('warehouse', path, {}, status=403)
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': 'Test'}),
+            patch.object(ai, 'ask', side_effect=ai.AIError('超时')),
+        ):
+            failed = self.post('finance', path, {})
+        meta = failed['ai']
+        self.assertEqual((meta['pending'], meta['retry'], meta['completed'], meta['error']), (22, 5, [], '超时'))
+        self.assertEqual(sum(r['state'] == 'pending' for r in failed['unmatched']), 22)
+        done = []
+
+        def answer(*args, **kwargs):
+            import ast
+
+            batch = ast.literal_eval(args[1][0].splitlines()[1])
+            return [
+                {'results': [{'invoice_id': r['invoice_id'], 'action': 'none', 'reason': '历史票据'} for r in batch]}
+            ]
+
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': 'Test'}),
+            patch.object(ai, 'ask', side_effect=answer),
+        ):
+            for _ in range(6):
+                result = self.post('finance', path, {'completed': done})
+                self.assertFalse(set(done) & set(result['ai']['submitted']))
+                done.extend(result['ai']['completed'])
+        self.assertEqual(len(set(done)), 27)
+        self.assertEqual(result['ai']['pending'], 0)
+        self.assertFalse(CompanyExpense.objects.exists())
+
     def test_invoice_ai_splits_multi_purchase_and_converts_utility_invoice_to_expense(self):
         po1 = self.purchase(self.project, price='100', qty='2')  # 200
         po2 = self.purchase(self.project, price='150', qty='2')  # 300
@@ -256,6 +300,18 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.assertEqual((applied['linked_count'], applied['expense_count']), (1, 1))
         self.assertEqual(InvoiceAllocation.objects.filter(invoice=inv_combo).count(), 2)
         self.assertTrue(CompanyExpense.objects.filter(amount=Decimal('880.00')).exists())
+        Invoice.objects.filter(pk=inv_util.pk).update(note='旧备注' * 160)
+        self.post(
+            'finance',
+            'invoices/ai-apply/',
+            {'items': [{'invoice': inv_util.pk, 'action': 'company_expense', 'expense_category': 'utilities'}]},
+            status=409,
+        )
+        self.post('finance', 'invoices/match/', {'links': [{'invoice': inv_util.pk, 'purchase': po1.pk}]}, status=409)
+        review = self.get('finance', 'invoices/match/')
+        self.assertEqual(review['expense_review'][0]['invoice'], inv_util.pk)
+        self.assertNotIn(inv_util.pk, [r['invoice'] for r in review['results'] + review['unmatched']])
+        self.assertEqual(CompanyExpense.objects.filter(amount=Decimal('880.00')).count(), 1)
 
     def test_item_alias_memory_reference_prices_and_smart_bom_split(self):
         item_new = Item.objects.create(code='I-UNPRICED', name='非标夹爪固定块', part_type='custom')

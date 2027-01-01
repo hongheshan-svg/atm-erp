@@ -62,7 +62,7 @@ function duty(agent: Row) {
 const work = (agent: Row) => String(agent.about || '').split('留给人：').map(part => part.replace('直接办：', '').trim())
 function state(agent: Row) {
   if (!agent.enabled) return work(agent)[0]
-  return `${agent.people.join('、')} · ${agent.auto ? `已自动办 ${agent.stats.auto} 件` : '只提醒'}${agent.stats.open ? ` · ${agent.stats.open} 件待处理` : ''}`
+  return `${agent.people.join('、')} · ${agent.auto ? `自动处理（含提醒）${agent.stats.auto} 件` : '只提醒'}${agent.stats.open ? ` · ${agent.stats.open} 件待处理` : ''}`
 }
 const trouble = (agent: Row) => agent.problem ? `${agent.enabled ? '已停止运行' : '还不能启用'}：${agent.problem}。请到“用户管理”设置岗位。` : agent.gap
 
@@ -83,7 +83,8 @@ onMounted(load)
           <template v-if="work(agent)[1]"><dt>留给人</dt><dd>{{ work(agent)[1] }}</dd></template>
           <template v-if="agent.owner"><dt>谁来跟</dt><dd>{{ agent.people.join('、') }}，{{ duty(agent) }}</dd></template>
           <dt>自动办理</dt><dd><label><input class="switch" type="checkbox" role="switch" :checked="agent.auto" :disabled="Boolean(saving)" :aria-label="`${agent.label}自动办理`" @change="change(agent, 'auto', $event)" />{{ agent.auto ? '直接办完' : '只提醒，由人办' }}</label></dd>
-          <dt>效果</dt><dd>自动办了 {{ agent.stats.auto }} · 已采用 {{ agent.stats.adopted }} · 改后采用 {{ agent.stats.edited }} · 不用处理 {{ agent.stats.dismissed }} · 待处理 {{ agent.stats.open }}</dd>
+          <dt>效果</dt><dd>自动处理 {{ agent.stats.auto }}（含提醒） · 已采用 {{ agent.stats.adopted }} · 改后采用 {{ agent.stats.edited }} · 不用处理 {{ agent.stats.dismissed }} · 待处理 {{ agent.stats.open }}</dd>
+          <template v-if="Object.keys(agent.outcomes || {}).length"><dt>自动处理明细</dt><dd><span v-for="(count, name) in agent.outcomes" :key="name">{{ name }} {{ count }} 项　</span>按处理次数统计，含历史记录。邮件提交不代表已送达。</dd></template>
           <dt>上次运行</dt><dd>{{ agent.last_run ? `${dateTimeText(agent.last_run.finished_at)}，${agent.last_run.error || `查到 ${agent.last_run.count} 条`}` : '还没有运行过' }}</dd>
         </dl>
       </template>

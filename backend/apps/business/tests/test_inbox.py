@@ -190,6 +190,18 @@ class InboxBankTests(InboxFixtures, TestCase):
         self.act(result['id'], data={'post': True})
         self.assertEqual(Payment.objects.count(), 1)
 
+    def test_confirming_another_file_cannot_post_a_review_or_mail_entry(self):
+        folder = self.folder()
+        first = self.put(folder, bank_file([('2026-09-01', '10000', '客户')]))
+        second = self.put(folder, bank_file([('2026-09-02', '-88', '陌生单位')]))
+        InboxFolder.objects.filter(pk=folder).update(auto_post=True)
+        for flags in ({'summary': {'review': True}}, {'summary': {}, 'mailed_from': 'bank@example.com'}):
+            InboxFile.objects.filter(pk=first['id']).update(**flags)
+            self.act(second['id'], data={'post': True})
+            self.assertFalse(Payment.objects.exists())
+        self.act(first['id'], data={'post': True})
+        self.assertEqual(Payment.objects.count(), 1)
+
     def test_manual_post_after_clock_adjustment_does_not_skip_or_repeat(self):
         folder = self.folder()
         file = self.put(folder, bank_file([('2026-09-01', '10000', '客户')]))['id']

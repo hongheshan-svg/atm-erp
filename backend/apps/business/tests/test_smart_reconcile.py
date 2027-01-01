@@ -435,6 +435,7 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
             {
                 'source_kind': s['source_kind'],
                 'source_id': s['source_id'],
+                'remaining': s['remaining'],
                 'action': s['action'],
                 'target': s['target'],
                 'kind': s.get('kind', ''),
@@ -444,7 +445,13 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
             }
             for s in (s_alias, by_key[f'ai:bill:{bl_endorsed.pk}'], s_sup, s_exp)
         ]
-        applied = self.post('finance', 'smart-reconcile/apply-ai/', {'items': confirm_items})
+        stale = {**confirm_items[0], 'remaining': '0.01'}
+        denied = self.post('finance', 'smart-reconcile/apply-ai/', {'items': [stale]})
+        self.assertEqual(denied['count'], 0)
+        self.assertIn('余额', denied['failed'][0]['reason'])
+        applied = self.post('finance', 'smart-reconcile/apply-ai/', {'items': confirm_items}, key='ai-once')
+        replay = self.post('finance', 'smart-reconcile/apply-ai/', {'items': confirm_items}, key='ai-once')
+        self.assertEqual(applied, replay)
         self.assertEqual(applied['count'], 4)
         self.assertEqual(applied['failed'], [])
 

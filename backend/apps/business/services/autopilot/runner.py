@@ -4,7 +4,8 @@ import logging
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
-from django.db.models import Q
+from django.core.cache import cache
+from django.db.models import Count, Q
 from django.http import Http404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -66,7 +67,9 @@ def run():
             continue
         try:
             rule.run(setting)
+            cache.delete(f'autorule:failed:{name}')
         except Exception:
+            cache.set(f'autorule:failed:{name}', timezone.localtime().strftime('%m-%d %H:%M'), 86400)
             logger.exception('自动办理规则 %s 运行失败', name)
 
 
@@ -139,6 +142,31 @@ def _suggested(rule, users):
     return people[0].pk if len(people) == 1 else None
 
 
+def _warning(setting, rule):
+    from apps.core import mail, wecom
+
+    if not setting or not setting.enabled:
+        return ''
+    problems = []
+    if failed := cache.get(f'autorule:failed:{rule.name}'):
+        problems.append(f'{failed} 上次运行异常，请管理员核查运行日志')
+    if rule.name in ('invoice', 'statement') and not mail.ready():
+        problems.append('公司发件邮箱未配置，邮件无法发出，其他步骤仍可运行')
+    if rule.name in ('mail_file', 'reply', 'quote') and not mail.settings_snapshot().get('receive'):
+        problems.append('公司收信未开启，请在公司资料检查收件设置')
+    if rule.name in ('weekly', 'attendance') and not wecom.settings_snapshot()['enabled']:
+        problems.append('企业微信自建应用未启用，聊天机器人不能替代此通道')
+    return '。'.join(problems)
+
+
+def chase_preview(user):
+    require_role(user, ADMIN)
+    setting = AutoRule.objects.select_related('actor').filter(name='invoice', enabled=True).first()
+    if not setting or problem(setting, invoices.RULE):
+        raise ValidationError('请先检查催票规则及执行人权限。')
+    return {'results': invoices.preview(setting)}
+
+
 def _row(rule, setting, users, ambiguous):
     shown = AutoRecord.objects.filter(rule=rule.name)
     return {
@@ -150,6 +178,9 @@ def _row(rule, setting, users, ambiguous):
         'enabled': bool(setting and setting.enabled),
         'actor': setting.actor_id if setting else None,
         'problem': problem(setting, rule) if setting else '',
+        'warning': _warning(setting, rule),
+        'sent': shown.filter(done=True, data__has_key='message_id').count(),
+        'uncertain': shown.filter(done=False, data__has_key='sending').count(),
         'options': [
             {
                 'name': name,
@@ -166,6 +197,49 @@ def _row(rule, setting, users, ambiguous):
     }
 
 
+def _activity(user):
+    from apps.core.models import ActionReceipt, AuditLog
+
+    from ..inbox import _visible, pending_files
+
+    since = timezone.now() - timedelta(days=30)
+    purposes = (
+        'columns',
+        'table',
+        'invoice',
+        'supplier-statement',
+        'sales-contract',
+        'expense-ticket',
+        'delivery-note',
+        'invoice-match',
+        'reconcile-match',
+        'bank-triage',
+    )
+    calls = {
+        r['resource']: r
+        for r in AuditLog.objects.filter(operation='ai.ask', created_at__gte=since)
+        .values('resource')
+        .annotate(count=Count('pk'), failed=Count('pk', filter=Q(detail__has_key='error')))
+        .order_by()
+    }
+    receipts = ActionReceipt.objects.filter(created_at__gte=since, result__isnull=False)
+    files = _visible(user).filter(created_at__gte=since)
+    return {
+        'files': files.count(),
+        'pending': pending_files(user).filter(created_at__gte=since).count(),
+        'reconciled': receipts.filter(operation='ai.reconcile.confirm').count(),
+        'expense': AuditLog.objects.filter(operation='invoice.to_company_expense', created_at__gte=since).count(),
+        'calls': [
+            {
+                'label': ai.PURPOSES[name],
+                'count': calls.get('ai:' + name, {}).get('count', 0),
+                'failed': calls.get('ai:' + name, {}).get('failed', 0),
+            }
+            for name in purposes
+        ],
+    }
+
+
 def settings_view(user):
     require_role(user, ADMIN)
     settings = {row.name: row for row in AutoRule.objects.select_related('actor')}
@@ -176,6 +250,7 @@ def settings_view(user):
     return {
         'rules': [_row(rule, settings.get(name), users, ambiguous) for name, rule in RULES.items()],
         'gaps': gaps(),
+        'activity': _activity(user),
     }
 
 

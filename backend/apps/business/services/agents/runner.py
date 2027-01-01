@@ -383,6 +383,7 @@ def mine(user):
                 'id': row.pk,
                 'title': row.title,
                 'detail': row.result.get('detail', ''),
+                'outcome': _outcome(row.agent, row.kind, row.result),
                 'link': row.link,
                 'handled_at': row.handled_at.isoformat(),
             }
@@ -523,6 +524,20 @@ def _setting_row(agent, setting, users, stats, ambiguous):
     }
 
 
+def _outcome(agent, kind, result):
+    if result.get('matches'):
+        return '流水或承兑核销'
+    if result.get('message_id'):
+        return '邮件已提交'
+    if kind in ('order_shortage', 'restock'):
+        return '采购草稿'
+    if kind == 'inquiry':
+        return '询价'
+    if kind in AGENTS[agent].send:
+        return '通知'
+    return '其他处理'
+
+
 def settings_view(user):
     """管理员看运行情况和采用数量，不看建议内容，也不能替负责人处理。"""
     require_role(user, ADMIN)
@@ -534,6 +549,17 @@ def settings_view(user):
     }
     ambiguous = ambiguous_people()
     rows = [_setting_row(agent, settings.get(name), users, stats, ambiguous) for name, agent in AGENTS.items()]
+    by_agent = {row['name']: row for row in rows}
+    for row in rows:
+        row['outcomes'] = {}
+    for name, kind, result in (
+        AgentSuggestion.objects.filter(status='auto', agent__in=by_agent)
+        .values_list('agent', 'kind', 'result')
+        .iterator()
+    ):
+        label = _outcome(name, kind, result)
+        counts = by_agent[name]['outcomes']
+        counts[label] = counts.get(label, 0) + 1
     return {'agents': rows}
 
 

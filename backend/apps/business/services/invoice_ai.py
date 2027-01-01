@@ -13,11 +13,12 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from rest_framework.exceptions import ValidationError
 
 from apps.core import ai
 from apps.core.actions import perform
+from apps.core.api import Conflict
 from apps.core.permissions import FINANCE, require_role
 
 from ..models import CompanyExpense, Invoice, PurchaseOrder, SalesOrder
@@ -26,7 +27,7 @@ from .common import ZERO, audit, fields, identity, rounded, save, text
 from .invoice_matching import Matcher
 from .monthly import invoiced_totals
 
-MAX_AI_INVOICES = 25
+MAX_AI_INVOICES = 5
 EXP_LABELS = dict(CompanyExpense.Category.choices)
 
 INVOICE_AI_RULES = """你是中国非标自动化企业的财务税务专家，负责为「规则未能唯一匹配」的进销项发票推荐关联目标。
@@ -167,17 +168,15 @@ def analyze(actor, data=None):
     data = data if isinstance(data, dict) else {}
     use_ai = bool(data.get('use_ai', True))
 
+    completed = data.get('completed', [])
+    if not isinstance(completed, list) or not all(type(pk) is int for pk in completed):
+        raise ValidationError('已分析的发票清单无效。')
+    completed = set(completed)
     rows = list(
-        Invoice.objects.filter(
-            void_reason='',
-            sale=None,
-            purchase=None,
-            entry=None,
-            allocations__isnull=True,
-        )
-        .exclude(note__contains='[已转公司费用')
-        .select_related('partner', 'project')
+        invoices.waiting_invoices()
+        .select_related('partner', 'project', 'created_by')
         .order_by('-invoice_date', '-pk')
+        .exclude(pk__in=completed)
     )
     matcher = Matcher()
     learned_exp = ai_memory.recall_invoice_expense_partners()
@@ -231,6 +230,12 @@ def analyze(actor, data=None):
             if inv.direction == 'output'
             else pos_by_partner.get(inv.partner_id, [])
         )
+        has_orders = bool(cands)
+        limits = matcher.balances(inv.direction, inv.partner, inv.project_id, invoices._kind(inv))
+        cands = [{**c, 'remaining': min(limits[c['id']], c['remaining'])} for c in cands if c['id'] in limits]
+        if not cands and (has_orders or inv.project_id):
+            unmatched.append({**base, 'reason': '项目、采购类别或对账额度不符，请核对原单。', 'state': 'review'})
+            continue
         if inv.direction == 'input' and not cands:
             if inv.partner_id in learned_exp:
                 cat = learned_exp[inv.partner_id]
@@ -246,8 +251,8 @@ def analyze(actor, data=None):
                         'expense_category': cat,
                         'confidence': 'high',
                         'source': 'learned',
-                        'basis': '按已学习供应商费用习惯一键转公司运营费用',
-                        'default_checked': True,
+                        'basis': '同一供应商曾转费用，请核对本次凭证',
+                        'default_checked': False,
                     }
                 )
                 continue
@@ -276,7 +281,7 @@ def analyze(actor, data=None):
         total_cand_rem = sum((c['remaining'] for c in cands), ZERO)
         if cands and total_cand_rem >= inv.amount:
             ai_queue.append((inv, base, cands))
-        elif inv.direction == 'input' and not cands and len(ai_queue) < MAX_AI_INVOICES:
+        elif inv.direction == 'input' and not cands:
             ai_queue.append((inv, base, []))
         else:
             reason = (
@@ -289,8 +294,10 @@ def analyze(actor, data=None):
     ai_status = ai.status()
     ai_used = False
     ai_error = ''
+    submitted, finished = [], []
     if use_ai and ai_queue and ai_status['ready']:
         batch = ai_queue[:MAX_AI_INVOICES]
+        submitted = [inv.pk for inv, _, _ in batch]
         payload = [
             {
                 'invoice_id': inv.pk,
@@ -314,33 +321,51 @@ def analyze(actor, data=None):
                 purpose='invoice-match',
             )[0]
             ai_used = True
-            ai_map = {r['invoice_id']: r for r in ans.get('results', ())}
+            ai_map, duplicates = {}, set()
+            for r in ans.get('results', []):
+                pk = r.get('invoice_id')
+                if type(pk) is not int or pk not in submitted:
+                    continue
+                if pk in ai_map:
+                    duplicates.add(pk)
+                ai_map[pk] = r
+            for pk in duplicates:
+                ai_map.pop(pk)
         except ai.AIError as exc:
             ai_error = exc.message
             ai_map = {}
 
         for inv, base, cands in ai_queue:
+            if inv.pk not in submitted:
+                unmatched.append({**base, 'state': 'pending', 'reason': '等待下一批，尚未送模型'})
+                continue
             hit = ai_map.get(inv.pk)
-            validated = _validate_ai_hit(inv, base, cands, hit) if hit else None
+            if not hit:
+                unmatched.append({**base, 'state': 'retry', 'reason': '模型未返回唯一结果，可重试'})
+                continue
+            finished.append(inv.pk)
+            validated = _validate_ai_hit(inv, base, cands[:15], hit)
             if validated:
                 suggestions.append(validated)
             else:
-                rsn = (hit or {}).get('reason') or '未能唯一确定关联单据，建议人工核对或归档为历史票据'
-                unmatched.append({**base, 'reason': rsn})
+                rsn = hit.get('reason') if hit.get('action') == 'none' else '模型建议未通过单据或金额校验'
+                unmatched.append({**base, 'state': 'review', 'reason': rsn or '请人工复核原始凭证'})
     else:
-        for _, base, cands in ai_queue:
-            unmatched.append(
-                {
-                    **base,
-                    'reason': f'有 {len(cands)} 张在办候选单据可覆盖本票金额，启用 AI 可自动拆单匹配'
-                    if cands
-                    else '待人工确认归属',
-                }
-            )
+        for _, base, _ in ai_queue:
+            unmatched.append({**base, 'state': 'disabled', 'reason': '未调用模型，请检查 AI 设置或人工复核'})
 
     return {
         'total_unlinked': len(rows),
-        'ai': {'ready': ai_status['ready'], 'name': ai_status['name'], 'used': ai_used, 'error': ai_error},
+        'ai': {
+            'ready': ai_status['ready'],
+            'name': ai_status['name'],
+            'used': ai_used,
+            'error': ai_error,
+            'submitted': submitted,
+            'completed': finished,
+            'pending': max(len(ai_queue) - len(submitted), 0),
+            'retry': len(submitted) - len(finished),
+        },
         'results': suggestions,
         'unmatched': unmatched,
     }
@@ -404,7 +429,7 @@ def _validate_ai_hit(inv, base, cands, hit):
                 amt = rounded(Decimal(str(part.get('amount') or '0')))
             except InvalidOperation:
                 return None
-            if amt <= ZERO or amt > c['remaining']:
+            if not amt.is_finite() or amt <= ZERO or amt > c['remaining']:
                 return None
             total += amt
             codes.append(c['original_po'] or c['code'])
@@ -455,11 +480,15 @@ def apply(actor, key, data):
 
     link_rows = []
     expense_rows = []
+    selected = set()
     for idx, row in enumerate(raw_items):
         if not isinstance(row, dict):
             raise ValidationError({'items': {idx: '格式错误。'}})
         fields(row, {'invoice', 'action', 'target', 'entry', 'allocations', 'expense_category'})
         inv_id = identity(row.get('invoice'), 'invoice')
+        if inv_id in selected:
+            raise ValidationError('同一发票只能处理一次。')
+        selected.add(inv_id)
         act = text(row, 'action', maximum=30)
         if act == 'link_sale':
             link_rows.append(
@@ -490,9 +519,22 @@ def apply(actor, key, data):
         linked_cnt = 0
         expense_cnt = 0
         with transaction.atomic():
+            from .monthly import lock_projects
+
+            for supplier in sorted(
+                set(Invoice.objects.filter(pk__in=selected, direction='input').values_list('partner_id', flat=True))
+            ):
+                lock_projects(supplier)
+            locked = list(Invoice.objects.select_for_update().filter(pk__in=selected).order_by('pk'))
+            if len(locked) != len(selected) or invoices.waiting_invoices().filter(pk__in=selected).count() != len(
+                selected
+            ):
+                raise Conflict('有发票已入账、已关联或已作废，请刷新复核。')
             if link_rows:
                 sub_key = hashlib.sha256(f'{key}:links'.encode()).hexdigest()
-                res = invoices.link_invoices(user, f'inv-ai-link:{sub_key}', {'links': link_rows})
+                res = invoices.link_invoices(
+                    user, f'inv-ai-link:{sub_key}', {'links': link_rows, 'only_unlinked': True}
+                )
                 linked_cnt = res['count']
             for inv_id, cat in expense_rows:
                 inv = (
@@ -501,12 +543,16 @@ def apply(actor, key, data):
                     .filter(pk=inv_id, void_reason='', direction='input')
                     .first()
                 )
-                if not inv or inv.purchase_id or inv.entry_id or inv.allocations.exists():
-                    continue
+                if not inv or inv.project_id or Matcher().open_orders('input', inv.partner):
+                    raise Conflict('仅无在办采购余额且未指定项目的进项票可转公司费用。')
+                if (
+                    CompanyExpense.objects.filter(cancelled=False, amount=inv.amount, payee=inv.partner.name[:150])
+                    .filter(Q(date=inv.invoice_date) | Q(note__contains=f'源自进项发票 {inv.invoice_number}（'))
+                    .exists()
+                ):
+                    raise Conflict(f'发票 {inv.invoice_number} 存在疑似重复费用，请核对原凭证。')
                 marker = f'[已转公司费用:{EXP_LABELS[cat]}]'
-                if '[已转公司费用' in (inv.note or ''):
-                    continue
-                sub_exp = hashlib.sha256(f'{key}:invexp:{inv.pk}'.encode()).hexdigest()
+                sub_exp = str(inv.pk)
                 created = expenses.create_company_expense(
                     user,
                     f'inv-ai-exp:{sub_exp}',
@@ -519,7 +565,8 @@ def apply(actor, key, data):
                         'note': f'源自进项发票 {inv.invoice_number}（税额 ¥{inv.tax_amount:.2f}）',
                     },
                 )
-                inv.note = f'{inv.note} {marker}'.strip()[:500]
+                if len(inv.note) + len(marker) + 1 <= 500:
+                    inv.note = f'{inv.note} {marker}'.strip()
                 save(inv, user)
                 audit(user, 'invoice.to_company_expense', inv, company_expense=created['id'], category=cat)
                 ai_memory.remember_invoice_expense_partner(inv.partner_id, cat)

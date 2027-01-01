@@ -138,7 +138,7 @@ onBeforeUnmount(() => { generation++ })
     <details v-if="recent.length" class="agent-recent" open>
       <summary>助手最近 7 天办的（{{ recent.length }}）</summary>
       <ul>
-        <li v-for="row in recent" :key="row.id"><strong>{{ row.title }}</strong><p>{{ row.detail }} <small class="muted">{{ dateTimeText(row.handled_at) }}</small></p><router-link v-if="row.link" :to="row.link">查看</router-link></li>
+        <li v-for="row in recent" :key="row.id"><strong><template v-if="row.outcome">{{ row.outcome }} · </template>{{ row.title }}</strong><p>{{ row.detail }} <small class="muted">{{ dateTimeText(row.handled_at) }}</small></p><router-link v-if="row.link" :to="row.link">查看</router-link></li>
       </ul>
     </details>
     <p v-if="data?.enabled" class="muted agent-note">

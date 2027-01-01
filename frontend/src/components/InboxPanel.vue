@@ -165,6 +165,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
         <h3>{{ item.name }}<small>{{ item.flow_label }}{{ item.is_active ? '' : ' · 已停用' }}</small></h3>
         <p class="muted">{{ item.hint }}</p>
         <p>{{ item.paper ? '读出后由人核对保存' : item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
+        <p v-if="data?.editable && !item.drop_user && item.flow !== 'ticket'" class="muted">仅网页上传。自动接收需配置投递人和文件来源。</p>
         <p v-if="item.drop_user && data?.drop && !data.drop.problem" class="muted">服务器文件夹：{{ item.drop_place }}</p>
         <p v-if="item.waiting"><strong>{{ item.waiting }} 项要处理</strong></p>
         <div class="toolbar"><label v-if="item.is_active" class="file-button">选择文件或拖到这里<input type="file" multiple :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="`放入${item.name}`" @change="pick(item, $event)" /></label><el-button v-if="data?.editable" text :disabled="!!busy" @click="edit(item)">设置</el-button></div>
@@ -186,7 +187,7 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
 
     <h3>{{ focus ? '文件' : '收到的文件' }}</h3>
     <BusinessTable label="收到的文件" :data="files.results" empty-text="还没有收到文件">
-      <el-table-column label="文件" min-width="220"><template #default="{ row }"><router-link class="inbox-name" :to="{ query: { ...route.query, file: String(row.id) } }">{{ row.name }}</router-link><small class="inbox-sub">{{ row.folder_name }} · {{ row.mailed_from ? `邮件 ${row.mailed_from}` : row.uploaded_by }} · {{ dateTimeText(row.uploaded_at) }}</small></template></el-table-column>
+      <el-table-column label="文件" min-width="220"><template #default="{ row }"><router-link class="inbox-name" :to="{ query: { ...route.query, file: String(row.id) } }">{{ row.name }}</router-link><small class="inbox-sub">{{ row.folder_name }} · <template v-if="row.recognition">{{ row.recognition }} · </template> {{ row.mailed_from ? `邮件 ${row.mailed_from}` : row.uploaded_by }} · {{ dateTimeText(row.uploaded_at) }}</small></template></el-table-column>
       <el-table-column label="结果" min-width="280"><template #default="{ row }"><strong :class="{ 'inbox-warn': row.status === 'rejected' }">{{ row.finished || row.status !== 'done' ? row.status_label : '没有处理完' }}</strong><small v-if="row.status !== 'rejected' && !row.paper" class="inbox-sub">{{ summary(row) }}</small><small v-if="row.message" class="inbox-sub">{{ row.message }}</small></template></el-table-column>
       <el-table-column label="操作" min-width="230"><template #default="{ row }"><div class="inbox-actions">
         <el-button v-if="row.ready && row.table && !focus" type="primary" size="small" @click="open(row.id)">查看并导入</el-button>

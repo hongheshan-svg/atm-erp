@@ -11,9 +11,20 @@ type Form = { enabled: boolean; actor: number | ''; options: Record<string, stri
 const rules = ref<Row[]>([])
 const forms = ref<Record<string, Form>>({})
 const gaps = ref<Row[]>([])
+const activity = ref<Row>()
 const error = ref('')
 const saving = ref('')
 const opened = ref('')
+const chase = ref<Row[] | null>(null)
+const checking = ref(false)
+async function previewChase() {
+  checking.value = true
+  error.value = ''
+  chase.value = null
+  try { chase.value = (await read('/business/auto-rules/', { preview: 'invoice' })).results }
+  catch (e) { error.value = message(e) }
+  finally { checking.value = false }
+}
 
 const fresh = (row: Row): Form => ({
   enabled: row.enabled, actor: row.actor ?? row.suggested ?? '',
@@ -21,6 +32,7 @@ const fresh = (row: Row): Form => ({
 })
 // 展开或收起都从已保存的值开始，没保存的改动不留着。
 function open(rule: Row, show: boolean) {
+  chase.value = null
   forms.value[rule.name] = fresh(rule)
   opened.value = show ? rule.name : ''
 }
@@ -30,6 +42,7 @@ async function load() {
     const result = await read('/business/auto-rules/')
     rules.value = result.rules
     gaps.value = result.gaps || []
+    activity.value = result.activity
     forms.value = Object.fromEntries(result.rules.map((row: Row) => [row.name, fresh(row)]))
   } catch (e) { error.value = message(e) }
 }
@@ -81,11 +94,11 @@ function state(rule: Row) {
   if (!rule.enabled) return rule.brief
   const who = rule.candidates.find((person: Row) => person.id === rule.actor)?.name
   const limits = rule.options.filter((option: Row) => option.kind !== 'bool').map((option: Row) => `${option.label.replace('（元）', '')} ${option.value}${option.label.includes('（元）') ? ' 元' : ''}`)
-  return [who, ...limits, rule.done || rule.left ? `已自动办 ${rule.done} 件 · 留给人 ${rule.left} 件` : ''].filter(Boolean).join(' · ')
+  return [who, ...limits, rule.sent ? '邮件已提交 ' + rule.sent + ' 件（送达待核实）' : '', rule.uncertain ? '发送结果待核实 ' + rule.uncertain + ' 件' : '', rule.done || rule.left ? `已自动办 ${rule.done} 件 · 留给人 ${rule.left} 件` : ''].filter(Boolean).join(' · ')
 }
 function trouble(rule: Row) {
   if (rule.problem) return `没有运行：${rule.problem}。`
-  return rule.candidates.length ? '' : '没有岗位符合的在职账号，请先到“用户管理”设置岗位。'
+  return rule.candidates.length ? (rule.warning || '') : '没有岗位符合的在职账号，请先到“用户管理”设置岗位。'
 }
 onMounted(load)
 </script>
@@ -95,6 +108,12 @@ onMounted(load)
     <div class="settings-head"><h2>自动办理规则</h2><span class="muted">已启用 {{ on }} / {{ rules.length }}</span></div>
     <p class="settings-lead">条件都满足的不经人直接办，差一条就留给人并写明原因。付款、改收款账号、选供应商、签约、收发货和验收不在这里，都要人办。</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
+    <details v-if="activity" class="settings-fold">
+      <summary>近 30 天识别与办理记录 · 收件 {{ activity.files }} 份 · 仍待处理 {{ activity.pending }} 份</summary>
+      <p>模型对账确认 {{ activity.reconciled }} 笔（从启用确认回执后统计），发票转费用 {{ activity.expense }} 张（含规则建议）。这里统计办理时的记录，撤销后仍保留。</p>
+      <p>下列是模型调用次数。标准模板和已知表头可以通过规则读取，不需要调用模型。</p>
+      <ul><li v-for="item in activity.calls" :key="item.label">{{ item.label }} · 调用 {{ item.count }} 次 · 失败 {{ item.failed }} 次</li></ul>
+    </details>
     <details v-if="gaps.length" class="settings-fold" aria-label="还差什么">
       <summary>还差 {{ gaps.length }} 项，补上能再少用人</summary>
       <ul>
@@ -109,6 +128,13 @@ onMounted(load)
       <el-button v-if="rule.enabled" text size="small" :aria-expanded="opened === rule.name" @click="open(rule, opened !== rule.name)">{{ opened === rule.name ? '收起' : '设置' }}</el-button>
       <input class="switch" type="checkbox" role="switch" :checked="rule.enabled" :disabled="Boolean(saving) || (!rule.enabled && !rule.candidates.length)" :aria-label="`启用${rule.label}`" @change="flip(rule, $event)" />
       <template v-if="opened === rule.name && forms[rule.name]" #below>
+        <div v-if="rule.name === 'invoice' && rule.enabled">
+          <el-button :loading="checking" @click="previewChase">预览本周催票名单</el-button>
+          <div v-if="chase" style="max-height: 38vh; overflow: auto">
+            <p>按已保存设置试算，共 {{ chase.length }} 家。本次不发信，不记账。</p>
+            <p v-for="row in chase" :key="row.name">{{ row.name }} · {{ row.email || '缺邮箱' }} · ¥ {{ row.amount }} · {{ row.orders.join('、') }} · {{ row.reason }}</p>
+          </div>
+        </div>
         <form class="rule-form" @submit.prevent="save(rule)">
           <label><span>{{ rule.actor_label }}</span>
             <select v-model="forms[rule.name]!.actor" required :aria-label="`${rule.label}：${rule.actor_label}`">

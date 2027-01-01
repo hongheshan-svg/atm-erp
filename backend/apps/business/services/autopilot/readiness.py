@@ -84,6 +84,23 @@ def gaps():
     off = [rule.label for name, rule in RULES.items() if name not in rules]
     if off:
         lack(f'{len(off)} 条自动办理规则没有启用：{_names(off, 20)}', '符合条件的也要人点', '')
-    if not InboxFolder.objects.filter(is_active=True).exists():
+    from .. import inbox, inbox_drop
+
+    folders = list(InboxFolder.objects.filter(is_active=True).select_related('drop_user'))
+    if not folders:
         lack('没有启用收件目录', '银行流水、发票和对账单要人逐份导入', '/inbox')
+    for flow, label in ((inbox.BANK, '银行流水'), (inbox.INVOICE, '发票')):
+        active = [f for f in folders if f.flow == flow]
+        if not active:
+            lack(f'缺少{label}收件目录', '请管理员添加目录并指定可操作岗位', '/inbox')
+            continue
+        for folder in active:
+            if not folder.drop_user:
+                lack(f'{folder.name} 仅支持网页上传', '如需自动接收文件，请设置投递人和来源', '/inbox')
+            elif not folder.drop_user.is_active or not inbox.can_drop(folder.drop_user, folder):
+                lack(f'{folder.name} 投递人无权办理', '请检查账号和目录岗位', '/inbox')
+            elif inbox_drop.problem() and not folder.mail_from:
+                lack(f'{folder.name} 没有可用的投递来源', '请配置服务器目录或指定来信邮箱', '/inbox')
+            if not folder.auto_post:
+                lack(f'{folder.name} 需人工确认入账', '可先上传样本核对识别结果，未启用自动入账', '/inbox')
     return found

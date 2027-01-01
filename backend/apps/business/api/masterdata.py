@@ -235,6 +235,18 @@ class PartnerView(MasterView):
     def get_queryset(self):
         return partner_bank_changes.with_pending(partners_for(self.request.user, super().get_queryset()))
 
+    @action(detail=False, methods=['get'], url_path='supplement-template')
+    def supplement_template(self, request):
+        return masterdata.supplement_template(request.user, request.query_params.get('file_format', 'xlsx'))
+
+    @action(detail=False, methods=['post'], url_path='supplement-preview', throttle_classes=[ImportThrottle])
+    def supplement_preview(self, request):
+        return Response(masterdata.preview_supplement(request.user, request.FILES.get('file')))
+
+    @action(detail=False, methods=['post'], url_path='supplement-confirm')
+    def supplement_confirm(self, request):
+        return Response(masterdata.confirm_supplement(request.user, key(request), request.data))
+
     @action(detail=False, methods=['post'], url_path='emails')
     def emails(self, request):
         """批量填写往来单位邮箱。"""

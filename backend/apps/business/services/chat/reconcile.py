@@ -350,6 +350,7 @@ def _ai_reconcile(user, item, button, words, key):
         {
             'source_kind': row['source_kind'],
             'source_id': row['source_id'],
+            'remaining': row['remaining'],
             'action': row['action'],
             'target': row.get('target'),
             'kind': row.get('kind', ''),

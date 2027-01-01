@@ -1,6 +1,8 @@
 import re
 import unicodedata
 
+from django.core import signing
+from django.core.exceptions import ValidationError as ModelError
 from django.db.models import Q
 from django.db.models.functions import Lower
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -12,6 +14,7 @@ from apps.core.permissions import (
     ITEM_WRITERS,
     PARTNER_WRITERS,
     PURCHASERS,
+    SUPPLIER_WRITERS,
     has_role,
     partner_write_kinds,
     require_role,
@@ -480,4 +483,142 @@ def fill_emails(actor, key, data):
         payload=data,
         authorize=lambda user: require_role(user, PARTNER_WRITERS),
         execute=execute,
+    )
+
+
+SUPPLIER_COLUMNS = {'phone': '电话', 'email': '邮箱', 'tax_id': '税号'}
+SUPPLIER_HEADERS = ['往来单位编码', '往来单位', *SUPPLIER_COLUMNS.values()]
+SUPPLIER_SALT = 'partners.supplement.v1'
+
+
+def _suppliers(user):
+    require_role(user, SUPPLIER_WRITERS)
+    kinds = partner_write_kinds(user) & {'supplier', 'both'}
+    return Partner.objects.filter(is_active=True, kind__in=kinds)
+
+
+def supplement_template(user, fmt):
+    from .tabular import document
+
+    rows = _suppliers(user).filter(Q(email='') | Q(phone='') | Q(tax_id='')).order_by('code')
+    return document(
+        'supplier-details',
+        SUPPLIER_HEADERS,
+        list(rows.values_list('code', 'name', *SUPPLIER_COLUMNS)),
+        fmt,
+        text_columns='ABCDE',
+    )
+
+
+def _supplement_plan(user, records, *, lock=False):
+    codes = [r[1] for r in records]
+    allowed = _suppliers(user).filter(code__in=codes).order_by('pk')
+    if lock:
+        allowed = allowed.select_for_update()
+    found = {row.code: row for row in allowed}
+    owners = {tax.strip().upper(): pk for tax, pk in Partner.objects.exclude(tax_id='').values_list('tax_id', 'pk')}
+    errors, seen, changes, versions = [], set(), [], []
+    for line, code, name, *values in records:
+        partner = found.get(code)
+        label = f'第 {line} 行'
+        if code in seen:
+            errors.append(f'{label} 编码重复，请合并成一行。')
+            continue
+        seen.add(code)
+        if not partner or not code or not name or name != partner.name.strip():
+            errors.append(f'{label} 编码与名称未同时匹配可维护的在用供应商。')
+            continue
+        versions.append([partner.pk, partner.updated_at.isoformat()])
+        fill = {}
+        for field, value in zip(SUPPLIER_COLUMNS, values, strict=True):
+            old = getattr(partner, field).strip()
+            if not value or value == old:
+                continue
+            title = SUPPLIER_COLUMNS[field]
+            if old:
+                errors.append(f'{label} {title}与已有资料冲突，不允许覆盖。')
+                continue
+            try:
+                Partner._meta.get_field(field).clean(value, partner)
+            except ModelError:
+                errors.append(f'{label} {title}格式或长度不正确。')
+                continue
+            if field == 'tax_id':
+                if owners.setdefault(value.upper(), partner.pk) != partner.pk:
+                    errors.append(f'{label} 税号重复，请核实原档。')
+                    continue
+            fill[field] = value
+        if fill:
+            changes.append((partner, fill))
+    return changes, errors, versions
+
+
+def preview_supplement(user, upload):
+    from .bom_import import read_file
+    from .tabular import cell
+
+    require_role(user, SUPPLIER_WRITERS)
+    records = []
+    for line, row in enumerate(read_file(upload, SUPPLIER_HEADERS), 2):
+        if not any(v not in ('', None) for v in row):
+            continue
+        if any(v is not None and not isinstance(v, str) for v in row):
+            raise ValidationError({'file': f'第 {line} 行请用文本格式，避免丢失前导零或长税号精度。'})
+        # 导出时为防止表格公式执行而添加的前缀仅用于显示。
+        values = [v.strip() if v else '' for v in row]
+        values = [v[1:] if v.startswith("'") and cell(v[1:]) == v else v for v in values]
+        records.append([line, *values])
+    if not records:
+        raise ValidationError({'file': '没有可补齐的供应商。'})
+    changes, errors, versions = _supplement_plan(user, records)
+    token = ''
+    if changes and not errors:
+        token = signing.dumps([user.pk, records, versions], salt=SUPPLIER_SALT, compress=True)
+    return {
+        'token': token,
+        'errors': errors,
+        'total': len(records),
+        'changes': [
+            {'code': obj.code, 'name': obj.name, 'values': {SUPPLIER_COLUMNS[k]: v for k, v in fill.items()}}
+            for obj, fill in changes
+        ],
+    }
+
+
+def confirm_supplement(actor, key, data):
+    fields(data, {'token'})
+    token = data.get('token')
+    try:
+        uid, records, versions = signing.loads(token, salt=SUPPLIER_SALT, max_age=1800)
+    except (signing.BadSignature, TypeError, AttributeError):
+        raise ValidationError('预览无效或已超过 30 分钟，请重新上传。') from None
+    if uid != actor.pk:
+        raise PermissionDenied('请本人重新上传预览。')
+
+    def authorize(user):
+        require_role(user, SUPPLIER_WRITERS)
+        if _suppliers(user).filter(pk__in=[v[0] for v in versions]).count() != len(versions):
+            raise PermissionDenied('供应商维护权限或在用状态已变，请重新预览。')
+
+    def execute(user):
+        CodeRule.objects.select_for_update().get(key='partner')
+        changes, errors, current = _supplement_plan(user, records, lock=True)
+        if errors or current != versions:
+            raise Conflict('供应商资料已变化，请重新下载核对。整批未保存。')
+        for obj, fill in changes:
+            for field, value in fill.items():
+                setattr(obj, field, value)
+            save(obj, user)
+            audit(
+                user,
+                'partner.save',
+                obj,
+                fields=sorted(fill),
+                supplement=True,
+                **({'phone_before': ''} if 'phone' in fill else {}),
+            )
+        return {'changed': len(changes)}
+
+    return perform(
+        actor=actor, key=key, operation='partner.supplement', payload=data, authorize=authorize, execute=execute
     )

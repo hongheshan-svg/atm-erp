@@ -154,6 +154,15 @@ class Matcher:
             self.cache[key] = self._sales(partner) if direction == 'output' else self._purchases(partner)
         return self.cache[key]
 
+    def balances(self, direction, partner, project=None, kind=None):
+        return {
+            row['id']: row['remaining']
+            for row in self._candidates(direction, partner)
+            if (not project or row['project'] == project)
+            and (direction == 'output' or not kind or row['kind'] == kind)
+            and row['remaining'] > 0
+        }
+
     def open_orders(self, direction, partner):
         """该单位还没开完（收完）票的单据数；为 0 说明这张发票本来就没有单据可关联。"""
         return sum(_open(order) > 0 for order in self._candidates(direction, partner))

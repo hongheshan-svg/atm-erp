@@ -20,6 +20,8 @@ from django.db.models.functions import Coalesce
 from rest_framework.exceptions import APIException, ValidationError
 
 from apps.core import ai
+from apps.core.actions import perform
+from apps.core.permissions import FINANCE, require_role
 
 from ..models import (
     AcceptanceBill,
@@ -939,6 +941,7 @@ def _validate_ai_row(row, source_map, candidates):
 
 def ai_analyze(actor, data=None):
     """对规则层未命中的银行流水和承兑汇票调用 AI 进行辅助对账，并对输出做全量安全校验。"""
+    require_role(actor, FINANCE)
     payload = data or {}
     if not isinstance(payload, dict) or set(payload) - {'project', 'scope', 'limit'}:
         raise ValidationError('请提交有效的 AI 对账分析参数。')
@@ -1155,8 +1158,144 @@ def ai_analyze(actor, data=None):
     }
 
 
+def _apply_source(actor, item, source_kind, source_id, sub_hash, base_reason):
+    expected = _dec(item.get('remaining'))
+    action = item.get('action')
+    source = (BankRecord if source_kind == 'bank' else AcceptanceBill).objects.filter(pk=source_id).first()
+    remaining = banking.remaining if source_kind == 'bank' else bills.remaining
+    if not expected or not source or remaining(source) != expected:
+        raise ValidationError('待核销余额已变化或缺少分析快照，请重新分析。')
+    if action in ('allocate', 'batch'):
+        parts = item.get('items')
+        if not isinstance(parts, list) or not parts or not all(isinstance(r, dict) for r in parts):
+            raise ValidationError('核销明细格式无效。')
+        amounts = [_dec(r.get('amount')) for r in parts]
+        if None in amounts:
+            raise ValidationError('核销金额无效。')
+        applied = sum(amounts, ZERO)
+    else:
+        applied = _dec(item.get('amount_to_apply'))
+    if not applied or applied > expected:
+        raise ValidationError('核销金额无效或超出剩余额度。')
+    result = _book_source(actor, item, source_kind, source_id, sub_hash, base_reason)
+    # 复用各业务服务的项目、账户、流水锁顺序，锁释放前复核余额变化。
+    source.refresh_from_db()
+    if remaining(source) != expected - applied:
+        raise ValidationError('核销期间余额已变化，本笔已回滚，请重新分析。')
+    return result
+
+
+def _book_source(actor, item, source_kind, source_id, sub_hash, base_reason):
+    action = item.get('action')
+    basis = str(item.get('reason') or '').strip()[:260]
+    full_reason = f'{base_reason}：{basis}'[:500] if basis else base_reason
+    if source_kind == 'bank':
+        bank = BankRecord.objects.filter(pk=source_id).first()
+        if bank is None or bank.void_reason or bank.needs_review or banking.remaining(bank) <= ZERO:
+            raise ValidationError('银行流水不存在、已作废或已无待匹配余额。')
+        if action == 'allocate':
+            alloc_rows = item.get('items') or []
+            if not isinstance(alloc_rows, list) or not alloc_rows:
+                raise ValidationError('缺少应收认领明细。')
+            created = []
+            with transaction.atomic():
+                for j, alloc in enumerate(alloc_rows):
+                    eid = identity(alloc.get('entry'), 'entry')
+                    amt = _dec(alloc.get('amount'))
+                    if amt is None:
+                        raise ValidationError('认领金额无效。')
+                    res = banking.match(
+                        actor,
+                        f'ai-bank:{sub_hash}:{j}',
+                        bank.pk,
+                        {'entry': eid, 'amount': f'{amt:.2f}', 'reason': full_reason},
+                        allocate=True,
+                    )
+                    created.append(res['id'])
+            return {'source_kind': 'bank', 'source_id': bank.pk, 'matches': created}
+        elif action == 'batch':
+            batch_rows = item.get('items') or []
+            if not isinstance(batch_rows, list) or not batch_rows:
+                raise ValidationError('缺少对账单核销明细。')
+            clean_items = []
+            for alloc in batch_rows:
+                rid = identity(alloc.get('reconciliation'), 'reconciliation')
+                amt = _dec(alloc.get('amount'))
+                if amt is None:
+                    raise ValidationError('核销金额无效。')
+                clean_items.append({'reconciliation': rid, 'amount': f'{amt:.2f}'})
+            res = banking.batch_match(
+                actor, f'ai-bank:{sub_hash}', bank.pk, {'items': clean_items, 'reason': full_reason}
+            )
+            return {'source_kind': 'bank', 'source_id': bank.pk, 'matches': res['matches']}
+        elif action == 'company_expense':
+            exp_id = identity(item.get('target'), 'target')
+            amt = _dec(item.get('amount_to_apply')) or banking.remaining(bank)
+            res = banking.match_company_expense(
+                actor,
+                f'ai-bank:{sub_hash}',
+                bank.pk,
+                {'company_expense': exp_id, 'amount': f'{amt:.2f}', 'reason': full_reason},
+            )
+            return {'source_kind': 'bank', 'source_id': bank.pk, 'matches': [res['id']]}
+        elif action == 'non_operating':
+            non_op_kind = str(item.get('kind') or '')
+            amt = _dec(item.get('amount_to_apply')) or banking.remaining(bank)
+            res = banking.match_non_operating(
+                actor,
+                f'ai-bank:{sub_hash}',
+                bank.pk,
+                {'kind': non_op_kind, 'amount': f'{amt:.2f}', 'reason': full_reason},
+            )
+            return {'source_kind': 'bank', 'source_id': bank.pk, 'matches': [res['id']]}
+        else:
+            raise ValidationError('该建议不支持直接入账，请按提示先完成前置业务。')
+    else:
+        bill = AcceptanceBill.objects.filter(pk=source_id).first()
+        if bill is None or bill.void_reason or bills.remaining(bill) <= ZERO:
+            raise ValidationError('承兑汇票不存在、已作废或已无待核销余额。')
+        if action == 'allocate':
+            alloc_rows = item.get('items') or []
+            if not isinstance(alloc_rows, list) or not alloc_rows:
+                raise ValidationError('缺少应收认领明细。')
+            created = []
+            with transaction.atomic():
+                for j, alloc in enumerate(alloc_rows):
+                    eid = identity(alloc.get('entry'), 'entry')
+                    amt = _dec(alloc.get('amount'))
+                    if amt is None:
+                        raise ValidationError('认领金额无效。')
+                    res = bills.match(
+                        actor,
+                        f'ai-bill:{sub_hash}:{j}',
+                        bill.pk,
+                        {'entry': eid, 'amount': f'{amt:.2f}', 'reason': full_reason},
+                        allocate=True,
+                    )
+                    created.append(res['id'])
+            return {'source_kind': 'bill', 'source_id': bill.pk, 'matches': created}
+        elif action == 'batch':
+            batch_rows = item.get('items') or []
+            if not isinstance(batch_rows, list) or not batch_rows:
+                raise ValidationError('缺少对账单核销明细。')
+            clean_items = []
+            for alloc in batch_rows:
+                rid = identity(alloc.get('reconciliation'), 'reconciliation')
+                amt = _dec(alloc.get('amount'))
+                if amt is None:
+                    raise ValidationError('核销金额无效。')
+                clean_items.append({'reconciliation': rid, 'amount': f'{amt:.2f}'})
+            res = bills.batch_match(
+                actor, f'ai-bill:{sub_hash}', bill.pk, {'items': clean_items, 'reason': full_reason}
+            )
+            return {'source_kind': 'bill', 'source_id': bill.pk, 'matches': res['matches']}
+        else:
+            raise ValidationError('该建议不支持直接核销，请按提示先完成前置业务。')
+
+
 def apply_ai(actor, key, data):
     """财务勾选确认 AI 对账建议：逐条走原有 banking / bills 事务校验写入，互不影响且支持随时撤销。"""
+    require_role(actor, FINANCE)
     if not isinstance(data, dict) or set(data) - {'items', 'reason'}:
         raise ValidationError('请提交要确认的 AI 对账建议。')
     raw_items = data.get('items')
@@ -1184,114 +1323,20 @@ def apply_ai(actor, key, data):
             continue
         seen_sources.add((source_kind, source_id))
 
-        action = item.get('action')
-        basis = str(item.get('reason') or '').strip()[:260]
-        full_reason = f'{base_reason}：{basis}'[:500] if basis else base_reason
-        sub_hash = hashlib.sha256(f'{key}:{source_kind}:{source_id}:{idx}'.encode()).hexdigest()
-
+        sub_hash = hashlib.sha256(f'{key}:{source_kind}:{source_id}'.encode()).hexdigest()
         try:
-            if source_kind == 'bank':
-                bank = BankRecord.objects.filter(pk=source_id).first()
-                if bank is None or bank.void_reason or bank.needs_review or banking.remaining(bank) <= ZERO:
-                    raise ValidationError('银行流水不存在、已作废或已无待匹配余额。')
-                if action == 'allocate':
-                    alloc_rows = item.get('items') or []
-                    if not isinstance(alloc_rows, list) or not alloc_rows:
-                        raise ValidationError('缺少应收认领明细。')
-                    created = []
-                    with transaction.atomic():
-                        for j, alloc in enumerate(alloc_rows):
-                            eid = identity(alloc.get('entry'), 'entry')
-                            amt = _dec(alloc.get('amount'))
-                            if amt is None:
-                                raise ValidationError('认领金额无效。')
-                            res = banking.match(
-                                actor,
-                                f'ai-bank:{sub_hash}:{j}',
-                                bank.pk,
-                                {'entry': eid, 'amount': f'{amt:.2f}', 'reason': full_reason},
-                                allocate=True,
-                            )
-                            created.append(res['id'])
-                    done.append({'source_kind': 'bank', 'source_id': bank.pk, 'matches': created})
-                elif action == 'batch':
-                    batch_rows = item.get('items') or []
-                    if not isinstance(batch_rows, list) or not batch_rows:
-                        raise ValidationError('缺少对账单核销明细。')
-                    clean_items = []
-                    for alloc in batch_rows:
-                        rid = identity(alloc.get('reconciliation'), 'reconciliation')
-                        amt = _dec(alloc.get('amount'))
-                        if amt is None:
-                            raise ValidationError('核销金额无效。')
-                        clean_items.append({'reconciliation': rid, 'amount': f'{amt:.2f}'})
-                    res = banking.batch_match(
-                        actor, f'ai-bank:{sub_hash}', bank.pk, {'items': clean_items, 'reason': full_reason}
-                    )
-                    done.append({'source_kind': 'bank', 'source_id': bank.pk, 'matches': res['matches']})
-                elif action == 'company_expense':
-                    exp_id = identity(item.get('target'), 'target')
-                    amt = _dec(item.get('amount_to_apply')) or banking.remaining(bank)
-                    res = banking.match_company_expense(
-                        actor,
-                        f'ai-bank:{sub_hash}',
-                        bank.pk,
-                        {'company_expense': exp_id, 'amount': f'{amt:.2f}', 'reason': full_reason},
-                    )
-                    done.append({'source_kind': 'bank', 'source_id': bank.pk, 'matches': [res['id']]})
-                elif action == 'non_operating':
-                    non_op_kind = str(item.get('kind') or '')
-                    amt = _dec(item.get('amount_to_apply')) or banking.remaining(bank)
-                    res = banking.match_non_operating(
-                        actor,
-                        f'ai-bank:{sub_hash}',
-                        bank.pk,
-                        {'kind': non_op_kind, 'amount': f'{amt:.2f}', 'reason': full_reason},
-                    )
-                    done.append({'source_kind': 'bank', 'source_id': bank.pk, 'matches': [res['id']]})
-                else:
-                    raise ValidationError('该建议不支持直接入账，请按提示先完成前置业务。')
-            else:
-                bill = AcceptanceBill.objects.filter(pk=source_id).first()
-                if bill is None or bill.void_reason or bills.remaining(bill) <= ZERO:
-                    raise ValidationError('承兑汇票不存在、已作废或已无待核销余额。')
-                if action == 'allocate':
-                    alloc_rows = item.get('items') or []
-                    if not isinstance(alloc_rows, list) or not alloc_rows:
-                        raise ValidationError('缺少应收认领明细。')
-                    created = []
-                    with transaction.atomic():
-                        for j, alloc in enumerate(alloc_rows):
-                            eid = identity(alloc.get('entry'), 'entry')
-                            amt = _dec(alloc.get('amount'))
-                            if amt is None:
-                                raise ValidationError('认领金额无效。')
-                            res = bills.match(
-                                actor,
-                                f'ai-bill:{sub_hash}:{j}',
-                                bill.pk,
-                                {'entry': eid, 'amount': f'{amt:.2f}', 'reason': full_reason},
-                                allocate=True,
-                            )
-                            created.append(res['id'])
-                    done.append({'source_kind': 'bill', 'source_id': bill.pk, 'matches': created})
-                elif action == 'batch':
-                    batch_rows = item.get('items') or []
-                    if not isinstance(batch_rows, list) or not batch_rows:
-                        raise ValidationError('缺少对账单核销明细。')
-                    clean_items = []
-                    for alloc in batch_rows:
-                        rid = identity(alloc.get('reconciliation'), 'reconciliation')
-                        amt = _dec(alloc.get('amount'))
-                        if amt is None:
-                            raise ValidationError('核销金额无效。')
-                        clean_items.append({'reconciliation': rid, 'amount': f'{amt:.2f}'})
-                    res = bills.batch_match(
-                        actor, f'ai-bill:{sub_hash}', bill.pk, {'items': clean_items, 'reason': full_reason}
-                    )
-                    done.append({'source_kind': 'bill', 'source_id': bill.pk, 'matches': res['matches']})
-                else:
-                    raise ValidationError('该建议不支持直接核销，请按提示先完成前置业务。')
+            done.append(
+                perform(
+                    actor=actor,
+                    key=f'ai-confirm:{sub_hash}',
+                    operation='ai.reconcile.confirm',
+                    payload={'item': item, 'reason': base_reason},
+                    authorize=lambda user: require_role(user, FINANCE),
+                    execute=lambda user, item=item, kind=source_kind, pk=source_id, digest=sub_hash: _apply_source(
+                        user, item, kind, pk, digest, base_reason
+                    ),
+                )
+            )
         except APIException as exc:
             failed.append({'source_kind': source_kind, 'source_id': source_id, 'reason': message(exc.detail)})
 
