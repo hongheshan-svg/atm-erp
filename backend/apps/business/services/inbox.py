@@ -300,6 +300,49 @@ def _settings(folder):
 # ---- 收文件 ----
 
 
+def trial_file(actor, folder_id, file):
+    """沿用正式识别器，只返回脱离确认凭据的样例，不创建收件文件或进入自动办理队列。"""
+    folder = lookup(InboxFolder, folder_id, 'folder')
+    _require(actor, folder)
+    if not folder.is_active or folder.flow not in {BANK, INVOICE, Flow.STATEMENT}:
+        raise ValidationError('仅在用的银行、发票和供应商对账单目录可试识别。')
+    name, content = _content(folder, file)
+    sample = ContentFile(content, name=name)
+    if folder.flow == Flow.STATEMENT:
+        found = inbox_papers.read(actor, folder.flow, sample)
+        return {'source': '供应商对账单比对', 'notes': [found.message], 'sample': []}
+    notes = []
+    if folder.flow == BANK:
+        data = bank_import.preview(actor, sample, manual_account=folder.account)
+        rows = data['rows']
+        known = sum(row.get('status') in bank_import.SKIPS for row in rows)
+        examples = [
+            ' · '.join(str(row.get(key) or '') for key in ('date', 'counterparty', 'amount', 'status'))
+            for row in rows[:10]
+        ]
+        notes.extend(row['message'] for row in data['notices'][:5])
+    else:
+        data = transfers.preview(actor, 'invoices', sample)
+        rows = data['rows']
+        known = len(data['duplicate_rows'])
+        examples = [
+            ' · '.join(str(row['data'].get(key) or '') for key in ('invoice_date', 'invoice_number', 'amount'))
+            for row in rows[:10]
+        ]
+        if data.get('source_notice'):
+            notes.append(data['source_notice'])
+    info = data.get('recognized') or {}
+    if info and not info.get('confirmed'):
+        notes.append('新格式，正式导入时须核对列对应。')
+    if info.get('doubtful'):
+        notes.append('识别有疑点，须核对原件。')
+    notes.extend(r['message'] for r in info.get('notices', [])[:5])
+    if data['errors']:
+        notes.append(_errors(data['errors']))
+    source = info.get('provider') or {'memory': '已确认格式', 'label': '表头规则'}.get(info.get('by'), '标准表头')
+    return {'source': source, 'rows': len(rows), 'known': known, 'notes': notes, 'sample': examples}
+
+
 def upload(actor, key, folder_id, file, account='', *, unattended=False, mailed_from=''):
     """收下一份文件并马上处理。同一份内容在一个目录里只收一次。unattended：不是本人在页面上放的。"""
     folder = lookup(InboxFolder, folder_id, 'folder')

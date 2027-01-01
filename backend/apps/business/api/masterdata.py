@@ -1,5 +1,6 @@
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -239,8 +240,16 @@ class PartnerView(MasterView):
     def supplement_template(self, request):
         return masterdata.supplement_template(request.user, request.query_params.get('file_format', 'xlsx'))
 
-    @action(detail=False, methods=['post'], url_path='supplement-preview', throttle_classes=[ImportThrottle])
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path='supplement-preview',
+        parser_classes=[MultiPartParser],
+        throttle_classes=[ImportThrottle],
+    )
     def supplement_preview(self, request):
+        if set(request.data) != {'file'} or len(request.FILES.getlist('file')) != 1:
+            raise ValidationError({'file': '请一次上传一份供应商补齐表。'})
         return Response(masterdata.preview_supplement(request.user, request.FILES.get('file')))
 
     @action(detail=False, methods=['post'], url_path='supplement-confirm')

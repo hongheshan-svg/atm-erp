@@ -250,6 +250,18 @@ class ForeignBankTests(RecognitionFixtures, TestCase):
     def statement(self, *rows, name='农商行.xlsx'):
         return book([[f'账号：{ACCOUNT}'], self.head, *rows], name=name)
 
+    def test_trial_foreign_bank_calls_recognizer_without_saving_or_posting(self):
+        self.answer = self.answer_columns
+        folder = self.folder(auto=True)
+        url = f'inbox/folders/{folder}/upload/'
+        sample = self.statement(['2026/9/1', '货款', None, 10000, 11000, '客户'])
+        self.upload(url, sample, role='purchaser', status=403, trial='1')
+        preview = self.upload(url, sample, trial='1')
+        self.assertIn('客户', preview['sample'][0])
+        self.assertNotIn('token', preview)
+        self.assertFalse(BankRecord.objects.exists())
+        self.assertFalse(Payment.objects.exists())
+
     def test_new_format_waits_for_one_check_then_runs_by_itself(self):
         self.answer = self.answer_columns
         folder = self.folder(auto=True)
@@ -348,6 +360,13 @@ class InvoiceDocumentTests(RecognitionFixtures, TestCase):
         return SimpleUploadedFile(
             '发票.pdf', pdf([number(7), OWN[0], BUYER[0], '1000.00 130.00', f'TOTAL {total}', 'electronic invoice'])
         )
+
+    def test_scanned_invoice_trial_cannot_book_even_with_auto_post_on(self):
+        self.answer = self.invoice()
+        folder = self.folder('invoice', auto=True)
+        result = self.upload(f'inbox/folders/{folder}/upload/', SimpleUploadedFile('发票.png', PNG), trial='1')
+        self.assertTrue(result['notes'])
+        self.assertFalse(Invoice.objects.exists())
 
     def test_text_pdf_is_checked_digit_by_digit_then_registered(self):
         self.answer = self.invoice()

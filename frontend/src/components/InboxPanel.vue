@@ -27,6 +27,24 @@ const entryPage = ref(1)
 const showAll = ref(false)
 const selected = ref<number[]>([])
 const busy = ref('')
+const trial = ref<Row | null>(null)
+async function tryFile(target: Row, event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file || busy.value) return
+  input.value = ''
+  trial.value = null
+  const body = new FormData()
+  body.append('file', file)
+  body.append('trial', '1')
+  busy.value = '正在试识别 ' + file.name
+  error.value = ''
+  try {
+    const result = await write('/business/inbox/folders/' + target.id + '/upload/', body, requestKey())
+    trial.value = { ...result, name: file.name }
+  } catch (e) { error.value = message(e) }
+  finally { busy.value = '' }
+}
 const error = ref('')
 const dragging = ref(0)
 const editing = ref(false)
@@ -160,6 +178,13 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
     <p v-if="busy" class="inbox-busy" role="status">{{ busy }}</p>
     <p v-if="data && !data.ai.ready" class="muted">AI 识别没有启用：目前只认已支持的网银原表、税务系统清单和确认过的格式。<router-link v-if="can(['admin'])" to="/settings?section=ai">去启用</router-link><span v-else>需要识别其他格式时，请联系管理员在设置里启用。</span></p>
     <p v-if="data && !folders.length">还没有收件目录。{{ data.editable ? '先新建一个，例如“工行基本户流水”。' : '请联系管理员新建。' }}</p>
+    <div v-if="trial" class="panel" role="status">
+      <strong>试识别 · {{ trial.name }} · {{ trial.source }}</strong>
+      <p>未创建收件文件，未入账。<template v-if="trial.rows != null">共 {{ trial.rows }} 行，重复或待核 {{ trial.known }} 行。以下最多展示 10 行。</template></p>
+      <p v-for="(note, i) in trial.notes" :key="i">{{ note }}</p>
+      <ol><li v-for="(line, i) in trial.sample" :key="i">{{ line }}</li></ol>
+      <el-button @click="trial = null">关闭试识别结果</el-button>
+    </div>
     <div class="inbox-folders">
       <article v-for="item in folders" :key="item.id" class="panel inbox-folder" :class="{ dragging: dragging === item.id, off: !item.is_active }" @dragover.prevent="dragging = item.id" @dragleave="dragging = 0" @drop.prevent="drop(item, $event)">
         <h3>{{ item.name }}<small>{{ item.flow_label }}{{ item.is_active ? '' : ' · 已停用' }}</small></h3>
@@ -167,6 +192,10 @@ function edit(row: Row | null) { folder.value = row; editing.value = true }
         <p>{{ item.paper ? '读出后由人核对保存' : item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
         <p v-if="data?.editable && !item.drop_user && item.flow !== 'ticket'" class="muted">仅网页上传。自动接收需配置投递人和文件来源。</p>
         <p v-if="item.drop_user && data?.drop && !data.drop.problem" class="muted">服务器文件夹：{{ item.drop_place }}</p>
+        <div v-if="item.is_active && ['bank', 'invoice', 'statement'].includes(item.flow)">
+          <label class="file-button">试识别<input type="file" :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="'试识别' + item.name" @change="tryFile(item, $event)" /></label>
+          <small class="muted"> 不入账。需要时调用已配置的 AI 服务。</small>
+        </div>
         <p v-if="item.waiting"><strong>{{ item.waiting }} 项要处理</strong></p>
         <div class="toolbar"><label v-if="item.is_active" class="file-button">选择文件或拖到这里<input type="file" multiple :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="`放入${item.name}`" @change="pick(item, $event)" /></label><el-button v-if="data?.editable" text :disabled="!!busy" @click="edit(item)">设置</el-button></div>
       </article>

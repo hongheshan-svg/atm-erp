@@ -41,6 +41,14 @@ class InboxUploadView(InboxView):
     throttle_classes = [ImportThrottle]
 
     def post(self, request, pk):
+        if 'trial' in request.data:
+            if (
+                set(request.data) != {'file', 'trial'}
+                or request.data['trial'] != '1'
+                or len(request.FILES.getlist('file')) != 1
+            ):
+                raise ValidationError({'file': '一次只试识别一个文件。'})
+            return Response(inbox.trial_file(request.user, pk, request.FILES['file']))
         if set(request.data) - {'file', 'account'} or len(request.FILES.getlist('file')) != 1:
             raise ValidationError({'file': '请一次上传一个文件。'})
         account = request.data.get('account', '')

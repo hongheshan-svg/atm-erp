@@ -65,6 +65,14 @@ class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
     def next_month(self):
         self.enterContext(freeze_today('2026-10-08'))
 
+    def test_trial_statement_creates_no_file_and_cannot_trigger_automatic_check(self):
+        row = ['2026-09-30', 'SH', self.order_.code, '伺服电机', '台', 4, 100, 400]
+        file = book([[f'供应商：{self.supplier.name}'], self.header, row])
+        preview = self.upload(f'inbox/folders/{self.folder_}/upload/', file, role='purchaser', trial='1')
+        self.assertIn('完全一致', preview['notes'][0])
+        self.assertFalse(InboxFile.objects.exists())
+        self.assertFalse(SupplierStatement.objects.exists())
+
     def test_identical_statement_is_checked_after_the_month_without_waiting_for_invoices(self):
         self.assertEqual(self.statement([4, 100, 400])['status'], 'done')
         self.run_rules()

@@ -75,7 +75,7 @@ async function confirmFill() {
           <p v-for="problem in plan.errors" :key="problem" class="danger">{{ problem }}</p>
           <p v-for="row in plan.changes" :key="row.code">
             <strong>{{ row.code }} · {{ row.name }}</strong>
-            <span v-for="(value, name) in row.values" :key="name">　{{ name }} {{ value }}</span>
+            <span v-for="(value, name) in row.values" :key="name"> · {{ name }} {{ value }}</span>
           </p>
         </div>
       </template>
