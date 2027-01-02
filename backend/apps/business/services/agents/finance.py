@@ -521,13 +521,13 @@ def _differences(user, today, projects):
     return rows[:LIMIT]
 
 
-def _unlinked(user, waiting=None, approvals=None):
+def _unlinked(user, waiting=None, approvals=None, billing=None):
     # 含启用规则前登记的历史发票。只生成可核对的关联清单，不在后台过账。
     from .. import invoice_funds, invoices
 
     if waiting == []:
         return
-    report = invoices.match_suggestions(user, waiting=waiting, checked=approvals, include_review=False)
+    report = invoices.match_suggestions(user, waiting=waiting, checked=approvals, billing=billing, include_review=False)
     groups = defaultdict(list)
     partners = {inv.pk: inv.partner_id for inv in waiting} if waiting is not None else {}
     for row in report['results']:
@@ -625,7 +625,10 @@ def collect(user, today, desk=None):
     suppliers = {row['supplier'] for row in facts.values() if row['uninvoiced'] > ZERO}
     pending = {row.partner_id for row in waiting if row.direction == 'input'}
     suppliers.update(pending)
-    approvals = monthly.confirmed_batch(suppliers, current=facts if today == timezone.localdate() else None)
+    billing = {}
+    approvals = monthly.confirmed_batch(
+        suppliers, current=facts if today == timezone.localdate() else None, billing=billing
+    )
     settled = _settled_bank(today)
     settled_bills = _settled_bills(today)
     joint, combined_ids = _joint_history()
@@ -640,7 +643,7 @@ def collect(user, today, desk=None):
         *_payables(user, today, projects),
         *_unclaimed_bank(today, set(settled_ids) | combined_ids),
         *_missing_invoices(today, projects, facts_now=facts, approvals=approvals, pending=pending),
-        *_unlinked(user, waiting, approvals),
+        *_unlinked(user, waiting, approvals, billing),
         *claim_reviews,
         *_differences(user, today, projects),
     ]

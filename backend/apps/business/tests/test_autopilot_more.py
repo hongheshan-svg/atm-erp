@@ -954,6 +954,61 @@ class FilingTests(RuleFixtures, AgentFixtures, TestCase):
         self.assertEqual(StockMove.objects.filter(kind='receipt').count(), 2)
         self.assertFalse(Payment.objects.exists())
 
+    def test_period_filing_opt_in_rechecks_siblings_and_links_only_existing_invoice_once(self):
+        from apps.business.models import CompanyExpense, Payment
+        from apps.business.services.autopilot import filing
+        from apps.core.models import AuditLog
+
+        order = self.purchase(self.project, '10', '100.00')
+        self.post(
+            'warehouse', f'purchases/{order.pk}/receive/', {'lines': [{'line': order.lines.get().pk, 'quantity': '4'}]}
+        )
+        today = timezone.localdate()
+        month = f'{today:%Y-%m}'
+        path = 'reconciliations/supplier-monthly/'
+        [row] = self.get('purchaser', path, {'month': month})['rows']
+        data = {'supplier': self.supplier.pk, 'month': month, 'expected_snapshot': row['check_hash']}
+        sent = self.post('purchaser', path + 'check/', data)
+        self.post('purchase_manager', path + 'review/', {**data, 'review_token': sent['review_token']})
+
+        def bill(number):
+            return Invoice.objects.create(
+                direction='input',
+                partner=self.supplier,
+                invoice_date=today,
+                invoice_number=number,
+                amount=Decimal('400'),
+                note=f'{today:%Y年%m月}货款',
+            )
+
+        invoice = bill('FIRST')
+        params = {'preview': 'invoice_filing', 'monthly': '1'}
+        self.get('finance', 'auto-rules/', params, status=403)
+        self.assertEqual(self.get('admin', 'auto-rules/', {'preview': 'invoice_filing'})['ready'], 0)
+        preview = self.get('admin', 'auto-rules/', params)
+        self.assertEqual((preview['ready'], preview['by_month']), (1, 1), preview)
+        self.rule('invoice_filing', 'finance', history=True)
+        self.run_rules()
+        self.rule('invoice_filing', 'finance', monthly=True)
+        self.run_rules()
+        self.assertFalse(Invoice.objects.filter(purchase=order).exists())
+        self.rule('invoice_filing', 'finance', monthly=True, history=True)
+        setting = AutoRule.objects.select_related('actor').get(name='invoice_filing')
+        before = filing.plan(setting.actor, monthly=True)[0]
+        sibling = bill('SECOND')
+        self.assertTrue(filing._file(setting, before, None))
+        self.assertEqual(self.get('admin', 'auto-rules/', params)['ready'], 0)
+        self.assertFalse(Invoice.objects.filter(purchase=order).exists())
+        self.post('finance', f'invoices/{sibling.pk}/void/', {'reason': '重复开票'})
+        self.run_rules()
+        self.run_rules()
+        invoice.refresh_from_db()
+        self.assertEqual((invoice.purchase_id, invoice.entry_id), (order.pk, order.entry.pk))
+        self.assertEqual(self.record(rule='invoice_filing', done=True).data['billing_month'], month)
+        self.assertEqual(AuditLog.objects.filter(operation='invoice.link').count(), 1)
+        self.assertFalse(CompanyExpense.objects.exists())
+        self.assertFalse(Payment.objects.exists())
+
     def test_grouped_history_waits_for_named_purchase_and_resumes_once_after_approval(self):
         from apps.business.models import CompanyExpense, Payment
         from apps.business.services.autopilot import filing

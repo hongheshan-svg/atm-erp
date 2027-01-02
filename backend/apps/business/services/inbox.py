@@ -68,7 +68,7 @@ from . import (
     transfers,
 )
 from .common import audit, fields, identity, lookup, save, text
-from .invoice_matching import PO_TOKEN, Matcher, unresolved_pos
+from .invoice_matching import PO_TOKEN, Matcher, billing_period, unresolved_pos
 
 Flow = InboxFolder.Flow
 BANK, INVOICE, BILLS = Flow.BANK, Flow.INVOICE, Flow.BILLS
@@ -1175,6 +1175,8 @@ def _registered(invoice, matcher):
     if invoice['direction'] == Invoice.Direction.INPUT and (refs := unresolved_pos(invoice.get('note') or '')):
         hint = invoice.get('link_hint') or f'请核对票面采购单号 {"、".join(refs[:3])} 和原应付'
         return {**values, 'state': State.LINK, 'note': f'已登记；{hint}'}
+    if invoice['direction'] == Invoice.Direction.INPUT and billing_period(invoice.get('note')):
+        return {**values, 'state': State.LINK, 'note': '已登记，请财务到发票台账按票面采购账期核对。'}
     partner = Invoice.objects.select_related('partner').get(pk=invoice['id']).partner
     count = matcher.open_orders(invoice['direction'], partner)
     if not count:

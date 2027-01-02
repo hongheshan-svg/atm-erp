@@ -20,16 +20,18 @@ const checking = ref(false)
 const filing = ref<Row | null>(null)
 const groupInvoices = computed(() => forms.value.invoice_filing?.options.grouped === true)
 const settledInvoices = computed(() => forms.value.invoice_filing?.options.settled === true)
-watch([groupInvoices, settledInvoices], () => { filing.value = null })
+const monthlyInvoices = computed(() => forms.value.invoice_filing?.options.monthly === true)
+watch([groupInvoices, settledInvoices, monthlyInvoices], () => { filing.value = null })
 async function previewFiling() {
   const grouped = groupInvoices.value
   const settled = settledInvoices.value
+  const monthly = monthlyInvoices.value
   checking.value = true
   error.value = ''
   filing.value = null
   try {
-    const result = await read('/business/auto-rules/', { preview: 'invoice_filing', ...(grouped ? { grouped: '1' } : {}), ...(settled ? { settled: '1' } : {}) })
-    if (opened.value === 'invoice_filing' && grouped === groupInvoices.value && settled === settledInvoices.value) filing.value = result
+    const result = await read('/business/auto-rules/', { preview: 'invoice_filing', ...(grouped ? { grouped: '1' } : {}), ...(settled ? { settled: '1' } : {}), ...(monthly ? { monthly: '1' } : {}) })
+    if (opened.value === 'invoice_filing' && grouped === groupInvoices.value && settled === settledInvoices.value && monthly === monthlyInvoices.value) filing.value = result
   } catch (e) { error.value = message(e) }
   finally { checking.value = false }
 }
@@ -122,6 +124,7 @@ function state(rule: Row) {
   if (rule.name === 'invoice_filing') {
     limits.push(rule.options.find((option: Row) => option.name === 'history')?.value ? '含历史未关联票' : '仅启用后新票')
     if (rule.options.find((option: Row) => option.name === 'grouped')?.value) limits.push('同单多票整组关联')
+    if (rule.options.find((option: Row) => option.name === 'monthly')?.value) limits.push('按已复核采购账期归单')
     if (rule.options.find((option: Row) => option.name === 'settled')?.value) limits.push('按已核销凭证追溯')
     if (rule.options.find((option: Row) => option.name === 'assist')?.value) limits.push('AI 建议需确认')
   }
@@ -182,10 +185,12 @@ onMounted(load)
           <p>只补原票关联，不发信、付款或转费用。启用后接管催票规则中的自动关联，原有催票邮件设置不变。</p>
           <p v-if="rule.last_analysis">最近一次主动分析 · {{ rule.last_analysis.time }} · 请求分析 {{ rule.last_analysis.requested }} 张，返回 {{ rule.last_analysis.received }} 张，列入核对卡 {{ rule.last_analysis.offered }} 张。{{ rule.last_analysis.failed ? '本批调用失败，请查看模型调用记录。' : '列入卡片不代表已经关联。' }}</p>
           <p v-if="groupInvoices">同单多票按整组试算。每张票须明确指向同一单据，合计正好等于可开收票余额。有一张不符，整组留给财务核对。</p>
+          <p v-if="monthlyInvoices">例如“2026年9月货款”。仅处理写明完整年月的进项票，按已复核对账单逐笔核对净收货和可收票额。账期不明、同月多票或分批复核未完成时交财务核对。</p>
           <p v-if="settledInvoices">仅适用于备注为空的数电票。银行流水和收付款须一对一全额核销，其中一处明确写有完整的 20 位发票号。单位、项目、金额及原单额度须一致。只补关联，不再次收付款。</p>
           <el-button :loading="checking" @click="previewFiling">试算全部未关联票</el-button>
           <div v-if="filing" class="filing-sample" role="region" tabindex="0" aria-label="发票归单试算">
             <strong>含历史票共 {{ filing.count }} 张，符合条件 {{ filing.ready }} 张，待核对 {{ filing.count - filing.ready }} 张。</strong>
+            <p v-if="filing.monthly">其中 {{ filing.by_month }} 张可按已复核采购账期归单。</p>
             <p v-if="filing.settled">其中 {{ filing.verified }} 张可按已核销凭证追溯原单。</p>
             <p v-if="filing.grouped">其中 {{ filing.batches }} 组同单多票符合条件。实际办理仅在指定范围内整组关联，不会拆开处理。</p>
             <p>只读试算，不调用模型。优先显示符合条件的前 30 张，实际处理时重新核对。</p>

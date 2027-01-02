@@ -537,6 +537,20 @@ INVOICE_WORDS = re.compile(
 
 def spoken_invoices(user, words):
     compact = re.sub(r'\s', '', words)
+    if compact.rstrip('。！!') in ('发票查账期', '核对发票账期'):
+        from .. import invoices
+
+        if not user.is_active or not has_role(user, FINANCE):
+            return '发票账期核对仅限财务或管理员使用。'
+        report = invoices.match_suggestions(user)
+        exact = [r for r in report['results'] if r.get('period_check')]
+        pending = [r for r in report['unmatched'] if r.get('billing_month') or r['category'] == '采购账期待核']
+        lines = [f'进项发票 · 月度对账\n按月匹配 {len(exact)} 张，账期待核 {len(pending)} 张。']
+        for row in (exact + pending)[:5]:
+            basis = row.get('basis') or row['action_hint']
+            lines.append(f'{row["partner_name"]} · {row["invoice_number"]}\n¥{row["amount"]} · {basis}')
+        lines.append('本次只读核对。说“匹配历史发票”可查看关联建议，或打开[发票台账](/finance?section=invoices)。')
+        return '\n\n'.join(lines)
     if compact.rstrip('。！!') in ('发票查采购单', '发票缺单'):
         from .. import invoices
 

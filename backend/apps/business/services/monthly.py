@@ -237,7 +237,7 @@ def confirmed_uninvoiced(supplier):
     return confirmed_batch([supplier])[supplier]
 
 
-def confirmed_batch(suppliers, *, current=None):
+def confirmed_batch(suppliers, *, current=None, billing=None):
     """一次只读扫描按月和采购类别批量汇总。按供应商隔离有效额度，绝不跨次复用。"""
     result = {pk: [] for pk in suppliers}
     groups, periods = defaultdict(list), defaultdict(set)
@@ -262,14 +262,42 @@ def confirmed_batch(suppliers, *, current=None):
         for pk, row in facts.items():
             grouped[row['supplier'], month, kind][pk] = row
     for supplier, rows in groups.items():
-        result[supplier] = _confirmed_shares(supplier, rows, today, grouped)
+        result[supplier] = _confirmed_shares(supplier, rows, today, grouped, billing)
     return result
 
 
-def _confirmed_shares(supplier, statements, today, grouped):
+def _billing_month(statement, facts, shares):
+    # 月份归单需逐张 PO 核实本月实际净收货，不能直接拿累计未开票额或某一批的合计代替。
+    net = {pk: row['received'] - row['returned'] for pk, row in facts.items() if row['received'] or row['returned']}
+    current = {pk: shares.get(pk, ZERO) for pk in net}
+    issue = ''
+    if not (statement.review_status == 'approved' and statement.reviewed_by_id and statement.reviewed_at):
+        issue = '缺少有效采购经理复核记录'
+    elif not net or any(value <= 0 for value in net.values()):
+        issue = '当月没有净收货或存在跨期退货'
+    elif statement.order_checks and (
+        not net.keys() <= approved_sources(statement, facts).keys()
+        or len(valid_orders(statement, facts)) != len(statement.order_checks)
+    ):
+        issue = '仍有未复核或已变动的采购批次'
+    elif net != current or any(facts[pk]['uninvoiced'] != value for pk, value in net.items()):
+        issue = '净收货与本期可收票额不一致，请核对历史发票和退货'
+    elif not statement.prior_checks and statement.uninvoiced != sum(net.values(), ZERO):
+        issue = '复核时未收票额与本月净收货不一致'
+    return {
+        'statement': statement.pk,
+        'token': review_token(statement),
+        'kind': statement.kind,
+        'net': net,
+        'available': current,
+        'issue': issue,
+    }
+
+
+def _confirmed_shares(supplier, statements, today, grouped, billing=None):
     result, taken = [], {}
     for statement in reversed(statements):
-        facts = grouped[supplier, statement.month, statement.kind]
+        all_facts = facts = grouped[supplier, statement.month, statement.kind]
         if statement.order_checks:
             valid = set(approved_sources(statement, facts))
             facts = {pk: row for pk, row in facts.items() if pk in valid}
@@ -281,6 +309,8 @@ def _confirmed_shares(supplier, statements, today, grouped):
             if left > 0:
                 shares[pk] = left
                 taken[pk] = taken.get(pk, ZERO) + left
+        if billing is not None:
+            billing.setdefault((supplier, statement.month), []).append(_billing_month(statement, all_facts, shares))
         if shares:
             result.append((statement.month, shares))
     return result

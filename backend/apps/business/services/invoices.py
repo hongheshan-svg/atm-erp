@@ -924,6 +924,8 @@ def review_sheet(user, file_format):
             '流水已分配至收付款金额',
             '流水分配笔数',
             '待查采购单号',
+            '票面采购账期',
+            '相关月度对账单编号',
         ],
         [
             [
@@ -946,7 +948,12 @@ def review_sheet(user, file_format):
                 r.get('funds', {}).get(key, '')
                 for key in ('label', 'bank', 'bank_date', 'days', 'remaining', 'payment', 'applied')
             ]
-            + [len(r.get('funds', {}).get('distributions', [])) or '', '、'.join(r.get('missing_pos', []))]
+            + [
+                len(r.get('funds', {}).get('distributions', [])) or '',
+                '、'.join(r.get('missing_pos', [])),
+                r.get('billing_month', ''),
+                r.get('statement') or '',
+            ]
             for r in rows
         ],
         file_format,
@@ -957,7 +964,7 @@ def review_sheet(user, file_format):
     )
 
 
-def match_suggestions(user, *, waiting=None, checked=None, include_review=True, settled=False):
+def match_suggestions(user, *, waiting=None, checked=None, billing=None, include_review=True, settled=False):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
@@ -967,7 +974,7 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True, 
     rows = waiting if waiting is not None else waiting_rows(sources=sources, paid=paid)
     evidence = invoice_funds.index(user, rows)
     cutoff = locked_through()
-    matcher.prepare_inputs({row.partner_id for row in rows if row.direction == 'input'}, checked)
+    matcher.prepare_inputs({row.partner_id for row in rows if row.direction == 'input'}, checked, billing)
     for inv in rows:
         row = {
             'invoice': inv.pk,

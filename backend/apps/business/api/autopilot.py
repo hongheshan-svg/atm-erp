@@ -33,6 +33,7 @@ class AutoRuleView(PermissionMixin, APIView):
                     request.user,
                     grouped=request.query_params.get('grouped') == '1',
                     settled=request.query_params.get('settled') == '1',
+                    monthly=request.query_params.get('monthly') == '1',
                 )
             )
         if request.query_params.get('preview') == 'invoice':

@@ -30,7 +30,7 @@ def _link(setting):
     if not fresh:
         return
     for row in invoices.match_suggestions(setting.actor, include_review=False)['results']:
-        if row['invoice'] not in fresh or row['direction'] != 'input':
+        if row['invoice'] not in fresh or row['direction'] != 'input' or row.get('period_check'):
             continue
         key, title = f'link:{row["invoice"]}', f'{row["partner_name"]} 发票 {row["invoice_number"]}'
         parts = row.get('allocations')

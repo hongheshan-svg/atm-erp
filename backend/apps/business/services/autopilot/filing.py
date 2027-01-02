@@ -18,7 +18,7 @@ from ...models import AutoRecord, AutoRule
 from .. import invoice_ai, invoice_funds, invoices
 from ..ask_data import current_reader
 from ..common import audit
-from ..invoice_matching import Matcher, unresolved_pos
+from ..invoice_matching import Matcher, billing_period, unresolved_pos
 from .base import Option, Rule, active_rule, child_key, note, options_of, reason_of, sweep
 
 LIMIT = 30
@@ -78,7 +78,7 @@ def _group_reason(group, refs, count, found, cutoff):
     return ''
 
 
-def plan(actor, *, since=None, partner=None, grouped=False, settled=False):
+def plan(actor, *, since=None, partner=None, grouped=False, settled=False, monthly=False):
     """试算始终在未扣除本批额度的原账上独立复核，避免依靠另一张尚未保存的发票。"""
     require_role(actor, FINANCE)
     waiting = invoices.waiting_invoices()
@@ -95,6 +95,15 @@ def plan(actor, *, since=None, partner=None, grouped=False, settled=False):
     check.prepare_inputs({inv.partner_id for inv in all_rows if inv.direction == 'input'})
     refs = {inv.pk: check.references(inv) for inv in all_rows}
     count = Counter((inv.direction, pk) for inv in all_rows for pk in refs[inv.pk][0])
+    # 票面按月指向的 PO 和有明确单号的待办共用同一份占用检查，包括启用范围外的旧票。
+    periods = Counter()
+    for inv in all_rows:
+        if inv.direction != 'input' or not (period := billing_period(inv.note)):
+            continue
+        periods[inv.partner_id, period] += 1
+        for proof in check.billing.get((inv.partner_id, period), []):
+            for pk in proof['net']:
+                count['input', pk] += 1
     if settled:
         # 历史范围外的待办也可能占用同一单据，不能靠只挑新票消除冲突。
         evidence = invoice_funds.index(actor, all_rows)
@@ -130,6 +139,21 @@ def plan(actor, *, since=None, partner=None, grouped=False, settled=False):
                 row['basis'] = (
                     f'同单 {len(batch)} 张合计 {refs[inv.pk][0][row["target"]]["remaining"]:.2f} 元，整组关联'
                 )
+        elif period := row.get('billing_month'):
+            targets = {part['purchase'] for part in row.get('allocations') or []} or {row['target']}
+            if not monthly:
+                reason = '票面账期已核准，按月归单未启用，请财务在发票台账确认'
+            elif not inv.invoice_number.strip():
+                reason = '原票缺少票号，请财务核对'
+            elif (
+                periods[inv.partner_id, period] != 1
+                or periods[inv.partner_id, period[-2:]]
+                or periods[inv.partner_id, '?']
+                or any(count['input', pk] != 1 for pk in targets)
+            ):
+                reason = '该账期或采购单还有其他待关联票，请财务一起核对'
+            else:
+                reason = ''
         elif row.get('settlement_check'):
             reason = '' if count[inv.direction, row['target']] == 1 else '同一单据还有其他待关联票，请财务一起核对'
         elif inv.pk in found:
@@ -146,20 +170,22 @@ def plan(actor, *, since=None, partner=None, grouped=False, settled=False):
                 'ready': not reason,
                 'assist': not locked
                 and inv.pk not in found
-                and not (inv.direction == 'input' and unresolved_pos(refs[inv.pk][1])),
+                and not (inv.direction == 'input' and (unresolved_pos(refs[inv.pk][1]) or billing_period(inv.note))),
             }
         )
     return rows
 
 
-def preview(user, *, grouped=False, settled=False):
-    rows = plan(user, grouped=grouped, settled=settled)
+def preview(user, *, grouped=False, settled=False, monthly=False):
+    rows = plan(user, grouped=grouped, settled=settled, monthly=monthly)
     ready = sum(row['ready'] for row in rows)
     return {
         'count': len(rows),
         'ready': ready,
         'grouped': grouped,
         'settled': settled,
+        'monthly': monthly,
+        'by_month': sum(bool(r.get('period_check')) and r['ready'] for r in rows),
         'verified': sum(bool(r.get('settlement_check')) and r['ready'] for r in rows),
         'batches': sum(bool(r.get('batch')) and r['invoice'] == r['batch'][0][0] for r in rows),
         'results': [
@@ -201,7 +227,12 @@ def _file(setting, row, since):
         current = {
             r['invoice']: r
             for r in plan(
-                actor, since=since, partner=row['partner_id'], grouped=options['grouped'], settled=options['settled']
+                actor,
+                since=since,
+                partner=row['partner_id'],
+                grouped=options['grouped'],
+                settled=options['settled'],
+                monthly=options['monthly'],
             )
             if r['ready']
         }
@@ -233,7 +264,9 @@ def _file(setting, row, since):
                 done=not error,
                 link=LEDGER,
                 data=(
-                    {k: fresh['funds'][k] for k in ('bank', 'payment', 'settled')}
+                    {k: fresh[k] for k in ('billing_month', 'statement', 'period_check')}
+                    if fresh.get('period_check')
+                    else {k: fresh['funds'][k] for k in ('bank', 'payment', 'settled')}
                     if fresh.get('settlement_check')
                     else {'invoices': ids}
                     if len(ids) > 1
@@ -322,7 +355,13 @@ def run(setting):
     if not options['history'] and not since:
         return
     try:
-        rows = plan(current_reader(setting.actor), since=since, grouped=options['grouped'], settled=options['settled'])
+        rows = plan(
+            current_reader(setting.actor),
+            since=since,
+            grouped=options['grouped'],
+            settled=options['settled'],
+            monthly=options['monthly'],
+        )
         ready = [row for row in rows if row['ready']]
         # 先处理本轮已有明确去向的原票。其余发票另轮按最新余额判断。
         if ready:
@@ -384,6 +423,7 @@ RULE = Rule(
         'history': Option('包含启用前已登记的未关联发票', 'bool', False),
         'grouped': Option('同一单号分多张开票，合计与余额一致时整组关联', 'bool', False),
         'settled': Option('按已核销收付款及流水中的完整数电票号补关联', 'bool', False),
+        'monthly': Option('按完整年月和已复核月度对账单关联进项票', 'bool', False),
         'assist': Option('每日用 AI 分析疑难票并生成核对卡', 'bool', False),
     },
 )

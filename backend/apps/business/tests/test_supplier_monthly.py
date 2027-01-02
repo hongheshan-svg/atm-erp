@@ -201,6 +201,95 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         self.assertEqual(Invoice.objects.count(), 2)
         self.assertFalse(Payment.objects.exists())
 
+    def test_period_invoice_uses_reviews_for_every_project_and_rechecks_before_shared_link(self):
+        from apps.business.services import invoice_ai, invoices
+        from apps.business.services.chat import reconcile
+        from apps.core import ai
+
+        first, other = self.received(), self.received(self.active_project(), '3')
+        params = {'supplier': self.supplier.pk, 'month': self.month}
+        label = self.month.replace('-', '年') + '月份货款'
+        pk = self.bill('500.00', note=label)
+
+        def submit(order):
+            report = self.get('purchaser', PATH, params)
+            sent = self.post(
+                'purchaser',
+                PATH + 'check/',
+                {**params, 'purchases': [order.pk], 'expected_snapshot': report['snapshot_hash']},
+            )
+            return {**params, 'review_token': sent['review_token'], 'reason': '核对本批'}
+
+        self.post('purchase_manager', PATH + 'review/', submit(first))
+        self.assertFalse(self.get('finance', 'invoices/match/')['results'])
+        next_batch = submit(other)
+        with patch.object(ai, 'ask') as model:
+            before = invoice_ai.analyze(self.users['finance'], {'use_ai': True})
+            self.assertFalse(before['results'])
+            self.assertEqual(before['unmatched'][0]['category'], '采购账期待核')
+            self.post('purchase_manager', PATH + 'review/', next_batch)
+            self.assertEqual(self.shares(first, other), [0, 0])
+            report = self.get('finance', 'invoices/match/')
+            self.assertEqual(len(report['results']), 1, report)
+            row = report['results'][0]
+            self.assertEqual((row['invoice'], row['billing_month']), (pk, self.month))
+            self.assertEqual([a['amount'] for a in row['allocations']], ['200.00', '300.00'])
+            hit = invoice_ai.analyze(self.users['finance'], {'use_ai': True})['results'][0]
+            self.assertIn(self.month, hit['basis'])
+            self.assertEqual(hit['allocations'], row['allocations'])
+            self.assertIn('按月匹配 1 张', reconcile.spoken_invoices(self.users['finance'], '发票查账期'))
+            self.assertNotIn('HB-1', reconcile.spoken_invoices(self.users['manager'], '发票查账期'))
+            model.assert_not_called()
+        self.receive(other, '1')
+        self.post(
+            'finance', 'invoices/match/', {'links': [invoices.suggested_link(row)], 'only_unlinked': True}, status=409
+        )
+        self.assertFalse(self.get('finance', 'invoices/match/')['results'])
+        self.assertEqual(self.shares(first, other), [0, 0])
+
+    def test_explicit_period_resolves_equal_amounts_and_holds_incomplete_or_foreign_periods(self):
+        from apps.business.services import invoices
+
+        old = self.received()
+        last = str(timezone.localdate().replace(day=1) - timedelta(days=1))[:7]
+        with connection.cursor() as cursor:
+            cursor.execute(f'UPDATE {StockMove._meta.db_table} SET received_date = %s', [f'{last}-15'])
+        self.check(self.get('purchaser', PATH, {'month': last})['rows'][0], month=last)
+        current = self.received(self.active_project())
+        self.check()
+        for n, label in enumerate(
+            ['9月货款', '8月和9月货款', '2001年9月', '2098年1月货款', '2026年13月货款', f'{last}货款']
+        ):
+            self.bill('200.00', f'PERIOD-{n}', note=label)
+        self.assertEqual(self.shares(old, current), [0, 0])
+        report = self.get('finance', 'invoices/match/')
+        self.assertEqual(len(report['results']), 1, report)
+        self.assertEqual(report['results'][0]['target'], old.pk)
+        self.assertEqual(len(report['unmatched']), 5)
+        self.assertTrue(all(r['category'] == '采购账期待核' for r in report['unmatched']))
+        link = invoices.suggested_link(report['results'][0])
+        self.post('finance', 'invoices/match/', {'links': [link], 'only_unlinked': True})
+        self.assertEqual(self.shares(old, current), [200, 0])
+
+    def test_period_matching_does_not_use_legacy_review_or_cumulative_uninvoiced_as_monthly_net(self):
+        from apps.business.services import invoices
+
+        order = self.received()
+        self.check()
+        label = self.month.replace('-', '年') + '月'
+        self.bill('200.00', note=label)
+        row = self.get('finance', 'invoices/match/')['results'][0]
+        active = SupplierStatement.objects.filter(supplier=self.supplier, void_reason='')
+        active.update(uninvoiced=Decimal('123'))
+        self.assertIn('未收票额', self.get('finance', 'invoices/match/')['unmatched'][0]['reason'])
+        active.update(uninvoiced=Decimal('200'), reviewed_by=None)
+        self.assertIn('复核记录', self.get('finance', 'invoices/match/')['unmatched'][0]['reason'])
+        self.post(
+            'finance', 'invoices/match/', {'links': [invoices.suggested_link(row)], 'only_unlinked': True}, status=409
+        )
+        self.assertEqual(self.shares(order), [0])
+        self.assertFalse(Payment.objects.exists())
+
     def test_equal_months_with_different_pos_need_a_reference(self):
         old = self.received()
         last = str(timezone.localdate().replace(day=1) - timedelta(days=1))[:7]

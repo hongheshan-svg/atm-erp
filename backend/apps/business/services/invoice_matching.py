@@ -29,6 +29,30 @@ def unresolved_pos(rest):
     return list(dict.fromkeys(PO_TOKEN.findall(text)))
 
 
+MONTH = re.compile(r'(?<![0-9])(?:(20[0-9]{2})年)?(0?[1-9]|1[0-2])月份?(?![0-9]{1,2}日)')
+GOODS = r'对账货款|货款|加工费|材料款|配件款|采购款|对账单|对账'
+
+
+def billing_period(note):
+    """只提取明确的采购账期。保留缺年和多期疑点，不能据开票日猜年份。"""
+    text = re.sub(r'\s+', '', unicodedata.normalize('NFKC', note or ''))
+    if iso := re.fullmatch(rf'(20[0-9]{{2}})[./-](0?[1-9]|1[0-2])(?:{GOODS})', text):
+        return f'{iso[1]}-{int(iso[2]):02d}'
+    if re.search(rf'20[0-9]{{2}}[-./][0-9]+(?:{GOODS})', text):
+        return '?'
+    if '月' not in text:
+        return ''
+    match = MONTH.search(text)
+    if not match:
+        return '?' if re.search(rf'[0-9]+月份?(?:{GOODS}|$)', text) else ''
+    rest = text[: match.start()] + text[match.end() :]
+    if re.fullmatch(rf'(?:{GOODS})?', rest):
+        return (match[1] + '-' if match[1] else '') + f'{int(match[2]):02d}'
+    if re.search(rf'{GOODS}|采购单|P\.?O[0-9-]', text, re.I) or MONTH.search(rest):
+        return '?'
+    return ''
+
+
 def mentions(note, name):
     return re.search(rf'(?<![A-Za-z0-9-]){re.escape(name)}(?![A-Za-z0-9-])', note, re.I)
 
@@ -73,6 +97,7 @@ def _shared(parts, basis):
 class Matcher:
     def __init__(self):
         self.cache = {}
+        self.billing = {}
         self.blocked = ''
 
     def _sales(self, partner):
@@ -105,7 +130,7 @@ class Matcher:
             for sale in sales
         ]
 
-    def prepare_inputs(self, suppliers, checked=None):
+    def prepare_inputs(self, suppliers, checked=None, billing=None):
         """未关联进项票批量预载。_take 只消耗本次匹配的副本，不改变缺票巡检依据。"""
         from .monthly import confirmed_batch, invoiced_totals
 
@@ -122,7 +147,8 @@ class Matcher:
             groups[order.supplier_id].append(order)
         invoiced = invoiced_totals(order.pk for order in purchases)
         receipts = self._group_receipts(purchases)
-        checks = checked if checked is not None else confirmed_batch(suppliers)
+        self.billing = billing if billing is not None else {}
+        checks = checked if checked is not None else confirmed_batch(suppliers, billing=self.billing)
         for pk in suppliers:
             months = [(month, shares.copy()) for month, shares in checks[pk]]
             self.cache['confirmed', pk] = months
@@ -231,8 +257,68 @@ class Matcher:
                     rest = re.sub(rf'(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9-])', ' ', rest, flags=re.I)
         return targets, rest
 
+    def _period_match(self, inv, kind, period):
+        if period == '?':
+            return None, '备注含多个账期、单号或其他内容，请财务核对采购月份及原件。'
+        if len(period) == 2:
+            return None, f'票面只写了 {period} 月，缺少年份，请财务核对原始对账单。'
+        if period > inv.invoice_date.strftime('%Y-%m'):
+            return None, f'采购月份 {period} 晚于开票日期，请财务核对。'
+        options = [
+            p for p in self.billing.get((inv.partner_id, period), []) if not kind or not p['kind'] or p['kind'] == kind
+        ]
+        if not options:
+            return None, f'{period} 缺少有效对账，请采购核对该月收退货并完成复核。'
+        matches = [p for p in options if sum(p['net'].values(), ZERO) == inv.amount]
+        if len(matches) != 1:
+            return None, f'{period} 未找到唯一同额的月度净收货，请核对采购类别及分批开票。'
+        proof = matches[0]
+        if proof['issue']:
+            return proof, f'{period} {proof["issue"]}。'
+        orders = {row['id']: row for row in self._candidates('input', inv.partner)}
+        remaining = {
+            pk: value
+            for month, shares in self._confirmed(inv.partner)
+            if month == period
+            for pk, value in shares.items()
+        }
+        if (
+            len(proof['net']) > 200
+            or any(
+                remaining.get(pk, ZERO) < amount
+                or pk not in orders
+                or orders[pk]['remaining'] < amount
+                or orders[pk].get('unconfirmed_suffix')
+                or (inv.project_id and orders[pk]['project'] != inv.project_id)
+                or (kind and orders[pk]['kind'] != kind)
+                for pk, amount in proof['net'].items()
+            )
+            or len({orders[pk]['kind'] for pk in proof['net']}) != 1
+        ):
+            return proof, f'{period} 单据、类别、项目或额度存在冲突，请核对原单。'
+        return proof, ''
+
+    def _from_period(self, inv, kind, period):
+        proof, self.blocked = self._period_match(inv, kind, period)
+        if self.blocked:
+            return None
+        orders = {row['id']: row for row in self._candidates('input', inv.partner)}
+        parts = [
+            {'id': pk, 'code': orders[pk]['code'], 'name': orders[pk]['name'], 'amount': amount}
+            for pk, amount in sorted(proof['net'].items())
+        ]
+        self._take(inv.partner, proof['net'], period)
+        return {
+            **_shared(parts, f'票面 {period} 与已复核对账单 #{proof["statement"]} 的逐单净收货及可收票额一致'),
+            'billing_month': period,
+            'period_check': proof['token'],
+            'statement': proof['statement'],
+        }
+
     def from_ledger(self, inv, kind, hint):
         """空备注数电票可沿已核销的完整票号定位，不在同金额单据中猜测。"""
+        if inv.direction == 'input' and (period := billing_period(inv.note)):
+            return self._from_period(inv, kind, period)
         proof = hint.get('settled')
         if not proof or inv.note.strip():
             return self.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, kind)
@@ -297,6 +383,16 @@ class Matcher:
             return result('已锁账', '由财务核对所属期间及原凭证，勿重复登记。')
         if missing:
             return result('采购单号待查', '请核对票面原号、供应商、审批和应付。补齐原单后重新匹配，勿重复建单或付款。')
+        if incoming and (period := billing_period(inv.note)):
+            proof, issue = self._period_match(inv, kind, period)
+            scoped = proof['net'] if proof else {}
+            available = sum(proof['available'].values(), ZERO) if proof and not issue else ZERO
+            gap = max(ZERO, inv.amount - available)
+            return {
+                **result('采购账期待核', issue or '请财务核对同月其他发票及已有归属。'),
+                'billing_month': period if len(period) == 7 else '',
+                'statement': proof['statement'] if proof else None,
+            }
         if not candidates:
             return result(
                 '缺少原单',
@@ -432,6 +528,10 @@ class Matcher:
         """
         note = note or ''
         if direction == 'input':
+            # 自动收件、税票导入和采购复核只登记原票，显式月份交由财务归单时按当前对账快照重查。
+            if billing_period(note):
+                self.blocked = '备注含采购账期，请到发票台账按月核对原单。'
+                return None
             self.blocked = self._conflict(partner, note, amount, project, kind)
         else:
             self.blocked, legacy = self._sale_reference(partner, note, amount, project, tax_preview)

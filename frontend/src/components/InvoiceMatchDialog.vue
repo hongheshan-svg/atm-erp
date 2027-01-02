@@ -59,7 +59,7 @@ const visible = computed(() => {
   return unmatched.value.filter(row => (!category.value || row.category === category.value)
     && (!bankFilter.value || bankStatus(row) === bankFilter.value)
     && (!purchaseFilter.value || row.missing_pos?.some((code: string) => groupKey(row, code) === purchaseFilter.value))
-    && (!q || [row.invoice_number, row.partner_name, ...(row.missing_pos || []), ...(row.funds?.distributions || []).flatMap((part: Row) => [part.order, part.project])].some(value => String(value || '').toLowerCase().includes(q))))
+    && (!q || [row.invoice_number, row.partner_name, row.billing_month, ...(row.missing_pos || []), ...(row.funds?.distributions || []).flatMap((part: Row) => [part.order, part.project])].some(value => String(value || '').toLowerCase().includes(q))))
 })
 const chosen = ref<number[]>([])
 const aiRows = ref<Row[]>([])
@@ -307,7 +307,7 @@ async function submit() {
           <option value="">全部流水状态</option>
           <option v-for="[label, count] in bankCounts" :key="label" :value="label">{{ label }}（{{ count }}）</option>
         </select>
-        <input v-model="search" type="search" placeholder="票号、单位、原单或项目" aria-label="搜索待核发票" />
+        <input v-model="search" type="search" placeholder="票号、单位、账期、原单或项目" aria-label="搜索待核发票" />
         <span>显示 {{ visible.length }} 张</span>
         <el-button :disabled="busy || aiBusy" @click="exportReview">导出全部待核清单（Excel）</el-button>
       </div>
@@ -316,6 +316,7 @@ async function submit() {
         <article v-for="row in visible" :key="row.invoice">
           <strong>{{ row.category || '待核对' }} · {{ row.invoice_number }}</strong> · {{ row.partner_name }} · ¥ {{ money(row.amount) }}
           <p>{{ row.direction_label }} {{ row.invoice_date }}<template v-if="row.available != null"> · 候选 {{ row.orders }} 份 · 单票上限 ¥ {{ money(row.available) }} · 差额 ¥ {{ money(row.gap) }}</template></p>
+          <p v-if="row.billing_month">采购账期 {{ row.billing_month }}<template v-if="row.statement"> · 对账单 #{{ row.statement }}</template></p>
           <p v-for="code in row.missing_pos" :key="code">票面采购单 <strong>{{ code }}</strong> · {{ row.po_status?.[code] }}</p>
           <p v-if="row.funds?.label">
             流水线索 · {{ row.funds.label }}
