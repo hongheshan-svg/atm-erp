@@ -96,7 +96,7 @@ it('一次启用只含岗位上只有一个人的规则，先确认清单', asyn
 })
 
 it('仅试算历史发票不启用规则，外发和历史范围须分开选择', async () => {
-  const config = { ...rule, name: 'invoice_filing', label: '发票自动归单', suggested: null, options: [
+  const config = { ...rule, name: 'invoice_filing', label: '发票自动归单', suggested: null, last_analysis: { time: '2026-12-10 16:00', requested: 4, received: 3, offered: 2, failed: false }, options: [
     { name: 'history', label: '包含历史', kind: 'bool', value: false },
     { name: 'assist', label: '主动分析', kind: 'bool', value: false },
   ] }
@@ -113,6 +113,7 @@ it('仅试算历史发票不启用规则，外发和历史范围须分开选择'
   expect(read).toHaveBeenCalledWith('/business/auto-rules/', { preview: 'invoice_filing' })
   expect(wrapper.text()).toContain('PO1234')
   expect(wrapper.text()).toContain('需核对原件')
+  expect(wrapper.text()).toContain('请求分析 4 张，返回 3 张，列入核对卡 2 张')
   expect(write).not.toHaveBeenCalled()
   await wrapper.get('select').setValue('7')
   const inputs = wrapper.findAll('form input')

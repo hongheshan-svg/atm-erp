@@ -160,6 +160,7 @@ onMounted(load)
         </div>
         <div v-if="rule.name === 'invoice_filing'">
           <p>只补原票关联，不发信、付款或转费用。启用后接管催票规则中的自动关联，原有催票邮件设置不变。</p>
+          <p v-if="rule.last_analysis">最近一次主动分析 · {{ rule.last_analysis.time }} · 请求分析 {{ rule.last_analysis.requested }} 张，返回 {{ rule.last_analysis.received }} 张，列入核对卡 {{ rule.last_analysis.offered }} 张。{{ rule.last_analysis.failed ? '本批调用失败，请查看模型调用记录。' : '列入卡片不代表已经关联。' }}</p>
           <el-button :loading="checking" @click="previewFiling">试算全部未关联票</el-button>
           <div v-if="filing" class="filing-sample" role="region" tabindex="0" aria-label="发票归单试算">
             <strong>含历史票共 {{ filing.count }} 张，符合条件 {{ filing.ready }} 张，待核对 {{ filing.count - filing.ready }} 张。</strong>

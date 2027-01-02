@@ -207,6 +207,7 @@ def _row(rule, setting, users, ambiguous):
         'name': rule.name,
         'label': rule.label,
         'brief': rule.brief,
+        **({'last_analysis': filing.last_analysis(setting)} if rule.name == filing.RULE.name else {}),
         'about': rule.about,
         'actor_label': rule.actor_label,
         'enabled': bool(setting and setting.enabled),

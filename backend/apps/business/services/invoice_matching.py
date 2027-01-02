@@ -10,6 +10,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from django.db.models import Q, Sum
+from django.utils import timezone
 
 from ..models import Entry, Invoice, PurchaseOrder, SalesOrder
 
@@ -110,11 +111,12 @@ class Matcher:
         for order in purchases:
             groups[order.supplier_id].append(order)
         invoiced = invoiced_totals(order.pk for order in purchases)
+        receipts = self._group_receipts(purchases)
         checks = checked if checked is not None else confirmed_batch(suppliers)
         for pk in suppliers:
             months = [(month, shares.copy()) for month, shares in checks[pk]]
             self.cache['confirmed', pk] = months
-            self.cache['input', pk] = self._purchase_rows(groups[pk], invoiced, months)
+            self.cache['input', pk] = self._purchase_rows(groups[pk], invoiced, months, receipts)
 
     def _purchases(self, partner):
         purchases = list(
@@ -127,10 +129,18 @@ class Matcher:
         from .monthly import invoiced_totals
 
         invoiced = invoiced_totals(order.pk for order in purchases)
-        return self._purchase_rows(purchases, invoiced, self._confirmed(partner))
+        return self._purchase_rows(purchases, invoiced, self._confirmed(partner), self._group_receipts(purchases))
 
     @staticmethod
-    def _purchase_rows(purchases, invoiced, months):
+    def _group_receipts(purchases):
+        # 原 PO 的分摊上限与合并收票一致，不能把未交货的合同额分给某个项目。
+        from .monthly import purchase_facts
+
+        suppliers = {order.supplier_id for order in purchases if order.source_po}
+        return purchase_facts(f'{timezone.localdate():%Y-%m}', suppliers=suppliers) if suppliers else {}
+
+    @staticmethod
+    def _purchase_rows(purchases, invoiced, months, receipts):
         confirmed = {}
         for _, shares in months:
             for pk, amount in shares.items():
@@ -152,8 +162,16 @@ class Matcher:
             }
             for order in purchases
         ]
+        by_code = {row['code']: row for row in rows}
         for row in rows:
             row['remaining'] = min(row['open'], confirmed.get(row['id'], ZERO)) if row['monthly'] else row['open']
+            if row['source_po']:
+                left = receipts.get(row['id'], {}).get('uninvoiced', ZERO)
+                row['remaining'] = min(row['remaining'], left)
+            elif re.search(r'-[1-9][0-9]*$', row['code']):
+                root = by_code.get(row['code'].rsplit('-', 1)[0])
+                if root and root['project'] != row['project'] and root['source_po'] in ('', root['code']):
+                    root['unconfirmed_suffix'] = row['unconfirmed_suffix'] = True
         return rows
 
     def _confirmed(self, partner):
@@ -234,6 +252,8 @@ class Matcher:
         }
         if named - eligible.keys() or len({eligible[pk]['kind'] for pk in named}) > 1:
             return '单号涉及其他项目或采购类别，请人工核对。'
+        if any(eligible[pk].get('unconfirmed_suffix') for pk in named):
+            return '同一供应商有未确认归属的历史后缀单，请采购核对原 PO 后再关联。'
         if named and amount > sum((max(ZERO, eligible[pk]['remaining']) for pk in named), ZERO):
             if not any(eligible[pk]['monthly'] for pk in named):
                 return '票面金额超过指定采购单的未收票余额，请核对已关联发票。'
@@ -320,6 +340,8 @@ class Matcher:
             return None
         parts = None if project else self.find_many(direction, partner, note, amount)
         if parts:
+            if any(part.get('original') for part in parts):
+                return _shared(parts, '原 PO 对应各项目的净收货未收票余额合计等于票面')
             return _shared(parts, '备注写了这几张采购单号，未收票余额合计等于票面')
         return self._from_confirmed(partner, note, amount, project, kind, whole=False)
 
@@ -440,12 +462,22 @@ class Matcher:
         if direction != 'input':
             return None
         candidates = self._candidates(direction, partner)
-        if any(c['source_po'] and mentions(note or '', c['source_po']) for c in candidates):
+        named = [
+            c
+            for c in candidates
+            if any(code and len(code) >= 4 and mentions(note or '', code) for code in (c['code'], c['source_po']))
+        ]
+        if (
+            not 2 <= len(named) <= 200
+            or len({c['kind'] for c in named}) != 1
+            or any(c['remaining'] <= 0 or c.get('unconfirmed_suffix') for c in named)
+            or sum(c['remaining'] for c in named) != amount
+        ):
             return None
-        named = [c for c in candidates if len(c['code']) >= 4 and mentions(note or '', c['code'])]
-        if len(named) < 2 or any(c['remaining'] <= 0 for c in named) or sum(c['remaining'] for c in named) != amount:
-            return None
-        parts = [{'id': c['id'], 'code': c['code'], 'amount': c['remaining']} for c in named]
+        parts = [
+            {'id': c['id'], 'code': c['code'], 'amount': c['remaining'], 'original': c['source_po']}
+            for c in sorted(named, key=lambda c: c['id'])
+        ]
         self._take(partner, {part['id']: part['amount'] for part in parts})
         return parts
 

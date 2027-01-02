@@ -174,8 +174,17 @@ def confirm_item(row):
     }
 
 
-def preview_id(actor, inv, row):
-    return invoices.invoice_evidence(inv, [actor.pk, confirm_item(row)])
+def preview_id(actor, inv, row, *, candidates=None):
+    action = confirm_item(row)
+    evidence = [actor.pk, action]
+    # 规则自带完整方案摘要。模型建议也要绑定当时展示的原单、项目和余额，
+    # 即使金额仍能容纳，也不能拿旧卡片确认后来改过的合同。
+    if not action.get('rule_check') and action['action'] in ('link_sale', 'link_purchase', 'allocate_purchases'):
+        sales, purchases = candidates if candidates is not None else _partner_candidates([inv])
+        available = (sales if inv.direction == 'output' else purchases).get(inv.partner_id, [])
+        targets = {part['purchase'] for part in action['allocations']} or {action['target']}
+        evidence.append(sorted([c for c in available if c['id'] in targets], key=lambda c: c['id']))
+    return invoices.invoice_evidence(inv, evidence)
 
 
 def _rank_candidates(inv, cands):
@@ -422,7 +431,9 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
     current_reader(actor)
     invoice_map = {inv.pk: inv for inv in rows}
     for row in suggestions:
-        row['preview'] = preview_id(actor, invoice_map[row['invoice']], row)
+        row['preview'] = preview_id(
+            actor, invoice_map[row['invoice']], row, candidates=(sales_by_partner, pos_by_partner)
+        )
     invoices.allocation_labels(suggestions)
     return {
         'total_unlinked': len(rows),
@@ -621,10 +632,17 @@ def apply(actor, key, data):
             # AI 分析和点确认之间，备注、订单或对账状态都可能发生变化。
             matcher = Matcher()
             matcher.prepare_inputs({inv.partner_id for inv in locked if inv.direction == 'input'})
+            live_candidates = (
+                _partner_candidates(locked)
+                if any('preview' in r and not r.get('rule_check') for r in selected.values())
+                else None
+            )
             chosen = {row['invoice']: row for row in link_rows}
             for pk, request in selected.items():
                 inv = by_id[pk]
-                if 'preview' in request and request['preview'] != preview_id(user, inv, request):
+                if 'preview' in request and request['preview'] != preview_id(
+                    user, inv, request, candidates=live_candidates
+                ):
                     raise Conflict('发票信息或处理方案已经变化，请重新分析。')
                 hit = matcher.suggest(
                     inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)

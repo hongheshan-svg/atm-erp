@@ -570,6 +570,57 @@ class FilingTests(RuleFixtures, AgentFixtures, TestCase):
         self.assertEqual(Invoice.objects.get(sale=self.sale).invoice_number, 'OLD-SALE')
         self.assertFalse(Invoice.objects.filter(purchase=purchase).exists())
 
+    def test_legacy_suffix_needs_a_verified_origin_then_uses_only_received_shares(self):
+        from apps.business.models import Payment
+        from apps.business.services import invoices
+
+        first = self.purchase(self.project, '10', '100.00')
+        second = self.purchase(self.active_project(), '10', '100.00')
+        second.code = first.code + '-1'
+        second.save(update_fields=['code'])
+        for order, qty in ((first, '2'), (second, '3')):
+            self.post(
+                'warehouse',
+                f'purchases/{order.pk}/receive/',
+                {'lines': [{'line': order.lines.get().pk, 'quantity': qty}]},
+            )
+        self.rule('invoice_filing', 'finance', history=True)
+        invoice = Invoice.objects.create(
+            partner=self.supplier,
+            direction='input',
+            amount=Decimal('500'),
+            invoice_number='ONE-PO',
+            note=first.code,
+            invoice_date=date.today(),
+        )
+        self.run_rules()
+        self.assertIn('后缀', self.record(rule='invoice_filing', key='review').detail)
+        self.assertFalse(invoice.allocations.exists())
+        self.post(
+            'purchaser',
+            'purchases/original-po/',
+            {
+                'items': [{'id': second.pk, 'supplier': self.supplier.pk, 'original_po': first.code}],
+                'reason': '核对供应商原件',
+            },
+        )
+        orders = type(first).objects.filter(pk__in=[first.pk, second.pk])
+        terms = first.payment_term
+        orders.update(payment_term='month30')
+        self.run_rules()
+        self.assertFalse(invoice.allocations.exists())
+        orders.update(payment_term=terms)
+        Invoice.objects.filter(pk=invoice.pk).update(amount=Decimal('500.01'))
+        self.assertFalse(invoices.match_suggestions(self.users['finance'])['results'])
+        Invoice.objects.filter(pk=invoice.pk).update(amount=Decimal('500'))
+        self.run_rules()
+        self.run_rules()
+        shares = {p.entry.purchase_id: p.amount for p in invoice.allocations.all()}
+        self.assertEqual(shares, {first.pk: 200, second.pk: 300})
+        self.assertEqual(Invoice.objects.count(), 1)
+        self.assertEqual(StockMove.objects.filter(kind='receipt').count(), 2)
+        self.assertFalse(Payment.objects.exists())
+
     def test_reference_or_permission_change_prevents_stale_run(self):
         from apps.business.services.autopilot import filing
 
@@ -629,6 +680,70 @@ class FilingTests(RuleFixtures, AgentFixtures, TestCase):
         self.assertEqual(Invoice.objects.get(sale=self.sale).pk, target.pk)
         self.assertFalse(Payment.objects.exists())
 
+    def test_changed_sale_during_model_answer_cannot_bind_a_stale_target(self):
+        from apps.business.models import ChatItem
+        from apps.core import ai
+        from apps.core.models import AuditLog
+
+        self.active_project()
+        self.rule('invoice_filing', 'finance', assist=True)
+        row = self.output('CHANGE', '600', '设备配套')
+        decision = {
+            'action': 'link_sale',
+            'target_id': self.sale.pk,
+            'invoice_id': row.pk,
+            'confidence': 'high',
+            'reason': '型号一致',
+        }
+
+        def changed(*args, **kwargs):
+            type(self.sale).objects.filter(pk=self.sale.pk).update(name='已变更的合同')
+            return [{'results': [decision]}]
+
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', side_effect=changed),
+        ):
+            self.run_rules()
+        card = ChatItem.objects.get(kind='invoice_link')
+        self.assertEqual(card.status, ChatItem.Status.CLOSED)
+        self.assertEqual(AuditLog.objects.get(operation='autorule.invoice_result').detail['offered'], 0)
+        self.assertTrue(AuditLog.objects.filter(operation='autorule.invoice_scan').exists())
+        self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+
+    def test_disabling_while_waiting_for_the_provider_drops_the_reply(self):
+        from apps.business.models import ChatItem
+        from apps.core import ai
+
+        self.active_project()
+        self.rule('invoice_filing', 'finance', assist=True)
+        row = self.output('CHANGED', '500', '设备附件')
+
+        def disable(*args, **kwargs):
+            AutoRule.objects.filter(name='invoice_filing').update(enabled=False)
+            return [
+                {
+                    'results': [
+                        {
+                            'action': 'link_sale',
+                            'invoice_id': row.pk,
+                            'target_id': self.sale.pk,
+                            'confidence': 'high',
+                            'reason': '候选',
+                        }
+                    ]
+                }
+            ]
+
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', side_effect=disable) as model,
+        ):
+            self.run_rules()
+            model.assert_called_once()
+        self.assertFalse(ChatItem.objects.filter(kind='invoice_link').exists())
+        self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+
     def test_scheduled_model_card_is_hidden_after_disabling_and_invalid_answers_cannot_write(self):
         from apps.business.models import ChatItem
         from apps.business.services.chat import items
@@ -652,6 +767,9 @@ class FilingTests(RuleFixtures, AgentFixtures, TestCase):
         card = ChatItem.objects.get(kind='invoice_link')
         self.assertEqual([r['invoice'] for r in card.payload['items']], [good.pk])
         self.assertTrue(items.open_for(user).filter(pk=card.pk).exists())
+        rules = self.get('admin', 'auto-rules/')['rules']
+        result = next(row['last_analysis'] for row in rules if row['name'] == 'invoice_filing')
+        self.assertEqual((result['requested'], result['received'], result['offered']), (2, 2, 1))
         self.rule('invoice_filing', 'finance', assist=False)
         self.assertFalse(items.open_for(user).filter(pk=card.pk).exists())
         self.assertIn('权限', items.press(user, card.pk, 'ok')[1])

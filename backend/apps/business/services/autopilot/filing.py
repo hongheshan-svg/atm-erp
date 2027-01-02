@@ -14,7 +14,7 @@ from apps.core.models import AuditLog, Company
 from apps.core.periods import mutation_lock
 from apps.core.permissions import FINANCE, require_role
 
-from ...models import AutoRecord, AutoRule, ChatItem
+from ...models import AutoRecord, AutoRule
 from .. import invoice_ai, invoices
 from ..ask_data import current_reader
 from ..common import audit
@@ -185,8 +185,21 @@ def card_version(user):
     return version.isoformat() if version else None
 
 
+def last_analysis(setting):
+    if not setting:
+        return None
+    record = (
+        AuditLog.objects.filter(operation='autorule.invoice_result', resource=f'autorule:{setting.pk}')
+        .order_by('-pk')
+        .first()
+    )
+    if not record:
+        return None
+    return {'time': timezone.localtime(record.created_at).strftime('%Y-%m-%d %H:%M'), **record.detail}
+
+
 def _assist(setting, scope):
-    from ..chat import reconcile
+    from ..chat import items, reconcile
 
     if not scope or not ai.status()['ready']:
         return
@@ -196,7 +209,7 @@ def _assist(setting, scope):
     def busy():
         return (
             scans.filter(detail__day=today.isoformat()).exists()
-            or ChatItem.objects.filter(user_id=setting.actor_id, kind='invoice_link', status='open').exists()
+            or items.open_for(setting.actor).filter(kind='invoice_link').exists()
         )
 
     if busy():
@@ -207,6 +220,8 @@ def _assist(setting, scope):
     if not (eligible := scope - seen):
         return
 
+    requested = []
+
     def reserve(ids):
         with transaction.atomic():
             if not _active(setting) or busy():
@@ -214,19 +229,34 @@ def _assist(setting, scope):
             actor = current_reader(setting.actor)
             require_role(actor, FINANCE)
             audit(actor, SCAN, setting, day=today.isoformat(), invoices=ids)
+            requested.extend(ids)
             return True
 
     report = invoice_ai.analyze(setting.actor, {'use_ai': True}, scope=eligible, before_send=reserve)
     suggestions = [r for r in report['results'] if r['source'] == 'ai' and r['action'] != 'company_expense']
-    if not suggestions:
+    if not requested:
         return
     with transaction.atomic():
         if not _active(setting):
             return
         actor = current_reader(setting.actor)
         require_role(actor, FINANCE)
-        reconcile.offer_invoices(
-            actor, {**report, 'results': suggestions, 'unmatched': []}, scheduled=setting.updated_at.isoformat()
+        version = setting.updated_at.isoformat()
+        offered = 0
+        if suggestions:
+            reconcile.offer_invoices(actor, {**report, 'results': suggestions, 'unmatched': []}, scheduled=version)
+            card = items.open_for(actor).filter(kind='invoice_link', payload__filing=version).first()
+            if card and items.current(card):
+                offered = len(card.payload['items'])
+        result = report['ai']
+        audit(
+            actor,
+            'autorule.invoice_result',
+            setting,
+            requested=len(requested),
+            received=len(result['completed']),
+            offered=offered,
+            failed=bool(result['error']),
         )
 
 
