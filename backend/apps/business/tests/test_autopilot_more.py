@@ -67,6 +67,132 @@ class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
     def next_month(self):
         self.enterContext(freeze_today('2026-10-08'))
 
+    def header_bill(self, *numbers, quantity=3):
+        rows = [
+            [f'供应商：{self.supplier.name}'],
+            *[[f'采购单号：{code}'] for code in numbers],
+            [*self.header[:2], *self.header[3:]],
+            ['2026-09-30', 'SH', '伺服电机', '台', quantity, 100, quantity * 100],
+        ]
+        return self.put(self.folder_, book(rows), role='purchaser')
+
+    def receive_order(self, order, qty):
+        lines = [{'line': order.lines.get().pk, 'quantity': str(qty)}]
+        self.post('warehouse', f'purchases/{order.pk}/receive/', {'lines': lines})
+
+    def test_header_po_before_first_receipt_resumes_once_after_month_end(self):
+        order = self.purchase(self.active_project(), '3', '100.00')
+        row = self.header_bill(order.code)
+        self.assertEqual(row['status'], 'pending', row)
+        self.assertIn('等待 1 张', row['message'])
+        self.assertIn(order.code, row['message'])
+        file = InboxFile.objects.get(pk=row['id'])
+        self.assertEqual(file.summary['waiting_orders'], [order.pk])
+        url = f'inbox/files/{file.pk}/statement/'
+        params = {'supplier': self.supplier.pk, 'month': '2026-09', 'kind': order.kind}
+        self.assertEqual(self.get('purchaser', url, params)['waiting'], 1)
+        with FakeMail() as box:
+            self.run_rules()
+            self.assertFalse(SupplierStatement.objects.exists())
+            self.receive_order(order, 3)
+            self.run_rules()
+            self.assertFalse(SupplierStatement.objects.exists())
+            self.next_month()
+            self.run_rules()
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertEqual(self.ai.requests, [])
+        current = SupplierStatement.objects.get()
+        self.assertEqual(set(current.order_checks), {str(order.pk)})
+        self.assertEqual(current.received, 300)
+        file.refresh_from_db()
+        self.assertEqual(file.status, 'done')
+        self.assertNotIn('waiting_orders', file.summary)
+        params['snapshot'] = monthly.summary(self.users['purchaser'], self.supplier.pk, '2026-09', order.kind)[
+            'snapshot_hash'
+        ]
+        result = self.get('purchaser', url, params)
+        self.assertEqual(result['comparison']['header_order'], order.code)
+        self.assertEqual(result['purchases'], [order.pk])
+
+    def test_mixed_received_and_unreceived_orders_hold_entire_batch_until_all_posted(self):
+        order = self.purchase(self.active_project(), '3', '100.00')
+        row = self.batch((self.order_.code, 4), (order.code, 3))
+        self.assertIn('等待 1 张', row['message'])
+        with FakeMail() as box:
+            with freeze_today('2026-10-08'), patch.object(monthly, 'lock_projects') as lock:
+                self.run_rules()
+                self.assertFalse(SupplierStatement.objects.exists())
+                lock.assert_not_called()
+            self.receive_order(order, 3)
+            self.next_month()
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertEqual(SupplierStatement.objects.get().received, 700)
+
+    def test_known_split_can_wait_but_new_scope_or_changed_terms_do_not_authorize(self):
+        pending = self.purchase(self.active_project(), '3', '100.00')
+        pending.code = self.order_.code + '-1'
+        pending.source_po = self.order_.code
+        pending.save()
+        row = self.batch((self.order_.code, 4), (self.order_.code, 3))
+        self.assertIn('等待 1 张', row['message'])
+        self.receive_order(pending, 3)
+        PurchaseLine.objects.filter(purchase_id=self.order_.pk).update(quantity=9)
+        self.next_month()
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertFalse(SupplierStatement.objects.exists())
+        self.assertIn('约定数量', self.record(rule='statement').detail)
+
+    def test_waiting_for_first_receipt_does_not_ignore_changed_project_or_permission(self):
+        pending = self.purchase(self.active_project(), '3', '100.00')
+        self.header_bill(pending.code)
+        self.receive_order(pending, 3)
+        self.next_month()
+        InboxFolder.objects.filter(pk=self.folder_).update(roles=[])
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertFalse(AutoRecord.objects.filter(rule='statement').exists())
+        self.assertFalse(SupplierStatement.objects.exists())
+
+    def test_conflicting_header_orders_or_unknown_numbers_do_not_create_a_waiting_batch(self):
+        order = self.purchase(self.active_project(), '3', '100.00')
+        one = self.header_bill(self.order_.code, order.code)
+        two = self.header_bill('PO-UNKNOWN')
+        draft = self.purchase(self.active_project(), '3', '100.00', approve=False)
+        three = self.header_bill(draft.code)
+        raw = book(
+            [
+                [f'供应商：{self.supplier.name}'],
+                ['采购订单号', order.code],
+                self.header,
+                ['2026-09-30', 'SH', self.order_.code, '伺服电机', '台', 4, 100, 400],
+            ]
+        )
+        four = self.put(self.folder_, raw, role='purchaser')
+        ambiguous = book(
+            [
+                [f'供应商：{self.supplier.name}'],
+                ['PO', order.code, self.order_.code],
+                [*self.header[:2], *self.header[3:]],
+                ['2026-09-30', 'SH', '伺服电机', '台', 3, 100, 300],
+            ]
+        )
+        five = self.put(self.folder_, ambiguous, role='purchaser')
+        self.assertIn('抬头', five['message'])
+        for row in (one, two, three, four, five):
+            self.assertEqual(row['status'], 'pending')
+            self.assertNotIn('waiting_orders', InboxFile.objects.get(pk=row['id']).summary)
+        self.assertIn('抬头', four['message'])
+        self.next_month()
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertFalse(SupplierStatement.objects.exists())
+
     def test_after_receipts_catch_up_rechecks_original_without_resending_or_calling_ai(self):
         self.answer = columns('表头', 1, order=0)
         header = [*self.header[:2], '贵司订购凭据', *self.header[3:]]

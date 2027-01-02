@@ -46,7 +46,7 @@ let generation = 0
 const narrow = useNarrow()
 const canEntryLink = () => can(['admin', 'finance', 'general_manager', 'manager'])
 watch(supplier, () => { kind.value = '' }, { flush: 'sync' })
-watch([supplier, month], () => { generation++; data.value = null; overview.value = null; command.value = null; busy.value = false; feedback.value = '' }, { flush: 'sync' })
+watch([supplier, month], () => { generation++; incoming.value = null; data.value = null; overview.value = null; command.value = null; busy.value = false; feedback.value = '' }, { flush: 'sync' })
 onBeforeUnmount(() => { generation++ })
 onMounted(() => { void load() })
 // 供应商月度对账：采购发起 -> 采购经理复核 -> 财务确认；纯管理员不参与业务发起/复核/确认。
@@ -181,6 +181,10 @@ async function load(retain?: number[]) {
           supplier: report.supplier, month: report.month, kind: report.kind, snapshot: report.snapshot_hash,
         })
         if (current !== generation) return
+        if (preview.waiting) {
+          incoming.value = preview
+          return
+        }
         if (!preview.manual) {
           const ids = preview.purchases as number[]
           if (!ids?.length || !ids.every(id => report.rows.some((r: Row) => r.purchase === id))) {
@@ -310,6 +314,11 @@ function saved(result: Row) {
   <section class="panel" aria-label="供应商月度对账">
     <h2>供应商月度对账</h2>
     <form class="toolbar monthly-filters" @submit.prevent="load()"><label class="supplier-picker"><span>供应商（选填）</span><RemoteSelect v-model="supplier" path="/business/partners/" label="对账供应商" :accept="notCustomer" commit-on-select /></label><label class="month-picker"><span>月份</span><input v-if="!narrow" v-model="month" required type="month" aria-label="对账月份"><ElDatePicker v-else v-model="month" type="month" value-format="YYYY-MM" format="YYYY年MM月" :clearable="false" aria-label="对账月份" placeholder="选择月份" /></label><el-button native-type="submit" :loading="busy">查询月度对账</el-button></form>
+    <el-alert v-if="incoming?.waiting && !data && !overview" type="info" :closable="false" role="status">
+      <template #title>「{{ incoming.name }}」还有 {{ incoming.waiting }} / {{ incoming.orders }} 张采购单缺少本月收退货记录</template>
+      <p>已保留原批次，未发差异通知。仓库按实际到货登记后可重新查询，启用自动登记后会在月末过后再次核对。</p>
+      <router-link to="/inbox">返回收件目录</router-link>
+    </el-alert>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="feedback" :title="feedback" type="info" :closable="false" />
     <template v-if="overview">

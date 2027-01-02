@@ -340,7 +340,7 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
         <el-button v-else-if="row.gap" size="small" :disabled="!!busy" @click="passGap(row)">核对后仍要导入</el-button>
         <el-button v-else-if="row.recognized && row.status === 'rejected'" type="primary" size="small" @click="open(row.id)">核对列</el-button>
         <span v-if="row.ticket_readonly" class="inbox-sub">仅上传人可办理报销</span>
-        <el-button v-else-if="(row.flow === 'ticket' && row.status === 'pending') || !row.finished || row.status === 'rejected' || row.status === 'reverted' || (row.flow === 'bills' && row.status === 'pending') || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
+        <el-button v-else-if="(['ticket', 'statement'].includes(row.flow) && row.status === 'pending') || !row.finished || row.status === 'rejected' || row.status === 'reverted' || (row.flow === 'bills' && row.status === 'pending') || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
         <el-button size="small" text :disabled="!!busy" @click="original(row)">下载原件</el-button>
         <el-button v-if="row.status === 'done' && row.posted && !row.table" size="small" text type="danger" :disabled="!!busy" @click="undoing = row; undo = { reason: '', void_records: false }">整份撤销</el-button>
         <el-button v-if="!row.ticket_readonly && ['pending', 'rejected'].includes(row.status)" size="small" text type="danger" :disabled="!!busy" @click="remove(row)">移除</el-button>

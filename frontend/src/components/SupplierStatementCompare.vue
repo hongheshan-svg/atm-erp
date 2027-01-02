@@ -72,6 +72,7 @@ async function recognise(file: File) {
     <el-alert v-if="inboxError" :title="inboxError" type="warning" :closable="false" role="alert" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <div v-if="result" role="status">
+      <p v-if="result.header_order">明细未设采购单号列，全部按抬头单号 <strong>{{ result.header_order }}</strong> 比对，请核对原件。</p>
       <el-button v-if="inboxId" size="small" @click="finish">核对完了，把收件目录里的这份标为已处理</el-button>
       <p><strong>对上 {{ result.matched }} 笔，差异 {{ result.differences.length }} 处。</strong>
         我方合计 {{ money(result.ours_total) }}<template v-if="result.theirs_total != null">，对方合计 {{ money(result.theirs_total) }}，差额（对方－我方）{{ money(result.difference) }}</template><template v-else>，对方合计没有计算</template>。</p>

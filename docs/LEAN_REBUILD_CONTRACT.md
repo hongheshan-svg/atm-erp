@@ -425,7 +425,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
   - 发票存量巡检按单位和方向准备待确认清单，不追补历史收付款。聊天仅关联原单，不转费用，不付款。明确使用 AI 时只发送本批未命中规则且没有单号冲突的候选，模型前后重查账号。
   - 智能对账 ai-analyze 的可选 cursor 绑定本人、范围和项目，1 小时内用 next_cursor 继续。每批从当前权限重查，registered_review 为本批需核对原登记的来源数。网页与聊天只在财务确认后提交 AI 建议。同批多笔资金合计超过同一应收、付款对账单或费用余额时，相关建议 executable=false。apply-ai 对共享目标（含通过多单分摊间接共享）的记录使用同一事务，独立组可以分别成功。每日 AI 资金对账规则 fund_review 仅单独启用，history 默认关闭，每天至多一次 15 笔，只生成建议。聊天自动匹配卡按可完整展示的记录生成，预览中的 plan 核对目标与分摊明细。旧卡片未包含此项时需重新预览。
   - 财务助手自动核对已发生的银行与承兑联合收付，唯一方案生成一条整组待确认建议。核销前重验当前财务权限、来源和目标，整组事务提交。候选超限、多解、手动登记命中或人工撤销的不自动核销。旧版未确认预览需要刷新。
-  - 收件目录的供应商对账单按可见项目、采购类别、月份及原 PO 或分单号逐笔比对。无类型的来信单表须有明确对账单标题、唯一供应商邮箱及可投递目录。表头部分可识别时，AI 仅补充未知表头的列索引，原值从文件读取。仅当启用自动登记且逐笔精确一致时，次月按 PO 批次走原采购复核。登记、发差异邮件前重验来件、权限及收退货。旧记录缺分单依据、已有交叉批次或撤销历史时均不重办。保存表格的列对应与原文摘要。差异外发和登记分别去重，补收货后仅在原表、分单范围和岗位复核通过且逐笔完全一致时接续办理，禁止重发旧差异。
+  - 收件目录的供应商对账单按可见项目、采购类别、月份及原 PO 或分单号逐笔比对。无类型的来信单表须有明确对账单标题、唯一供应商邮箱及可投递目录。表头部分可识别时，AI 仅补充未知表头的列索引，原值从文件读取。仅当启用自动登记且逐笔精确一致时，次月按 PO 批次走原采购复核。登记、发差异邮件前重验来件、权限及收退货。旧记录缺分单依据、已有交叉批次或撤销历史时均不重办。保存表格的列对应与原文摘要。差异外发和登记分别去重，补收货后仅在原表、分单范围和岗位复核通过且逐笔完全一致时接续办理，禁止重发旧差异。单一 PO 可由表头上方明确的唯一编号补齐，抬头冲突不自动办理。已批准的分单缺少当月收退货时，保存原批次的项目、分单、行、约定数量与单价指纹，整批等待，期间不发差异通知。补齐后次月起按原件和当前权限重验，指纹变化不自动办理。
   - 月度明细返回 `statement.checked_purchases` 和部分已对账状态。采购对账与财务确认可传 `purchases`（同供应商、同月同类别的 1 至 200 个采购单 ID）与明细 `expected_snapshot`，锁内重算所选合计并核对范围。迁移 `business.0084` 增加分单核对记录，历史整月对账继续有效。分批对账仅放行有效的已核对采购单，撤销仍按整月执行。
   - 供应商月度对账 GET（含打印、明细和 CSV/XLSX 导出）与 `…/supplier-monthly/compare/` 上传表单可传 `purchases=12,34`，仅省略时按整月。服务端按同一供应商、月份、类别和可见项目校验 1 至 200 个不重复的采购单 ID，重算所选合计、付款方式和收退货。上传整月表时按采购单号或原 PO 归属，跳过未选行，无法归属的行列入 `skipped` 并计入 `unresolved`，不参与合计。所选范围的只读结果不用于整月确认。
   - 收付款页分为「应收应付与费用」「付款与退款对账」（保留 `section=reconciliations` 参数）、「收付款流水」「银行流水与认领」（仅管理员/财务），不再重复放置供应商月度对账页签；旧链接 `/finance?section=monthly` 自动跳转至 `/purchases?section=monthly`。
@@ -545,7 +545,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `POST /api/business/inbox/sort/` | 每次只分拣一份 file。仅在 use_ai=1 且本地无结论、模型设置允许时调用模型。返回当前账号可投递的目录及版本、依据、摘要或可见重复文件编号，不收件、不入账。网页正式投递携带 revision，在锁内重验目录版本和权限。 |
 | `GET/POST /api/business/inbox/folders/`，`PATCH …/{id}/` | 目录与待处理数量；新建、修改仅管理员。`mail_from`：银行流水、承兑汇票和发票目录自动收附件的发件邮箱，须同时填 `drop_user`；收下的文件带 `mailed_from`，不受 `auto_post` 影响，须人点入账 |
 | `POST /api/business/inbox/folders/{id}/upload/` | 一次一份文件，返回处理结果。承兑目录 `flow=bills` 沿用财务与管理员权限，自动登记仅适用于本方账号已启用、所填机构名称一致且有明确签收证据的银行原表，邮件与聊天须确认。待导入文件带 `review_id`，process 提交 `post=true` 和对应 `review_id` 后重验原件及台账，拒绝作废或重叠子票，后续核销复用财务助手；`more` 为真时带 `since` 继续调用 `process` |
-| `GET /api/business/inbox/files/{id}/statement/` | 传 supplier、month、kind、snapshot，按当前账号和原件返回当批 purchases 及 comparison，只读。缺原始列对应或无可用分单的旧文件返回 manual，已知范围变化拒绝回退整月。 |
+| `GET /api/business/inbox/files/{id}/statement/` | 传 supplier、month、kind、snapshot，按当前账号和原件返回当批 purchases 及 comparison，只读。待补流水返回 waiting 缺流水单数及 orders 总单数，缺原始列对应或无可用分单的旧文件返回 manual，已知范围变化拒绝回退整月。 |
 | `POST /api/business/inbox/claims/` | files 指定同目录本人待处理票据。只传 files 返回核对预览，再传 review_id、title、project（公司费用传 null）和幂等键提交。锁内重验目录、票号、税号及原件，复用报销申请和附件接口，失败整批回滚。 |
 | `GET /api/business/inbox/files/`、`entries/` | 文件及逐行去向；`entries` 默认只列要人处理的，`view=all` 列全部 |
 | `POST /api/business/inbox/files/{id}/process\|revert\|remove/` | `process` 可带 `post`、`account`、`gap_reason`、`mapping`；`revert` 必填 `reason` |

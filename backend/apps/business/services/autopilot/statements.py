@@ -33,6 +33,8 @@ def _verify(setting, file, supplier, month, *, register=False):
     if data.get('statement_digest'):
         found, current, _ = inbox_papers.review_statement(setting.actor, file)
         if register:
+            if current.get('waiting_orders'):
+                raise Conflict(f'还有 {len(current["waiting_orders"])} 张采购单缺少本月收退货流水，暂不发信或登记')
             if not statement_reading.exact(found):
                 raise Conflict('比对以后收退货有变动，原表与最新流水尚未逐笔一致，请核对差异')
         elif (
@@ -111,6 +113,7 @@ def _check(setting, file, supplier, month, key, title, link):
     if changed:
         refreshed = {**file.summary, **current, 'matched': True}
         refreshed.pop('differences', None)
+        refreshed.pop('waiting_orders', None)
         refreshed.pop('link', None)
         inbox._conclude(
             setting.actor,
@@ -173,8 +176,8 @@ def run(setting):
         covered.update(selected)
         if not selected:
             conflict.update(data.get('declared_po', []))
-        if data.get('matched') or data.get('differences'):
-            key = f'batch:{file.pk}' if data.get('matched') else f'diff:{file.pk}'
+        if data.get('matched') or data.get('differences') or data.get('waiting_orders'):
+            key = f'batch:{file.pk}' if data.get('matched') or data.get('waiting_orders') else f'diff:{file.pk}'
             legacy = f'statement:{group[0]}:{group[1]}' + (':custom' if data.get('kind') == 'custom' else '')
             if f'batch:{file.pk}' in completed or (not selected and legacy in completed):
                 continue
@@ -185,7 +188,7 @@ def run(setting):
             work.append((file, key, overlap))
     for file, key, overlap in reversed(work):
         data = file.summary
-        matched = data.get('matched')
+        register = bool(data.get('matched') or data.get('waiting_orders'))
         before = recorded(setting.name, key)
         supplier = Partner.objects.filter(pk=data['supplier'], kind__in=['supplier', 'both'], is_active=True).first()
         month = data['month']
@@ -204,26 +207,37 @@ def run(setting):
         title = f'{supplier.name} {month} 对账 · {count} 张采购单' if count else f'{supplier.name} {month} 旧对账单'
         try:
             if (
-                not matched
+                not register
                 and data.get('statement_digest')
                 and month < f'{timezone.localdate():%Y-%m}'
                 and data.get('batches')
             ):
                 _, current = statement_reading.batch_rows(setting.actor, supplier.pk, month, data['po_keys'])
                 if current.get('receipts') != data.get('receipts'):
-                    matched, key = True, f'batch:{file.pk}'
+                    register, key = True, f'batch:{file.pk}'
             if key in completed:
                 continue
             keys.append(key)
             if overlap:
                 raise Conflict('部分采购单有更新的来件，请核对未覆盖的分单')
-            if not matched and not working_hours():
+            if not register and not working_hours():
                 continue
+            if data.get('waiting_orders') and month < f'{timezone.localdate():%Y-%m}':
+                # 等待期间先查缺流水的单，避免每轮都锁住供应商全部项目、重读整份原件。
+                waiting = set(data['waiting_orders'])
+                rows = monthly.detail_rows(setting.actor, supplier.pk, month, purchases=waiting, with_orders=True)
+                waiting.difference_update(row['order_id'] for row in rows)
+                if waiting:
+                    raise Conflict(f'还有 {len(waiting)} 张采购单缺少本月收退货流水，暂不发信或登记')
             with inbox._exclusive(file.folder):
+                if register:
+                    outgoing = recorded(setting.name, f'diff:{file.pk}')
+                    if outgoing and 'sending' in outgoing.data:
+                        raise Conflict('差异邮件发送结果尚未确认，请人工核实')
                 latest = recorded(setting.name, key)
                 if latest and (latest.done or 'sending' in latest.data):
                     continue
-                if matched:
+                if register:
                     _check(setting, file, supplier, month, key, title, link)
                 else:
                     _verify(setting, file, supplier, month)
@@ -241,7 +255,7 @@ RULE = Rule(
     name='statement',
     label='供应商对账自动登记',
     brief='按原 PO 和分单号自动分批核对，提交采购复核',
-    about='同月可以分多批来件。原 PO 包含关联项目的分单，逐笔一致后在次月提交采购复核，前一批复核前不覆盖。补收货后复用原表重新核对，同批逐笔一致时继续提交，不重发旧差异。只向供应商发送本批已核实的差异。照片、扫描件和没写含税的留给人。只核对当月收退货，不核对对方写的期末欠款；财务确认和付款仍由人办。',
+    about='同月可以分多批来件。原 PO 包含关联项目的分单，逐笔一致后在次月提交采购复核，前一批复核前不覆盖。已批准但未收到货的采购单先等待本月收退货流水。补收货后复用原表重新核对，同批逐笔一致时继续提交，不重发旧差异。只向供应商发送本批已核实的差异。照片、扫描件和没写含税的留给人。只核对当月收退货，不核对对方写的期末欠款；财务确认和付款仍由人办。',
     actor_label='以谁的名义对账',
     roles=frozenset(PURCHASE_ROLES),
     run=run,

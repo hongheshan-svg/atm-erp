@@ -48,7 +48,7 @@ async function save() {
       <label v-if="form.flow === 'bank'" class="field"><span>本方银行账号（选填）</span><input v-model="form.account" maxlength="40" :disabled="busy" /><small class="muted">文件里没有本方账号时用它；文件里的账号和它不一致时，整份不处理。</small></label>
       <label v-if="!flow?.paper" class="check"><input v-model="form.auto_post" type="checkbox" :disabled="busy" /><span>{{ form.flow === 'bills' ? '自动登记签收成功的网银原表' : flow?.table ? '核对无误的自动导入' : '能确定的自动入账' }}</span></label>
       <p v-if="form.flow === 'bills'" class="muted">网银原表中的本方账号须已启用，所填机构名称须与公司资料相符，签收成功才能自动登记。邮件、聊天、其他格式及缺少签收凭据的清单先核对。核销另按财务助手设置执行，不发起新付款。</p>
-      <p v-else-if="form.flow === 'statement'" class="muted">每行填写日期、原 PO 或分单号、物料、数量、含税单价和金额。同月可以分批提交。比对完成后，已启用自动登记的批次会在次月按采购权限提交复核。</p>
+      <p v-else-if="form.flow === 'statement'" class="muted">每行填写日期、原 PO 或分单号、物料、数量、含税单价和金额。单张 PO 也可在抬头标明采购单号，省略明细单号列。未收货的已批准采购单先等待实际收货。同月可以分批提交。比对完成后，已启用自动登记的批次会在次月按采购权限提交复核。</p>
       <p v-else-if="flow?.paper" class="muted">读出内容后给出入口，由人在原来的页面核对保存。{{ form.flow === 'ticket' ? '每个人只看得到自己放的票据。' : '' }}</p>
       <p v-else-if="flow?.table" class="muted">不勾选时读出内容后等人点“导入”。勾选后，每一行都通过检查才自动导入；看不清、疑似重复或有一行出错的仍由人处理。导入的单据照常走审批。</p>
       <p v-else-if="trial" class="muted">不勾选时只读取文件、给出建议，由财务点“入账”。建议先试用一段时间再打开。近 {{ trial.days }} 天按建议入账 {{ trial.accepted }} 笔，之后撤销 {{ trial.undone }} 笔。</p>

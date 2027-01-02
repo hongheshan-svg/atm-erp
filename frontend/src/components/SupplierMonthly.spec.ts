@@ -376,3 +376,22 @@ it('从收件目录按复验范围勾选多张 PO 并沿用原件比对，调整
   expect(w.text()).not.toContain('整月对账')
   w.unmount()
 })
+
+it('收件中尚有一张未收货时显示等待，不退回整月或仅选已收货部分', async () => {
+  user.value = { role: 'purchaser' }
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<i/>' } }] })
+  await router.push('/?supplier=1&month=2026-12&kind=standard&inbox=90')
+  const report = { supplier: 1, kind: 'standard', month: '2026-12', snapshot_hash: 'v2', rows: [{ ...amounts, purchase: 5 }] }
+  vi.mocked(read).mockImplementation(async path => path === PATH ? report : path.endsWith('/statement/')
+    ? { name: '月结单.xlsx', waiting: 1, orders: 2 } : { name: '甲' })
+  const w = mount(SupplierMonthly, { global: { plugins: [ElementPlus, router], stubs: { RemoteSelect: true, ActionDialog: true } } })
+  await flushPromises()
+  expect(w.text()).toContain('还有 1 / 2 张采购单缺少本月收退货记录')
+  expect(w.text()).toContain('已保留原批次')
+  expect(w.text()).not.toContain('整月对账')
+  expect(w.text()).not.toContain('对账所选 PO')
+  expect(w.text()).not.toContain('导出 Excel')
+  await w.get('input[type=month]').setValue('2026-11')
+  expect(w.text()).not.toContain('已保留原批次')
+  w.unmount()
+})

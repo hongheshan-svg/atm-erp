@@ -5,6 +5,7 @@
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -205,6 +206,42 @@ def _supplier(lines):
     return ''
 
 
+def _statement_order(lines, header_index, header, where, rows):
+    """单张 PO 写在抬头时，要求明确标签、唯一编号且明细没有另一套单号。"""
+    label = r'(?:客户)?(?:采购单号|采购订单号|采购编号|原\s*PO(?:号)?|PO号|PO编号|PO\s*NO\.?|PO)'
+    found = set()
+    for line_no, cells in enumerate(lines):
+        for i, cell in enumerate(cells):
+            value = unicodedata.normalize('NFKC', cell).strip()
+            hit = re.fullmatch(rf'{label}\s*(?::\s*(.*))?', value, re.I)
+            if not hit:
+                continue
+            raw = hit[1] or (cells[i + 1] if i + 1 < len(cells) else '')
+            code = unicodedata.normalize('NFKC', raw).strip().upper()
+            pattern = r'[A-Z0-9][A-Z0-9_./-]{0,29}'
+            if line_no >= header_index or not re.fullmatch(pattern, code):
+                return {'order_conflict': True}
+            # 有的表把多个编号拆在同一行的相邻格，不能只取第一个。
+            following = cells[i + (1 if hit[1] else 2) :]
+            if any(re.fullmatch(pattern, unicodedata.normalize('NFKC', v).strip().upper()) for v in following):
+                return {'order_conflict': True}
+            found.add(code)
+    if not found:
+        return {}
+    if len(found) != 1:
+        return {'order_conflict': True}
+    code = found.pop()
+    if 'order' in where:
+        if any(unicodedata.normalize('NFKC', row['order']).strip().upper() != code for row in rows):
+            return {'order_conflict': True}
+        return {}
+    if any(re.search(r'采购|订单|订货|\bPO\b', cell, re.I) for cell in header):
+        return {'order_conflict': True}
+    for row in rows:
+        row['order'] = code
+    return {'header_order': code}
+
+
 def _table(source, columns, title, actor, *, supplement=False, layout=None):
     if layout:
         sheet, index, mapping, by = layout['sheet'], layout['index'], layout['mapping'], 'columns'
@@ -258,6 +295,8 @@ def _table(source, columns, title, actor, *, supplement=False, layout=None):
         'amount_header': header[where['amount']] if where.get('amount') is not None else '',
         'total': totals[-1] if totals else '',
     }
+    if 'order' in columns and 'amount' in columns:
+        head.update(_statement_order(lines, index, header, where, rows))
     if supplement:
         if 'unit_price' in columns and 'amount' not in columns:
             head['inquiry_label'] = _labelled(lines, '询价单编号|询价单号|询价编号')

@@ -9,9 +9,9 @@ from decimal import Decimal
 
 from django.shortcuts import get_object_or_404
 
-from apps.core.permissions import PURCHASE_MONEY_READERS, require_role, scoped_project_ids
+from apps.core.permissions import PURCHASE_MONEY_READERS, projects_for, require_role, scoped_project_ids
 
-from ..models import Partner
+from ..models import Partner, Project, PurchaseLine, PurchaseOrder
 from . import buy_kinds, monthly
 from . import supplier_documents as documents
 from .common import ZERO, identity, price_text, rounded
@@ -386,17 +386,72 @@ def batch_rows(actor, supplier, month, keys):
     }
 
 
-def incoming(actor, supplier, month, upload, read):
+def _purchase_scope(actor, supplier, keys):
+    """未收货时以已批准的采购单为准。只认明示的原 PO / 分单，不猜后缀或金额。"""
+    require_role(actor, PURCHASE_MONEY_READERS)
+    wanted = set(keys)
+    if not wanted or '' in wanted or len(wanted) > 200:
+        return {}
+    projects = projects_for(actor, Project.objects.all(), PURCHASE_MONEY_READERS)
+    orders = (
+        buy_kinds.scope(
+            actor,
+            PurchaseOrder.objects.filter(
+                supplier_id=supplier, project__in=projects, status__in=['approved', 'partial', 'received']
+            ),
+        )
+        .order_by('pk')
+        .values_list('pk', 'code', 'source_po', 'project_id', 'kind')
+    )
+    ids, covered, groups, selected = [], set(), {}, []
+    for order in orders:
+        pk, code, source, _, kind = order
+        aliases = wanted & {_po_key(code), _po_key(source)}
+        if not aliases:
+            continue
+        if not buy_kinds.allowed(actor, kind) or len(ids) >= 200:
+            return {}
+        selected.append(order)
+        ids.append(pk)
+        covered.update(aliases)
+        groups.setdefault(kind, []).append(pk)
+    if covered != wanted:
+        return {}
+    # 约定数量、价格和归属要锁定，实收数量和收货进度允许随后变化。
+    lines = list(
+        PurchaseLine.objects.filter(purchase_id__in=ids)
+        .order_by('pk')
+        .values_list('purchase_id', 'pk', 'item_id', 'bom_line_id', 'quantity', 'cancelled_quantity', 'unit_price')
+    )
+    if {row[0] for row in lines} != set(ids):
+        return {}
+    return {'batches': groups, 'po_keys': keys, 'order_binding': fingerprint([selected, lines])}
+
+
+def _waiting_scope(actor, supplier, month, keys):
+    scope = _purchase_scope(actor, supplier, keys)
+    if not scope:
+        return [], {}
+    ids = {pk for group in scope['batches'].values() for pk in group}
+    rows = monthly.detail_rows(actor, supplier, month, purchases=ids, with_orders=True)
+    waiting = ids - {r['order_id'] for r in rows}
+    if waiting:
+        scope['waiting_orders'] = sorted(waiting)
+    return rows, {**scope, 'receipts': fingerprint(rows)}
+
+
+def incoming(actor, supplier, month, upload, read, *, bind_orders=None):
     keys = sorted({_po_key(row.get('order')) for row in read.rows})
-    rows, evidence = batch_rows(actor, supplier, month, keys)
+    if bind_orders:
+        rows, evidence = _waiting_scope(actor, supplier, month, keys)
+    else:
+        rows, evidence = batch_rows(actor, supplier, month, keys)
     batches = evidence.get('batches', {})
     kind = next(iter(batches)) if len(batches) == 1 else ''
     result = compare(actor, {'supplier': supplier, 'month': month, 'kind': kind}, upload, read, incoming_rows=rows)
     notices = result['notices']
     if read.head.get('multiple_sheets') or read.head.get('multiple_totals'):
         notices.append('含多个工作表或多处合计，请核实文件范围。')
-    if not batches:
-        notices.append('请逐行填写可核对的原 PO 或分单号，核对采购类别与本月收退货后重试。')
     if read.by not in ('program', 'columns') or read.scanned:
         notices.append('仅自动办理可逐格核实的表格，请对照原件复核。')
     if any(
@@ -408,7 +463,34 @@ def incoming(actor, supplier, month, upload, read):
         notices.append('有明细缺少有效日期，请核实所属月份。')
     if any(not line.endswith('是合计行') for line in result['skipped']):
         notices.append('有跳过的明细，请核实后再对账。')
-    if any(diff['kind'] == 'unsure' for diff in result['differences']):
+    if (
+        bind_orders is None
+        and not notices
+        and read.layout
+        and result['complete']
+        and (not batches or result['differences'])
+    ):
+        # 已有完整流水且逐笔一致时，不把其他月份的未交分单带进来。
+        pending_rows, scope = _waiting_scope(actor, supplier, month, keys)
+        if scope.get('waiting_orders'):
+            evidence = scope
+            batches = scope['batches']
+            kind = next(iter(batches)) if len(batches) == 1 else ''
+            # 个别 PO 暂无收货时仍核对其余可见流水，但整批不能发信或登记。
+            if pending_rows != rows:
+                result = compare(
+                    actor,
+                    {'supplier': supplier, 'month': month, 'kind': kind},
+                    upload,
+                    read,
+                    incoming_rows=pending_rows,
+                )
+                notices = result['notices']
+    if not batches:
+        notices.append('请逐行填写可核对的原 PO 或分单号，核对采购类别与本月收退货后重试。')
+    if evidence.get('waiting_orders'):
+        notices.append(f'等待 {len(evidence["waiting_orders"])} 张采购单的本月收退货记录，未发差异通知。')
+    elif any(diff['kind'] == 'unsure' for diff in result['differences']):
         notices.append('有无法唯一匹配的明细，请人工核对。')
     return kind, result, evidence
 
@@ -472,6 +554,8 @@ def compare(actor, data, upload, read=None, *, incoming_rows=None):
     )
     read = read or read_file(actor, upload)
     head, notices, skipped = read.head, [], list(read.skipped)
+    if head.get('order_conflict'):
+        notices.append('抬头采购单号不明确或与明细不一致，请逐行填写原 PO 或分单号。')
     theirs = []
     for raw in read.rows:
         row = _theirs(raw)
@@ -590,6 +674,7 @@ def compare(actor, data, upload, read=None, *, incoming_rows=None):
         'supplier': supplier,
         'supplier_name': partner.name,
         'supplier_read': name,
+        'header_order': head.get('header_order', ''),
         'month': month,
         'through': str(end),
         'unresolved': unresolved,

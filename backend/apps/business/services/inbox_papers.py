@@ -111,6 +111,8 @@ def _statement(actor, upload):
     kind, found, evidence = statement_reading.incoming(actor, supplier.pk, month, upload, read)
     link = _link('/purchases', section='monthly', supplier=supplier.pk, month=month, kind=kind or None)
     label = f'{supplier.name} {month} {LABELS.get(kind, "")}对账单'
+    if found.get('header_order'):
+        label += f' · 抬头 {found["header_order"]}'
     if evidence:
         label += f'（{sum(map(len, evidence["batches"].values()))} 张采购单）'
     data = {
@@ -128,6 +130,8 @@ def _statement(actor, upload):
     if not evidence:
         # 即使新版文件中有一行暂时未收货，也不能继续按同一 PO 的旧版本办理。
         data['declared_po'] = sorted({statement_reading._po_key(row.get('order')) for row in read.rows})
+    if data.get('waiting_orders'):
+        return Found(f'{label}：{found["notices"][-1]}启用自动登记后，月末过后按原批次重新核对。', link, data=data)
     if statement_reading.exact(found):
         return Found(
             f'{label}和系统完全一致：{found["matched"]} 笔，合计 {found["ours_total"]} 元',
@@ -158,7 +162,11 @@ def review_statement(actor, file):
     supplier = _supplier(read.head.get('supplier', ''))
     if not supplier or supplier.pk != data['supplier'] or statement_reading.month_of(read) != data['month']:
         raise Conflict('原件的供应商或月份已无法唯一核实，请人工核对。')
-    kind, result, current = statement_reading.incoming(actor, supplier.pk, data['month'], upload, read)
+    kind, result, current = statement_reading.incoming(
+        actor, supplier.pk, data['month'], upload, read, bind_orders=bool(data.get('order_binding'))
+    )
+    if data.get('order_binding') != current.get('order_binding'):
+        raise Conflict('采购单、分单范围、约定数量或单价有变动，请核对后重新处理。')
     if kind != data.get('kind') or any(current.get(k) != data.get(k) for k in ('batches', 'po_keys')):
         raise Conflict('原 PO 所含分单或当前可见范围有变动，请重新核对。')
     result['by'] = data['read_by']
@@ -186,6 +194,12 @@ def statement_preview(actor, file_id, params):
     if kind not in data['batches']:
         raise Conflict('这份对账单不含当前采购类别。')
     comparison, current, read = review_statement(actor, file)
+    if current.get('waiting_orders'):
+        return {
+            'name': file.original_name,
+            'waiting': len(current['waiting_orders']),
+            'orders': sum(map(len, current['batches'].values())),
+        }
     ids = current['batches'][kind]
     mixed = len(current['batches']) > 1
     if mixed:
