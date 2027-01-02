@@ -52,7 +52,7 @@ def read(user, message):
     shown = rows[:4]
     combined = found.get('combined')
     has_multi = bool(combined and len(combined.get('orders') or ()) >= 2)
-    facts = [f'供应商：{shown[0]["supplier"]}', *found['notices']]
+    facts = [f'供应商：{shown[0]["supplier"]}']
     for index, row in enumerate(shown, 1):
         off = f'，{len(row["unmatched"])} 行对不上' if row['unmatched'] else ''
         facts.append(f'{index}. {row["code"]}　{row["project"]}　对上 {len(row["lines"])} 行{off}')
@@ -61,6 +61,8 @@ def read(user, message):
         facts.append(
             f'★ 可跨单合并收货：按交期自动拆分到 {len(combined["orders"])} 张采购单（共对上 {combined["matched_line_count"]} 行）'
         )
+    # 先连续列出与按钮编号对应的采购单，再逐行提示，避免警告挤占第二张采购单的位置。
+    facts.extend(f'注意：{notice}' for notice in found['notices'])
     multi_btn = [['multi', f'合并跨单收货（{len(combined["orders"])}单）', 1]] if has_multi else []
     offer(
         user,

@@ -802,7 +802,9 @@ class PaperTests(ChatFixtures, TestCase):
         self.press('warehouse', item, 'p:2')
         self.press('warehouse', self.pending('warehouse'))
         move = StockMove.objects.get(kind='receipt')
+        self.assertIn(orders[0].original_po, item.detail.splitlines()[1])
         self.assertIn(orders[1].original_po, item.detail.splitlines()[2])
+        self.assertIn('按实物清点', '\n'.join(item.detail.splitlines()[3:]))
         self.assertEqual(move.purchase_line.purchase, orders[1])
 
     def test_claim_project_is_picked_or_said_in_chat(self):
