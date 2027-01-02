@@ -537,6 +537,24 @@ INVOICE_WORDS = re.compile(
 
 def spoken_invoices(user, words):
     compact = re.sub(r'\s', '', words)
+    if compact.rstrip('。！!') in ('发票查采购单', '发票缺单'):
+        from .. import invoices
+
+        if not user.is_active or not has_role(user, FINANCE):
+            return '发票查采购单仅限财务或管理员使用。'
+        rows = invoices.match_suggestions(user)['unmatched']
+        groups = invoices.purchase_gaps(rows)
+        count = sum(bool(row.get('missing_pos')) for row in rows)
+        lines = [f'进项发票 · 采购单号待查\n{count} 张票涉及 {len(groups)} 组供应商和单号。']
+        for g in groups[:5]:
+            numbers = g['numbers']
+            lines.append(
+                f'{g["supplier"]} · {g["code"]}\n{g["status"]} · {len(numbers)} 张票\n'
+                + '、'.join(numbers[:3])
+                + ('…' if len(numbers) > 3 else '')
+            )
+        lines.append('仅核对原号，勿重复建单或付款。完整清单见[发票台账](/finance?section=invoices)的「自动匹配」。')
+        return '\n\n'.join(lines)
     if compact.rstrip('。！!') in ('报销查发票', '报销发票核对', '核对报销发票', '报销缺票'):
         from .. import invoice_claims, invoices
 

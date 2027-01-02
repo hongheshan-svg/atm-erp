@@ -6,6 +6,7 @@
 """
 
 import re
+import unicodedata
 from collections import defaultdict
 from decimal import Decimal
 
@@ -17,6 +18,15 @@ from ..models import Entry, Invoice, PurchaseOrder, SalesOrder
 ZERO = Decimal('0')
 OPEN_PURCHASE = ('draft', 'submitted', 'cancelled')
 REFERENCE = re.compile(r'(?:P\.?O|合同|订单)(?:编?号)?[^A-Za-z0-9]{0,4}[A-Za-z0-9][A-Za-z0-9-]{4,}', re.I)
+
+
+# 只用于拦截和追查。全角、P0、标点或后缀不得据此自动替换成其他原单号。
+PO_TOKEN = re.compile(r'(?<![A-Z0-9-])(?:P[ \t]*\.?[ \t]*O\.?|P0)(?:编?号)?[ \t:#]*-?[0-9]{5,}[A-Z0-9]*(?:-[A-Z0-9]+)*')
+
+
+def unresolved_pos(rest):
+    text = unicodedata.normalize('NFKC', rest).upper()
+    return list(dict.fromkeys(PO_TOKEN.findall(text)))
 
 
 def mentions(note, name):
@@ -260,12 +270,13 @@ class Matcher:
         incoming = inv.direction == 'input'
         candidates = self._candidates(inv.direction, inv.partner)
         named, rest = self.references(inv)
+        missing = unresolved_pos(rest) if incoming else []
         scoped = [
             row
             for row in candidates
             if (not inv.project_id or row['project'] == inv.project_id)
             and (not incoming or not kind or row['kind'] == kind)
-            and (not named or row['id'] in named)
+            and (row['id'] in named or (not named and not missing))
         ]
         # 进项可以跨 PO 分摊，销项只能归一份销售合同。
         balances = [max(ZERO, row['remaining']) for row in scoped]
@@ -279,10 +290,13 @@ class Matcher:
                 'available': f'{available:.2f}',
                 'gap': f'{gap:.2f}',
                 'orders': len(scoped),
+                **({'missing_pos': missing, 'partner': inv.partner_id} if missing else {}),
             }
 
         if cutoff and inv.invoice_date <= cutoff:
             return result('已锁账', '由财务核对所属期间及原凭证，勿重复登记。')
+        if missing:
+            return result('采购单号待查', '请核对票面原号、供应商、审批和应付。补齐原单后重新匹配，勿重复建单或付款。')
         if not candidates:
             return result(
                 '缺少原单',
@@ -343,6 +357,8 @@ class Matcher:
                 if code and len(code) >= 4 and mentions(note, code):
                     named.add(row['id'])
                     rest = re.sub(rf'(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9-])', ' ', rest, flags=re.I)
+        if missing := unresolved_pos(rest):
+            return f'同一供应商未匹配到可归单的采购单（{"、".join(missing[:3])}），请核对原 PO。'
         if REFERENCE.search(rest):
             return '备注里的单号未全部对应，请核对供应商和原 PO。'
         eligible = {

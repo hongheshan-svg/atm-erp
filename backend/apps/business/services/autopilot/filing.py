@@ -18,7 +18,7 @@ from ...models import AutoRecord, AutoRule
 from .. import invoice_ai, invoice_funds, invoices
 from ..ask_data import current_reader
 from ..common import audit
-from ..invoice_matching import Matcher
+from ..invoice_matching import Matcher, unresolved_pos
 from .base import Option, Rule, active_rule, child_key, note, options_of, reason_of, sweep
 
 LIMIT = 30
@@ -144,7 +144,9 @@ def plan(actor, *, since=None, partner=None, grouped=False, settled=False):
                 'reason': reason,
                 'partner_id': inv.partner_id,
                 'ready': not reason,
-                'assist': not locked and inv.pk not in found,
+                'assist': not locked
+                and inv.pk not in found
+                and not (inv.direction == 'input' and unresolved_pos(refs[inv.pk][1])),
             }
         )
     return rows

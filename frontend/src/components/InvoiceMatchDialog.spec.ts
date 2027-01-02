@@ -154,6 +154,30 @@ it('部分核销展示原单、项目和已有票提示，可直接按原单或�
   wrapper.unmount()
 })
 
+it('按供应商和票面 PO 聚合，跨单只显示一次，保留锁账提示', async () => {
+  const base = { ...results[0], partner: 5, missing_pos: ['PO26030100'], po_status: { PO26030100: '待批准' } }
+  vi.mocked(read).mockResolvedValue({ results: [], unmatched: [
+    { ...base, invoice: 61, invoice_number: 'INV61', category: '已锁账' },
+    { ...base, invoice: 62, invoice_number: 'INV62', missing_pos: ['PO26030100', 'PO26030101'] },
+    { ...base, invoice: 63, invoice_number: 'INV63', partner: 9, partner_name: '另一家' },
+  ] })
+  const wrapper = mount()
+  await flushPromises()
+  const select = wrapper.get('[aria-label="按待查采购单筛选"]')
+  expect(select.text()).toContain('3 组')
+  expect(select.text()).toContain('2 张')
+  await select.setValue('5:PO26030100')
+  expect(wrapper.findAll('article')).toHaveLength(2)
+  expect(wrapper.text()).toContain('已锁账')
+  expect(wrapper.text()).toContain('待批准')
+  expect(wrapper.text()).not.toContain('INV63')
+  await wrapper.get('[aria-label="搜索待核发票"]').setValue('po26030101')
+  expect(wrapper.findAll('article')).toHaveLength(1)
+  expect(wrapper.get('article').text()).toContain('INV62')
+  expect(write).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
 it('按原因和往来单位筛选待核票，导出时由服务端重查全表', async () => {
   vi.mocked(read).mockResolvedValue({ results: [], unmatched: [
     { ...results[0], category: '额度不足', partner_name: '甲公司', orders: 1, available: '60.00', gap: '40.00', action_hint: '请核对原合同' },

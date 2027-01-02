@@ -28,6 +28,7 @@ from django.db.models import (
     Count,
     Exists,
     ExpressionWrapper,
+    Func,
     IntegerField,
     Max,
     OuterRef,
@@ -67,7 +68,7 @@ from . import (
     transfers,
 )
 from .common import audit, fields, identity, lookup, save, text
-from .invoice_matching import Matcher
+from .invoice_matching import PO_TOKEN, Matcher, unresolved_pos
 
 Flow = InboxFolder.Flow
 BANK, INVOICE, BILLS = Flow.BANK, Flow.INVOICE, Flow.BILLS
@@ -1171,6 +1172,9 @@ def _registered(invoice, matcher):
     code = invoice['sale_code'] or invoice['purchase_code'] or invoice['entry_title']
     if code:
         return {**values, 'state': State.POSTED, 'note': f'已登记，关联 {code}'}
+    if invoice['direction'] == Invoice.Direction.INPUT and (refs := unresolved_pos(invoice.get('note') or '')):
+        hint = invoice.get('link_hint') or f'请核对票面采购单号 {"、".join(refs[:3])} 和原应付'
+        return {**values, 'state': State.LINK, 'note': f'已登记；{hint}'}
     partner = Invoice.objects.select_related('partner').get(pk=invoice['id']).partner
     count = matcher.open_orders(invoice['direction'], partner)
     if not count:
@@ -1192,21 +1196,32 @@ def _annotated(queryset):
     from .invoices import waiting_invoices
 
     unlinked = waiting_invoices()
-    return queryset.annotate(
-        # 流水已作废或这一行没有流水时为 0。
-        left=Coalesce(Subquery(bank.values('net_remaining')), Value(Decimal('0'))),
-        unlinked=Exists(unlinked.filter(pk=OuterRef('invoice'))),
-        known=Exists(live.filter(invoice_number=OuterRef('number'))),
-    ).annotate(
-        is_waiting=ExpressionWrapper(
-            Q(dismissed='')
-            & (
-                Q(left__gt=0)
-                | Q(state=State.LINK, unlinked=True)
-                | Q(state=State.RECHECK, known=True)
-                | Q(state__in=[State.OPEN, State.READY], bank=None, known=False)
-            ),
-            output_field=BooleanField(),
+    # 旧版对没有待收票单据的供应商一概显示“不用关联”。按今天的原票判断，不重导、不改历史状态。
+    return (
+        queryset.alias(invoice_memo=Func('invoice__note', template='NORMALIZE(%(expressions)s, NFKC)'))
+        .annotate(
+            # 流水已作废或这一行没有流水时为 0。
+            left=Coalesce(Subquery(bank.values('net_remaining')), Value(Decimal('0'))),
+            unlinked=Exists(unlinked.filter(pk=OuterRef('invoice'))),
+            known=Exists(live.filter(invoice_number=OuterRef('number'))),
+        )
+        .annotate(
+            is_waiting=ExpressionWrapper(
+                Q(dismissed='')
+                & (
+                    Q(left__gt=0)
+                    | Q(state=State.LINK, unlinked=True)
+                    | Q(
+                        state=State.POSTED,
+                        unlinked=True,
+                        invoice__direction=Invoice.Direction.INPUT,
+                        invoice_memo__iregex=PO_TOKEN.pattern,
+                    )
+                    | Q(state=State.RECHECK, known=True)
+                    | Q(state__in=[State.OPEN, State.READY], bank=None, known=False)
+                ),
+                output_field=BooleanField(),
+            )
         )
     )
 
@@ -1350,6 +1365,10 @@ def _entry_view(entry):
         shown = {'date': str(invoice.invoice_date), 'name': invoice.partner.name, 'amount': str(invoice.amount)}
     else:
         shown = {'date': detail.get('date'), 'name': detail.get('partner'), 'amount': detail.get('amount')}
+    status, note = entry.state, entry.note
+    if invoice and entry.is_waiting and entry.state == State.POSTED:
+        status = State.LINK
+        note = '已登记，请核对票面采购单号和原应付：' + '、'.join(unresolved_pos(invoice.note)[:3])
     return {
         'id': entry.pk,
         'file': entry.file_id,
@@ -1364,9 +1383,9 @@ def _entry_view(entry):
         'bank': entry.bank_id,
         'invoice': entry.invoice_id,
         'waiting': entry.is_waiting,
-        'status': entry.state if entry.is_waiting else '',
+        'status': status if entry.is_waiting else '',
         'status_label': _status_label(entry),
-        'note': entry.dismissed or entry.note,
+        'note': entry.dismissed or note,
         'dismissed': bool(entry.dismissed),
     }
 
@@ -1376,7 +1395,7 @@ def _status_label(entry):
         return '不用处理'
     if entry.is_waiting:
         if entry.state == State.POSTED:
-            return '入账后被人工撤销'
+            return State.LINK.label if entry.invoice_id else '入账后被人工撤销'
         return entry.get_state_display()
     record = entry.bank or entry.invoice
     if record is not None and record.void_reason:

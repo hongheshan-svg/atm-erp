@@ -27,6 +27,23 @@ watch(bankCounts, counts => {
   if (!counts.has(bankFilter.value)) bankFilter.value = ''
 })
 const search = ref('')
+const purchaseFilter = ref('')
+const groupKey = (row: Row, code: string) => String(row.partner) + ':' + code
+const purchaseGroups = computed(() => {
+  const groups = new Map<string, { name: string, count: number }>()
+  for (const row of unmatched.value) {
+    for (const code of row.missing_pos || []) {
+      const key = groupKey(row, code)
+      const group = groups.get(key) || { name: code + ' · ' + row.partner_name, count: 0 }
+      group.count++
+      groups.set(key, group)
+    }
+  }
+  return [...groups].sort((a, b) => b[1].count - a[1].count)
+})
+watch(purchaseGroups, groups => {
+  if (!groups.some(([key]) => key === purchaseFilter.value)) purchaseFilter.value = ''
+})
 const categories = computed(() => {
   const counts = new Map<string, number>()
   for (const row of unmatched.value) {
@@ -41,7 +58,8 @@ const visible = computed(() => {
   const q = search.value.trim().toLowerCase()
   return unmatched.value.filter(row => (!category.value || row.category === category.value)
     && (!bankFilter.value || bankStatus(row) === bankFilter.value)
-    && (!q || [row.invoice_number, row.partner_name, ...(row.funds?.distributions || []).flatMap((part: Row) => [part.order, part.project])].some(value => String(value || '').toLowerCase().includes(q))))
+    && (!purchaseFilter.value || row.missing_pos?.some((code: string) => groupKey(row, code) === purchaseFilter.value))
+    && (!q || [row.invoice_number, row.partner_name, ...(row.missing_pos || []), ...(row.funds?.distributions || []).flatMap((part: Row) => [part.order, part.project])].some(value => String(value || '').toLowerCase().includes(q))))
 })
 const chosen = ref<number[]>([])
 const aiRows = ref<Row[]>([])
@@ -81,7 +99,7 @@ watch([() => user.value?.id, () => user.value?.roles?.join(',')], () => {
 })
 watch(opened, async value => {
   const id = ++generation
-  category.value = bankFilter.value = search.value = ''
+  category.value = bankFilter.value = purchaseFilter.value = search.value = ''
   if (!value) return
   aiBusy.value = false
   finished.value = false
@@ -281,6 +299,10 @@ async function submit() {
           <option value="">全部原因（{{ unmatched.length }}）</option>
           <option v-for="[label, n] of categories" :key="label" :value="label">{{ label }}（{{ n }}）</option>
         </select>
+        <select v-if="purchaseGroups.length" v-model="purchaseFilter" aria-label="按待查采购单筛选">
+          <option value="">待查采购单 {{ purchaseGroups.length }} 组（不限）</option>
+          <option v-for="[key, group] of purchaseGroups" :key="key" :value="key">{{ group.name }}（{{ group.count }} 张）</option>
+        </select>
         <select v-model="bankFilter" aria-label="银行流水线索">
           <option value="">全部流水状态</option>
           <option v-for="[label, count] in bankCounts" :key="label" :value="label">{{ label }}（{{ count }}）</option>
@@ -294,6 +316,7 @@ async function submit() {
         <article v-for="row in visible" :key="row.invoice">
           <strong>{{ row.category || '待核对' }} · {{ row.invoice_number }}</strong> · {{ row.partner_name }} · ¥ {{ money(row.amount) }}
           <p>{{ row.direction_label }} {{ row.invoice_date }}<template v-if="row.available != null"> · 候选 {{ row.orders }} 份 · 单票上限 ¥ {{ money(row.available) }} · 差额 ¥ {{ money(row.gap) }}</template></p>
+          <p v-for="code in row.missing_pos" :key="code">票面采购单 <strong>{{ code }}</strong> · {{ row.po_status?.[code] }}</p>
           <p v-if="row.funds?.label">
             流水线索 · {{ row.funds.label }}
             <router-link v-if="row.funds.bank" :to="{ path: '/finance', query: { section: 'bank', project: 'all', resource: 'bank-records', focus: row.funds.bank } }" target="_blank" rel="noopener">查看流水 #{{ row.funds.bank }}</router-link>

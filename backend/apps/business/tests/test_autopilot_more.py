@@ -954,6 +954,43 @@ class FilingTests(RuleFixtures, AgentFixtures, TestCase):
         self.assertEqual(StockMove.objects.filter(kind='receipt').count(), 2)
         self.assertFalse(Payment.objects.exists())
 
+    def test_grouped_history_waits_for_named_purchase_and_resumes_once_after_approval(self):
+        from apps.business.models import CompanyExpense, Payment
+        from apps.business.services.autopilot import filing
+        from apps.core import ai
+        from apps.core.models import AuditLog
+
+        order = self.purchase(self.project, '10', '100.00', approve=False)
+        for n, amount in enumerate(('300', '700')):
+            Invoice.objects.create(
+                direction='input',
+                partner=self.supplier,
+                invoice_number=f'HOLD-{n}',
+                invoice_date=date.today(),
+                amount=Decimal(amount),
+                note=order.code,
+            )
+        with patch.object(ai, 'ask') as model:
+            self.rule('invoice_filing', 'finance', history=True, grouped=True, assist=True)
+            self.run_rules()
+            rows = filing.plan(self.users['finance'], grouped=True)
+            self.assertEqual(len(rows), 2)
+            self.assertFalse(any(r['ready'] or r['assist'] for r in rows))
+            self.assertIn(order.code, rows[0]['reason'])
+            self.assertFalse(Invoice.objects.filter(purchase=order).exists())
+            report = self.get('finance', 'invoices/match/')
+            self.assertEqual(report['unmatched'][0]['po_status'][order.code], '待批准')
+            self.post('manager', f'purchases/{order.pk}/approve/')
+            order.refresh_from_db()
+            self.run_rules()
+            self.run_rules()
+            model.assert_not_called()
+        self.assertEqual(Invoice.objects.filter(purchase=order, entry=order.entry).count(), 2)
+        self.assertEqual(AuditLog.objects.filter(operation='invoice.link').count(), 2)
+        self.assertFalse(self.get('finance', 'invoices/match/')['unmatched'])
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(CompanyExpense.objects.exists())
+
     def test_grouped_history_exact_split_purchases_and_sales_only_once(self):
         from apps.business.models import CompanyExpense, Payment
         from apps.core import ai

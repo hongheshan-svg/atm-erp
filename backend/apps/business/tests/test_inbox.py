@@ -896,6 +896,21 @@ class InboxInvoiceTests(InboxFixtures, TestCase):
         self.assertEqual((again['posted'], again['waiting']), (2, 1))
         self.assertEqual(Invoice.objects.count(), 2)
 
+    def test_purchase_reference_keeps_new_and_legacy_unlinked_input_pending_without_reimport(self):
+        folder = self.folder('invoice', auto=True)
+        Partner.objects.create(code='TAX-GAP', name=SELLER[1], kind='supplier', tax_id=SELLER[0])
+        result = self.put(folder, self.tax_file(invoice(6, seller=SELLER, buyer=OWN, 备注='ＰＯ２６０３０９１１')))
+        self.assertEqual((result['posted'], result['waiting']), (0, 1), result)
+        self.assertIn('PO26030911', self.entries()[0]['note'])
+        InboxEntry.objects.filter(file_id=result['id']).update(state='posted', note='不用关联')
+        row = self.entries()[0]
+        self.assertEqual((row['status'], row['status_label']), ('link', InboxEntry.State.LINK.label))
+        self.assertIn('PO26030911', row['note'])
+        self.assertEqual(self.counts(result['id']), (0, 0, 1))
+        self.post('finance', 'inbox/entries/dismiss/', {'ids': [row['id']], 'reason': '留台账待核'})
+        self.assertEqual(self.entries(), [])
+        self.assertEqual(Invoice.objects.count(), 1)
+
     def test_auto_registration_asks_only_when_an_order_could_own_it(self):
         folder = self.folder('invoice', auto=True)
         first = self.put(folder, self.tax_file(invoice(1)))

@@ -805,60 +805,44 @@ def diagnose_unmatched(rows, unmatched, cutoff):
                 category='流水分配待核', action_hint='请对照流水分配、原单和已有发票。确认实际归属后再手工关联原票。'
             )
 
+    gaps = [row for row in unmatched if row.get('missing_pos')]
+    if gaps:
+        _purchase_status(gaps)
 
-def review_sheet(user, file_format):
-    """重新计算，不采用浏览器传入的票号、金额或模型回复。"""
-    rows = match_suggestions(user)['unmatched']
-    return tabular.document(
-        'invoice-review',
-        [
-            '方向',
-            '开票日期',
-            '发票号码',
-            '往来单位',
-            '含税金额',
-            '待核原因',
-            '候选单据数',
-            '单票可用上限',
-            '差额',
-            '处理建议',
-            '匹配说明',
-            '流水核对（同户名同方向同额，仅供参考）',
-            '流水编号',
-            '流水日期',
-            '相差天数',
-            '流水剩余金额',
-            '票号对应的收付款编号',
-            '流水已分配至收付款金额',
-            '流水分配笔数',
-        ],
-        [
-            [
-                r[k]
-                for k in (
-                    'direction_label',
-                    'invoice_date',
-                    'invoice_number',
-                    'partner_name',
-                    'amount',
-                    'category',
-                    'orders',
-                    'available',
-                    'gap',
-                    'action_hint',
-                    'reason',
-                )
-            ]
-            + [
-                r.get('funds', {}).get(key, '')
-                for key in ('label', 'bank', 'bank_date', 'days', 'remaining', 'payment', 'applied')
-            ]
-            + [len(r.get('funds', {}).get('distributions', [])) or '']
-            for r in rows
-        ],
-        file_format,
-        numeric={4, 6, 7, 8, 14, 15, 17, 18},
-        extra_sheets=[
+
+def _purchase_status(rows):
+    # 仅在同供应商下核对原号，不泄露其他单位单据，也不把近似单号当成补录依据。
+    states = {}
+    wanted = {(r['partner'], code) for r in rows for code in r['missing_pos']}
+    labels = {'draft': '草稿', 'submitted': '待批准', 'cancelled': '已取消'}
+    orders = PurchaseOrder.objects.filter(supplier_id__in={pk for pk, _ in wanted})
+    for partner, code, source, status in orders.values_list('supplier_id', 'code', 'source_po', 'status'):
+        for ref in (code, source):
+            key = partner, (ref or '').upper()
+            if key in wanted:
+                states.setdefault(key, set()).add(labels.get(status, '请核对应付和原号'))
+    for row in rows:
+        row['po_status'] = {
+            code: '、'.join(sorted(states.get((row['partner'], code), {'未找到同供应商原单'})))
+            for code in row['missing_pos']
+        }
+
+
+def purchase_gaps(rows):
+    groups = {}
+    for row in rows:
+        for code, status in row.get('po_status', {}).items():
+            group = groups.setdefault(
+                (row['partner'], code), {'supplier': row['partner_name'], 'code': code, 'status': status, 'numbers': []}
+            )
+            group['numbers'].append(row['invoice_number'])
+    return sorted(groups.values(), key=lambda g: (-len(g['numbers']), g['supplier'], g['code']))
+
+
+def _review_sheets(rows):
+    sheets = []
+    if any(row.get('funds', {}).get('distributions') for row in rows):
+        sheets = [
             (
                 '流水分配待核',
                 [
@@ -892,8 +876,82 @@ def review_sheet(user, file_format):
                 {8},
             )
         ]
-        if file_format == 'xlsx' and any(row.get('funds', {}).get('distributions') for row in rows)
-        else [],
+    if gaps := purchase_gaps(rows):
+        sheets.append(
+            (
+                '采购单号待查',
+                ['供应商', '票面采购单号', '待核发票号码', '涉及票数', '原单状态', '核对提示'],
+                [
+                    [
+                        g['supplier'],
+                        g['code'],
+                        '、'.join(g['numbers'][:400]) + ('…完整票号见主表' if len(g['numbers']) > 400 else ''),
+                        len(g['numbers']),
+                        g['status'],
+                        '按原件核对，跨单发票可能列入多组，请勿重复建单、开票或付款。',
+                    ]
+                    for g in gaps
+                ],
+                {3},
+            )
+        )
+    return sheets
+
+
+def review_sheet(user, file_format):
+    """重新计算，不采用浏览器传入的票号、金额或模型回复。"""
+    rows = match_suggestions(user)['unmatched']
+    return tabular.document(
+        'invoice-review',
+        [
+            '方向',
+            '开票日期',
+            '发票号码',
+            '往来单位',
+            '含税金额',
+            '待核原因',
+            '候选单据数',
+            '单票可用上限',
+            '差额',
+            '处理建议',
+            '匹配说明',
+            '流水核对（同户名同方向同额，仅供参考）',
+            '流水编号',
+            '流水日期',
+            '相差天数',
+            '流水剩余金额',
+            '票号对应的收付款编号',
+            '流水已分配至收付款金额',
+            '流水分配笔数',
+            '待查采购单号',
+        ],
+        [
+            [
+                r[k]
+                for k in (
+                    'direction_label',
+                    'invoice_date',
+                    'invoice_number',
+                    'partner_name',
+                    'amount',
+                    'category',
+                    'orders',
+                    'available',
+                    'gap',
+                    'action_hint',
+                    'reason',
+                )
+            ]
+            + [
+                r.get('funds', {}).get(key, '')
+                for key in ('label', 'bank', 'bank_date', 'days', 'remaining', 'payment', 'applied')
+            ]
+            + [len(r.get('funds', {}).get('distributions', [])) or '', '、'.join(r.get('missing_pos', []))]
+            for r in rows
+        ],
+        file_format,
+        numeric={4, 6, 7, 8, 14, 15, 17, 18},
+        extra_sheets=_review_sheets(rows) if file_format == 'xlsx' else [],
         text_columns=('C',),
         sheet_name='发票待核清单',
     )

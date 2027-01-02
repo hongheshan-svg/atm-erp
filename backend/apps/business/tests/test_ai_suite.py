@@ -436,6 +436,67 @@ class AISuiteTests(BusinessFixtures, TestCase):
         Payment.objects.create(entry=entry, date=inv.invoice_date, amount=another.amount, reason='原票 00123456789')
         self.assertNotIn(another.pk, invoice_funds.index(self.users['finance'], [another]))
 
+    def test_missing_purchase_numbers_group_only_within_supplier_and_never_use_an_equal_amount(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from apps.business.services import invoice_ai
+        from apps.business.services.chat import reconcile
+
+        order = self.purchase(self.project, '5', '100')
+        other = Partner.objects.create(code='S-GAP', name='另一家供应商', kind='supplier')
+        for n, (partner, note) in enumerate(
+            [
+                (self.supplier, 'ＰＯ２６０３０９１１，PO26030911'),
+                (self.supplier, 'PO26030911、PO26030911-1'),
+                (other, f'PO26030911、{order.code}'),
+                (self.supplier, 'P026030911'),
+                (self.supplier, f'{order.code}、PO26039001'),
+            ]
+        ):
+            Invoice.objects.create(
+                direction='input',
+                partner=partner,
+                invoice_number=f'0000000000000000000{n}',
+                amount=Decimal('500'),
+                invoice_date=date.fromisoformat(TODAY),
+                note=note,
+            )
+        with patch.object(ai, 'ask') as model:
+            report = self.get('finance', 'invoices/match/')
+            self.assertFalse(report['results'])
+            rows = report['unmatched']
+            self.assertEqual(len(rows), 5)
+            self.assertEqual(rows[0]['missing_pos'], ['PO26030911'])
+            self.assertEqual((rows[0]['orders'], rows[0]['available'], rows[0]['gap']), (0, '0.00', '500.00'))
+            self.assertEqual(rows[1]['missing_pos'], ['PO26030911', 'PO26030911-1'])
+            self.assertEqual(rows[2]['po_status'][order.code], '未找到同供应商原单')
+            self.assertEqual(rows[3]['missing_pos'], ['P026030911'])
+            self.assertEqual(rows[4]['missing_pos'], ['PO26039001'])
+            self.assertEqual(rows[4]['orders'], 1)
+            analyzed = invoice_ai.analyze(self.users['finance'], {'use_ai': True})
+            self.assertFalse(analyzed['results'])
+            self.assertTrue(all(row['missing_pos'] for row in analyzed['unmatched']))
+            text = reconcile.spoken_invoices(self.users['finance'], '发票查采购单')
+            self.assertIn('5 张票涉及 6 组', text)
+            self.assertIn('2 张票', text)
+            self.assertNotIn('PO26030911', reconcile.spoken_invoices(self.users['manager'], '发票缺单'))
+            res = self.clients['finance'].get('/api/business/invoices/match/', {'file_format': 'xlsx'})
+            book = load_workbook(BytesIO(res.content), read_only=True)
+            try:
+                page = list(book['采购单号待查'].values)
+                self.assertEqual(len(page), 7)
+                self.assertEqual(
+                    page[1][:4], (self.supplier.name, 'PO26030911', '00000000000000000000、00000000000000000001', 2)
+                )
+                self.assertEqual(len(list(book.active.values)), 6)
+            finally:
+                book.close()
+            model.assert_not_called()
+        self.assertFalse(Invoice.objects.filter(purchase__isnull=False).exists())
+        self.assertFalse(CompanyExpense.objects.exists())
+
     def test_invoice_gap_review_finance_only_export_preserves_identifiers_and_no_business_writes(self):
         from io import BytesIO
 
