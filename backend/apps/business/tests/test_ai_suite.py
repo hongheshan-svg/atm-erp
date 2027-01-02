@@ -154,6 +154,133 @@ class AISuiteTests(BusinessFixtures, TestCase):
         recalled = ai_memory.recall_bank_dispositions()
         self.assertIn(ai_memory.norm_text('深圳供电局有限公司'), recalled)
 
+    def _unlinked_output(self, number, amount='600.00', note=''):
+        return Invoice.objects.create(
+            direction='output',
+            invoice_number=number,
+            invoice_date=date.fromisoformat(TODAY),
+            partner=self.customer,
+            amount=Decimal(amount),
+            note=note,
+        )
+
+    def test_invoice_rules_recheck_original_note_and_whole_selection_under_lock(self):
+        from apps.business.services import invoices
+
+        first = self._unlinked_output('OLD-1')
+        second = self._unlinked_output('OLD-2')
+        rows = self.get('finance', 'invoices/match/')['results']
+        self.assertEqual(len(rows), 2)
+        links = [invoices.suggested_link(row) for row in rows]
+        Invoice.objects.filter(pk=second.pk).update(note='合同号：UNKNOWN-12345')
+        self.post('finance', 'invoices/match/', {'links': links, 'only_unlinked': True}, status=409)
+        first.refresh_from_db()
+        self.assertIsNone(first.sale_id)
+        with patch.object(ai, 'ask') as model:
+            report = self.post('finance', 'invoices/ai-match/', {})
+            model.assert_not_called()
+        self.assertEqual([r['invoice'] for r in report['unmatched']], [second.pk])
+        self.assertEqual(report['unmatched'][0]['state'], 'review')
+
+    def test_invoice_model_only_receives_current_candidates_and_cannot_reserve_the_same_balance_twice(self):
+        from apps.business.services import invoice_ai
+
+        self.active_project()
+        first = self._unlinked_output('OUTPUT-A', '6500')
+        second = self._unlinked_output('OUTPUT-B', '6500')
+        decision = {
+            'action': 'link_sale',
+            'target_id': self.project.sale.pk,
+            'confidence': 'medium',
+            'reason': '项目简称',
+        }
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(
+                ai, 'ask', return_value=[{'results': [{**decision, 'invoice_id': inv.pk} for inv in (first, second)]}]
+            ) as model,
+        ):
+            report = self.post('finance', 'invoices/ai-match/', {})
+        self.assertEqual(model.call_args.kwargs['purpose'], 'invoice-match')
+        self.assertEqual([row['invoice'] for row in report['results']], [first.pk])
+        self.assertEqual(report['unmatched'][0]['invoice'], second.pk)
+        row = report['results'][0]
+        chosen = {**invoice_ai.confirm_item(row), 'preview': row['preview']}
+        self.post('admin', 'invoices/ai-apply/', {'items': [chosen]}, status=409)
+        Invoice.objects.filter(pk=first.pk).update(note='新证据')
+        self.post('finance', 'invoices/ai-apply/', {'items': [chosen]}, status=409)
+        self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+
+    def test_ai_invoice_missing_results_or_recalled_role_do_not_link_anything(self):
+        self.active_project()
+        self._unlinked_output('OUTPUT-C')
+
+        def revoke(*args, **kwargs):
+            user = self.users['finance']
+            type(user).objects.filter(pk=user.pk).update(is_active=False)
+            return [{'results': []}]
+
+        with patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}):
+            with patch.object(ai, 'ask', return_value=[]):
+                result = self.post('finance', 'invoices/ai-match/', {})
+                self.assertEqual(result['ai']['retry'], 1)
+            with patch.object(ai, 'ask', side_effect=revoke):
+                self.post('finance', 'invoices/ai-match/', {}, status=403)
+        self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+
+    def test_ai_invoice_strict_targets_and_amounts_and_candidate_priority(self):
+        from apps.business.services import invoice_ai
+
+        inv = Invoice.objects.create(
+            direction='input',
+            invoice_number='PO-STRICT',
+            amount=Decimal('500'),
+            partner=self.supplier,
+            invoice_date=date.fromisoformat(TODAY),
+            note='项目 A2620',
+        )
+        options = [
+            {'id': idx, 'code': f'P{idx:05}', 'project_code': f'A26{idx:02}', 'remaining': Decimal('300')}
+            for idx in range(1, 21)
+        ]
+        shortlist = invoice_ai._rank_candidates(inv, options)
+        self.assertEqual((len(shortlist), shortlist[0]['id']), (15, 20))
+        for pk, amount in [(True, '200.00'), (1, '200.001'), (1, 'NaN')]:
+            proposal = {
+                'action': 'allocate_purchases',
+                'allocations': [{'purchase': pk, 'amount': amount}, {'purchase': 2, 'amount': '300'}],
+                'confidence': 'high',
+                'reason': '合开',
+            }
+            self.assertIsNone(invoice_ai._validate_ai_hit(inv, {}, options, proposal))
+
+    def test_chat_invoice_card_stale_evidence_and_expense_are_never_silently_applied(self):
+        from apps.business.services.chat import items, reconcile
+
+        user = self.users['finance']
+        self.assertFalse(reconcile.spoken_invoices(user, '怎么匹配发票'))
+        self.assertFalse(reconcile.spoken_invoices(user, '不要匹配发票'))
+        self.assertIn('财务', reconcile.spoken_invoices(self.users['warehouse'], '用 AI 匹配发票'))
+        first = self._unlinked_output('OUTPUT-D')
+        Invoice.objects.create(
+            direction='input',
+            invoice_number='ENERGY-1',
+            partner=self.supplier,
+            note='电费',
+            invoice_date=date.fromisoformat(TODAY),
+            amount=Decimal('500'),
+        )
+        with patch.object(ai, 'ask') as model:
+            reconcile.spoken_invoices(user, '匹配历史发票')
+            model.assert_not_called()
+        card = ChatItem.objects.get(kind='invoice_link', user=user)
+        self.assertEqual([r['invoice'] for r in card.payload['items']], [first.pk])
+        self.assertIn('OUTPUT-D', card.detail)
+        Invoice.objects.filter(pk=first.pk).update(note='更正')
+        self.assertIn('变更', items.press(user, card.pk, 'ok')[1])
+        self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+        self.assertFalse(CompanyExpense.objects.exists())
+
     def test_invoice_batch_timeout_and_resume_do_not_hide_unsent_rows(self):
         from apps.core import ai
 

@@ -1,5 +1,7 @@
 """进项/销项发票台账服务：关联销售/应收与采购/应付，补齐货—票—款闭环，支持作废与 VAT 差额估算。"""
 
+import hashlib
+import json
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
@@ -713,7 +715,52 @@ def waiting_rows():
     return list(waiting_invoices().select_related('partner', 'created_by').order_by('invoice_date', 'pk'))
 
 
-def match_suggestions(user, *, waiting=None, checked=None):
+def invoice_evidence(inv, plan):
+    # 票号/原件/来源/归属变动后，原预览失效。此摘要不代替原业务权限和额度校验。
+    evidence = [
+        inv.pk,
+        inv.direction,
+        inv.invoice_number,
+        inv.invoice_date,
+        inv.amount,
+        inv.tax_amount,
+        inv.partner_id,
+        inv.partner.name,
+        inv.project_id,
+        inv.document_id,
+        inv.note,
+        inv.updated_at,
+        _kind(inv),
+        plan,
+    ]
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def suggested_link(row):
+    link = {'invoice': row['invoice'], 'preview': row['preview']}
+    if row.get('allocations'):
+        link['allocations'] = row['allocations']
+    else:
+        link['sale' if row['direction'] == 'output' else 'purchase'] = row['target']
+        if row.get('entry'):
+            link['entry'] = row['entry']
+    return link
+
+
+def allocation_labels(facts):
+    ids = {part['purchase'] for row in facts for part in row.get('allocations') or []}
+    codes = {
+        order.pk: f'{order.code} · {order.project.code}'
+        for order in PurchaseOrder.objects.filter(pk__in=ids).select_related('project')
+    }
+    for row in facts:
+        if row.get('allocations'):
+            row['parts'] = [
+                f'{codes.get(part["purchase"], "待核对")} · ¥{part["amount"]}' for part in row['allocations']
+            ]
+
+
+def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
@@ -731,10 +778,15 @@ def match_suggestions(user, *, waiting=None, checked=None):
         }
         found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
         if found:
-            results.append({**row, **found})
+            results.append({**row, **found, 'preview': invoice_evidence(inv, found)})
         else:
             incoming = inv.direction == Invoice.Direction.INPUT
-            unmatched.append({**row, 'reason': matcher.why_not(inv.partner, inv.amount) if incoming else ''})
+            unmatched.append(
+                {**row, 'reason': matcher.why_not(inv.partner, inv.amount) if incoming else matcher.blocked}
+            )
+    allocation_labels(results)
+    if not include_review:
+        return {'results': results, 'unmatched': unmatched}
     sources = expense_sources()
     converted = Invoice.objects.filter(Q(pk__in=sources) | Q(note__contains='[已转公司费用')).select_related('partner')
     converted = converted.prefetch_related('allocations')
@@ -883,7 +935,7 @@ def link_invoices(actor, key, data, *, automatic=None):
     if not isinstance(links, list) or not 1 <= len(links) <= 1000 or not all(isinstance(row, dict) for row in links):
         raise ValidationError({'links': '请选择 1 至 1000 张要关联的发票。'})
     for row in links:
-        fields(row, {'invoice', 'sale', 'purchase', 'entry', 'allocations'})
+        fields(row, {'invoice', 'sale', 'purchase', 'entry', 'allocations', 'preview'})
         if 'allocations' in row and any(row.get(name) for name in ('sale', 'purchase', 'entry')):
             raise ValidationError({'allocations': '选了几张采购单时，不能再单独填写单据。'})
     ids = [identity(row.get('invoice'), 'invoice') for row in links]
@@ -904,6 +956,16 @@ def link_invoices(actor, key, data, *, automatic=None):
             .filter(pk__in=ids)
             .order_by('pk')
         }
+        if any('preview' in row for row in links):
+            if not data.get('only_unlinked') or not all('preview' in row for row in links):
+                raise ValidationError('请按同一次预览选择未关联发票。')
+            # 锁定销售单后按原预览顺序逐张重算，不能依赖已取消勾选的前一张票来占用额度。
+            sales = sorted({identity(row['sale'], 'sale') for row in links if 'sale' in row})
+            list(SalesOrder.objects.select_for_update().filter(pk__in=sales).order_by('pk'))
+            selected = [found[pk] for pk in ids if pk in found]
+            fresh_rows = match_suggestions(user, waiting=selected, include_review=False)['results']
+            if links != [suggested_link(row) for row in fresh_rows]:
+                raise Conflict('发票、合同或分摊依据已变化，请刷新后重新核对。')
         for pk, row in zip(ids, links, strict=True):
             inv = found.get(pk)
             if inv is None:

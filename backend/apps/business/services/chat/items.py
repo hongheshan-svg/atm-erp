@@ -136,6 +136,7 @@ KIND_SOURCE = {
     'bankclaim': ('到账认领', 3),
     'reconcile': ('自动对账', 3),
     'ai_reconcile': ('智能对账', 3),
+    'invoice_link': ('发票归属', 3),
     'costs': ('费用审批', 3),
     'posting': ('账务确认', 3),
     'accept': ('交付验收', 3),

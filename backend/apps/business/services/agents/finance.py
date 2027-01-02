@@ -522,24 +522,60 @@ def _differences(user, today, projects):
 
 
 def _unlinked(user, waiting=None, approvals=None):
-    # 包含规则启用前登记的单据，沿用发票页排重和匹配逻辑。只提示，不补跑历史自动入账。
+    # 含启用规则前登记的历史发票。只生成可核对的关联清单，不在后台过账。
     from .. import invoices
 
     if waiting == []:
         return
-    suggestions = invoices.match_suggestions(user, waiting=waiting, checked=approvals)
-    for group, text in [('results', '有可核对的关联建议'), ('unmatched', '需人工查找对应单据')]:
-        rows = suggestions[group]
-        if rows:
-            yield Suggestion(
-                kind='invoice_review',
-                key=f'invoice:{group}',
-                title=f'{len(rows)} 张未关联发票{text}',
-                reason='包括历史发票。请核对原单及已付记录，关联发票无需再次付款。',
-                facts=(('待核对', str(len(rows))),),
-                link='/finance?section=invoices',
-                members=tuple(str(row['invoice']) for row in rows),
-            )
+    report = invoices.match_suggestions(user, waiting=waiting, checked=approvals, include_review=False)
+    groups = defaultdict(list)
+    partners = {inv.pk: inv.partner_id for inv in waiting} if waiting is not None else {}
+    for row in report['results']:
+        groups[row['direction'], partners.get(row['invoice'], row['invoice'])].append(row)
+    for (direction, partner_id), rows in groups.items():
+        # 同单位按日期顺序逐批核对，前批占用的额度不得提前交给后批确认。
+        batch = rows[:10]
+        facts = []
+        for row in batch:
+            facts.append((row['invoice_number'], f'{row["invoice_date"]} · ¥{row["amount"]} · {row["basis"]}'))
+            if row.get('parts'):
+                facts.extend(('分摊', part) for part in row['parts'])
+            else:
+                facts.append(
+                    (
+                        '关联到',
+                        ' · '.join(filter(None, [row['target_code'], row['target_name'], row.get('entry_title')])),
+                    )
+                )
+        more = f' 另有 {len(rows) - len(batch)} 张将在下次巡检时重新核对。' if len(rows) > len(batch) else ''
+        yield Suggestion(
+            kind='invoice_link',
+            key=f'link:{direction}:{partner_id}:{batch[0]["invoice"]}',
+            title=f'{batch[0]["partner_name"]} · {len(batch)} 张{batch[0]["direction_label"]}待关联',
+            reason='请逐笔核对票号、去向和金额。确认后只关联原单，不新增收付款或费用。' + more,
+            facts=tuple(facts),
+            link='/finance?section=invoices',
+            payload={'links': [invoices.suggested_link(row) for row in batch], 'only_unlinked': True},
+            members=tuple(str(row['invoice']) for row in batch),
+        )
+    rows = report['unmatched']
+    if rows:
+        yield Suggestion(
+            kind='invoice_review',
+            key='invoice:unmatched',
+            title=f'{len(rows)} 张未关联发票需人工查找对应单据',
+            reason='可对助手说“用 AI 匹配发票”。请核对原单及已付记录，关联发票无需再次付款。',
+            facts=tuple((row['invoice_number'], row['reason'] or '请核对销售合同') for row in rows[:10]),
+            link='/finance?section=invoices',
+            members=tuple(str(row['invoice']) for row in rows),
+        )
+
+
+def link_history(actor, key, payload):
+    from .. import invoices
+
+    result = invoices.link_invoices(actor, key, payload)
+    return {'detail': f'已关联 {result["count"]} 张原发票，没有新增收付款或费用。', **result}
 
 
 def collect(user, today, desk=None):
@@ -576,7 +612,7 @@ def collect(user, today, desk=None):
 AGENT = Agent(
     name='finance',
     label='财务助手',
-    about='直接办：银行流水与承兑汇票中只有一种对法的确定记录自动入账（含收付款认领/核销、内部互转、工资代发与代缴、公司费用、银行手续费与结息）。流水与承兑合付的自动核对整组，由财务一次确认。留给人：新的付款和催款、存在疑点或对不准的流水、缺发票、对账差异。',
+    about='直接办：银行流水与承兑汇票中只有一种对法的确定记录自动入账（含收付款认领/核销、内部互转、工资代发与代缴、公司费用、银行手续费与结息）。流水与承兑合付的自动核对整组，存量发票按单位准备关联清单，均由财务确认。留给人：新的付款和催款、存在疑点或对不准的流水、缺发票、对账差异。',
     roles=('finance',),
     kinds={
         'bank_history': '流水入账',
@@ -587,10 +623,11 @@ AGENT = Agent(
         'payable_due': '到期应付',
         'unclaimed_bank': '未认领流水',
         'missing_invoice': '缺发票',
+        'invoice_link': '批量关联原发票',
         'invoice_review': '发票关联复核',
         'reconciliation_diff': '对账差异',
     },
     collect=collect,
-    apply={'bank_history': book, 'bill_history': book_bill, 'joint_history': book_joint},
-    manual_apply=frozenset({'joint_history'}),
+    apply={'bank_history': book, 'bill_history': book_bill, 'joint_history': book_joint, 'invoice_link': link_history},
+    manual_apply=frozenset({'joint_history', 'invoice_link'}),
 )

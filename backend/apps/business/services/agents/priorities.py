@@ -29,6 +29,7 @@ SCHEMA = {
 }
 GUIDES = {
     'payable_due': '先核对回单、历史付款和对账状态，避免重复付款',
+    'invoice_link': '逐张核对发票和分摊后关联原单，不重复收付',
     'invoice_review': '查原单与已转费用记录，只关联已核实的发票',
     'missing_invoice': '核对已收发票和退货后再催票',
     'reconciliation_diff': '检查收退货、发票和付款差异，再重新对账',

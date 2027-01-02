@@ -53,7 +53,8 @@ class AutoTests(AgentFixtures, TestCase):
 
     def test_money_matters_are_never_automatic(self):
         reminders = {
-            'finance': set(registry.AGENTS['finance'].kinds) - {'bank_history', 'bill_history', 'joint_history'},
+            'finance': set(registry.AGENTS['finance'].kinds)
+            - {'bank_history', 'bill_history', 'joint_history', 'invoice_link'},
             'purchasing': {'shortage_manual', 'low_stock', 'returned_purchase', 'stale_draft'},
             'project': {'over_budget', 'stale_forecast'},
             'sales': {'pending_quote', 'stale_sale'},
@@ -184,6 +185,30 @@ class AutoTests(AgentFixtures, TestCase):
         row = self.suggestion('joint_history')
         BankRecord.objects.filter(pk=bank.pk).update(needs_review=True)
         self.assertFalse(self.act(row, 'confirm', 'finance')['done'])
+        self.assertFalse(Payment.objects.exists())
+
+    def test_finance_prepares_historical_invoice_links_without_registering_receipts(self):
+        from apps.business.models import Invoice
+
+        project = self.active_project()
+        for idx in range(2):
+            Invoice.objects.create(
+                direction='output',
+                invoice_number=f'PAST-{idx}',
+                amount='200.00',
+                partner=self.customer,
+                invoice_date=self.today(-150),
+            )
+        self.run_auto('finance', 'finance')
+        proposal = self.suggestion('invoice_link')
+        self.assertEqual(len(proposal.payload['links']), 2)
+        self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+        result = self.act(proposal, 'confirm', 'finance', key='link-past')
+        self.assertTrue(result['done'])
+        self.assertEqual(self.act(proposal, 'confirm', 'finance', key='link-past'), result)
+        self.run_auto('finance', 'finance', enable=False)
+        self.assertFalse(AgentSuggestion.objects.filter(kind='invoice_link', status='open').exists())
+        self.assertEqual(Invoice.objects.filter(sale=project.sale).count(), 2)
         self.assertFalse(Payment.objects.exists())
 
     def test_agent_links_one_bank_to_two_existing_payments_once(self):

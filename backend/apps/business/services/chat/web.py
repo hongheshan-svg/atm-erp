@@ -42,6 +42,7 @@ IDEAS = (
     ({'finance'}, '怎么导入银行流水'),
     ({'finance'}, '把确定的银行流水自动匹配了'),
     ({'finance'}, '用 AI 智能对账'),
+    ({'finance'}, '用 AI 匹配发票'),
     ({'finance'}, '逾期没收的款有哪些'),
     ({'sales_manager'}, '怎么报价和签约'),
     ({'manager', 'general_manager'}, '我的审批进度'),

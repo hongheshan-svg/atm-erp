@@ -103,6 +103,7 @@ class Matcher:
         purchases = list(
             PurchaseOrder.objects.filter(supplier_id__in=suppliers, entry__isnull=False)
             .exclude(status__in=OPEN_PURCHASE)
+            .exclude(entry__cancelled=True)
             .select_related('entry', 'project')
         )
         for order in purchases:
@@ -118,6 +119,7 @@ class Matcher:
         purchases = list(
             PurchaseOrder.objects.filter(supplier=partner, entry__isnull=False)
             .exclude(status__in=OPEN_PURCHASE)
+            .exclude(entry__cancelled=True)
             .select_related('entry', 'project')
         )
         # 采购发票登记时总会带出应付款项，按款项统计即可覆盖挂采购单和只挂款项两种情况。
@@ -190,6 +192,14 @@ class Matcher:
             and row['remaining'] > 0
         }
 
+    def reserve(self, direction, partner, parts):
+        # 只改变当前分析的副本，避免同批建议重复使用同一笔未开票余额。
+        if direction == 'input':
+            self._take(partner, parts)
+        else:
+            for row in self._candidates(direction, partner):
+                row['remaining'] -= parts.get(row['id'], ZERO)
+
     def open_orders(self, direction, partner):
         """该单位还没开完（收完）票的单据数；为 0 说明这张发票本来就没有单据可关联。"""
         return sum(_open(order) > 0 for order in self._candidates(direction, partner))
@@ -240,13 +250,33 @@ class Matcher:
                 return '多张指定采购单的未收票余额与票面不符，请核对分摊。'
         return ''
 
+    def _sale_conflict(self, partner, note, amount, project):
+        # 备注写了合同号或销售单号时，不能再把金额相等的另一份合同当成唯一结果。
+        named = []
+        rest = note
+        for row in self._candidates('output', partner):
+            if any(code and len(code) >= 4 and mentions(note, code) for code in row['names']):
+                named.append(row)
+                for code in row['names']:
+                    if code and len(code) >= 4:
+                        rest = re.sub(rf'(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9-])', ' ', rest, flags=re.I)
+        if REFERENCE.search(rest) or len(named) > 1:
+            return '发票备注中的单号无法唯一对应，请核对原合同。'
+        if named and (named[0]['remaining'] < amount or (project and named[0]['project'] != project)):
+            return '票面金额超出指定合同余额或项目不一致，请核对原合同。'
+        return ''
+
     def suggest(self, direction, partner, note, amount, project=None, kind=None):
         """这张发票该挂哪里；分到几张采购单时带 allocations。project: 登记时已选的项目，只在这个项目里找。
 
         kind: 标准采购员、非标采购员登记的，只在他那一类里找。
         """
         note = note or ''
-        self.blocked = self._conflict(partner, note, amount, project, kind) if direction == 'input' else ''
+        self.blocked = (
+            self._conflict(partner, note, amount, project, kind)
+            if direction == 'input'
+            else self._sale_conflict(partner, note, amount, project)
+        )
         if self.blocked:
             return None
         whole = self._from_confirmed(partner, note, amount, project, kind, whole=True) if direction == 'input' else None
@@ -399,7 +429,7 @@ class Matcher:
     def _choose(direction, candidates, note, amount):
         named = [c for c in candidates if any(name and len(name) >= 4 and mentions(note, name) for name in c['names'])]
         if len(named) == 1:
-            if direction == 'input' and named[0]['remaining'] < amount:
+            if named[0]['remaining'] < amount:
                 return None, ''  # 月结的先对账，金额也不能超过对账确认的。
             return named[0], '备注中写有单号'
         same = [

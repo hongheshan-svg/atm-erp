@@ -1,5 +1,9 @@
 # 精简实施与验收证据
 
+## 历史发票核对
+
+财务巡检、网页助手和企业微信共用发票台账的候选、额度和关联事务。既有发票按原主键补关联，原有收付款、费用和作废记录保持不变。验收覆盖原票变更、同批竞争额度、权限撤回、异常模型输出和重复确认，见 test_ai_suite、test_agent_auto、test_chat_solving 和 InvoiceMatchDialog.spec.ts。
+
 ## 分批对账与进项票
 
 - `test_supplier_monthly` 覆盖只核对选定 PO、跨月同额歧义、陌生单号和票面金额正好相等的情形。`test_autopilot_more` 覆盖后台生成建议后发票备注变动，验证旧建议不能写入，下一轮按新依据关联原票。

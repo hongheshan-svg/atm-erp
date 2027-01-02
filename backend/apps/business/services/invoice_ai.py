@@ -162,11 +162,47 @@ def _partner_candidates(unlinked_invoices):
     return sales_by_partner, pos_by_partner
 
 
+def confirm_item(row):
+    return {
+        'invoice': row['invoice'],
+        **({'rule_check': row['rule_check']} if row.get('rule_check') else {}),
+        'action': row['action'],
+        'target': row.get('target'),
+        'entry': row.get('entry'),
+        'allocations': row.get('allocations') or [],
+        'expense_category': row.get('expense_category') or '',
+    }
+
+
+def preview_id(actor, inv, row):
+    return invoices.invoice_evidence(inv, [actor.pk, confirm_item(row)])
+
+
+def _rank_candidates(inv, cands):
+    # 截断前先按这张票的单号、项目、可用余额排序，不能固定只看最早十五张。
+    from .invoice_matching import mentions
+
+    def priority(c):
+        named = any(
+            code and len(code) >= 4 and mentions(inv.note or '', code)
+            for code in [c['code'], c.get('original_po'), c.get('project_code')]
+        )
+        return (not named, c['remaining'] != inv.amount, abs(c['remaining'] - inv.amount), c['id'])
+
+    return sorted(cands, key=priority)[:15]
+
+
 def analyze(actor, data=None):
     """分析未关联有效发票，返回规则 + 闭环记忆 + AI 辅助推荐清单。"""
+    from .ask_data import current_reader
+
+    actor = current_reader(actor)
     require_role(actor, FINANCE)
-    data = data if isinstance(data, dict) else {}
-    use_ai = bool(data.get('use_ai', True))
+    if data is None:
+        data = {}
+    if not isinstance(data, dict) or set(data) - {'use_ai', 'completed'} or type(data.get('use_ai', True)) is not bool:
+        raise ValidationError('请核对发票分析参数。')
+    use_ai = data.get('use_ai', True)
 
     completed = data.get('completed', [])
     if not isinstance(completed, list) or not all(type(pk) is int for pk in completed):
@@ -175,10 +211,11 @@ def analyze(actor, data=None):
     rows = list(
         invoices.waiting_invoices()
         .select_related('partner', 'project', 'created_by')
-        .order_by('-invoice_date', '-pk')
+        .order_by('invoice_date', 'pk')
         .exclude(pk__in=completed)
     )
     matcher = Matcher()
+    matcher.prepare_inputs({inv.partner_id for inv in rows if inv.direction == 'input'})
     learned_exp = ai_memory.recall_invoice_expense_partners()
     sales_by_partner, pos_by_partner = _partner_candidates(rows)
 
@@ -211,6 +248,8 @@ def analyze(actor, data=None):
                     if allocs
                     else ('link_sale' if inv.direction == 'output' else 'link_purchase'),
                     'target': rule_hit.get('target'),
+                    'rule_check': invoices.invoice_evidence(inv, rule_hit),
+                    'entry_title': rule_hit.get('entry_title', ''),
                     'target_code': rule_hit['target_code'],
                     'target_name': rule_hit['target_name'],
                     'entry': rule_hit.get('entry'),
@@ -284,7 +323,7 @@ def analyze(actor, data=None):
         # 3. 进项多单贪心近似组合（同一供应商在办未收票总额足够时交给 AI 或提示）
         total_cand_rem = sum((c['remaining'] for c in cands), ZERO)
         if cands and total_cand_rem >= inv.amount:
-            ai_queue.append((inv, base, cands))
+            ai_queue.append((inv, base, _rank_candidates(inv, cands)))
         elif inv.direction == 'input' and not cands:
             ai_queue.append((inv, base, []))
         else:
@@ -317,16 +356,22 @@ def analyze(actor, data=None):
             for inv, _, cands in batch
         ]
         try:
-            ans = ai.ask(
+            actor = current_reader(actor)
+            answers = ai.ask(
                 INVOICE_AI_RULES,
                 [f'待关联发票与候选单据：\n{payload}'],
                 INVOICE_AI_SCHEMA,
                 actor=actor,
                 purpose='invoice-match',
-            )[0]
+            )
+            current_reader(actor)
+            if not answers or not isinstance(answers[0], dict) or not isinstance(answers[0].get('results'), list):
+                raise ai.AIError('未收到有效发票分析结果，请重试本批。')
             ai_used = True
             ai_map, duplicates = {}, set()
-            for r in ans.get('results', []):
+            for r in answers[0]['results']:
+                if not isinstance(r, dict):
+                    continue
                 pk = r.get('invoice_id')
                 if type(pk) is not int or pk not in submitted:
                     continue
@@ -348,16 +393,33 @@ def analyze(actor, data=None):
                 unmatched.append({**base, 'state': 'retry', 'reason': '模型未返回唯一结果，可重试'})
                 continue
             finished.append(inv.pk)
-            validated = _validate_ai_hit(inv, base, cands[:15], hit)
+            # 模型返回时先扣除本批后续规则匹配已占用的额度。
+            limits = matcher.balances(inv.direction, inv.partner, inv.project_id, invoices._kind(inv))
+            available = [{**c, 'remaining': min(limits.get(c['id'], ZERO), c['remaining'])} for c in cands]
+            validated = _validate_ai_hit(inv, base, available, hit)
             if validated:
+                if validated['action'] != 'company_expense':
+                    parts = validated['allocations'] or [{'purchase': validated['target'], 'amount': inv.amount}]
+                    matcher.reserve(
+                        inv.direction, inv.partner, {part['purchase']: Decimal(part['amount']) for part in parts}
+                    )
                 suggestions.append(validated)
             else:
-                rsn = hit.get('reason') if hit.get('action') == 'none' else '模型建议未通过单据或金额校验'
+                rsn = (
+                    hit.get('reason')
+                    if hit.get('action') == 'none' and isinstance(hit.get('reason'), str)
+                    else '模型建议未通过单据或金额校验'
+                )
                 unmatched.append({**base, 'state': 'review', 'reason': rsn or '请人工复核原始凭证'})
     else:
         for _, base, _ in ai_queue:
             unmatched.append({**base, 'state': 'disabled', 'reason': '未调用模型，请检查 AI 设置或人工复核'})
 
+    current_reader(actor)
+    invoice_map = {inv.pk: inv for inv in rows}
+    for row in suggestions:
+        row['preview'] = preview_id(actor, invoice_map[row['invoice']], row)
+    invoices.allocation_labels(suggestions)
     return {
         'total_unlinked': len(rows),
         'ai': {
@@ -378,6 +440,15 @@ def analyze(actor, data=None):
 def _validate_ai_hit(inv, base, cands, hit):
     """程序硬校验 AI 推荐，拦截幻觉 ID、方向错误或超未开票余额项。"""
     act = hit.get('action')
+    if hit.get('confidence') not in ('low', 'medium', 'high') or not isinstance(hit.get('reason'), str):
+        return None
+    if act in ('link_sale', 'link_purchase'):
+        if type(hit.get('target_id')) is not int or hit.get('allocations'):
+            return None
+    elif hit.get('target_id') is not None:
+        return None
+    if act == 'company_expense' and hit.get('allocations'):
+        return None
     cand_map = {c['id']: c for c in cands}
     if act == 'link_sale' and inv.direction == 'output':
         c = cand_map.get(hit.get('target_id'))
@@ -417,20 +488,24 @@ def _validate_ai_hit(inv, base, cands, hit):
         }
     if act == 'allocate_purchases' and inv.direction == 'input':
         raw_allocs = hit.get('allocations') or []
-        if len(raw_allocs) < 2:
+        if not isinstance(raw_allocs, list) or not 2 <= len(raw_allocs) <= 15:
             return None
         clean_allocs = []
         seen = set()
         total = ZERO
         codes = []
         for part in raw_allocs:
+            if not isinstance(part, dict) or type(part.get('purchase')) is not int:
+                return None
             pid = part.get('purchase')
             c = cand_map.get(pid)
             if not c or pid in seen:
                 return None
             seen.add(pid)
             try:
-                amt = rounded(Decimal(str(part.get('amount') or '0')))
+                amt = Decimal(str(part.get('amount') or '0'))
+                if not amt.is_finite() or amt != rounded(amt):
+                    return None
             except InvalidOperation:
                 return None
             if not amt.is_finite() or amt <= ZERO or amt > c['remaining']:
@@ -456,7 +531,7 @@ def _validate_ai_hit(inv, base, cands, hit):
         }
     if act == 'company_expense' and inv.direction == 'input' and not cands:
         cat = hit.get('expense_category')
-        if cat not in EXP_LABELS:
+        if not isinstance(cat, str) or cat not in EXP_LABELS:
             return None
         return {
             **base,
@@ -477,6 +552,7 @@ def _validate_ai_hit(inv, base, cands, hit):
 
 def apply(actor, key, data):
     """批量确认关联单据或将无采购单运营发票登记为公司运营费用。"""
+    require_role(actor, FINANCE)
     fields(data, {'items'})
     raw_items = data.get('items')
     if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= 200:
@@ -484,15 +560,17 @@ def apply(actor, key, data):
 
     link_rows = []
     expense_rows = []
-    selected = set()
+    selected = {}
     for idx, row in enumerate(raw_items):
         if not isinstance(row, dict):
             raise ValidationError({'items': {idx: '格式错误。'}})
-        fields(row, {'invoice', 'action', 'target', 'entry', 'allocations', 'expense_category'})
+        fields(
+            row, {'invoice', 'action', 'target', 'entry', 'allocations', 'expense_category', 'preview', 'rule_check'}
+        )
         inv_id = identity(row.get('invoice'), 'invoice')
         if inv_id in selected:
             raise ValidationError('同一发票只能处理一次。')
-        selected.add(inv_id)
+        selected[inv_id] = row
         act = text(row, 'action', maximum=30)
         if act == 'link_sale':
             link_rows.append(
@@ -505,6 +583,13 @@ def apply(actor, key, data):
         elif act == 'link_purchase':
             link_rows.append({'invoice': inv_id, 'purchase': identity(row.get('target'), 'purchase')})
         elif act == 'allocate_purchases':
+            parts = row.get('allocations')
+            if (
+                not isinstance(parts, list)
+                or not 2 <= len(parts) <= 200
+                or not all(isinstance(part, dict) and type(part.get('purchase')) is int for part in parts)
+            ):
+                raise ValidationError('请提交完整的分摊明细。')
             clean_allocs = [
                 {'purchase': a.get('purchase'), 'amount': a.get('amount')}
                 for a in (row.get('allocations') or [])
@@ -529,7 +614,14 @@ def apply(actor, key, data):
                 set(Invoice.objects.filter(pk__in=selected, direction='input').values_list('partner_id', flat=True))
             ):
                 lock_projects(supplier)
-            locked = list(Invoice.objects.select_for_update().filter(pk__in=selected).order_by('pk'))
+            sales = sorted({r['sale'] for r in link_rows if 'sale' in r})
+            list(SalesOrder.objects.select_for_update().filter(pk__in=sales).order_by('pk'))
+            locked = list(
+                Invoice.objects.select_for_update(of=('self',))
+                .select_related('partner', 'created_by')
+                .filter(pk__in=selected)
+                .order_by('pk')
+            )
             if len(locked) != len(selected) or invoices.waiting_invoices().filter(pk__in=selected).count() != len(
                 selected
             ):
@@ -538,17 +630,26 @@ def apply(actor, key, data):
             matcher = Matcher()
             matcher.prepare_inputs({inv.partner_id for inv in locked if inv.direction == 'input'})
             chosen = {row['invoice']: row for row in link_rows}
-            for inv in locked:
-                if inv.direction != 'input':
-                    continue
+            by_id = {inv.pk: inv for inv in locked}
+            for pk, request in selected.items():
+                inv = by_id[pk]
+                if 'preview' in request and request['preview'] != preview_id(user, inv, request):
+                    raise Conflict('发票信息或处理方案已经变化，请重新分析。')
                 hit = matcher.suggest(
                     inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)
                 )
                 if matcher.blocked:
                     raise Conflict(matcher.blocked)
+                if 'rule_check' in request and (
+                    not hit or request['rule_check'] != invoices.invoice_evidence(inv, hit)
+                ):
+                    raise Conflict('原关联依据已变化，请重新核对。')
                 if hit:
                     plan = chosen.get(inv.pk, {})
-                    if hit.get('allocations'):
+                    if inv.direction == 'output':
+                        if plan.get('sale') != hit['target'] or plan.get('entry') != hit.get('entry'):
+                            raise Conflict('发票对应的销售合同或节点已变化，请重新分析。')
+                    elif hit.get('allocations'):
                         expected = {part['purchase']: Decimal(part['amount']) for part in hit['allocations']}
                         try:
                             submitted = {

@@ -465,3 +465,151 @@ def _ai_reconcile(user, item, button, words, key):
     if res['count']:
         parts.append('已记录确认过的代付或简称。有误可在对应行撤销。')
     return '\n'.join(parts)
+
+
+INVOICE_WORDS = re.compile(
+    r'(?:帮我|请|把)?(?:用)?(?:AI|智能)?(?:自动|批量|一键)?'
+    r'(?:(?:匹配|关联|核对)(?:全部|未关联|历史|存量)?发票|(?:全部|未关联|历史|存量)?发票(?:自动|智能|批量)?(?:匹配|关联|归属))'
+    r'(?:一下|到原单|到单据)?[。！!]*',
+    re.I,
+)
+
+
+def spoken_invoices(user, words):
+    compact = re.sub(r'\s', '', words)
+    if not INVOICE_WORDS.fullmatch(compact):
+        return ''
+    return invoice_request(user, use_ai=bool(re.search(AI_WORDS, compact, re.I)))
+
+
+def invoice_request(user, *, use_ai=False, completed=()):
+    """网页、企微复用台账建议。只确认用户能看到的整张原票，费用另行核对。"""
+    from .. import invoice_ai
+    from .talk import _once
+
+    if not has_role(user, FINANCE):
+        return '发票关联由财务或管理员在收付款 → 发票台账办理。'
+    report = invoice_ai.analyze(user, {'use_ai': use_ai, 'completed': list(completed)})
+    meta = report['ai']
+    lines, visible = [], []
+    proposals = [row for row in report['results'] if row['action'] != 'company_expense']
+    expenses = len(report['results']) - len(proposals)
+    # 先展示本次调用模型才得到的建议，避免翻页时反复请求相同票据。
+    proposals.sort(key=lambda row: row['source'] != 'ai')
+    for row in proposals:
+        model = row['source'] == 'ai'
+        target = row.get('parts') or [
+            ' · '.join(filter(None, [row['target_code'], row['target_name'], row.get('entry_title')]))
+        ]
+        block = '\n'.join(
+            [
+                f'{len(visible) + 1}. {row["direction_label"]} {row["invoice_number"]} · ¥{row["amount"]}',
+                f'{row["invoice_date"]} · {row["partner_name"]}',
+                *[f'→ {part}' for part in target],
+                ('模型建议，请复核：' if model else '依据：') + row['basis'],
+            ]
+        )
+        if len(visible) >= 10 or len('\n\n'.join([*lines, block])) > DETAIL_LIMIT - 420:
+            continue
+        lines.append(block)
+        visible.append(row)
+    notices = ['只关联原票，不登记收付款或费用。']
+    if expenses:
+        notices.append(f'{expenses} 张可能属于公司费用，请到发票台账核实原凭证。')
+    if len(proposals) > len(visible):
+        notices.append(f'另有 {len(proposals) - len(visible)} 张不在确认范围，请到发票台账查看。')
+    if report['unmatched']:
+        notices.append(f'{len(report["unmatched"])} 张尚未匹配，暂不关联。')
+    if use_ai and (meta['error'] or meta['retry'] or not meta['ready']):
+        notices.append('模型未就绪或有结果缺失，请到发票台账重试。')
+    more = bool(meta['pending'] and meta['completed'] and not meta['retry'])
+    if not visible and not more:
+        return '没有可直接关联的发票。\n' + '\n'.join(notices) + '\n[查看发票台账](/finance?section=invoices)'
+    actions = [{**invoice_ai.confirm_item(row), 'preview': row['preview']} for row in visible]
+    rule_ids = [row['invoice'] for row in visible if row['source'] == 'rule']
+    payload = {'items': actions, 'rules': rule_ids}
+    buttons = []
+    if visible:
+        if 0 < len(rule_ids) < len(visible):
+            buttons.append(['rules', f'仅规则{len(rule_ids)}张', 1])
+        buttons.append(['ok', f'关联这{len(visible)}张', 2 if len(rule_ids) < len(visible) else 1])
+    if more:
+        payload['completed'] = sorted({*completed, *meta['completed'], *[row['invoice'] for row in visible]})
+        buttons.append(['next', '暂缓看下一批' if visible else '分析下一批', 2])
+    buttons.append(['no', '结束', 3])
+    detail = '\n\n'.join([*lines, '\n'.join(notices)])
+    offer(
+        user,
+        'invoice_link',
+        _once(user, 'invoice_link', payload),
+        f'发票归属核对 · {len(visible)} 张',
+        detail,
+        buttons=buttons,
+        payload=payload,
+        link='/finance?section=invoices',
+        again=True,
+    )
+    return '请核对票号、金额和关联单据。确认后整批保存。' if visible else '本批没有可直接关联的发票。'
+
+
+def _invoice_current(user, item):
+    from .. import invoice_ai, invoices
+
+    if not has_role(user, FINANCE):
+        return False
+    rows = item.payload.get('items') or []
+    if not rows:
+        return bool(item.payload.get('completed'))
+    pending = (
+        invoices.waiting_invoices()
+        .filter(pk__in=[row['invoice'] for row in rows])
+        .select_related('partner', 'created_by')
+    )
+    live = {inv.pk: inv for inv in pending}
+    return all(
+        row['invoice'] in live and row['preview'] == invoice_ai.preview_id(user, live[row['invoice']], row)
+        for row in rows
+    )
+
+
+def _after_invoices(user, item, button):
+    completed = item.payload.get('completed')
+    if button == 'next' and completed:
+        return invoice_request(user, use_ai=True, completed=completed)
+    if button in ('ok', 'rules') and completed and has_role(user, FINANCE):
+        from .talk import _once
+
+        payload = {'completed': completed, 'items': []}
+        offer(
+            user,
+            'invoice_link',
+            _once(user, 'invoice_link', payload),
+            '发票还有下一批',
+            '继续分析剩余发票，未选择的建议不会自动关联。',
+            buttons=[['next', '分析下一批', 1], ['no', '结束', 2]],
+            payload=payload,
+            link='/finance?section=invoices',
+            again=True,
+        )
+    return ''
+
+
+@register(
+    'invoice_link', visible=lambda user, item: has_role(user, FINANCE), waiting=_invoice_current, after=_after_invoices
+)
+def _invoice_link(user, item, button, words, key):
+    from .. import invoice_ai
+
+    if button == 'no':
+        return '已结束，没有关联本批发票。'
+    if button == 'next':
+        return '本次没有关联发票，继续分析下一批。'
+    if not _invoice_current(user, item):
+        return '原票已变更，没有关联，请重新匹配发票。'
+    rows = item.payload['items']
+    if button == 'rules':
+        rows = [r for r in rows if r['invoice'] in item.payload['rules']]
+    if not rows or any(r['action'] not in ('link_sale', 'link_purchase', 'allocate_purchases') for r in rows):
+        return '请到发票台账核对原单。'
+    result = invoice_ai.apply(user, key, {'items': rows})
+    return f'已关联 {result["linked_count"]} 张原发票。\n没有新增收付款或费用。'

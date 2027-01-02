@@ -151,7 +151,7 @@ onBeforeUnmount(() => { generation++ })
         </div>
         <p>{{ item.reason }}</p>
         <p v-if="item.blocked" class="agent-blocked">{{ item.blocked }}</p>
-        <details v-if="item.facts.length">
+        <details v-if="item.facts.length" :open="item.kind === 'invoice_link'">
           <summary>依据的数据（{{ item.facts.length }} 条）</summary>
           <dl><template v-for="(fact, index) in item.facts" :key="index"><dt>{{ fact[0] }}</dt><dd>{{ fact[1] }}</dd></template></dl>
         </details>

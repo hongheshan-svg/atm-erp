@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import InvoiceMatchDialog from './InvoiceMatchDialog.vue'
 import { read, write } from '../api'
+import { user } from '../session'
 
 vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn() }))
 
@@ -18,12 +19,12 @@ beforeEach(() => vi.clearAllMocks())
 
 it('合开几张采购单的票按各单金额提交', async () => {
   const allocations = [{ purchase: 9, amount: '20.00' }, { purchase: 10, amount: '30.00' }]
-  vi.mocked(read).mockResolvedValue({ results: [{ ...results[1], target: null, target_code: 'PO9、PO10', allocations }], unmatched: [] })
+  vi.mocked(read).mockResolvedValue({ results: [{ ...results[1], target: null, target_code: 'PO9、PO10', allocations, preview: 'proof' }], unmatched: [] })
   vi.mocked(write).mockResolvedValue({ count: 1 })
   const wrapper = mount()
   await flushPromises()
   await wrapper.findAll('button').find(item => item.text().includes('关联所选 1 张'))!.trigger('click')
-  expect(write).toHaveBeenCalledWith('/business/invoices/match/', { only_unlinked: true, links: [{ invoice: 2, allocations }] }, expect.any(String))
+  expect(write).toHaveBeenCalledWith('/business/invoices/match/', { only_unlinked: true, links: [{ invoice: 2, allocations, preview: 'proof' }] }, expect.any(String))
 })
 
 it('默认全选匹配结果，按方向提交销售单或采购单', async () => {
@@ -63,4 +64,17 @@ it('模型超时后只重试未完成项，已完成的建议不重复展示', a
   expect(vi.mocked(write).mock.calls[2]?.[1]).toEqual({ use_ai: true, completed: [1] })
   expect(wrapper.text()).toContain('模型建议 2 张')
   expect(wrapper.text()).toContain('已选 0 / 2 张')
+})
+
+it('切换财务账号时关闭历史发票预览并丢弃已返回的明细', async () => {
+  user.value = { id: 1, roles: ['finance'] }
+  vi.mocked(read).mockResolvedValue({ results, unmatched: [{ invoice: 7, invoice_number: 'PAST-7', amount: '100' }] })
+  const wrapper = mount()
+  await flushPromises()
+  expect(wrapper.text()).toContain('PAST-7')
+  user.value = { id: 2, roles: ['finance'] }
+  await flushPromises()
+  expect(wrapper.emitted('update:modelValue')).toContainEqual([false])
+  expect(wrapper.text()).not.toContain('PAST-7')
+  wrapper.unmount()
 })

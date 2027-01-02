@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { read, write } from '../api'
+import { user } from '../session'
 import { money } from '../utils/money'
 import { message, requestKey } from '../utils/request'
 import type { Row } from '../types'
@@ -26,6 +27,14 @@ let confirmationKey = ''
 let aiConfirmKey = ''
 const allChosen = computed(() => !!rows.value.length && chosen.value.length === rows.value.length)
 
+watch([() => user.value?.id, () => user.value?.roles?.join(',')], () => {
+  generation++
+  opened.value = false
+  rows.value = aiRows.value = unmatched.value = review.value = []
+  chosen.value = aiChosen.value = []
+  progress.value = error.value = ''
+  completed.clear()
+})
 watch(opened, async value => {
   const id = ++generation
   if (!value) return
@@ -98,12 +107,15 @@ async function submitAi() {
   if (aiBusy.value || busy.value || !aiChosen.value.length) return
   aiBusy.value = true
   error.value = ''
+  const id = generation
   const selectedSet = new Set(aiChosen.value)
   const items = aiRows.value
     .filter(r => selectedSet.has(Number(r.invoice)))
     .map(r => ({
       invoice: r.invoice,
       action: r.action,
+      ...(r.preview ? { preview: r.preview } : {}),
+      ...(r.rule_check ? { rule_check: r.rule_check } : {}),
       target: r.target ?? null,
       entry: r.entry ?? null,
       allocations: r.allocations || [],
@@ -111,13 +123,14 @@ async function submitAi() {
     }))
   try {
     const data = await write('/business/invoices/ai-apply/', { items }, aiConfirmKey)
+    if (id !== generation) return
     ElMessage.success(`已处理 ${data.count} 张发票（关联单据 ${data.linked_count || 0} 张，转公司费用 ${data.expense_count || 0} 张）。`)
     opened.value = false
     emit('saved')
   } catch (e) {
-    error.value = message(e)
+    if (id === generation) error.value = message(e)
   } finally {
-    aiBusy.value = false
+    if (id === generation) aiBusy.value = false
   }
 }
 
@@ -125,17 +138,20 @@ async function submit() {
   if (busy.value || !chosen.value.length) return
   busy.value = true
   error.value = ''
+  const id = generation
   const links = rows.value.filter(row => chosen.value.includes(row.invoice)).map(row => ({
     invoice: row.invoice,
+    ...(row.preview ? { preview: row.preview } : {}),
     ...(row.allocations ? { allocations: row.allocations } : { [row.direction === 'output' ? 'sale' : 'purchase']: row.target }),
     ...(row.entry ? { entry: row.entry } : {}),
   }))
   try {
     const data = await write('/business/invoices/match/', { links, only_unlinked: true }, confirmationKey)
+    if (id !== generation) return
     ElMessage.success(`已关联 ${data.count} 张发票。`)
     opened.value = false
     emit('saved')
-  } catch (e) { error.value = message(e) } finally { busy.value = false }
+  } catch (e) { if (id === generation) error.value = message(e) } finally { if (id === generation) busy.value = false }
 }
 </script>
 
@@ -157,7 +173,7 @@ async function submit() {
         <el-table-column prop="partner_name" label="往来单位" min-width="150" />
         <el-table-column label="含税金额" width="120" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
         <el-table-column label="匹配到" min-width="180">
-          <template #default="{ row }">{{ row.target_code }} · {{ row.target_name }}<small v-if="row.entry_title" class="record-secondary">节点 {{ row.entry_title }}</small></template>
+          <template #default="{ row }">{{ row.target_code }} · {{ row.target_name }}<small v-for="part in row.parts" :key="part" class="record-secondary">{{ part }}</small><small v-if="row.entry_title" class="record-secondary">节点 {{ row.entry_title }}</small></template>
         </el-table-column>
         <el-table-column prop="basis" label="匹配依据" min-width="170" />
       </BusinessTable>
@@ -183,7 +199,9 @@ async function submit() {
         <el-table-column prop="partner_name" label="往来单位" min-width="150" />
         <el-table-column label="含税金额" width="115" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
         <el-table-column label="建议处理" min-width="185">
-          <template #default="{ row }">{{ row.target_code }} · {{ row.target_name }}</template>
+          <template #default="{ row }">{{ row.target_code }} · {{ row.target_name }}
+            <small v-for="part in row.parts" :key="part" class="record-secondary">{{ part }}</small>
+          </template>
         </el-table-column>
         <el-table-column label="来源" width="94"><template #default="{ row }">{{ sourceName(row) }}</template></el-table-column>
         <el-table-column prop="basis" label="判断依据" min-width="175" />

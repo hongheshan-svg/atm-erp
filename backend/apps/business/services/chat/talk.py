@@ -41,7 +41,7 @@ from .items import CONFIRM, OPEN, offer
 
 KINDS = (
     'query', 'howto', 'record', 'done', 'leave', 'issue', 'return', 'report', 'ship', 'slip', 'due', 'stocktake', 'quote',
-    'card', 'open', 'remind', 'do', 'why', 'risk', 'undo', 'reconcile', 'ai_reconcile', 'other',
+    'card', 'open', 'remind', 'do', 'why', 'risk', 'undo', 'reconcile', 'ai_reconcile', 'invoice_link', 'other',
 )  # fmt: skip
 # 这几样可以从前面几句话里接过来；数量、日期一定要这一句说的。
 CARRIED = ('project', 'task', 'item', 'place')
@@ -62,6 +62,7 @@ RULES = (
     'risk 只读查项目交期、缺料、成本、售后综合风险或核查 PO 是否付过、付款证据。多个 PO 放同一条，保留原话全部编号，不生成金额和结论；'
     'undo 发货、验收登记错了要撤销（只改发货日期的用 do）；'
     'reconcile 自动匹配或一键核销确定的银行流水、承兑汇票及流水加承兑联合结算（问规则或怎么操作的用 howto，单条认领或撤销的用 do）；'
+    'invoice_link 仅在本人明确要求批量关联或匹配台账未关联发票时选择，问做法、查票、撤销、转费用不属于此类；'
     'ai_reconcile 用 AI 智能对账分析规则未命中的银行流水或承兑汇票（识别代付、简称、摘要语义、承兑背书与部分收付款拆分；问怎么用的用 howto）；'
     'other 以上都不是。拿不准写 other。\n'
     '2. excerpt 照抄这件事对应的完整原话，不要改写。\n'
@@ -123,6 +124,7 @@ HELP = (
     (MANAGERS, '**代采购签收**：把客户签收单拍给我，发货、到货和签收一起登记'),
     (APPROVERS, '**一起批**：日常单据全部批准'),
     (FINANCE, '**自动匹配流水 / 票据**：把确定的银行流水自动匹配了，或自动匹配承兑汇票 / 联合结算'),
+    (FINANCE, '**发票关联**：匹配历史发票，或用 AI 匹配发票，核对分摊后批量确认'),
     (FINANCE, '**AI 智能对账**：用 AI 智能对账（识别代付、简称、摘要语义与部分收付款）'),
     (ALL_ROLES, '**我的假期与工资条**：发送“我的假期”“我的工资条”查本人年假/调休余额与已发工资条'),
     (ALL_ROLES, '**我的审批进度**：发送“审批进度”查本人发起或参与的全部审批流当前节点与处理人'),
@@ -198,6 +200,7 @@ def listen(user, words, before=(), *, turn=None):
     direct = (
         batch.spoken(user, words)
         or fixes.spoken(user, words)
+        or reconcile.spoken_invoices(user, words)
         or reconcile.spoken_ai(user, words)
         or reconcile.spoken(user, words)
         or hr_self.spoken(user, words)
@@ -298,6 +301,12 @@ def listen(user, words, before=(), *, turn=None):
             continue
         if row['kind'] == 'reconcile':
             replies.append(reconcile.request(user, full))
+            continue
+        if row['kind'] == 'invoice_link':
+            replies.append(
+                reconcile.spoken_invoices(user, words)
+                or '如需核对整批未关联发票，请说“匹配历史发票”或“用 AI 匹配发票”。'
+            )
             continue
         if row['kind'] == 'ai_reconcile':
             replies.append(reconcile.ai_request(user, full))

@@ -276,6 +276,28 @@ class ReconcileChatTests(Fixtures, TestCase):
         defaults.update(kwargs)
         return BankRecord.objects.create(**defaults)
 
+    def test_invoice_link_by_message_and_button_only_updates_the_invoice(self):
+        from apps.business.models import Invoice, Payment
+
+        invoice = Invoice.objects.create(
+            direction='output',
+            invoice_number='WX-INV-001',
+            invoice_date=self.today(),
+            partner=self.customer,
+            project=self.project,
+            amount='300.00',
+        )
+        self.assertIn('财务', self.ask('warehouse', '匹配历史发票'))
+        self.ask('finance', '匹配历史发票')
+        card = self.pending('finance', kind='invoice_link')
+        self.assertIn('WX-INV-001', card.detail)
+        invoice.refresh_from_db()
+        self.assertIsNone(invoice.sale_id)
+        self.press('finance', card, 'ok')
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.sale_id, self.project.sale.pk)
+        self.assertFalse(Payment.objects.exists())
+
     def test_auto_match_bank_and_bills_via_chat_without_ai(self):
         from decimal import Decimal
 
