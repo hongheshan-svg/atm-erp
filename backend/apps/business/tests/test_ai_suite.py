@@ -241,6 +241,85 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.assertEqual(hint['status'], '未核销')
         self.assertFalse(hint['has_expense'])
 
+    def test_partial_payment_trace_ignores_reversals_and_protects_existing_invoices_and_expenses(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from apps.business.models import Payment
+        from apps.business.services.chat import reconcile
+
+        bank = self._bank(counterparty=self.supplier.name, amount=Decimal('-800'))
+        first = self.purchase(self.project, '2', '100')
+        second = self.purchase(self.active_project(), '3', '100')
+        for order in (first, second):
+            payment = Payment.objects.create(
+                entry=order.entry, amount=order.entry.amount, reason='历史付款', date=bank.date
+            )
+            BankMatch.objects.create(bank=bank, payment=payment, amount=payment.amount, reason='历史分配')
+        Invoice.objects.create(
+            direction='input',
+            partner=self.supplier,
+            invoice_date=bank.date,
+            invoice_number='PREVIOUS',
+            purchase=first,
+            entry=first.entry,
+            amount=first.entry.amount,
+        )
+        inv = Invoice.objects.create(
+            direction='input',
+            partner=self.supplier,
+            invoice_date=bank.date,
+            invoice_number='00123456000099889988',
+            amount=Decimal('800'),
+        )
+        with patch.object(ai, 'ask') as model:
+            row = self.get('finance', 'invoices/match/')['unmatched'][0]
+            self.assertEqual(row['category'], '流水分配待核')
+            funds = row['funds']
+            self.assertEqual((funds['applied'], funds['remaining']), ('500.00', '300.00'))
+            self.assertEqual(
+                [(p['order'], p['has_invoice']) for p in funds['distributions']],
+                [(first.code, True), (second.code, False)],
+            )
+            self.assertIn(first.code, reconcile.spoken_invoices(self.users['finance'], '发票查流水'))
+            self.assertNotIn(first.code, reconcile.spoken_invoices(self.users['manager'], '发票查流水'))
+            res = self.clients['finance'].get('/api/business/invoices/match/', {'file_format': 'xlsx'})
+            book = load_workbook(BytesIO(res.content), read_only=True)
+            details = list(book['流水分配待核'].values)
+            self.assertEqual(len(details), 3)
+            self.assertEqual(details[1][2], inv.invoice_number)
+            self.assertEqual(details[1][6:], (first.code, first.project.code, 200, '是'))
+            book.close()
+            report = self.post('finance', 'invoices/ai-match/', {})
+            self.assertEqual(report['unmatched'][0]['category'], '流水分配待核')
+            self.post(
+                'finance',
+                'invoices/ai-apply/',
+                {
+                    'items': [
+                        {
+                            'invoice': inv.pk,
+                            'action': 'company_expense',
+                            'expense_category': 'rent',
+                        }
+                    ]
+                },
+                status=409,
+            )
+            model.assert_not_called()
+        original = BankMatch.objects.get(payment=payment)
+        BankMatch.objects.create(
+            bank=bank, payment=payment, reversal_of=original, amount=-payment.amount, reason='退回'
+        )
+        fresh = self.get('finance', 'invoices/match/')['unmatched'][0]['funds']
+        self.assertEqual((fresh['applied'], fresh['remaining']), ('200.00', '600.00'))
+        self.assertEqual(len(fresh['distributions']), 1)
+        self.assertFalse(CompanyExpense.objects.exists())
+        self.assertEqual(Payment.objects.count(), 2)
+        inv.refresh_from_db()
+        self.assertIsNone(inv.purchase_id)
+
     def test_verified_bank_number_resolves_two_sales_and_voiding_match_invalidates_finance_card(self):
         from apps.business.models import Payment
         from apps.business.services import invoice_ai

@@ -717,9 +717,13 @@ def apply(actor, key, data):
                 hint = evidence_map.get(pk, {})
                 if hint.get('claim'):
                     raise Conflict('相同票号已有报销记录，请核对原件，避免重复记账。')
-                if hint.get('has_expense') or (
-                    hint.get('payment')
-                    and (request.get('target') != hint['target'] or request['action'] == 'company_expense')
+                if (
+                    hint.get('has_expense')
+                    or hint.get('distributions')
+                    or (
+                        hint.get('payment')
+                        and (request.get('target') != hint['target'] or request['action'] == 'company_expense')
+                    )
                 ):
                     raise Conflict('已有收付款或费用记录，请核实原凭证，避免重复入账。')
                 hit = matcher.from_ledger(inv, invoices._kind(inv), hint)

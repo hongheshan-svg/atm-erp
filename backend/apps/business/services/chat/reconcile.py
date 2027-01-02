@@ -568,10 +568,17 @@ def spoken_invoices(user, words):
             f'待归单发票 {len(rows)} 张。',
             invoice_funds.summary([{'funds': h} for h in hints.values()]) or '暂无同户名、同方向且同额的有效流水。',
         ]
-        for inv in rows:
+        for inv in sorted(rows, key=lambda row: not hints.get(row.pk, {}).get('distributions')):
             hint = hints.get(inv.pk, {})
             if hint.get('label'):
                 line = f'{inv.invoice_number} · ¥{inv.amount:.2f}\n{hint["label"]}'
+                parts = hint.get('distributions', [])
+                for part in parts[:3]:
+                    line += f'\n  {part["order"] or part["project"]} · 核销 ¥{part["amount"]}'
+                    if part['has_invoice']:
+                        line += ' · 原款项已有票'
+                if len(parts) > 3:
+                    line += f'\n  另有 {len(parts) - 3} 笔，详见发票台账。'
                 if len(lines) >= 10 or len('\n'.join(lines)) + len(line) > DETAIL_LIMIT - 160:
                     lines.append('其余线索请在自动匹配中筛选。')
                     break

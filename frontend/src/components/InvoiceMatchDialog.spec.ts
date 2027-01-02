@@ -131,6 +131,29 @@ it('按流水状态交叉筛选，只有唯一流水才给出原记录入口', a
   expect(write).not.toHaveBeenCalled()
 })
 
+it('部分核销展示原单、项目和已有票提示，可直接按原单或项目找出发票', async () => {
+  vi.mocked(read).mockResolvedValue({ results: [], unmatched: [
+    { ...results[0], category: '流水分配待核', funds: { bank: 52, status: '部分核销', label: '部分核销', applied: '80.00', distributions: [
+      { match: 10, order: 'PO-TEST-77', project: 'A2614', payment: 17, amount: '50.00', has_invoice: true },
+      { match: 11, order: 'PO-TEST-78', project: 'A2615', payment: 21, amount: '30.00' },
+    ] } },
+    { ...results[1], category: '缺少原单' },
+  ] })
+  const wrapper = mount()
+  await flushPromises()
+  for (const name of ['po-test-78', 'A2614']) {
+    await wrapper.get('[aria-label="搜索待核发票"]').setValue(name)
+    expect(wrapper.findAll('article')).toHaveLength(1)
+    const details = wrapper.get('article details')
+    expect(details.text()).toContain('2 笔收付款分配')
+    expect(details.text()).toContain('收付款 #17')
+    expect(details.text()).toContain('原款项已有发票')
+    expect(details.text()).toContain('PO-TEST-78')
+  }
+  expect(write).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
 it('按原因和往来单位筛选待核票，导出时由服务端重查全表', async () => {
   vi.mocked(read).mockResolvedValue({ results: [], unmatched: [
     { ...results[0], category: '额度不足', partner_name: '甲公司', orders: 1, available: '60.00', gap: '40.00', action_hint: '请核对原合同' },

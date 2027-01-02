@@ -41,7 +41,7 @@ const visible = computed(() => {
   const q = search.value.trim().toLowerCase()
   return unmatched.value.filter(row => (!category.value || row.category === category.value)
     && (!bankFilter.value || bankStatus(row) === bankFilter.value)
-    && (!q || [row.invoice_number, row.partner_name].some(value => String(value || '').toLowerCase().includes(q))))
+    && (!q || [row.invoice_number, row.partner_name, ...(row.funds?.distributions || []).flatMap((part: Row) => [part.order, part.project])].some(value => String(value || '').toLowerCase().includes(q))))
 })
 const chosen = ref<number[]>([])
 const aiRows = ref<Row[]>([])
@@ -285,7 +285,7 @@ async function submit() {
           <option value="">全部流水状态</option>
           <option v-for="[label, count] in bankCounts" :key="label" :value="label">{{ label }}（{{ count }}）</option>
         </select>
-        <input v-model="search" type="search" placeholder="票号或往来单位" aria-label="搜索待核发票" />
+        <input v-model="search" type="search" placeholder="票号、单位、原单或项目" aria-label="搜索待核发票" />
         <span>显示 {{ visible.length }} 张</span>
         <el-button :disabled="busy || aiBusy" @click="exportReview">导出全部待核清单（Excel）</el-button>
       </div>
@@ -298,7 +298,15 @@ async function submit() {
             流水线索 · {{ row.funds.label }}
             <router-link v-if="row.funds.bank" :to="{ path: '/finance', query: { section: 'bank', project: 'all', resource: 'bank-records', focus: row.funds.bank } }" target="_blank" rel="noopener">查看流水 #{{ row.funds.bank }}</router-link>
           </p>
-          <p v-if="row.funds?.payment">原收付款 #{{ row.funds.payment }} 含完整票号，请核对归属。</p>
+          <details v-if="row.funds?.distributions?.length" class="funds-parts">
+            <summary>查看 {{ row.funds.distributions.length }} 笔收付款分配 · 合计 ¥ {{ money(row.funds.applied) }}</summary>
+            <p v-for="part in row.funds.distributions" :key="part.match">
+              {{ part.date }} · {{ part.order || '无原单号' }} · 项目 {{ part.project }} · 收付款 #{{ part.payment }} · 本笔核销 ¥ {{ money(part.amount) }}
+              <strong v-if="part.has_invoice"> · 原款项已有发票</strong>
+            </p>
+            <p class="muted">这里只列有效收付款分配。请先核实原票，不要按剩余金额补付款。</p>
+          </details>
+          <p v-if="row.funds?.payment">收付款 #{{ row.funds.payment }} 或对应流水中有票号线索，请核对归属。</p>
           <p v-if="row.reason">{{ row.reason }}</p>
           <p v-if="row.action_hint && row.action_hint !== row.reason">{{ row.action_hint }}</p>
         </article>
@@ -347,4 +355,7 @@ async function submit() {
 .review-list { max-height: 34vh; overflow: auto; }
 .review-list article { padding: 10px 0; border-top: 1px solid var(--brand-line); overflow-wrap: anywhere; }
 .review-list strong { color: var(--el-color-primary); }
+.funds-parts { margin-block: 8px; padding: 8px 12px; background: var(--el-fill-color-light); border-radius: 6px; }
+.funds-parts summary { cursor: pointer; font-weight: 600; }
+.funds-parts[open] summary { margin-bottom: 6px; }
 </style>

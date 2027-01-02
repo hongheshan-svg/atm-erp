@@ -793,8 +793,17 @@ def diagnose_unmatched(rows, unmatched, cutoff):
     for inv in pending:
         row = by_id[inv.pk]
         row.update(matcher.diagnose(inv, _kind(inv), cutoff))
-        if row.get('funds', {}).get('claim') and not (cutoff and inv.invoice_date <= cutoff):
+        if cutoff and inv.invoice_date <= cutoff:
+            continue
+        hint = row.get('funds', {})
+        if hint.get('claim'):
             row.update(category='报销票号待核', action_hint='核对报销状态和原始票据，勿重复归单。')
+        elif hint.get('has_expense'):
+            row.update(category='已有费用待核', action_hint='请先核对原费用和银行分配，不要再次转费用。')
+        elif hint.get('distributions'):
+            row.update(
+                category='流水分配待核', action_hint='请对照流水分配、原单和已有发票。确认实际归属后再手工关联原票。'
+            )
 
 
 def review_sheet(user, file_format):
@@ -819,7 +828,9 @@ def review_sheet(user, file_format):
             '流水日期',
             '相差天数',
             '流水剩余金额',
-            '含完整票号的收付款编号',
+            '票号对应的收付款编号',
+            '流水已分配至收付款金额',
+            '流水分配笔数',
         ],
         [
             [
@@ -840,12 +851,49 @@ def review_sheet(user, file_format):
             ]
             + [
                 r.get('funds', {}).get(key, '')
-                for key in ('label', 'bank', 'bank_date', 'days', 'remaining', 'payment')
+                for key in ('label', 'bank', 'bank_date', 'days', 'remaining', 'payment', 'applied')
             ]
+            + [len(r.get('funds', {}).get('distributions', [])) or '']
             for r in rows
         ],
         file_format,
-        numeric={4, 6, 7, 8, 14, 15},
+        numeric={4, 6, 7, 8, 14, 15, 17, 18},
+        extra_sheets=[
+            (
+                '流水分配待核',
+                [
+                    '方向',
+                    '往来单位',
+                    '发票号码',
+                    '银行流水编号',
+                    '收付款编号',
+                    '收付日期',
+                    '原单号',
+                    '项目编号',
+                    '本笔核销金额',
+                    '原款项已有发票',
+                ],
+                [
+                    [
+                        r['direction_label'],
+                        r['partner_name'],
+                        r['invoice_number'],
+                        r['funds']['bank'],
+                        part['payment'],
+                        part['date'],
+                        part['order'],
+                        part['project'],
+                        part['amount'],
+                        '是' if part['has_invoice'] else '未见',
+                    ]
+                    for r in rows
+                    for part in r.get('funds', {}).get('distributions', [])
+                ],
+                {8},
+            )
+        ]
+        if file_format == 'xlsx' and any(row.get('funds', {}).get('distributions') for row in rows)
+        else [],
         text_columns=('C',),
         sheet_name='发票待核清单',
     )

@@ -7,7 +7,7 @@ from django.db.models import Count
 
 from apps.core.permissions import FINANCE, require_role
 
-from ..models import BankMatch, BankRecord, Invoice, Payment
+from ..models import BankMatch, BankRecord, Invoice, InvoiceAllocation, Payment
 from . import invoice_claims
 from .invoice_matching import mentions
 from .purchase_contract import fingerprint
@@ -126,6 +126,35 @@ def _bank_hint(inv, banks, count, expenses):
     }
 
 
+def _trace(inv, hint, links, invoiced):
+    """部分或多笔核销只追溯实际有效的分配。不能从流水剩余推断应付或发票分摊。"""
+    if not links or (len(links) == 1 and links[0].amount == inv.amount):
+        return
+    parts = []
+    for link in links:
+        entry = link.payment.entry
+        project = entry.project
+        order = entry.purchase if entry.kind == 'payable' else getattr(project, 'sale', None)
+        parts.append(
+            {
+                'payment': link.payment_id,
+                'date': str(link.payment.date),
+                'match': link.pk,
+                'entry': entry.pk,
+                'amount': f'{link.amount:.2f}',
+                'order': order.code if order and not order.is_deleted else '',
+                'project': project.code,
+                'has_invoice': entry.pk in invoiced,
+            }
+        )
+    applied = sum(link.amount for link in links)
+    used = sum(part['has_invoice'] for part in parts)
+    hint.update(applied=f'{applied:.2f}', distributions=parts)
+    hint['label'] += f'，已分配至 {len(parts)} 笔收付款共 ¥{applied:.2f}'
+    if used:
+        hint['label'] += f'，其中 {used} 笔原款项已有关联发票'
+
+
 def index(user, rows):
     """双向查重包含已归单发票、已用完流水及本次筛选范围以外的记录。"""
     require_role(user, FINANCE)
@@ -168,13 +197,37 @@ def _index(rows):
         ).values_list('bank_id', flat=True)
     )
     payments = _payments(amounts)
-    singles = [banks[0].pk for banks in grouped.values() if len(banks) == 1 and not banks[0].net_remaining]
-    live = BankMatch.objects.filter(
-        bank_id__in=singles, payment__isnull=False, reversal=None, reversal_of=None, amount__gt=0
+    singles = [
+        banks[0].pk for banks in grouped.values() if len(banks) == 1 and banks[0].net_remaining < abs(banks[0].amount)
+    ]
+    live = (
+        BankMatch.objects.filter(
+            bank_id__in=singles,
+            payment__isnull=False,
+            reversal=None,
+            reversal_of=None,
+            amount__gt=0,
+            payment__is_deleted=False,
+            payment__reversal=None,
+            payment__reversal_of=None,
+            payment__amount__gt=0,
+            payment__entry__cancelled=False,
+            payment__entry__is_deleted=False,
+        )
+        .select_related('payment__entry__purchase', 'payment__entry__project__sale')
+        .order_by('pk')
     )
     links = defaultdict(list)
     for link in live:
         links[link.bank_id].append(link)
+
+    entry_ids = {link.payment.entry_id for group in links.values() for link in group}
+    invoiced = set(Invoice.objects.filter(entry_id__in=entry_ids, void_reason='').values_list('entry_id', flat=True))
+    invoiced.update(
+        InvoiceAllocation.objects.filter(
+            entry_id__in=entry_ids, invoice__void_reason='', invoice__is_deleted=False
+        ).values_list('entry_id', flat=True)
+    )
 
     def multiple(query, field):
         return set(query.order_by().values(field).annotate(n=Count('pk')).filter(n__gt=1).values_list(field, flat=True))
@@ -205,6 +258,8 @@ def _index(rows):
         hint = _bank_hint(inv, grouped[key], counts[key], expenses) if grouped[key] else {}
         if any(bank.pk in expenses for bank in grouped[key]):
             hint['has_expense'] = True
+        related = links.get(hint.get('bank'), [])
+        _trace(inv, hint, related, invoiced)
         matches = payments[inv.direction, inv.partner_id, inv.amount]
         number = inv.invoice_number.strip()
         if len(number) >= 8 and counts[key] == 1 and len(matches) == 1:
@@ -213,7 +268,6 @@ def _index(rows):
                 mentions(payment.reference, number) or mentions(payment.reason, number)
             ):
                 hint.update(payment=payment.pk, payment_date=str(payment.date), target=target)
-            related = links.get(hint.get('bank'), [])
             if (
                 len(related) == 1
                 and number not in repeated
@@ -231,7 +285,10 @@ def _index(rows):
 def link_guards(rows):
     # 采购复核触发归单时只向业务服务提供拦截标志和原单约束，不能回传财务明细。
     return {
-        pk: {key: item[key] for key in ('claim', 'has_expense', 'payment', 'target') if key in item}
+        pk: {
+            **{key: item[key] for key in ('claim', 'has_expense', 'payment', 'target') if key in item},
+            'distributions': bool(item.get('distributions')),
+        }
         for pk, item in _index(rows).items()
     }
 
@@ -241,6 +298,8 @@ def hold_reason(hint, rule_hit):
         return f'报销单 {hint["claim"]} 已有相同票号，请核对原件，勿重复转费用。'
     if hint.get('has_expense'):
         return '同额流水已关联费用，请核对原凭证，避免重复记账。'
+    if hint.get('distributions'):
+        return '同额流水已有部分或多笔分配，请财务核对原收付款和已有发票，不要按流水余额补付款。'
     if rule_hit and hint.get('payment') and hint['target'] != rule_hit.get('target'):
         return '原收付款指向其他单据，请核对原凭证。'
     return ''
@@ -256,8 +315,10 @@ def summary(rows):
     counts = Counter(r['funds']['status'] for r in rows if r.get('funds', {}).get('status'))
     if not counts:
         return ''
+    traced = sum(bool(row.get('funds', {}).get('distributions')) for row in rows)
     return (
         '同户名、同方向、同额流水线索（按发票计）：'
         + '、'.join(f'{label} {n} 张' for label, n in counts.most_common())
         + '。仅供核对，不代表已付款或已收款。'
+        + (f'其中 {traced} 张有部分或多笔分配，请先核对原收付款。' if traced else '')
     )
