@@ -497,7 +497,7 @@ def require_current(actor, file):
     if (
         current.status != file.status
         or (
-            current.folder.flow == Flow.STATEMENT
+            current.folder.flow in {Flow.STATEMENT, Flow.QUOTE}
             and (current.summary != file.summary or current.mailed_from != file.mailed_from)
         )
         or _settings(current.folder) != _settings(file.folder)

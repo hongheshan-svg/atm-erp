@@ -4,6 +4,8 @@
 只有写明未税并写明税率时，另外给出换算的建议值和算法，由人决定用不用。不定标，不比较哪家好。
 """
 
+import hashlib
+import json
 import math
 import re
 from decimal import ROUND_HALF_UP, Decimal
@@ -218,7 +220,7 @@ def _lines(read, inquiry_lines):
                 notes.append(f'报价单里重复写了 {len(rows)} 行，单价一样')
         quantity, text = documents.number(row.get('quantity')), row.get('quantity')
         total = sum(other.quantity for other in inquiry_lines if other.item_id == line.item_id)
-        if text and quantity != line.quantity and not (shared and quantity == total):
+        if text and quantity != (total if shared else line.quantity):
             notes.append(f'数量不同：报价单 {text}，询价 {line.quantity.normalize():f}（阶梯价请核对）')
         # 除了含税与否之外还有别的问题时，建议值也不给，免得一键填进错的价格。
         if more or len(blocking) > (1 if price['assume'] or price['converted'] else 0):
@@ -236,7 +238,7 @@ def _lines(read, inquiry_lines):
     return basis, result, unmatched, missing
 
 
-def read_file(actor, upload):
+def read_file(actor, upload, *, supplement=False, layout=None):
     return documents.read(
         upload,
         columns=COLUMNS,
@@ -247,17 +249,45 @@ def read_file(actor, upload):
         purpose='supplier-quote',
         actor=actor,
         limit=MAX_LINES,
+        supplement=supplement,
+        layout=layout,
     )
 
 
-def open_inquiries(actor, read):
-    """还在询价、和报价单对得上的询价单，对上行数多的在前：[(询价单, 对上几行, 共几行)]。"""
+def incoming(actor, upload, *, layout=None):
+    """只采用表格或文件名上的系统询价号。明示的单号无法核实，就不能按相似物料另找一张。"""
+    read = read_file(actor, upload, supplement=True, layout=layout)
+    codes = set(read.head.get('inquiry_codes', []))
+    codes.update(re.findall(r'(?<![A-Z0-9])XJ[0-9]+(?![A-Z0-9])', upload.name.upper()))
+    label = read.head.get('inquiry_label', '')
+    if label and not re.search(r'(?<![A-Z0-9])XJ[0-9]+(?![A-Z0-9])', label.upper()):
+        raise ValidationError({'file': '询价单号无法核实，请人工核对原件。'})
+    if len(codes) > 1 or any(not re.fullmatch(r'XJ[0-9]{6,18}', code) for code in codes):
+        raise ValidationError({'file': '询价单号有冲突或格式不正确，请人工核对原件。'})
+    read.head['inquiry_code'] = next(iter(codes), '')
+    return read
+
+
+def fingerprint(read):
+    data = json.dumps([read.head, read.rows, read.skipped], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def visible_open(actor):
     inquiries = buy_kinds.scope(actor, Inquiry.objects.filter(status='open')).order_by('-pk')
     allowed = scoped_project_ids(actor, PURCHASERS)
     if allowed is not None:
         inquiries = inquiries.filter(project__in=allowed)
+    return inquiries
+
+
+def open_inquiries(actor, read):
+    inquiries = visible_open(actor)
+    code = read.head.get('inquiry_code')
+    if code:
+        inquiries = inquiries.filter(pk=int(code[2:]))
     found = []
-    for inquiry in inquiries.prefetch_related('lines__item')[:100]:
+    for inquiry in inquiries.prefetch_related('lines__item').iterator(chunk_size=50):
         lines = list(inquiry.lines.all())
         hits = sum(bool(_match(row, lines)[0]) for row in read.rows)
         if hits:
@@ -265,7 +295,7 @@ def open_inquiries(actor, read):
     return sorted(found, key=lambda row: -row[1])
 
 
-def read_quote(actor, inquiry_id, data, upload):
+def read_quote(actor, inquiry_id, data, upload, *, incoming_read=None):
     require_role(actor, PURCHASERS)
     inquiry = get_object_or_404(Inquiry.objects.select_related('project'), pk=inquiry_id)
     require_project(actor, inquiry.project, PURCHASERS)
@@ -275,7 +305,7 @@ def read_quote(actor, inquiry_id, data, upload):
     supplier = lookup(
         Partner, identity(data.get('supplier'), 'supplier'), 'supplier', is_active=True, kind__in=['supplier', 'both']
     )
-    read = read_file(actor, upload)
+    read = incoming_read or read_file(actor, upload)
     if not any(row.get('unit_price') for row in read.rows):
         raise ValidationError({'file': '没有读到单价，请确认这是报价单，或点“登记报价”手工填写。'})
     inquiry_lines = list(inquiry.lines.select_related('item').order_by('pk'))
@@ -311,7 +341,21 @@ def read_quote(actor, inquiry_id, data, upload):
         notices.append(note + '。')
     if read.scanned:
         notices.append('照片和扫描件没有原文可核对，单价、规格请对照原件。')
-    if InquiryQuote.objects.filter(inquiry=inquiry, supplier=supplier).exists():
+    if incoming_read is not None:
+        if (
+            head.get('multiple_sheets')
+            or head.get('multiple_totals')
+            or head.get('merged_price')
+            or any('是合计行' not in line for line in read.skipped)
+        ):
+            notices.append('有多表、多段、合并单价或未能识别的行，请人工核对。')
+        if read.by == 'columns' and not re.search('价|price', head.get('price_header', ''), re.I):
+            notices.append('单价列没有明确的价格标识，请人工核对。')
+        if any(not row.get('quantity') for row in read.rows):
+            notices.append('缺少报价数量，请确认适用的采购数量。')
+        if _key(name) != _key(supplier.name):
+            notices.append('供应商名称没有完全对应，请人工核对。')
+    elif InquiryQuote.objects.filter(inquiry=inquiry, supplier=supplier).exists():
         notices.append('这家已经登记过报价，保存后整单替换；空着的行会变成“未报价”。')
     percent = documents.cell_rate(head.get('tax_rate')) or documents.rate(head.get('tax_text'))
     remark = [

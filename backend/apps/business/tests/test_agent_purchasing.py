@@ -4,7 +4,9 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from apps.business.models import AgentSuggestion, Item, Partner, PurchaseOrder, Stock
+from apps.business.models import AgentSuggestion, BOMLine, Inquiry, Item, Partner, PurchaseOrder, Stock
+from apps.business.services.agents import purchasing
+from apps.core.api import Conflict
 
 from .agent_fixtures import AgentFixtures
 
@@ -36,6 +38,40 @@ class PurchasingAgentTests(AgentFixtures, TestCase):
         # 草稿已计入在途，不再重复建议。
         self.check()
         self.assertEqual(self.kinds(), [])
+
+    def test_an_open_inquiry_only_covers_its_own_bom_unit(self):
+        project, first = self.shortage()
+        self.check()
+        payload = self.suggestion('inquiry').payload
+        user = self.users['purchaser']
+        purchasing.start_inquiry(user, 'created', payload)
+        purchasing.start_inquiry(user, 'created', payload)
+        with self.assertRaises(Conflict):
+            purchasing.start_inquiry(user, 'concurrent', payload)
+        other = BOMLine.objects.create(
+            project=project, item=self.item, quantity=2, assembly_unit='另一单元', required_date=self.today()
+        )
+        self.check()
+        self.assertEqual([line['bom_line'] for line in self.suggestion('inquiry').payload['lines']], [other.pk])
+        self.assertEqual(Inquiry.objects.get().lines.get().bom_line, first)
+        self.agreement()
+        self.check()
+        self.assertEqual([line['bom_line'] for line in self.suggestion('order_shortage').payload['lines']], [other.pk])
+
+    def test_queued_inquiry_checks_live_demand_and_price(self):
+        _, line = self.shortage()
+        self.check()
+        payload = self.suggestion('inquiry').payload
+        line.quantity += 2
+        line.save()
+        with self.assertRaises(Conflict):
+            purchasing.start_inquiry(self.users['purchaser'], 'quantity', payload)
+        line.quantity -= 2
+        line.save()
+        self.agreement()
+        with self.assertRaises(Conflict):
+            purchasing.start_inquiry(self.users['purchaser'], 'price', payload)
+        self.assertFalse(Inquiry.objects.exists())
 
     def test_not_yet_at_the_latest_order_date(self):
         self.shortage(days=5)

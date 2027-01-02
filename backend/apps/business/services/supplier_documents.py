@@ -36,6 +36,7 @@ class Read:
     scanned: bool = False
     provider: str = ''
     skipped: list = field(default_factory=list)  # 没有当作明细的行
+    layout: dict = field(default_factory=dict)  # 仅复核同一份原件时复用，不跨文件套用
 
 
 def _text(value):
@@ -132,7 +133,9 @@ def _columns(source, columns, title, actor, *, supplement=False):
     if found:
         sheet, index, known = found
         required = (
-            {'order', 'quantity'} if 'amount' not in columns else {'order', 'date', 'quantity', 'unit_price', 'amount'}
+            {'order', 'date', 'quantity', 'unit_price', 'amount'}
+            if 'amount' in columns
+            else {'order', 'quantity', 'unit_price'}
         )
         missing = (required & columns.keys()) - known.keys()
         if not supplement or not missing or not ai.status()['ready']:
@@ -141,7 +144,7 @@ def _columns(source, columns, title, actor, *, supplement=False):
         header = source.sheets[sheet][index]
         occupied = {n for numbers in known.values() for n in numbers}
         unknown = [n for n, value in enumerate(header) if n not in occupied and layouts._cell(value)]
-        if 'amount' not in columns:
+        if 'unit_price' not in columns and 'amount' not in columns:
             # 仓库送货表不能将价格、金额等财务字段补认成采购号或数量。
             unknown = [
                 n
@@ -202,8 +205,11 @@ def _supplier(lines):
     return ''
 
 
-def _table(source, columns, title, actor, *, supplement=False):
-    sheet, index, mapping, by = _columns(source, columns, title, actor, supplement=supplement)
+def _table(source, columns, title, actor, *, supplement=False, layout=None):
+    if layout:
+        sheet, index, mapping, by = layout['sheet'], layout['index'], layout['mapping'], 'columns'
+    else:
+        sheet, index, mapping, by = _columns(source, columns, title, actor, supplement=supplement)
     table, copies = source.sheets[sheet], source.copies.get(sheet, ())
     header = [layouts._cell(value) for value in table[index]]
     where = {key: numbers[0] for key, numbers in mapping.items()}
@@ -253,13 +259,18 @@ def _table(source, columns, title, actor, *, supplement=False):
         'total': totals[-1] if totals else '',
     }
     if supplement:
+        if 'unit_price' in columns and 'amount' not in columns:
+            head['inquiry_label'] = _labelled(lines, '询价单编号|询价单号|询价编号')
+            head['inquiry_codes'] = sorted(set(re.findall(r'(?<![A-Z0-9])XJ[0-9]+(?![A-Z0-9])', text.upper())))
+            head['merged_price'] = any(col == price for _, col in copies)
         head['multiple_sheets'] = any(name != sheet and len(other) > 1 for name, other in source.sheets.items())
         head['multiple_totals'] = len(totals) > 1
         head['number'] = _labelled(lines, '送货单号|发货单号|出库单号')
         head['order'] = _labelled(lines, '采购单号|采购订单号|原PO号|PO号')
         head['date'] = _labelled(lines, '送货日期|发货日期|出库日期')
         head['order_column'] = 'order' in where
-    return Read(rows, head, by, provider=ai.status()['name'] if by == 'columns' else '', skipped=skipped)
+    layout = {'sheet': sheet, 'index': index, 'mapping': mapping} if by == 'columns' else {}
+    return Read(rows, head, by, provider=ai.status()['name'] if by == 'columns' else '', skipped=skipped, layout=layout)
 
 
 # ---- PDF 和照片 ----
@@ -287,11 +298,13 @@ def _document(source, rules, head_fields, line_fields, purpose, actor):
     return Read(rows, head, 'document', any(page.scanned for page in parts), ai.status()['document_name'])
 
 
-def read(upload, *, columns, title, rules, head_fields, line_fields, purpose, actor, limit, supplement=False):
+def read(
+    upload, *, columns, title, rules, head_fields, line_fields, purpose, actor, limit, supplement=False, layout=None
+):
     """columns: {字段: {label, names, hint}}，用于表格；head_fields/line_fields: {字段: 说明}，用于 PDF 和照片。"""
     source = sheets.read(upload)
     if source.kind == sheets.TABLE:
-        result = _table(source, columns, title, actor, supplement=supplement)
+        result = _table(source, columns, title, actor, supplement=supplement, layout=layout)
     else:
         wording = '\n'.join(f'{name}：{label}' for name, label in {**head_fields, **line_fields}.items())
         result = _document(source, f'{rules}\n字段说明：\n{wording}', head_fields, line_fields, purpose, actor)

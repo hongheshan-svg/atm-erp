@@ -127,7 +127,7 @@ def parse_lines(project, data):
     return result
 
 
-def create(actor, key, data):
+def create(actor, key, data, *, check=None):
     project_id = data.get('project') if isinstance(data, dict) else None
 
     def execute(user, project):
@@ -136,6 +136,8 @@ def create(actor, key, data):
         lines = parse_lines(project, data)
         title = text(data, 'title', maximum=150)
         groups = buy_kinds.split(user, data['lines'])
+        if check:
+            check(user, project, lines)
         created = []
         # 标准件、非标件由不同的采购员询价，两类都选了的拆成两张。
         for kind, rows in groups.items():
@@ -171,7 +173,7 @@ def inquiry_action(actor, key, operation, inquiry_id, data, roles, execute):
     return project_action(actor, key, operation, inquiry.project_id, {'inquiry': inquiry.pk, 'data': data}, roles, run)
 
 
-def quote(actor, key, inquiry_id, data):
+def quote(actor, key, inquiry_id, data, *, append_check=None):
     """登记（或替换）一家供应商的报价；lines 为空表示撤回这家的报价。"""
 
     def execute(user, inquiry):
@@ -198,8 +200,26 @@ def quote(actor, key, inquiry_id, data):
                 continue
             prices[line_id] = purchase_price(row.get('unit_price'))
         previous = list(InquiryQuote.objects.filter(inquiry=inquiry, supplier=supplier))
-        for old in previous:
-            old.soft_delete(user)
+        if append_check:
+            # 只允许收件规则在锁内复核后补空行。人工撤回、改价和条款差异一律不覆盖。
+            append_check(user, inquiry, supplier)
+            if (
+                InquiryQuote.all_objects.filter(inquiry=inquiry, supplier=supplier, is_deleted=True, line_id__in=prices)
+                .exclude(line_id__in=[old.line_id for old in previous])
+                .exists()
+            ):
+                raise Conflict('有报价曾被撤回，请采购核对原件。')
+            for old in previous:
+                if (old.lead_days, old.note) != (lead_days, note) or prices.get(
+                    old.line_id, old.unit_price
+                ) != old.unit_price:
+                    raise Conflict('与已登记的单价、交期或报价条款不同，请采购确认变更。')
+                prices.pop(old.line_id, None)
+            if not prices:
+                return {'id': inquiry.pk, 'added': 0}
+        else:
+            for old in previous:
+                old.soft_delete(user)
         for line_id, price in prices.items():
             save(
                 InquiryQuote(
@@ -212,15 +232,17 @@ def quote(actor, key, inquiry_id, data):
                 ),
                 user,
             )
-        return audit(
+        result = audit(
             user,
             'inquiry.quote',
             inquiry,
             supplier=supplier.pk,
             supplier_name=supplier.name,
             lines={str(key): price_text(value) for key, value in prices.items()},
-            replaced=bool(previous),
+            replaced=bool(previous) and not append_check,
+            **({'appended': True} if append_check else {}),
         )
+        return {**result, 'added': len(prices)} if append_check else result
 
     return inquiry_action(actor, key, 'inquiry.quote', inquiry_id, data, PURCHASERS, execute)
 

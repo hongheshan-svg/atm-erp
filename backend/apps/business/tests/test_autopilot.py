@@ -20,6 +20,7 @@ from apps.business.models import (
     HRRequest,
     InboxFile,
     Inquiry,
+    InquiryLine,
     InquiryQuote,
     Item,
     MailMessage,
@@ -38,7 +39,7 @@ from apps.core.tests.mail_server import FakeMail, configure_mail
 from .agent_fixtures import AgentFixtures
 from .support import force_status
 from .test_inbox import InboxFixtures
-from .test_layouts import RecognitionFixtures, book, pdf
+from .test_layouts import RecognitionFixtures, book, columns, pdf
 from .test_paper_reading import photo, ticket
 from .test_supplier_reply import row
 
@@ -361,6 +362,8 @@ class FileTests(RuleFixtures, InboxFixtures, TestCase):
         )
 
     def letter(self, name, subject='您好'):
+        self.supplier.email = 'a@b.example.com'
+        self.supplier.save()
         from django.core.files.storage import default_storage
 
         file = self.sheet()
@@ -423,6 +426,103 @@ class FileTests(RuleFixtures, InboxFixtures, TestCase):
         self.assertIn('对不准', details)
         self.assertEqual(set(InboxFile.objects.values_list('status', flat=True)), {'pending'})
 
+    def quote_folder(self):
+        folder = self.folder('quote', roles=['purchaser'])
+        self.rule('quote', 'purchaser')
+        return folder
+
+    def test_disjoint_and_overlapping_quotes_append_once_without_replacing(self):
+        folder = self.quote_folder()
+        other = Item.objects.create(code='A2', name='水泵', specification='X9', unit='台')
+        InquiryLine.objects.create(inquiry=self.inquiry, item=other, quantity=1)
+        self.put(folder, self.sheet(), role='purchaser')
+        self.run_rules()
+        first = InquiryQuote.objects.get()
+
+        def more(price):
+            return book(
+                [
+                    [f'供应商：{self.supplier.name}'],
+                    ['品名', '规格型号', '单位', '数量', '含税单价（元）'],
+                    ['气缸', 'SC50×100', '只', 4, price],
+                    ['水泵', 'X9', '台', 1, 77.125],
+                ]
+            )
+
+        self.put(folder, more(99), role='purchaser')
+        self.run_rules()
+        self.assertEqual(InquiryQuote.objects.get(), first)
+        self.put(folder, more(120.5), role='purchaser')
+        self.run_rules()
+        self.put(folder, self.sheet(header='含税单价'), role='purchaser')
+        self.run_rules()
+        self.run_rules()
+        self.assertEqual(InquiryQuote.all_objects.count(), 2)
+        self.assertEqual(InquiryQuote.objects.get(line__item=other).unit_price, Decimal('77.125'))
+        self.assertEqual(InquiryQuote.objects.get(line__item=self.item), first)
+        self.assertEqual(InboxFile.objects.filter(status='done').count(), 3)
+        self.assertEqual(InboxFile.objects.filter(status='pending').count(), 1)
+        self.assertFalse(PurchaseOrder.objects.exists())
+
+    def test_explicit_inquiry_number_and_late_ambiguity(self):
+        folder = self.quote_folder()
+        self.put(folder, self.sheet(), role='purchaser')
+        body = {'project': self.project.pk, 'title': '另一张', 'lines': [{'item': self.item.pk, 'quantity': '4'}]}
+        self.post('purchaser', 'inquiries/', body, status=201)
+        self.run_rules()
+        self.assertFalse(InquiryQuote.objects.exists())
+
+        def numbered(code):
+            return book(
+                [
+                    [f'供应商：{self.supplier.name}'],
+                    [f'询价单号：{code}'],
+                    ['品名', '规格型号', '单位', '数量', '含税单价'],
+                    ['气缸', 'SC50×100', '只', 4, 150],
+                ]
+            )
+
+        wrong = self.put(folder, numbered('XJ999999999'), role='purchaser')
+        self.assertEqual(wrong['status'], 'rejected')
+        self.put(folder, numbered(f'XJ{self.inquiry.pk:06d}'), role='purchaser')
+        self.run_rules()
+        self.assertEqual(InquiryQuote.objects.get().inquiry, self.inquiry)
+
+    def test_withdrawn_supplier_line_stays_withdrawn(self):
+        folder = self.quote_folder()
+        self.put(folder, self.sheet(), role='purchaser')
+        self.run_rules()
+        InquiryQuote.objects.get().soft_delete(self.users['purchaser'])
+        self.put(folder, self.sheet(header='含税单价'), role='purchaser')
+        self.run_rules()
+        self.assertFalse(InquiryQuote.objects.exists())
+        self.assertEqual(InboxFile.objects.filter(status='pending').count(), 1)
+
+    def test_quote_and_file_roll_back_together(self):
+        folder = self.quote_folder()
+        self.put(folder, self.sheet(), role='purchaser')
+        with patch('apps.business.services.inbox._conclude', side_effect=RuntimeError('interrupted')):
+            self.run_rules()
+        self.assertFalse(InquiryQuote.objects.exists())
+        self.assertEqual(InboxFile.objects.get().status, 'pending')
+
+    def test_quote_stops_when_operator_is_disabled_during_read(self):
+        from apps.business.services import quote_reading
+
+        folder = self.quote_folder()
+        self.put(folder, self.sheet(), role='purchaser')
+        original = quote_reading.incoming
+
+        def disable(*args, **kwargs):
+            read = original(*args, **kwargs)
+            AutoRule.objects.filter(name='quote').update(enabled=False)
+            return read
+
+        with patch.object(quote_reading, 'incoming', side_effect=disable):
+            self.run_rules()
+        self.assertFalse(InquiryQuote.objects.exists())
+        self.assertEqual(InboxFile.objects.get().status, 'pending')
+
     def test_second_quote_from_the_same_supplier_is_not_replaced(self):
         folder = self.folder('quote', roles=['purchaser'])
         self.rule('quote', 'purchaser')
@@ -431,6 +531,33 @@ class FileTests(RuleFixtures, InboxFixtures, TestCase):
         self.put(folder, self.sheet(price=99), role='purchaser')
         self.run_rules()
         self.assertEqual(InquiryQuote.objects.get().unit_price, Decimal('120.5'))
+
+
+class QuoteColumnTests(RuleFixtures, RecognitionFixtures, TestCase):
+    def test_new_price_heading_is_read_once_and_only_sends_the_unknown_heading(self):
+        item = Item.objects.create(code='AQ1', name='磁性气缸', specification='XY88', unit='只')
+        body = {'project': self.project.pk, 'title': '单价识别', 'lines': [{'item': item.pk, 'quantity': '3'}]}
+        self.post('purchaser', 'inquiries/', body, status=201)
+        folder = self.folder('quote', roles=['purchaser'])
+        self.rule('quote', 'purchaser')
+        self.answer = columns('表头', 1, unit_price=0)
+        self.put(
+            folder,
+            book(
+                [
+                    [f'供应商：{self.supplier.name}'],
+                    ['品名', '规格型号', '单位', '数量', '含税优惠供货价'],
+                    ['磁性气缸', 'XY88', '只', 3, 18.523],
+                ]
+            ),
+            role='purchaser',
+        )
+        self.run_rules()
+        self.assertEqual(len(self.ai.requests), 1)
+        self.assertIn('含税优惠供货价', self.sent())
+        self.assertNotIn('XY88', self.sent())
+        self.assertNotIn('18.523', self.sent())
+        self.assertEqual(InquiryQuote.objects.get().unit_price, Decimal('18.523'))
 
 
 class ClaimTests(RuleFixtures, RecognitionFixtures, TestCase):

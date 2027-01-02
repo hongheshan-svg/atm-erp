@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from django.utils import timezone
 
+from apps.core.api import Conflict
 from apps.core.permissions import PURCHASERS, projects_for
 
 from ...models import InquiryLine, Item, Project, PurchaseLine, PurchaseOrder
@@ -119,6 +120,47 @@ def _buyers(desk, projects, item_ids):
     return buyer
 
 
+def _open_requests(user, projects, items):
+    lines = InquiryLine.objects.filter(
+        inquiry__project_id__in=projects, inquiry__status='open', inquiry__is_deleted=False, item_id__in=items
+    )
+    return {
+        (line.inquiry.project_id, line.item_id, line.bom_line_id): inquiries.code(line.inquiry)
+        for line in buy_kinds.scope(user, lines, 'inquiry__').select_related('inquiry')
+    }
+
+
+def _asked(requests, project, row):
+    # 旧询价没有单元归属，按项目和物料保守拦截，交给采购核对。
+    key = project.pk, row['item']
+    return requests.get((*key, row['bom_line'])) or requests.get((*key, None))
+
+
+def _check_request(user, project, lines):
+    """项目锁内复核。排队期间可能已领退料、调价、换版或另有人先询价。"""
+    today = timezone.localdate()
+    items = {item.pk for item, _, _ in lines}
+    pending = _open_requests(user, [project.pk], items)
+    basis = _price_basis(items)
+    demand = {row['bom_line']: row for row in bom.demand(project)}
+    for item, line, quantity in lines:
+        row = demand.get(line.pk) if line else None
+        if (
+            project.status not in {'active', 'delivering'}
+            or not row
+            or row['item'] != item.pk
+            or not row['is_active']
+            or not row['order_by']
+            or row['order_by'] > today.isoformat()
+            or not row['required_date']
+            or row['required_date'] < (today - timedelta(days=STALE_DEMAND_DAYS)).isoformat()
+            or Decimal(row['shortage']) != quantity
+            or basis[item.pk] != NO_BASIS
+            or _asked(pending, project, row)
+        ):
+            raise Conflict('缺料、价格依据或在询情况已变化，请重新检查后再询价。')
+
+
 def _shortages(user, today, desk):
     due = []
     for entry in shortage_projects(user):
@@ -132,12 +174,7 @@ def _shortages(user, today, desk):
     }
     due = [(project, row) for project, row in due if buy_kinds.allowed(user, kinds[row['item']])]
     basis = _price_basis(set(kinds))
-    asked = {
-        (line.inquiry.project_id, line.item_id): inquiries.code(line.inquiry)
-        for line in InquiryLine.objects.filter(
-            inquiry__status='open', inquiry__is_deleted=False, item_id__in=[row['item'] for _, row in due]
-        ).select_related('inquiry')
-    }
+    asked = _open_requests(user, {project.pk for project, _ in due}, {row['item'] for _, row in due})
     buyer = _buyers(desk, {project.pk for project, _ in due}, set(basis))
     stale_cutoff = (today - timedelta(days=STALE_DEMAND_DAYS)).isoformat()
     orders, manual, unpriced = {}, {}, {}
@@ -146,11 +183,11 @@ def _shortages(user, today, desk):
         if row.get('required_date') and row['required_date'] < stale_cutoff:
             why = f'需求日期早于 {STALE_DEMAND_DAYS} 天前（历史或常备耗材缺口），请人工核对后再下单'
             manual.setdefault((project, kind), []).append((row, why))
-        elif found == NO_BASIS and (project.pk, row['item']) not in asked:
+        elif code := _asked(asked, project, row):
+            manual.setdefault((project, kind), []).append((row, f'已在询价单 {code} 里，等报价后定标'))
+        elif found == NO_BASIS:
             unpriced.setdefault((project, kind), []).append(row)
         elif isinstance(found, str):
-            code = asked.get((project.pk, row['item']))
-            found = f'{found}；已在询价单 {code} 里，等报价后定标' if code else found
             manual.setdefault((project, kind), []).append((row, found))
         else:
             orders.setdefault((project, found[0], kind), []).append((row, found[1], found[2]))
@@ -520,7 +557,7 @@ def restock(actor, key, payload):
 
 
 def start_inquiry(actor, key, payload):
-    result = inquiries.create(actor, key, {**payload, 'note': '采购助手按缺料生成'})
+    result = inquiries.create(actor, key, {**payload, 'note': '采购助手按缺料生成'}, check=_check_request)
     return {'detail': f'已建询价单 {result["code"]}，请选供应商询价，收到报价单后上传识别。'}
 
 

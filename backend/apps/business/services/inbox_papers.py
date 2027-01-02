@@ -63,12 +63,14 @@ def _contract(actor, upload):
 
 
 def _quote(actor, upload):
-    read = quote_reading.read_file(actor, upload)
+    read = quote_reading.incoming(actor, upload)
     if not any(row.get('unit_price') for row in read.rows):
         raise ValidationError({'file': '没有读到单价，请确认这是供应商报价单。'})
     name = read.head.get('supplier', '')
     supplier, inquiries = _supplier(name), quote_reading.open_inquiries(actor, read)
     if not inquiries:
+        if read.head.get('inquiry_code'):
+            raise ValidationError({'file': '指定询价单不可办理或物料不符，请核对询价单号。'})
         raise ValidationError(
             {'file': f'{name or "这份"}报价单里的物料没有对应的询价单，请先建询价单再点「重新处理」。'}
         )
@@ -79,6 +81,9 @@ def _quote(actor, upload):
         f'{who} 的报价，对应询价单「{inquiry.title}」（{total} 行里对上 {hits} 行）{others}',
         _link('/purchases', section='inquiries', inquiry=inquiry.pk, supplier=supplier and supplier.pk),
         data={
+            'quote_digest': quote_reading.fingerprint(read),
+            'quote_layout': read.layout,
+            'read_by': read.by,
             'inquiry': inquiry.pk,
             'supplier': supplier and supplier.pk,
             'only': len(inquiries) == 1,
