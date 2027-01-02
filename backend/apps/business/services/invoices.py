@@ -859,8 +859,11 @@ def link_waiting(user, supplier, month, purchases):
     """采购完成对账后，把这家供应商先到的、还没关联的发票挂到采购单；返回关联的张数。调用前须已锁定相关项目。"""
     from .monthly import confirmed_uninvoiced
 
-    rows = _unlinked_input().filter(partner_id=supplier).select_for_update(of=('self',))
-    if not rows.exists():
+    # exists() 会改写投影，导致 PostgreSQL 把锁扩到可空的分摊关联。直接按序锁定发票并复用结果。
+    rows = list(
+        _unlinked_input().filter(partner_id=supplier).select_for_update(of=('self',)).order_by('invoice_date', 'pk')
+    )
+    if not rows:
         return 0
     approved = confirmed_uninvoiced(supplier)
     limits = {
@@ -870,7 +873,7 @@ def link_waiting(user, supplier, month, purchases):
         return 0
     matcher = Matcher()
     matcher.prepare_inputs({supplier}, {supplier: approved})
-    return sum(bool(_auto_link(user, inv, matcher, limits=limits)) for inv in rows.order_by('invoice_date', 'pk'))
+    return sum(bool(_auto_link(user, inv, matcher, limits=limits)) for inv in rows)
 
 
 def link_invoices(actor, key, data, *, automatic=None):
