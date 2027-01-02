@@ -359,6 +359,16 @@ class DelayTests(RuleFixtures, AgentFixtures, TestCase):
         task.refresh_from_db()
         return task.due_date
 
+    def test_transferred_project_removes_old_managers_automation_access(self):
+        self.postpone(17)
+        self.run_rules()
+        row = self.get('manager', 'auto-records/')['results'][0]
+        self.project.members.remove(self.users['manager'])
+        type(self.project).objects.filter(pk=self.project.pk).update(manager=self.users['general_manager'])
+        self.assertEqual(self.get('manager', 'auto-records/')['results'], [])
+        self.post('manager', f'auto-records/{row["id"]}/apply/', status=404)
+        self.assertEqual(self.due(self.install), self.today(12))
+
     def test_late_material_proposes_dates_and_the_manager_applies_them(self):
         self.postpone(9)
         self.run_rules()

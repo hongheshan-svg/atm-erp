@@ -113,7 +113,7 @@ onBeforeUnmount(() => { generation++ })
       <h2 id="agent-heading">{{ data?.enabled || alerts.length ? '岗位助手' : '业务巡检' }}<template v-if="items.length">（{{ items.length }} 件要你处理）</template></h2>
       <div class="toolbar">
         <el-button size="small" :loading="reviewing" @click="review">存量巡检（只读）</el-button>
-        <el-button v-if="data?.enabled" size="small" :loading="checking" title="会执行已启用的自动办理" @click="check(false)">现在查一遍</el-button>
+        <el-button v-if="data?.enabled" size="small" :loading="checking" title="只执行本人名下已启用的自动办理，其他负责人的事项由后台定时检查" @click="check(false)">现在查一遍</el-button>
       </div>
     </header>
     <div v-if="data?.focus?.rows?.length" class="agent-note">

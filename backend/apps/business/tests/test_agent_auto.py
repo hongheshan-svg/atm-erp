@@ -446,6 +446,17 @@ class AutoTests(AgentFixtures, TestCase):
             self.run_auto(role, 'sales', enable=enable)
         return box.sent
 
+    def test_manual_check_cannot_mail_as_another_owner_or_consume_their_daily_run(self):
+        from apps.business.services.agents import runner
+
+        self.sale(manager='general_manager')
+        self.assertEqual(self.run_sales(), [])
+        self.assertEqual(AgentSuggestion.objects.get().owner, self.users['general_manager'])
+        with FakeMail() as box, self.captureOnCommitCallbacks(execute=True):
+            self.assertIsNotNone(runner.run('sales'))
+        self.assertEqual(len(box.sent), 1)
+        self.assertIsNone(runner.run('sales'))
+
     def test_customer_is_asked_for_missing_requirements_and_listed_questions(self):
         self.sale()
         self.sale(requirements='节拍 12 秒\n\n【要问客户的问题】\n- 产能按几班计算？\n- 请问付款要求有什么要求？')

@@ -5,7 +5,8 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.db.models import Count, Q
+from django.db.models import CharField, Count, Q, Value
+from django.db.models.functions import Cast, Concat
 from django.http import Http404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -13,9 +14,9 @@ from rest_framework.exceptions import ValidationError
 from apps.core import ai
 from apps.core.actions import perform
 from apps.core.api import Conflict
-from apps.core.permissions import ADMIN, ALL_ROLES, has_role, require_role
+from apps.core.permissions import ADMIN, ALL_ROLES, MANAGERS, has_role, projects_for, require_role
 
-from ...models import AutoRecord, AutoRule
+from ...models import AutoRecord, AutoRule, Project
 from ...serializers import ambiguous_people, person_name
 from ..common import audit, fields, identity, integer, save
 from ..procurement_rules import decimal_value
@@ -96,7 +97,14 @@ def _own(rows, user):
     if not user.is_active:
         return rows.none()
     allowed = [rule.name for rule in RULES.values() if has_role(user, rule.roles)]
-    return rows.filter(rule__in=allowed).filter(Q(actor=user) | Q(data__people__contains=[user.pk]))
+    own = rows.filter(rule__in=allowed).filter(Q(actor=user) | Q(data__people__contains=[user.pk]))
+    if has_role(user, MANAGERS):
+        # 兼容旧排程记录，按当时和现在都保留的稳定业务键复核项目范围。
+        visible = projects_for(user, Project.objects.all(), MANAGERS).order_by()
+        for rule, prefix in (('plan', 'plan:'), ('delay', 'replan:')):
+            keys = visible.annotate(record_key=Concat(Value(prefix), Cast('pk', CharField()))).values('record_key')
+            own = own.filter(~Q(rule=rule) | Q(key__in=keys))
+    return own
 
 
 def apply_record(actor, key, pk):

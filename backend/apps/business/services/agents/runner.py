@@ -17,6 +17,7 @@ from rest_framework.exceptions import APIException, PermissionDenied, Validation
 
 from apps.core.actions import perform
 from apps.core.api import Conflict
+from apps.core.models import AuditLog
 from apps.core.periods import mutation_lock
 from apps.core.permissions import ADMIN, has_role, require_role
 
@@ -145,9 +146,9 @@ def tried(agent, kind, key, payload):
     return done.count()
 
 
-def _plan(agent):
+def _plan(agent, requester=None):
     """挑出助手能办的事，办不了的写明原因留给负责人。返回提交后要办的建议，和每人名下要发出的建议。"""
-    ready, outgoing, sending = [], {}, 0
+    ready, outgoing, sending, deferred = [], {}, 0, False
     rows = (
         AgentSuggestion.objects.select_for_update(of=('self',))
         .filter(agent=agent.name, status='open')
@@ -159,6 +160,10 @@ def _plan(agent):
         if not row.payload or not (action or sends):
             continue
         if action and row.kind in agent.manual_apply:
+            continue
+        # 人工检查和打开工作台不能借用另一位负责人的身份触发发信、审批、记账。
+        if requester is not None and requester.pk != row.owner_id:
+            deferred = True
             continue
         if 'sending' in row.result:
             if outbox.interrupted(row):
@@ -184,7 +189,7 @@ def _plan(agent):
             continue
         row.result = {'blocked': problem}
         save(row, row.owner)
-    return ready, outgoing
+    return ready, outgoing, deferred
 
 
 def _act(agent, ids):
@@ -229,7 +234,7 @@ def _ran_today(setting, today):
     return AgentRun.objects.filter(agent=setting.name, day=today, created_at__gt=setting.updated_at)
 
 
-def run(name, *, force=False, today=None, wait=True, retry_failed=False):
+def run(name, *, force=False, today=None, wait=True, retry_failed=False, requester=None):
     """查一个助手。返回本次运行记录；停用、没有合适的负责人、今天已查过或别人正在查时返回 None。"""
     agent = AGENTS[name]
     today = today or timezone.localdate()
@@ -249,14 +254,22 @@ def run(name, *, force=False, today=None, wait=True, retry_failed=False):
             save(setting, default)
             audit(default, 'agent.owner', setting, agent=name, before=before, after=default.pk, automatic=True)
         ran = _ran_today(setting, today)
+        if not force and requester is None and setting.auto:
+            # 旧版本没有局部巡查标记，已完成的按完整运行保留，升级当天不重放。
+            partial_ids = list(
+                AuditLog.objects.filter(
+                    operation='agent.partial', detail__agent=name, detail__day=today.isoformat()
+                ).values_list('detail__run', flat=True)
+            )
+            ran = ran.exclude(pk__in=partial_ids)
         if not force and (ran.filter(error='') if retry_failed else ran).exists():
             return None
-        started, count, error = timezone.now(), 0, ''
+        started, count, error, deferred = timezone.now(), 0, '', False
         try:
             # 一个助手出错只撤销它自己的写入，不影响其他助手。
             with transaction.atomic():
                 count = _sync(agent, default, team_of(agent, users), today)
-                ready, outgoing = _plan(agent) if setting.auto else ([], {})
+                ready, outgoing, deferred = _plan(agent, requester) if setting.auto else ([], {}, False)
                 if ready:
                     transaction.on_commit(partial(_act, agent, ready))
                 for owner, ids in outgoing.items():
@@ -274,6 +287,8 @@ def run(name, *, force=False, today=None, wait=True, retry_failed=False):
             error=error,
         )
         save(record, default)
+        if deferred and not error:
+            audit(requester, 'agent.partial', record, agent=name, day=today.isoformat(), run=record.pk)
         return record
 
 
@@ -487,7 +502,7 @@ def check(actor, key, data):
             raise PermissionDenied('你没有负责中的岗位助手。')
 
     def execute(user):
-        records = [run(s.name, force=not auto, wait=not auto) for s in _visible(user)[0]]
+        records = [run(s.name, force=not auto, wait=not auto, requester=user) for s in _visible(user)[0]]
         return {'checked': sum(record is not None for record in records)}
 
     return perform(actor=actor, key=key, operation='agent.check', payload=data, authorize=authorize, execute=execute)
