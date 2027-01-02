@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { read, write } from '../api'
+import { download, read, write } from '../api'
 import { user } from '../session'
 import { money } from '../utils/money'
 import { message, requestKey } from '../utils/request'
@@ -12,12 +12,30 @@ const opened = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ saved: [] }>()
 const rows = ref<Row[]>([])
 const unmatched = ref<Row[]>([])
+const category = ref('')
+const search = ref('')
+const categories = computed(() => {
+  const counts = new Map<string, number>()
+  for (const row of unmatched.value) {
+    if (row.category) counts.set(row.category, (counts.get(row.category) || 0) + 1)
+  }
+  return [...counts]
+})
+watch(categories, list => {
+  if (!list.some(([label]) => label === category.value)) category.value = ''
+})
+const visible = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return unmatched.value.filter(row => (!category.value || row.category === category.value)
+    && (!q || [row.invoice_number, row.partner_name].some(value => String(value || '').toLowerCase().includes(q))))
+})
 const chosen = ref<number[]>([])
 const aiRows = ref<Row[]>([])
 const aiChosen = ref<number[]>([])
 const aiBusy = ref(false)
 const review = ref<Row[]>([])
 const progress = ref('')
+const finished = ref(false)
 const completed = new Set<number>()
 const sourceName = (row: Row) => row.source === 'ai' ? '模型' : row.source === 'learned' ? '历史经验' : '规则'
 const busy = ref(false)
@@ -37,8 +55,10 @@ watch([() => user.value?.id, () => user.value?.roles?.join(',')], () => {
 })
 watch(opened, async value => {
   const id = ++generation
+  category.value = search.value = ''
   if (!value) return
   aiBusy.value = false
+  finished.value = false
   completed.clear()
   review.value = []
   progress.value = ''
@@ -68,6 +88,17 @@ function toggleAll() {
   chosen.value = allChosen.value ? [] : rows.value.map(row => row.invoice)
 }
 
+async function exportReview() {
+  if (busy.value || aiBusy.value) return
+  const id = generation
+  busy.value = true
+  error.value = ''
+  try {
+    await download('/business/invoices/match/', '发票待核清单.xlsx', { file_format: 'xlsx' })
+  } catch (e) { if (id === generation) error.value = message(e) }
+  finally { if (id === generation) busy.value = false }
+}
+
 async function runAiMatch() {
   if (aiBusy.value || busy.value) return
   aiBusy.value = true
@@ -86,7 +117,8 @@ async function runAiMatch() {
       aiRows.value = [...aiRows.value.filter(r => completed.has(r.invoice)), ...extra]
       unmatched.value = [...done, ...(data.unmatched || [])]
       done.push(...((data.unmatched || []) as Row[]).filter(r => newlyDone.includes(r.invoice)))
-      progress.value = [meta.used ? (meta.name || '已调用模型') : '本批未取得模型结果',
+      const noCandidates = meta.submitted?.length === 0 && !meta.pending && !meta.error && meta.ready
+      progress.value = [meta.used ? (meta.name || '已调用模型') : noCandidates ? '没有可送模型的候选，请查看待核原因' : '本批未取得模型结果',
         '模型已分析 ' + completed.size + ' 张', '待送 ' + (meta.pending || 0) + ' 张', '待重试 ' + (meta.retry || 0) + ' 张',
         ...['规则', '历史经验', '模型'].map(label => label + '建议 ' + aiRows.value.filter(r => sourceName(r) === label).length + ' 张'),
       ].join(' · ')
@@ -94,6 +126,7 @@ async function runAiMatch() {
         error.value = meta.error || (meta.retry ? '部分发票未返回结果，请重试未完成项。' : '模型未就绪，请管理员检查 AI 配置。')
         break
       }
+      finished.value = meta.pending === 0
       if (!meta.pending || !newlyDone.length) break
     }
   } catch (e) {
@@ -183,9 +216,26 @@ async function submit() {
       <p v-for="r in review" :key="r.invoice">{{ r.invoice_date }} · {{ r.invoice_number }} · {{ r.partner_name }} · ¥ {{ money(r.amount) }} · {{ r.expense ? '费用记录 #' + r.expense : '旧备注标记，核实原凭证' }} {{ r.void ? ' · 发票已作废' : '' }} {{ r.also_linked ? ' · 同时有关联单据，请复核' : '' }}</p>
     </details>
     <p v-if="progress" role="status">{{ progress }}</p>
-    <details v-if="unmatched.length" class="match-rest">
-      <summary>另有 {{ unmatched.length }} 张待分析或人工核对（可点下方「AI 智能归属 / 拆单 / 转费用」研判，或在发票台账逐张点「关联单据」）</summary>
-      <p v-for="row in unmatched" :key="row.invoice">{{ row.invoice_number }} · {{ row.partner_name }} · ¥ {{ money(row.amount) }}<template v-if="row.reason">：{{ row.reason }}</template></p>
+    <details v-if="unmatched.length" class="match-rest" :open="!rows.length && !aiRows.length">
+      <summary>另有 {{ unmatched.length }} 张待分析或人工核对</summary>
+      <div class="review-tools">
+        <select v-model="category" aria-label="待核原因">
+          <option value="">全部原因（{{ unmatched.length }}）</option>
+          <option v-for="[label, n] of categories" :key="label" :value="label">{{ label }}（{{ n }}）</option>
+        </select>
+        <input v-model="search" type="search" placeholder="票号或往来单位" aria-label="搜索待核发票" />
+        <span>显示 {{ visible.length }} 张</span>
+        <el-button :disabled="busy || aiBusy" @click="exportReview">导出全部待核清单（Excel）</el-button>
+      </div>
+      <p class="muted">单票上限按现有台账逐张计算，不可累加。筛选只影响显示。导出按当前台账重新核对全部规则未匹配票，不含未确认的 AI 建议。</p>
+      <div class="review-list">
+        <article v-for="row in visible" :key="row.invoice">
+          <strong>{{ row.category || '待核对' }} · {{ row.invoice_number }}</strong> · {{ row.partner_name }} · ¥ {{ money(row.amount) }}
+          <p>{{ row.direction_label }} {{ row.invoice_date }}<template v-if="row.available != null"> · 候选 {{ row.orders }} 份 · 单票上限 ¥ {{ money(row.available) }} · 差额 ¥ {{ money(row.gap) }}</template></p>
+          <p v-if="row.reason">{{ row.reason }}</p>
+          <p v-if="row.action_hint && row.action_hint !== row.reason">{{ row.action_hint }}</p>
+        </article>
+      </div>
     </details>
     <div v-if="aiRows.length" class="match-rest">
       <h4>归属、跨单分摊与转费用建议（已选 {{ aiChosen.length }} / {{ aiRows.length }} 张）</h4>
@@ -209,7 +259,7 @@ async function submit() {
     </div>
     <template #footer>
       <el-button :disabled="busy || aiBusy" @click="opened = false">关闭</el-button>
-      <el-button v-if="unmatched.some(r => !completed.has(r.invoice))" type="warning" plain :loading="aiBusy" :disabled="busy" @click="runAiMatch">{{ progress ? '继续分析未完成项' : 'AI 智能归属 / 拆单 / 转费用' }}</el-button>
+      <el-button v-if="!finished && unmatched.some(r => !completed.has(r.invoice))" type="warning" plain :loading="aiBusy" :disabled="busy" @click="runAiMatch">{{ progress ? '继续分析未完成项' : 'AI 智能归属 / 拆单 / 转费用' }}</el-button>
       <el-button v-if="aiRows.length" type="success" :loading="aiBusy" :disabled="busy || !aiChosen.length" @click="submitAi">确认处理 {{ aiChosen.length }} 张</el-button>
       <el-button type="primary" :loading="busy" :disabled="aiBusy || !chosen.length" @click="submit">关联所选 {{ chosen.length }} 张</el-button>
     </template>
@@ -220,4 +270,9 @@ async function submit() {
 .match-all { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 8px; }
 .match-rest { margin-top: 12px; }
 .match-rest p { margin: 4px 0; }
+.review-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.review-tools input, .review-tools select { width: min(100%, 190px); }
+.review-list { max-height: 34vh; overflow: auto; }
+.review-list article { padding: 10px 0; border-top: 1px solid var(--brand-line); overflow-wrap: anywhere; }
+.review-list strong { color: var(--el-color-primary); }
 </style>

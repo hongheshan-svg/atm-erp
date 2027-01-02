@@ -164,6 +164,90 @@ class AISuiteTests(BusinessFixtures, TestCase):
             note=note,
         )
 
+    def test_invoice_gap_review_finance_only_export_preserves_identifiers_and_no_business_writes(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        self.active_project()
+        long_number = '00001234567890123456'
+        large = self._unlinked_output(long_number, '12000')
+        self._unlinked_output('CONFLICT', '100', 'PO-99999999')
+        self._unlinked_output('AMBIGUOUS', '100')
+        missing = Invoice.objects.create(
+            direction='input',
+            partner=self.supplier,
+            amount=Decimal('520'),
+            invoice_date=date.fromisoformat(TODAY),
+            invoice_number='MISSING',
+        )
+        with patch.object(ai, 'ask') as model:
+            path = 'invoices/match/'
+            self.get('warehouse', path, {'file_format': 'xlsx'}, status=403)
+            rows = self.get('finance', path)['unmatched']
+            report = {r['invoice_number']: r for r in rows}
+            self.assertEqual(report[long_number]['category'], '额度不足')
+            self.assertEqual(report[long_number]['available'], '10000.00')
+            self.assertEqual(report[long_number]['gap'], '2000.00')
+            self.assertEqual(report['MISSING']['category'], '缺少原单')
+            self.assertEqual(report['CONFLICT']['category'], '单号或范围待核')
+            self.assertEqual(report['AMBIGUOUS']['category'], '候选待复核')
+            res = self.clients['finance'].get('/api/business/' + path, {'file_format': 'xlsx'})
+            self.assertEqual(res.status_code, 200)
+            book = load_workbook(BytesIO(res.content), read_only=True)
+            data = list(book.active.values)
+            self.assertEqual(len(data), 5)
+            self.assertEqual(next(r for r in data if r[2] == long_number)[8], 2000)
+            book.close()
+            model.assert_not_called()
+        missing.refresh_from_db()
+        large.refresh_from_db()
+        self.assertIsNone(missing.purchase_id)
+        self.assertIsNone(large.sale_id)
+        self.assertFalse(CompanyExpense.objects.exists())
+
+    def test_review_distinguishes_monthly_hold_and_never_sends_impossible_sales_split(self):
+        self.active_project()
+        self._unlinked_output('TOO-LARGE', '12000')
+        order = self.purchase(self.project, '10', '100.00')
+        type(order).objects.filter(pk=order.pk).update(payment_term='month30')
+        Invoice.objects.create(
+            direction='input',
+            partner=self.supplier,
+            amount=Decimal('550'),
+            invoice_date=date.fromisoformat(TODAY),
+            invoice_number='MONTH',
+            note=order.code,
+        )
+        with patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}), patch.object(ai, 'ask') as model:
+            result = self.post('finance', 'invoices/ai-match/', {})
+            rows = {r['invoice_number']: r for r in result['unmatched']}
+            self.assertEqual(rows['MONTH']['category'], '待核对账或收货')
+            self.assertEqual(rows['MONTH']['gap'], '550.00')
+            self.assertIn('单份销售合同', rows['TOO-LARGE']['reason'])
+            self.assertEqual(result['ai']['submitted'], [])
+            model.assert_not_called()
+        Company.objects.filter(pk=1).update(locked_through=date.fromisoformat(TODAY))
+        self.assertEqual({r['category'] for r in self.get('finance', 'invoices/match/')['unmatched']}, {'已锁账'})
+
+    def test_locked_originals_are_not_selected_or_sent_and_chat_explains_the_hold(self):
+        from apps.business.services.chat import reconcile
+
+        self._unlinked_output('LOCK-EXACT', '10000', self.project.sale.code)
+        self.active_project()
+        self._unlinked_output('LOCK-AI', '3700')
+        Company.objects.filter(pk=1).update(locked_through=date.fromisoformat(TODAY))
+        with patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}), patch.object(ai, 'ask') as model:
+            self.assertFalse(self.get('finance', 'invoices/match/')['results'])
+            result = self.post('finance', 'invoices/ai-match/', {})
+            self.assertFalse(result['results'])
+            self.assertFalse(result['ai']['submitted'])
+            notice = reconcile.offer_invoices(self.users['finance'], result, use_ai=True)
+            self.assertIn('已锁账 2 张', notice)
+            self.assertIn('发票台账', notice)
+            model.assert_not_called()
+        self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+
     def test_invoice_rules_recheck_original_note_and_whole_selection_under_lock(self):
         from apps.business.services import invoices
 

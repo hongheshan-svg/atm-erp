@@ -221,6 +221,72 @@ class Matcher:
                     rest = re.sub(rf'(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9-])', ' ', rest, flags=re.I)
         return targets, rest
 
+    def diagnose(self, inv, kind, cutoff):
+        """以当前原账独立试算一张票的上限。不把其他预览当成已经占用的余额。"""
+        incoming = inv.direction == 'input'
+        candidates = self._candidates(inv.direction, inv.partner)
+        named, rest = self.references(inv)
+        scoped = [
+            row
+            for row in candidates
+            if (not inv.project_id or row['project'] == inv.project_id)
+            and (not incoming or not kind or row['kind'] == kind)
+            and (not named or row['id'] in named)
+        ]
+        # 进项可以跨 PO 分摊，销项只能归一份销售合同。
+        balances = [max(ZERO, row['remaining']) for row in scoped]
+        available = sum(balances, ZERO) if incoming else max(balances, default=ZERO)
+        gap = max(ZERO, inv.amount - available)
+
+        def result(label, action):
+            return {
+                'category': label,
+                'action_hint': action,
+                'available': f'{available:.2f}',
+                'gap': f'{gap:.2f}',
+                'orders': len(scoped),
+            }
+
+        if cutoff and inv.invoice_date <= cutoff:
+            return result('已锁账', '由财务核对所属期间及原凭证，勿重复登记。')
+        if not candidates:
+            return result(
+                '缺少原单',
+                '核对往来单位、历史采购和应付，查明是否为公司费用。'
+                if incoming
+                else '请销售核对客户、历史合同及签约状态。',
+            )
+        if (
+            REFERENCE.search(rest)
+            or not scoped
+            or (named and len(scoped) != len(named))
+            or any(r.get('unconfirmed_suffix') for r in scoped)
+        ):
+            return result(
+                '单号或范围待核',
+                '请采购核对原 PO、历史后缀、项目及采购类别。' if incoming else '请销售核对原合同号、客户和项目。',
+            )
+        if gap:
+            if incoming:
+                opened = sum((max(ZERO, r['open']) for r in scoped), ZERO)
+                if opened >= inv.amount:
+                    return result('待核对账或收货', '请采购核对月结复核、跨项目净收货和退货明细。')
+            if not available:
+                return result('没有剩余额度', '请财务先查原票、历史分摊及冲销，避免重复挂票。')
+            return result(
+                '额度不足',
+                '核对已收票、退货和缺失的历史采购单。'
+                if incoming
+                else '销项不能跨合同拼凑金额，请核对合同和历次开票。',
+            )
+        if incoming:
+            conflict = self._conflict(inv.partner, inv.note or '', inv.amount, inv.project_id, kind)
+        else:
+            conflict, _ = self._sale_reference(inv.partner, inv.note or '', inv.amount, inv.project_id, False)
+        if conflict:
+            return result('单号或范围待核', conflict)
+        return result('候选待复核', '核对同批其他发票是否占用额度，再结合原件及 AI 建议确认。')
+
     def reserve(self, direction, partner, parts):
         # 只改变当前分析的副本，避免同批建议重复使用同一笔未开票余额。
         if direction == 'input':

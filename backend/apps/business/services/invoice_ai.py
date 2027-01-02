@@ -230,6 +230,7 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
     learned_exp = ai_memory.recall_invoice_expense_partners()
     sales_by_partner, pos_by_partner = _partner_candidates(rows)
 
+    cutoff = invoices.locked_through()
     suggestions = []
     ai_queue = []
     unmatched = []
@@ -246,6 +247,9 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
             'amount': f'{inv.amount:.2f}',
             'note': inv.note,
         }
+        if cutoff and inv.invoice_date <= cutoff:
+            unmatched.append({**base, 'state': 'review', 'reason': '发票日期已锁账，请核对所属期间。'})
+            continue
         # 1. 现有确定性规则优先
         rule_hit = matcher.suggest(
             inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)
@@ -331,10 +335,23 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
                 )
                 continue
 
-        # 3. 进项多单贪心近似组合（同一供应商在办未收票总额足够时交给 AI 或提示）
+        # 销项只能归一份合同，几份不足的合同不能拼成足额候选。
+        if inv.direction == 'output' and cands:
+            cands = [c for c in cands if c['remaining'] >= inv.amount]
+            if not cands:
+                unmatched.append(
+                    {**base, 'reason': '没有单份销售合同的可开票余额足够，请核对合同及历史开票。', 'state': 'review'}
+                )
+                continue
         total_cand_rem = sum((c['remaining'] for c in cands), ZERO)
         if cands and total_cand_rem >= inv.amount:
-            ai_queue.append((inv, base, _rank_candidates(inv, cands)))
+            shortlist = _rank_candidates(inv, cands)
+            if sum(c['remaining'] for c in shortlist) < inv.amount:
+                unmatched.append(
+                    {**base, 'reason': '优先核对的 15 张采购单额度不足，请财务核对完整清单。', 'state': 'review'}
+                )
+                continue
+            ai_queue.append((inv, base, shortlist))
         elif inv.direction == 'input' and not cands and scope is None:
             ai_queue.append((inv, base, []))
         else:
@@ -378,7 +395,12 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
                 purpose='invoice-match',
             )
             current_reader(actor)
-            if not answers or not isinstance(answers[0], dict) or not isinstance(answers[0].get('results'), list):
+            if (
+                not isinstance(answers, list)
+                or len(answers) != 1
+                or not isinstance(answers[0], dict)
+                or not isinstance(answers[0].get('results'), list)
+            ):
                 raise ai.AIError('未收到有效发票分析结果，请重试本批。')
             ai_used = True
             ai_map, duplicates = {}, set()
@@ -435,6 +457,8 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
             actor, invoice_map[row['invoice']], row, candidates=(sales_by_partner, pos_by_partner)
         )
     invoices.allocation_labels(suggestions)
+    if scope is None:
+        invoices.diagnose_unmatched(rows, unmatched, cutoff)
     return {
         'total_unlinked': len(rows),
         'ai': {

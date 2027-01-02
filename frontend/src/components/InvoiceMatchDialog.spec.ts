@@ -1,10 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import InvoiceMatchDialog from './InvoiceMatchDialog.vue'
-import { read, write } from '../api'
+import { download, read, write } from '../api'
 import { user } from '../session'
 
-vi.mock('../api', () => ({ read: vi.fn(), write: vi.fn() }))
+vi.mock('../api', () => ({ download: vi.fn(), read: vi.fn(), write: vi.fn() }))
 
 const results = [
   { invoice: 1, direction: 'output', direction_label: '销项开票', invoice_number: 'A1', amount: '100', target: 8, target_code: 'SO8', entry: 5, basis: '金额一致' },
@@ -76,5 +76,43 @@ it('切换财务账号时关闭历史发票预览并丢弃已返回的明细', a
   await flushPromises()
   expect(wrapper.emitted('update:modelValue')).toContainEqual([false])
   expect(wrapper.text()).not.toContain('PAST-7')
+  wrapper.unmount()
+})
+
+it('按原因和往来单位筛选待核票，导出时由服务端重查全表', async () => {
+  vi.mocked(read).mockResolvedValue({ results: [], unmatched: [
+    { ...results[0], category: '额度不足', partner_name: '甲公司', orders: 1, available: '60.00', gap: '40.00', action_hint: '请核对原合同' },
+    { ...results[1], category: '缺少原单', partner_name: '乙公司', orders: 0, available: '0.00', gap: '50.00' },
+  ] })
+  const wrapper = mount()
+  await flushPromises()
+  expect(wrapper.text()).toContain('额度不足（1）')
+  await wrapper.get('[aria-label="待核原因"]').setValue('额度不足')
+  expect(wrapper.text()).toContain('请核对原合同')
+  expect(wrapper.text()).toContain('40.00')
+  expect(wrapper.text()).not.toContain('乙公司')
+  const keyword = wrapper.get('[aria-label="搜索待核发票"]')
+  await keyword.setValue('乙公司')
+  expect(wrapper.text()).toContain('显示 0 张')
+  await wrapper.get('[aria-label="待核原因"]').setValue('')
+  expect(wrapper.text()).toContain('乙公司')
+  expect(wrapper.text()).not.toContain('甲公司')
+  await wrapper.findAll('button').find(b => b.text().includes('导出全部待核'))!.trigger('click')
+  await flushPromises()
+  expect(download).toHaveBeenCalledWith('/business/invoices/match/', '发票待核清单.xlsx', { file_format: 'xlsx' })
+  expect(write).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('没有可交给模型的发票时解释原因，不要求财务重复分析', async () => {
+  const unmatched = [{ invoice: 9, category: '已锁账', invoice_number: 'LOCK', amount: '1' }]
+  vi.mocked(read).mockResolvedValue({ results: [], unmatched })
+  vi.mocked(write).mockResolvedValue({ results: [], unmatched, ai: { submitted: [], ready: true, pending: 0, retry: 0 } })
+  const wrapper = mount()
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text().includes('AI 智能归属'))!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('没有可送模型的候选')
+  expect(wrapper.text()).not.toContain('继续分析未完成项')
   wrapper.unmount()
 })

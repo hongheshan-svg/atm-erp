@@ -760,11 +760,73 @@ def allocation_labels(facts):
             ]
 
 
+def locked_through():
+    from apps.core.models import Company
+
+    return Company.objects.filter(pk=1).values_list('locked_through', flat=True).first()
+
+
+def diagnose_unmatched(rows, unmatched, cutoff):
+    if not unmatched:
+        return
+    by_id = {r['invoice']: r for r in unmatched}
+    pending = [inv for inv in rows if inv.pk in by_id]
+    matcher = Matcher()
+    matcher.prepare_inputs({inv.partner_id for inv in pending if inv.direction == 'input'})
+    for inv in pending:
+        by_id[inv.pk].update(matcher.diagnose(inv, _kind(inv), cutoff))
+
+
+def review_sheet(user, file_format):
+    """重新计算，不采用浏览器传入的票号、金额或模型回复。"""
+    rows = match_suggestions(user)['unmatched']
+    return tabular.document(
+        'invoice-review',
+        [
+            '方向',
+            '开票日期',
+            '发票号码',
+            '往来单位',
+            '含税金额',
+            '待核原因',
+            '候选单据数',
+            '单票可用上限',
+            '差额',
+            '处理建议',
+            '匹配说明',
+        ],
+        [
+            [
+                r[k]
+                for k in (
+                    'direction_label',
+                    'invoice_date',
+                    'invoice_number',
+                    'partner_name',
+                    'amount',
+                    'category',
+                    'orders',
+                    'available',
+                    'gap',
+                    'action_hint',
+                    'reason',
+                )
+            ]
+            for r in rows
+        ],
+        file_format,
+        numeric={4, 6, 7, 8},
+        text_columns=('C',),
+        sheet_name='发票待核清单',
+    )
+
+
 def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
     rows = waiting if waiting is not None else waiting_rows()
+    cutoff = locked_through()
     matcher.prepare_inputs({row.partner_id for row in rows if row.direction == 'input'}, checked)
     for inv in rows:
         row = {
@@ -776,6 +838,9 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
             'partner_name': inv.partner.name,
             'amount': f'{inv.amount:.2f}',
         }
+        if cutoff and inv.invoice_date <= cutoff:
+            unmatched.append({**row, 'reason': '发票日期已锁账，请核对所属期间。'})
+            continue
         found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
         if found:
             results.append({**row, **found, 'preview': invoice_evidence(inv, found)})
@@ -787,6 +852,7 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
     allocation_labels(results)
     if not include_review:
         return {'results': results, 'unmatched': unmatched}
+    diagnose_unmatched(rows, unmatched, cutoff)
     sources = expense_sources()
     converted = Invoice.objects.filter(Q(pk__in=sources) | Q(note__contains='[已转公司费用')).select_related('partner')
     converted = converted.prefetch_related('allocations')

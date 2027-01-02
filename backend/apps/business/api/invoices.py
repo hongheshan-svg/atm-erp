@@ -41,6 +41,8 @@ class InvoiceMatchView(PermissionMixin, APIView):
     write_roles = FINANCE
 
     def get(self, request):
+        if fmt := request.query_params.get('file_format'):
+            return invoices.review_sheet(request.user, fmt)
         return Response(invoices.match_suggestions(request.user))
 
     def post(self, request):

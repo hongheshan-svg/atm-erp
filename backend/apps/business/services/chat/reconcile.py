@@ -585,7 +585,13 @@ def offer_invoices(user, report, *, use_ai=False, completed=(), scheduled=None):
     if len(proposals) > len(visible):
         notices.append(f'另有 {len(proposals) - len(visible)} 张不在确认范围，请到发票台账查看。')
     if report['unmatched']:
+        from collections import Counter
+
+        counts = Counter(row.get('category') for row in report['unmatched'] if row.get('category'))
         notices.append(f'{len(report["unmatched"])} 张尚未匹配，暂不关联。')
+        if counts:
+            notices.append(' · '.join(f'{label} {n} 张' for label, n in counts.most_common()))
+            notices.append('在发票台账点「自动匹配」可查看待核原因、单票差额和处理建议。')
     if use_ai and (meta['error'] or meta['retry'] or not meta['ready']):
         notices.append('模型未就绪或有结果缺失，请到发票台账重试。')
     more = not scheduled and bool(
