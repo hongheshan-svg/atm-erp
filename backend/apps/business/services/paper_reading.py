@@ -1,6 +1,7 @@
 """送货单和报销票据：AI 抄录照片或 PDF，程序对采购单、查重复，结果只用来预填收货和报销表单，由人核对后提交。"""
 
 import re
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from django.core import signing
@@ -133,6 +134,7 @@ def read_numbers(actor, tokens):
     if not isinstance(tokens, list) or len(tokens) > 50:
         raise ValidationError({'ticket_tokens': '票据识别结果无效，请重新识别。'})
     numbers, total, clean = set(), Decimal(0), True
+    items = []
     for token in tokens:
         try:
             signed = signing.loads(str(token), salt='expense-ticket', max_age=2 * 86400)
@@ -142,12 +144,25 @@ def read_numbers(actor, tokens):
             raise ValidationError({'ticket_tokens': '这份票据不是你识别的，请重新识别。'})
         # 同一张票交两次不能把票面合计算成两倍。
         clean = clean and signed.get('clean', False) and not numbers & set(signed['numbers'])
-        total += Decimal(signed.get('total', '0'))
-        numbers |= set(signed['numbers'])
-    return {'ticket_numbers': sorted(numbers), 'ticket_total': total, 'ticket_clean': clean}
+        if 'items' in signed:
+            for item in signed['items']:
+                if item['number'] and item['number'] in numbers:
+                    continue
+                total += Decimal(item['amount'] or '0')
+                if item['number']:
+                    items.append(item)
+        else:
+            # 升级前签发的预览仍能提交，缺少逐票和原件依据时交人工审核。
+            clean = False
+            if not numbers.intersection(signed['numbers']):
+                total += Decimal(signed.get('total', '0'))
+        numbers.update(signed['numbers'])
+    if total >= Decimal('10000000000000000'):
+        raise ValidationError({'ticket_tokens': '票面合计超出支持范围，请核对原件。'})
+    return {'ticket_numbers': sorted(numbers), 'ticket_total': total, 'ticket_clean': clean, 'ticket_items': items}
 
 
-def used_tickets(numbers, exclude=None):
+def used_tickets(numbers, *, viewer, exclude=None):
     """{发票号码: 报销单号}：这些发票在其他未取消的报销单里出现过。"""
     if not numbers:
         return {}
@@ -155,36 +170,52 @@ def used_tickets(numbers, exclude=None):
     for number in numbers:
         wanted |= Q(detail__contains=number)
     claims = ExpenseClaim.objects.filter(wanted).exclude(status=ExpenseClaim.Status.CANCELLED)
+    from .expenses import visible_claims
+
+    matches = list(claims.exclude(pk=exclude).order_by('pk').values_list('pk', 'code', 'ticket_numbers', 'detail'))
+    if not matches:
+        return {}
+    visible = set(visible_claims(viewer).filter(pk__in=[row[0] for row in matches]).values_list('pk', flat=True))
     found = {}
-    for code, stored, detail in (
-        claims.exclude(pk=exclude).order_by('pk').values_list('code', 'ticket_numbers', 'detail')
-    ):
+    for pk, code, stored, detail in matches:
         for number in claim_numbers(stored, detail) & set(numbers):
-            found.setdefault(number, code)
+            if pk in visible:
+                found[number] = code
+            else:
+                found.setdefault(number, '（无权查看单号）')
     return found
 
 
 def read_tickets(actor, upload):
     require_role(actor, ALL_ROLES)
-    parts, answers = ai_documents._ask(
-        _source(upload), TICKET_RULES, TICKET_SCHEMA, actor=actor, purpose='expense-ticket'
-    )
+    source = _source(upload)
+    parts, answers = ai_documents._ask(source, TICKET_RULES, TICKET_SCHEMA, actor=actor, purpose='expense-ticket')
     own = _key(Company.objects.values_list('tax_id', flat=True).filter(pk=1).first())
-    today, tickets, seen = timezone.localdate().isoformat(), [], set()
+    today, tickets, seen = timezone.localdate().isoformat(), [], {}
     for page, answer in zip(parts, answers, strict=True):
         for row in answer['tickets']:
             row = {name: str(value).strip() for name, value in row.items()}
             amount, words = _decimal(row['amount']), ai_documents.capital_amount(row['amount_words'])
             if amount is None and not row['number'] and '?' not in row['amount']:
                 continue
-            number = re.sub(r'\D', '', row['number']) if '?' not in row['number'] else ''
-            if number and number in seen:
-                continue
-            seen.add(number)
+            if amount is not None and amount.copy_abs() >= Decimal('10000000000000000'):
+                amount = None
+            number = re.sub(r'\D', '', row['number']) if '?' not in row['number'] and '？' not in row['number'] else ''
             day, warnings = _date(row['date'])[:10], []
-            if not re.fullmatch(r'\d{4}-\d\d-\d\d', day):
+            try:
+                day = date.fromisoformat(day).isoformat()
+            except ValueError:
                 day = ''
-            doubt = ai_documents._doubt(page, [row['number'], row['amount']])
+            if number and number in seen:
+                first = seen[number]
+                if (first['date'], first['amount'], first['seller']) != (
+                    day,
+                    f'{amount:.2f}' if amount else '',
+                    row['seller'][:100],
+                ):
+                    first['warnings'].append('同一票号的日期、金额或销售方不一致，只计一次，请核对原件')
+                continue
+            doubt = ai_documents._doubt(page, [row['number'], row['amount'], row['buyer_tax_id']])
             if doubt:
                 warnings.append(doubt)
             if amount is None or amount <= 0:
@@ -192,6 +223,8 @@ def read_tickets(actor, upload):
                 warnings.append('没有读出金额，请按原件填写')
             elif words is not None and words != amount:
                 warnings.append(f'大写金额是 {words:.2f}，小写是 {amount:.2f}')
+            elif amount != amount.quantize(Decimal('0.01')):
+                warnings.append('票面金额超过两位小数，请按原件核对')
             if not day:
                 warnings.append('没有读出日期')
             elif day > today:
@@ -212,20 +245,27 @@ def read_tickets(actor, upload):
                     'warnings': warnings,
                 }
             )
+            if number:
+                seen[number] = tickets[-1]
     if not tickets:
         raise ValidationError({'file': '没有在文件里找到票据，请拍清楚后重试，或直接手工填写。'})
-    used = used_tickets({ticket['number'] for ticket in tickets if len(ticket['number']) >= 8})
+    used = used_tickets({ticket['number'] for ticket in tickets if len(ticket['number']) >= 8}, viewer=actor)
     for ticket in tickets:
         if ticket['number'] in used:
             ticket['duplicate'] = used[ticket['number']]
             ticket['warnings'].append(f'这张发票已在报销单 {used[ticket["number"]]} 里报过')
-    numbers = [ticket['number'] for ticket in tickets if 8 <= len(ticket['number']) <= 20]
+    # 网页已排除曾经报过的票，签名中的号码和金额也只包含实际报销部分。
+    included = [ticket for ticket in tickets if not ticket.get('duplicate')]
+    numbers = [ticket['number'] for ticket in included if 8 <= len(ticket['number']) <= 20]
     clean = len(numbers) == len(tickets) and all(
         ticket['own'] and ticket['amount'] and not ticket['scanned'] and not ticket['warnings'] for ticket in tickets
     )
-    total = sum((Decimal(ticket['amount'] or 0) for ticket in tickets), Decimal(0))
-    signed = {'user': actor.pk, 'numbers': numbers, 'total': str(total), 'clean': clean}
-    token = signing.dumps(signed, salt='expense-ticket') if numbers else ''
+    digest = source.sha
+    items = [
+        {**{k: ticket[k] for k in ('number', 'amount', 'date', 'seller')}, 'sha256': digest} for ticket in included
+    ]
+    signed = {'user': actor.pk, 'numbers': numbers, 'items': items, 'clean': clean}
+    token = signing.dumps(signed, salt='expense-ticket', compress=True) if numbers else ''
     return {'tickets': tickets, 'token': token}
 
 

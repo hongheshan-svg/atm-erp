@@ -49,6 +49,16 @@ const aiChosen = ref<number[]>([])
 const aiBusy = ref(false)
 const review = ref<Row[]>([])
 const claimReview = ref<Row[]>([])
+const claimIssues = ref<Row[]>([])
+const claimGroups = computed(() => {
+  const groups = new Map<string, Row[]>()
+  for (const row of claimReview.value) {
+    const items = groups.get(row.claim) || []
+    items.push(row)
+    groups.set(row.claim, items)
+  }
+  return [...groups].map(([code, items]) => ({ code, items, head: items[0]! }))
+})
 const conflicts = computed(() => claimReview.value.filter(row => row.conflict).length)
 const progress = ref('')
 const finished = ref(false)
@@ -64,7 +74,7 @@ const allChosen = computed(() => !!rows.value.length && chosen.value.length === 
 watch([() => user.value?.id, () => user.value?.roles?.join(',')], () => {
   generation++
   opened.value = false
-  rows.value = aiRows.value = unmatched.value = review.value = claimReview.value = []
+  rows.value = aiRows.value = unmatched.value = review.value = claimReview.value = claimIssues.value = []
   chosen.value = aiChosen.value = []
   progress.value = error.value = ''
   completed.clear()
@@ -77,7 +87,7 @@ watch(opened, async value => {
   finished.value = false
   completed.clear()
   review.value = []
-  claimReview.value = []
+  claimReview.value = claimIssues.value = []
   progress.value = ''
   rows.value = []
   unmatched.value = []
@@ -93,6 +103,7 @@ watch(opened, async value => {
     if (id !== generation) return
     review.value = data.expense_review || []
     claimReview.value = data.claim_review || []
+    claimIssues.value = data.claim_issues || []
     rows.value = data.results || []
     unmatched.value = data.unmatched || []
     chosen.value = rows.value.map(row => row.invoice)
@@ -234,13 +245,27 @@ async function submit() {
         </el-table-column>
       </BusinessTable>
     </template>
+    <details v-if="claimIssues.length" open class="match-rest">
+      <summary>报销票据待核 · {{ claimIssues.length }} 张报销单</summary>
+      <p class="muted">同一张报销单的原票须全部核对通过。补齐进项台账后重新打开即可复核，无需重新报销。</p>
+      <div class="review-list">
+        <article v-for="issue in claimIssues" :key="issue.claim">
+          <strong>{{ issue.claim }}</strong> · 共 {{ issue.count }} 张票 · {{ issue.reason }}
+          <p v-if="issue.missing?.length">缺少 {{ issue.missing.length }} 张 · {{ issue.missing.join('、') }}</p>
+        </article>
+      </div>
+    </details>
     <details v-if="claimReview.length" class="match-rest" :open="conflicts > 0">
       <summary>已核付报销 · {{ claimReview.length }} 张（只读）<strong v-if="conflicts"> · {{ conflicts }} 张还有其他入账依据，请复核</strong></summary>
-      <p class="muted">完整票号、日期和金额与已核付的单张电子票一致，沿用已有费用，不再转费用或自动归入采购。撤销核付后按最新状态重新核对。</p>
+      <p class="muted">已按票号、开票日期和金额逐张核对。整组沿用已有费用，撤销核付后重新核对。</p>
       <div class="review-list">
-        <article v-for="row in claimReview" :key="row.invoice">
-          <strong>{{ row.invoice_number }}</strong> · {{ row.partner_name }} · ¥ {{ money(row.amount) }}
-          <p>报销单 {{ row.claim }} · {{ row.project_cost ? '项目费用' : '公司费用' }}<b v-if="row.conflict"> · 另有采购或费用记录，请核对原始凭证</b></p>
+        <article v-for="group in claimGroups" :key="group.code">
+          <strong>报销单 {{ group.code }} · {{ group.head.project_cost ? '项目费用' : '公司费用' }}</strong>
+          · {{ group.items.length }} 张 · 核付 ¥ {{ money(group.head.claim_amount ?? group.head.amount) }}
+          <p v-for="row in group.items" :key="row.invoice">
+            {{ row.invoice_number }} · {{ row.invoice_date }} · {{ row.partner_name }} · ¥ {{ money(row.amount) }}
+            <b v-if="row.conflict"> · 另有采购或费用记录，请核对原始凭证</b>
+          </p>
         </article>
       </div>
     </details>

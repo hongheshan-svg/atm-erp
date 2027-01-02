@@ -34,13 +34,15 @@ def problem(setting, claim, options):
         return '票据要人核对：不是带文字的电子发票、抬头税号对不上或有疑点'
     if claim.amount > claim.ticket_total:
         return f'报销 {claim.amount:.2f} 元，超过票面合计 {claim.ticket_total:.2f} 元'
-    used = paper_reading.used_tickets(paper_reading.claim_numbers(claim.ticket_numbers, claim.detail), exclude=claim.pk)
+    used = paper_reading.used_tickets(
+        paper_reading.claim_numbers(claim.ticket_numbers, claim.detail), viewer=setting.actor, exclude=claim.pk
+    )
     if used:
         return f'发票在 {"、".join(sorted(set(used.values())))} 里报过'
     if invoice_claims.posted(invoice_claims.numbers(claim)):
         return '原票已有入账依据，请财务核对，避免重复记账'
-    if not claim.documents.exists():
-        return '没有上传发票附件'
+    if evidence_problem := invoice_claims.automatic_problem(claim):
+        return evidence_problem
     limit, monthly = Decimal(options['claim_limit']), Decimal(options['month_limit'])
     if claim.amount > limit:
         return f'金额超过单张限额 {limit:.2f} 元'
@@ -103,7 +105,7 @@ RULE = Rule(
     name='claim',
     label='小额报销自动通过',
     brief='限额以内、票据齐全的电子发票报销，自动通过审核',
-    about='用“拍票识别”读取的电子发票，抬头税号是本公司、每张都有号码、没有报过、报销额不超过票面合计，并且在限额以内的自动通过审核，付款仍由财务办。照片、扫描件和没有号码的票要人审。系统不能到税务局查验真伪。要先在公司资料里填好税号。',
+    about='用“拍票识别”读取的电子发票，抬头税号是本公司、每张都有号码、没有报过、报销额不超过票面合计，每份识别原件已上传、现有进项票逐张相符，并且在限额以内的自动通过审核，付款仍由财务办。照片、扫描件和没有号码的票要人审。系统不能到税务局查验真伪。要先在公司资料里填好税号。',
     actor_label='以谁的名义审核',
     roles=frozenset(BUSINESS_CLAIM_APPROVERS),
     run=run,

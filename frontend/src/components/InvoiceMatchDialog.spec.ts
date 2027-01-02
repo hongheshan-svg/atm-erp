@@ -81,6 +81,21 @@ it('已核付原件只读复用，有历史冲突时展开提醒且不提供二�
   expect(write).not.toHaveBeenCalled()
 })
 
+it('合报逐票核对，缺票展示完整号码，已核付合计只显示一次', async () => {
+  vi.mocked(read).mockResolvedValue({ results: [], unmatched: [], claim_review: [
+    { invoice: 10, invoice_number: '00000000000000000010', invoice_date: '2026-01-01', claim: 'BX-10', claim_amount: '50.50', amount: '20.00' },
+    { invoice: 11, invoice_number: '00000000000000000011', invoice_date: '2026-01-03', claim: 'BX-10', claim_amount: '50.50', amount: '30.50' },
+  ], claim_issues: [{ claim: 'BX-11', count: 2, missing: ['00000000000000000002'], reason: '进项台账尚未收齐整组发票' }] })
+  const wrapper = mount()
+  await flushPromises()
+  const cards = wrapper.findAll('article')
+  expect(cards).toHaveLength(2)
+  expect(cards[0]!.text()).toContain('缺少 1 张 · 00000000000000000002')
+  expect(cards[1]!.text()).toContain('2 张 · 核付 ¥ 50.50')
+  expect(cards[1]!.text()).toContain('2026-01-03')
+  expect(write).not.toHaveBeenCalled()
+})
+
 it('切换财务账号时关闭历史发票预览并丢弃已返回的明细', async () => {
   user.value = { id: 1, roles: ['finance'] }
   vi.mocked(read).mockResolvedValue({ results, unmatched: [{ invoice: 7, invoice_number: 'PAST-7', amount: '100' }], claim_review: [{ invoice: 99, claim: 'BX-99', amount: '25' }] })

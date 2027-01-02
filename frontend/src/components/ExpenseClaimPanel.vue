@@ -158,6 +158,10 @@ async function readFiles(files: File[]) {
   }
   reading.value = ''
   if (!tickets.length) { error.value = failed.join('；'); return }
+  if (tickets.every(ticket => ticket.duplicate)) {
+    error.value = ['这些票据均已有报销记录，请核对原单。', ...failed].join('；')
+    return
+  }
   const { initial, warnings } = claimFromTickets(tickets)
   const notes = [...warnings, ...failed]
   openCreate(initial, files, tokens)
@@ -349,7 +353,6 @@ function closeCommand() {
 async function onSaved(result?: Row) {
   const files = ticketFiles
   ticketFiles = []
-  if (files.length) void finish()
   ElMessage.success('报销单状态已更新。')
   emit('changed')
   const failed: string[] = []
@@ -362,6 +365,7 @@ async function onSaved(result?: Row) {
       await write('/business/documents/', body, requestKey())
     } catch (e) { failed.push(`${file.name}：${message(e)}`) }
   }
+  if (result?.id && files.length && !failed.length) await finish()
   await load()
   if (failed.length) error.value = `报销单已提交，但有附件没有存上，请点“附件”补传：${failed.join('；')}`
 }

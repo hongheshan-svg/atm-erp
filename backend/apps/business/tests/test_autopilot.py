@@ -588,12 +588,17 @@ class ClaimTests(RuleFixtures, RecognitionFixtures, TestCase):
     def setUp(self):
         super().setUp()
         Company.objects.filter(pk=1).update(tax_id=self.TAX)
+        self.originals = {}
 
     def token(self, *, file=None, **values):
         self.answer = {'tickets': [ticket(buyer_tax_id=self.TAX, **{'number': self.NUMBER, **values})]}
         number, amount = values.get('number', self.NUMBER), values.get('amount', '39.50')
         file = file or self.pdf(number, amount)
-        return self.upload('expense-claims/read-ticket/', file, role='member')['token']
+        file.seek(0)
+        content = file.read()
+        token_value = self.upload('expense-claims/read-ticket/', file, role='member')['token']
+        self.originals[token_value] = (file.name, content)
+        return token_value
 
     def pdf(self, number, amount):
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -612,7 +617,20 @@ class ClaimTests(RuleFixtures, RecognitionFixtures, TestCase):
         pk = self.post('member', 'expense-claims/', body, status=201)['id']
         claim = ExpenseClaim.objects.get(pk=pk)
         if attach:
-            Document.objects.create(expense_claim=claim, original_name='票.pdf', file='x', size=1)
+            from django.core.files.uploadedfile import SimpleUploadedFile
+
+            from apps.business.services import documents
+
+            for value in set(body.get('ticket_tokens', [])):
+                name, content = self.originals[value]
+                documents.upload(
+                    self.users['member'],
+                    str(uuid4()),
+                    None,
+                    'receipt',
+                    SimpleUploadedFile(name, content),
+                    expense_claim_id=pk,
+                )
         return claim
 
     def outcome(self, claim):
@@ -736,6 +754,88 @@ class ClaimTests(RuleFixtures, RecognitionFixtures, TestCase):
         ExpenseClaim.objects.filter(pk=claim.pk).update(detail=f'票号 {self.NUMBER}')
         self.assertEqual(invoice_claims.holds([inv, sale, short]), {inv.pk: claim.code})
 
+    def test_two_signed_originals_cross_dates_wait_for_whole_group_and_recheck_on_unpay(self):
+        from apps.business.models import CompanyExpense
+        from apps.business.services import invoices
+        from apps.business.services.agents import finance
+        from apps.business.services.chat import reconcile
+
+        self.rule('claim', 'finance')
+        second = '26319000000000000009'
+        claim = self.claim([self.token(), self.token(number=second, date='2026-09-03', amount='12.35')], amount='51.85')
+        self.assertEqual(len(claim.ticket_items), 2)
+        self.assertEqual(claim.ticket_total, Decimal('51.85'))
+        state, why = self.outcome(claim)
+        self.assertEqual(state, 'approved', why)
+        self.post('finance', f'expense-claims/{claim.pk}/pay/', {'pay_date': '2026-09-04'})
+        first = self.ledger_invoice()
+        report = self.get('finance', 'invoices/match/')
+        self.assertFalse(report['claim_review'])
+        self.assertEqual(report['claim_issues'][0]['missing'], [second])
+        self.assertEqual(report['unmatched'][0]['category'], '报销票号待核')
+        self.assertIn(
+            'invoice:claim-gaps', {r.key for r in finance.collect(self.users['finance'], timezone.localdate())}
+        )
+        with patch.object(ai, 'ask') as model:
+            self.assertIn(second, reconcile.spoken_invoices(self.users['finance'], '报销查发票'))
+            self.assertNotIn(second, reconcile.spoken_invoices(self.users['member'], '报销查发票'))
+            other = self.ledger_invoice(second, invoice_date='2026-09-03', amount=Decimal('12.35'))
+            report = self.get('finance', 'invoices/match/')
+            self.assertFalse(report['claim_issues'] or report['unmatched'])
+            self.assertEqual({r['invoice'] for r in report['claim_review']}, {first.pk, other.pk})
+            self.assertEqual({r['claim_amount'] for r in report['claim_review']}, {'51.85'})
+            self.assertIn('逐票吻合 2 张', reconcile.spoken_invoices(self.users['finance'], '核对报销发票'))
+            self.assertEqual(self.post('finance', 'invoices/ai-match/', {})['total_unlinked'], 0)
+            model.assert_not_called()
+        self.assertEqual(CompanyExpense.objects.filter(cancelled=False).count(), 1)
+        self.post('finance', f'expense-claims/{claim.pk}/unpay/', {'reason': '核对报销单'})
+        self.assertEqual(invoices.waiting_invoices().count(), 2)
+        self.assertFalse(CompanyExpense.objects.filter(cancelled=False).exists())
+
+    def test_same_sum_with_swapped_amounts_or_duplicate_ledger_rows_never_closes_a_group(self):
+        from apps.business.services import invoices
+
+        second = '26319000000000000009'
+        claim = self.claim([self.token(), self.token(number=second, amount='12.35')], amount='51.85')
+        self.post('hr_admin', f'expense-claims/{claim.pk}/approve/')
+        self.post('finance', f'expense-claims/{claim.pk}/pay/', {'pay_date': '2026-09-04'})
+        first = self.ledger_invoice(amount=Decimal('12.35'))
+        other = self.ledger_invoice(second)
+        report = self.get('finance', 'invoices/match/')
+        self.assertIn('单票金额', report['claim_issues'][0]['reason'])
+        self.assertFalse(report['claim_review'])
+        self.assertEqual(invoices.waiting_invoices().count(), 2)
+        type(first).objects.filter(pk=first.pk).update(amount=Decimal('39.50'))
+        type(other).objects.filter(pk=other.pk).update(amount=Decimal('12.35'))
+        self.ledger_invoice(second, partner=self.customer, amount=Decimal('12.35'))
+        self.assertIn('多张有效', self.get('finance', 'invoices/match/')['claim_issues'][0]['reason'])
+        self.assertEqual(invoices.waiting_invoices().count(), 3)
+        ExpenseClaim.objects.filter(pk=claim.pk).update(ticket_items=[])
+        self.assertIn('旧报销', self.get('finance', 'invoices/match/')['claim_issues'][0]['reason'])
+
+    def test_automatic_approval_needs_original_attachment_and_consistent_ledger(self):
+        self.rule('claim', 'finance')
+        original = self.claim(self.token())
+        Document.objects.filter(expense_claim=original).update(sha256='a' * 64)
+        second = '26319000000000000008'
+        wrong = self.claim(self.token(number=second))
+        self.ledger_invoice(second, invoice_date='2026-09-02')
+        self.run_rules()
+        for claim, why in [(original, '附件已更换'), (wrong, '财务复核')]:
+            claim.refresh_from_db()
+            self.assertEqual(claim.status, 'submitted')
+            self.assertIn(why, self.record(key=f'claim:{claim.pk}').detail)
+
+    def test_legacy_single_invoice_can_still_be_reused_without_inventing_evidence(self):
+        claim = self.claim(self.token())
+        ExpenseClaim.objects.filter(pk=claim.pk).update(ticket_items=[])
+        self.post('hr_admin', f'expense-claims/{claim.pk}/approve/')
+        self.post('finance', f'expense-claims/{claim.pk}/pay/', {'pay_date': '2026-09-04'})
+        self.ledger_invoice()
+        report = self.get('finance', 'invoices/match/')
+        self.assertEqual(report['claim_review'][0]['claim'], claim.code)
+        self.assertFalse(report['claim_issues'])
+
     def test_clean_invoice_is_approved_but_not_paid(self):
         self.rule('claim', 'finance')
         claim = self.claim(self.token())
@@ -763,7 +863,10 @@ class ClaimTests(RuleFixtures, RecognitionFixtures, TestCase):
     def test_same_ticket_twice_does_not_double_the_total(self):
         self.rule('claim', 'finance')
         token = self.token()
-        status, detail = self.outcome(self.claim([token, token], amount='79'))
+        claim = self.claim([token, token], amount='79')
+        self.assertEqual(claim.ticket_total, Decimal('39.50'))
+        self.assertEqual(len(claim.ticket_items), 1)
+        status, detail = self.outcome(claim)
         self.assertEqual(status, 'submitted')
         self.assertIn('核对', detail)
 

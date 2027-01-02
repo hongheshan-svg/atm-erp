@@ -67,7 +67,10 @@ class TicketTests(RecognitionFixtures, TestCase):
         first = self.post('member', 'expense-claims/', body, status=201)
         self.answer = {'tickets': [ticket()]}
         found = self.upload(self.url, photo(), role='purchaser')['tickets'][0]
-        self.assertEqual(found['duplicate'], first['code'])
+        self.assertTrue(found['duplicate'])
+        self.assertNotIn(first['code'], str(found))
+        own = self.upload(self.url, photo(), role='member')['tickets'][0]
+        self.assertEqual(own['duplicate'], first['code'])
         self.post('purchaser', 'expense-claims/', body, status=201)
         rows = self.get('finance', 'expense-claims/')['results']
         self.assertEqual({len(item['duplicate_tickets']) for item in rows}, {1})
@@ -91,7 +94,53 @@ class TicketTests(RecognitionFixtures, TestCase):
         first = self.post('member', 'expense-claims/', {**body, 'ticket_tokens': [token]}, status=201)
         self.assertEqual(ExpenseClaim.objects.get().ticket_numbers, ['26319000000000000001'])
         found = self.upload(self.url, photo(), role='purchaser')['tickets'][0]
-        self.assertEqual(found['duplicate'], first['code'])
+        self.assertTrue(found['duplicate'])
+        self.assertNotIn(first['code'], str(found))
+
+    def test_one_file_with_old_and_new_receipts_signs_only_the_new_number_and_amount(self):
+        self.post(
+            'member',
+            'expense-claims/',
+            {
+                'category': 'travel',
+                'expense_date': '2026-09-01',
+                'amount': '39.50',
+                'title': '高铁',
+                'detail': '发票号码 26319000000000000001',
+            },
+            status=201,
+        )
+        self.answer = {'tickets': [ticket(), ticket(number='26319000000000000002', amount='8.80')]}
+        result = self.upload(self.url, photo(), role='purchaser')
+        self.assertTrue(result['tickets'][0]['duplicate'])
+        saved = self.post(
+            'purchaser',
+            'expense-claims/',
+            {
+                'category': 'travel',
+                'expense_date': '2026-09-01',
+                'amount': '8.80',
+                'title': '行程',
+                'ticket_tokens': [result['token']],
+            },
+            status=201,
+        )
+        claim = ExpenseClaim.objects.get(pk=saved['id'])
+        self.assertEqual(claim.ticket_numbers, ['26319000000000000002'])
+        self.assertEqual(str(claim.ticket_total), '8.80')
+        self.assertEqual(claim.ticket_items[0]['amount'], '8.80')
+        self.assertFalse(claim.ticket_clean)
+        self.assertNotIn('ticket_items', saved)
+
+    def test_same_number_with_changed_amount_and_bad_date_warn_instead_of_silent_deduplication(self):
+        self.answer = {
+            'tickets': [ticket(), ticket(amount='42.10'), ticket(number='00000000000000000002', date='2026-02-30')]
+        }
+        found = self.upload(self.url, photo(), role='member')['tickets']
+        self.assertEqual(len(found), 2)
+        self.assertIn('不一致', ''.join(found[0]['warnings']))
+        self.assertEqual(found[1]['date'], '')
+        self.assertTrue(found[1]['warnings'])
 
     def test_tables_and_empty_answers_are_refused(self):
         self.upload(self.url, book([['a', 'b'], [1, 2]]), role='member', status=400)

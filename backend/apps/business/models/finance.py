@@ -532,6 +532,8 @@ class ExpenseClaim(StatusFlow, BaseModel):
     # 识别出的票面合计，以及是否每张都核对无误；自动审核用，同样由服务端签名带回。
     ticket_total = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     ticket_clean = models.BooleanField(default=False)
+    # 仅保存服务端签过名的逐票原始依据。旧单无逐票信息，不能用合计倒推各票金额。
+    ticket_items = models.JSONField(default=list, blank=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
     approver = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, null=True, blank=True, related_name='+')
     approved_at = models.DateTimeField(null=True, blank=True)

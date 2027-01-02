@@ -3,13 +3,14 @@
 import hashlib
 import re
 from collections import defaultdict
+from decimal import Decimal
 
 from django.db import connection
 from django.db.models import F, Q
 
 from apps.core.api import Conflict
 
-from ..models import CompanyExpense, ExpenseClaim, Invoice
+from ..models import CompanyExpense, Document, ExpenseClaim, Invoice
 from . import paper_reading
 
 
@@ -64,59 +65,146 @@ def holds(rows):
     return found
 
 
-def paid_review(sources):
-    """只认一票一单、原始识别签名核验通过、核付费用仍有效的完整电子票。撤销核付即时失效。"""
-    paid = ExpenseClaim.objects.filter(
-        status='paid', ticket_clean=True, ticket_numbers__len=1, ticket_total=F('amount')
-    )
-    wanted = {nums[0] for nums in paid.values_list('ticket_numbers', flat=True) if full(nums[0])}
-    if not wanted:
-        return {}
-    claims = active(wanted)
-    invoices = defaultdict(list)
+def _ledger(wanted):
+    by_number = defaultdict(list)
     for inv in (
         Invoice.objects.filter(direction='input', void_reason='', invoice_number__in=wanted)
         .select_related('partner')
         .prefetch_related('allocations')
     ):
-        invoices[inv.invoice_number].append(inv)
+        by_number[inv.invoice_number].append(inv)
+    return by_number
+
+
+def _mismatch(claim, item, inv):
+    if inv.project_id and inv.project_id != claim.project_id:
+        return '项目不一致'
+    if Decimal(item['amount']) != inv.amount:
+        return '单票金额不一致'
+    if item['date'] != inv.invoice_date.isoformat():
+        return '开票日期不一致'
+    if item.get('seller') and paper_reading._key(item['seller']) != paper_reading._key(inv.partner.name):
+        return '销售方不一致'
+    return ''
+
+
+def _original_problem(claim, attached):
+    if not attached:
+        return '没有上传发票附件'
+    if not claim.ticket_items:
+        return '旧识别结果缺少原件依据，请人工核对'
+    if len(claim.ticket_items) != len(claim.ticket_numbers) or (
+        {item['number'] for item in claim.ticket_items} != set(claim.ticket_numbers)
+        or numbers(claim) != set(claim.ticket_numbers)
+    ):
+        return '票号与识别原件不一致'
+    required = {item['sha256'] for item in claim.ticket_items}
+    if not required.issubset(attached):
+        return '缺少识别时的发票原件，或附件已更换'
+    return ''
+
+
+def automatic_problem(claim):
+    """已导入的票必须逐张吻合。还没录入进项台账不妨碍员工先报销。"""
+    if problem := _original_problem(claim, set(claim.documents.values_list('sha256', flat=True))):
+        return problem
+    invoices = _ledger({n for n in claim.ticket_numbers if full(n)})
+    for item in claim.ticket_items:
+        matches = invoices.get(item['number'], [])
+        if len(matches) > 1 or (matches and _mismatch(claim, item, matches[0])):
+            return '原票与台账无法唯一核对，请财务复核'
+    return ''
+
+
+def _check_group(claim, invoices, claims, attached):
+    expected = set(claim.ticket_numbers)
+    if len(expected) != len(claim.ticket_numbers) or numbers(claim) != expected or not all(map(full, expected)):
+        return '票号不完整或明细与原件不一致'
+    if any(len(claims[n]) != 1 for n in expected):
+        return '同一票号出现在多份报销单'
+    if claim.ticket_items:
+        if problem := _original_problem(claim, attached):
+            return problem
+        items = claim.ticket_items
+    elif len(expected) == 1:
+        # 兼容升级前的单票，旧系统只保留合计金额和报销日期。
+        items = [
+            {'number': claim.ticket_numbers[0], 'amount': claim.ticket_total, 'date': claim.expense_date.isoformat()}
+        ]
+    else:
+        return '旧报销缺少逐票金额和日期，请核对原件'
+    if any(not invoices[n] for n in expected):
+        return '进项台账尚未收齐整组发票'
+    if any(len(invoices[n]) != 1 for n in expected):
+        return '同票号有多张有效进项票'
+    for item in items:
+        n = item['number']
+        if reason := _mismatch(claim, item, invoices[n][0]):
+            return f'{n} · {reason}'
+    source = claim.entry if claim.project_id else claim.company_expense
+    if not source or source.cancelled or source.amount != claim.amount:
+        return '核付费用无效或金额已变化'
+    if claim.project_id and (source.project_id != claim.project_id or source.kind != 'expense'):
+        return '原项目费用与报销单不符'
+    if sum(invoices[n][0].amount for n in expected) != claim.amount:
+        return '整组票面合计与核付金额不一致'
+    return ''
+
+
+def paid_review(sources, *, issues=None):
+    """同一报销单所有原票一起核对，任一不明不抵扣其余票。撤销核付即时失效。"""
+    paid = (
+        ExpenseClaim.objects.filter(status='paid', ticket_clean=True, ticket_total=F('amount'))
+        .exclude(ticket_numbers=[])
+        .select_related('entry', 'company_expense')
+        .order_by('pk')
+    )
+    rows = list(paid)
+    wanted = {n for claim in rows for n in claim.ticket_numbers if full(n)}
+    if not wanted:
+        return {}
+    invoices = _ledger(wanted)
+    if not invoices:
+        return {}
+    claims = active(wanted)
+    attached = defaultdict(set)
+    for pk, digest in Document.objects.filter(expense_claim_id__in=[c.pk for c in rows if c.ticket_items]).values_list(
+        'expense_claim_id', 'sha256'
+    ):
+        attached[pk].add(digest)
     result = {}
-    for number, group in invoices.items():
-        if len(group) != 1 or len(claims.get(number, [])) != 1:
+    for claim in rows:
+        if not any(invoices.get(n) for n in claim.ticket_numbers):
             continue
-        inv, claim = group[0], claims[number][0]
-        if (
-            claim.status != 'paid'
-            or not claim.ticket_clean
-            or claim.ticket_numbers != [number]
-            or claim.ticket_total != inv.amount
-            or claim.amount != inv.amount
-            or claim.expense_date != inv.invoice_date
-            or numbers(claim) != {number}
-            or (inv.project_id and claim.project_id != inv.project_id)
-        ):
+        reason = _check_group(claim, invoices, claims, attached[claim.pk])
+        if reason:
+            if issues is not None:
+                missing = [n for n in claim.ticket_numbers if not invoices.get(n)]
+                issues.append(
+                    {'claim': claim.code, 'count': len(claim.ticket_numbers), 'missing': missing, 'reason': reason}
+                )
             continue
-        source = claim.entry if claim.project_id else claim.company_expense
-        if not source or source.cancelled or source.amount != inv.amount:
-            continue
-        if claim.project_id and (source.project_id != claim.project_id or source.kind != 'expense'):
-            continue
-        other = bool(
-            inv.pk in sources
-            or '[已转公司费用' in inv.note
-            or inv.purchase_id
-            or inv.entry_id
-            or inv.allocations.exists()
-        )
-        result[inv.pk] = {
-            'invoice': inv.pk,
-            'invoice_number': number,
-            'partner_name': inv.partner.name,
-            'amount': str(inv.amount),
-            'claim': claim.code,
-            'project_cost': bool(claim.project_id),
-            'conflict': other,
-        }
+        for number in claim.ticket_numbers:
+            inv = invoices[number][0]
+            other = bool(
+                inv.pk in sources
+                or '[已转公司费用' in inv.note
+                or inv.purchase_id
+                or inv.entry_id
+                or inv.allocations.exists()
+            )
+            result[inv.pk] = {
+                'invoice': inv.pk,
+                'invoice_number': number,
+                'invoice_date': str(inv.invoice_date),
+                'partner_name': inv.partner.name,
+                'amount': str(inv.amount),
+                'claim': claim.code,
+                'claim_count': len(claim.ticket_numbers),
+                'claim_amount': str(claim.amount),
+                'project_cost': bool(claim.project_id),
+                'conflict': other,
+            }
     return result
 
 

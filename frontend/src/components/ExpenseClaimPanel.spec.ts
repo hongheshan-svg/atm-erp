@@ -46,6 +46,27 @@ it('财务对已审核待核付的报销显示「退回修改」', async () => {
   expect(wrapper.findAll('button').some(b => b.text() === '修改')).toBe(false)
 })
 
+it('整份原件都报过时不发起空白报销，混合文件只计新票', async () => {
+  const wrapper = await mountPanel([claim])
+  vi.mocked(read).mockResolvedValue({ count: 1, results: [claim], ai: { ready: true, documents: true } })
+  await wrapper.findAll('button').find(b => b.text() === '刷新')!.trigger('click')
+  await flushPromises()
+  const input = wrapper.get('input[type=file]')
+  Object.defineProperty(input.element, 'files', { value: [new File(['x'], '票.pdf', { type: 'application/pdf' })], configurable: true })
+  const old = { number: '11111111111111111111', duplicate: '（无权查看单号）', amount: '30.10', warnings: ['已有报销记录'] }
+  vi.mocked(write).mockResolvedValueOnce({ tickets: [old] })
+  await input.trigger('change')
+  await flushPromises()
+  expect(wrapper.text()).toContain('这些票据均已有报销记录')
+  vi.mocked(write).mockResolvedValueOnce({ tickets: [old, { number: '22222222222222222222', amount: '12.50', date: '2026-09-01', kind: '车票' }], token: 'verified' })
+  await input.trigger('change')
+  await flushPromises()
+  const command = wrapper.getComponent(ActionDialog).props('command') as Command
+  expect(command.initial?.amount).toBe('12.50')
+  expect(command.initial?.detail).not.toContain(old.number)
+  expect(command.prepare!(command.initial!)).toMatchObject({ ticket_tokens: ['verified'] })
+})
+
 it('识别票据后填好报销单，提交后原件存为附件；没提交就关掉的原件不会挂到别的单子', async () => {
   const wrapper = await mountPanel([claim])
   vi.mocked(read).mockResolvedValue({ count: 1, results: [claim], ai: { ready: true, documents: true } })

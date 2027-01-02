@@ -418,7 +418,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
   - 销售页分为「销售订单」「客户对账」两页签：`GET /api/business/sales/customer-reconciliation/`（`SALES_READERS` 权限，销售经理只看本人销售单，项目经理仅看本人销售及负责/参与项目，支持 `customer`/`project`/`search`/`only_unsettled`/`overdue`/`page`/`page_size` 与 `?file_format=csv|xlsx` 导出）只读投影已签约合同的交付进度、客户应收、已回款、待收/逾期与对账状态，不新建台账；财务与管理员可在客户对账中发起或确认客户应收对账。
   - 采购页分为「采购订单」「供应商月度对账」（仅 `PURCHASE_MONEY_READERS`：`admin`/`finance`/`manager`/`purchaser`/`purchase_manager` 可见，仓管不可见）：`GET /api/business/reconciliations/supplier-monthly/` 开放 `PURCHASE_MONEY_READERS` 查询与 `?file_format=csv|xlsx` 导出（仅项目经理角色及兼任仓管仍限于参与项目），`POST` 确认月度对账并生成付款授权仍严格限于 `FINANCE`（`admin`/`finance`），且以采购完成对账为前提：`POST …/supplier-monthly/check/`、`…/uncheck/` 仅限 `SUPPLIER_CHECKERS`（`admin`/`purchaser`/`purchase_manager`）；截至月末有已收货未收票金额时 `check` 的 `reason` 必填；未对账或对账后有变动（含发票作废）时确认返回 409，带 `settlement_month` 的单张或导入对账单在创建和确认时同样校验；采购单账期为月结（`payment_term` 非 `manual`/`cash`，款项字段 `monthly_settled`）时，不带 `settlement_month` 的普通结算对账创建和确认均返回 409，预付款核准与退款不受限；已有已确认的本月对账单时 `uncheck` 返回 409。登记时的未收票金额存 `SupplierStatement.uninvoiced`（迁移 `business.0061`，旧登记为空，继续有效）。
   - 同号分项目登记的 2 至 100 笔原收付款只按完整组关联。核对户名、账号、日期、方向、金额、原对账单及票号分段，在原服务内逐笔关联，整组失败回滚。已登记未匹配的来源不交给 AI 新增核销。
-  - 财务与管理员查询 invoices/match 时，claim_review 只读列出单票识别通过、20 位完整号码双向唯一、同日同额且项目相符、有有效核付成本的报销原票。按当前核付状态派生，不复制成本。conflict 提示历史采购或转费用冲突。提交中的同号报销暂停自动归单及智能转费用，短号同日同额只作复核提示。核付在事务内按票号复查已核付、已关联采购及已转公司费用的完整票号，不以进项票的单纯登记作为已入账依据。
+  - 财务与管理员查询 invoices/match 时，claim_review 按报销单分组只读列出原件、日期、金额、已识别销售方及项目核验通过、20 位完整号码双向唯一且核付成本与整组金额相等的原票。claim_issues 列出至少一张进项票已到但整组未核齐的报销及缺票号。旧单无明细只兼容原单票口径。按当前核付状态派生，不复制成本。conflict 提示历史采购或转费用冲突。提交中的同号报销暂停自动归单及智能转费用，短号同日同额只作复核提示。核付在事务内按票号复查已核付、已关联采购及已转公司费用的完整票号，不以进项票的单纯登记作为已入账依据。
   - invoices/match 与 invoices/ai-match 可返回仅财务和管理员可读的 funds。按全量未作废发票和已核实户名的有效银行流水双向计数，按进项支出、销项收入匹配同户名与原金额。余额复用银行核销和退回口径，多候选不指认流水。线索不提交模型，不作为收付结论。未冲销收付款明确包含完整票号（至少八位）、同单位同金额且唯一时可生成 source=payment 的待确认建议。确认时重验原账，不重复生成收付款。
   - invoices/match 与 invoices/ai-match 的未匹配明细含 category、action_hint、orders、available、gap。上限按当前账逐票计算，销项仅取单份合同，进项可按候选合计，不能跨发票累加。财务权限 GET invoices/match/?file_format=xlsx 只读导出规则未匹配全表，忽略未确认建议，不调用模型。
   - invoices/match 与 invoices/ai-match 返回分摊展示明细 parts 和预览摘要 preview。台账、聊天卡片和岗位助手确认时带回摘要，按当前财务权限、原票及分摊重新校验。AI 归属中的规则建议带 rule_check，来源发票、合同、节点或核对依据改变时整批停止。旧版不带摘要的手工操作仍校验方向、项目、类别、额度、已转费用及重复关联。
@@ -551,7 +551,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `GET/POST /api/core/ai/settings/`，`POST …/models/`、`…/test/` | 仅管理员；密钥只写不读，换服务商或地址须重新填写 |
 | `GET /api/business/partner-bank-changes/`，`POST …/{id}/confirm\|reject\|cancel/` | 确认、驳回仅限另一位财务或管理员并必填 `note`；撤回仅限登记人 |
 | `GET/POST /api/business/purchases/read-delivery/` | 仓库识别 Excel、CSV、图片或文档送货单。明示原 PO 或分单号时只找对应采购单，返回建议数量和没对上的行。单号不明、数量超限或有识别疑点不提供跨单合并。不写入、不含价格，仍经 `receive` 收货 |
-| `POST /api/business/expense-claims/read-ticket/` | 识别报销票据，返回逐张内容、提示、已报过的报销单号和签名的 `token`；不写入。创建报销单时用 `ticket_tokens` 原样交回，号码存入 `ticket_numbers` |
+| `POST /api/business/expense-claims/read-ticket/` | 识别报销票据，返回逐张内容、提示、权限范围内的重复报销单号和签名的 `token`；不写入。创建报销单时用 `ticket_tokens` 原样交回，号码存入 `ticket_numbers`，原件摘要和逐票日期、金额、销售方由服务端从签名结果写入 `ticket_items`。小额自动审核须核实原件和已有进项票，其他岗位不返回票据原件摘要 |
 | `GET/POST /api/business/sales/read-contract/` | 识别签署的合同，返回收款节点、对应销售单和不一致之处；不写入，仍经 `sign` 签约 |
 | `GET/POST /api/business/ask/` | `{question, previous?}`；AI 只返回查询条件，由程序按提问人权限取数计算，返回条件、表格和合计；只读 |
 | `GET/POST /api/business/inquiries/{id}/read-quote/` | 识别供应商报价单，返回可预填的含税单价、原值和提示；不写入，仍经 `quote` 保存 |

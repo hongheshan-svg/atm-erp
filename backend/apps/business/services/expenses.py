@@ -286,7 +286,7 @@ def serialize_claim(claim, user=None):
         'duplicate_tickets': [
             {'number': number, 'code': code}
             for number, code in paper_reading.used_tickets(
-                paper_reading.claim_numbers(claim.ticket_numbers, claim.detail), exclude=claim.pk
+                paper_reading.claim_numbers(claim.ticket_numbers, claim.detail), viewer=user, exclude=claim.pk
             ).items()
         ]
         if can_app or can_pay

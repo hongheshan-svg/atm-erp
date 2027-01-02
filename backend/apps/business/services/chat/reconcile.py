@@ -537,6 +537,26 @@ INVOICE_WORDS = re.compile(
 
 def spoken_invoices(user, words):
     compact = re.sub(r'\s', '', words)
+    if compact.rstrip('。！!') in ('报销查发票', '报销发票核对', '核对报销发票', '报销缺票'):
+        from .. import invoice_claims, invoices
+
+        if not user.is_active or not has_role(user, FINANCE):
+            return '报销与进项台账核对仅限财务或管理员使用。'
+        issues = []
+        paid = invoice_claims.paid_review(invoices.expense_sources(), issues=issues)
+        conflicts = [r for r in paid.values() if r['conflict']]
+        lines = [
+            f'已核付报销 · 进项票核对\n逐票吻合 {len(paid)} 张，其中另有入账依据 {len(conflicts)} 张。\n已导入部分或全部票据、尚未核齐的报销单 {len(issues)} 张。'
+        ]
+        lines.extend(f'{r["claim"]} · {r["invoice_number"]}\n另有采购或费用记录，请先核实。' for r in conflicts[:4])
+        for row in issues[:5]:
+            missing = '、'.join(row['missing'][:3])
+            lines.append(
+                f'{row["claim"]} · {row["reason"]}'
+                + (f'\n缺票 {len(row["missing"])} 张，含 {missing}' if missing else '')
+            )
+        lines.append('只读核对，不新增费用。完整清单见[发票台账](/finance?section=invoices)的「自动匹配」。')
+        return '\n\n'.join(lines)
     if compact.rstrip('。！!') in ('发票查流水', '核对发票流水', '发票与流水核对'):
         from .. import invoice_funds, invoices
 

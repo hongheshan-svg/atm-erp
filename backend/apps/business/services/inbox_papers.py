@@ -5,6 +5,7 @@
 """
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 from urllib.parse import urlencode
 
 from rest_framework.exceptions import ValidationError
@@ -149,9 +150,9 @@ def _delivery(actor, upload):
 
 def _ticket(actor, upload):
     tickets = paper_reading.read_tickets(actor, upload)['tickets']
-    total = sum(float(ticket['amount'] or 0) for ticket in tickets)
+    total = sum((Decimal(ticket['amount'] or 0) for ticket in tickets if not ticket.get('duplicate')), Decimal(0))
     repeated = [ticket['number'] for ticket in tickets if ticket.get('duplicate')]
-    warning = f'；{"、".join(repeated)} 以前报过' if repeated else ''
+    warning = f'；{"、".join(repeated)} 以前报过，未重复计入' if repeated else ''
     return Found(f'{len(tickets)} 张票据，合计 {total:.2f} 元{warning}', _link('/hr', section='claims'))
 
 

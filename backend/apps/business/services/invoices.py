@@ -851,7 +851,8 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
     sources = expense_sources() if include_review else None
-    paid = invoice_claims.paid_review(sources) if include_review else None
+    issues = []
+    paid = invoice_claims.paid_review(sources, issues=issues) if include_review else None
     rows = waiting if waiting is not None else waiting_rows(sources=sources, paid=paid)
     evidence = invoice_funds.index(user, rows)
     cutoff = locked_through()
@@ -904,7 +905,13 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
         }
         for inv in converted.order_by('-invoice_date', '-pk')
     ]
-    return {'results': results, 'unmatched': unmatched, 'expense_review': review, 'claim_review': list(paid.values())}
+    return {
+        'results': results,
+        'unmatched': unmatched,
+        'expense_review': review,
+        'claim_review': list(paid.values()),
+        'claim_issues': issues,
+    }
 
 
 def _link(user, inv, row, **detail):
