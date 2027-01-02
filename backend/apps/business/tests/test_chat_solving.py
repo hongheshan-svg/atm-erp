@@ -470,7 +470,7 @@ class ReconcileChatTests(Fixtures, TestCase):
         self.assertIn('尚未启用 AI', self.ask('finance', '用 AI 智能对账'))
         self.assertFalse(ChatItem.objects.filter(kind='ai_reconcile').exists())
 
-        # 3) 启用 AI 后：1 条高置信无风险（公司费用）+ 1 条含代付风险提醒（部分拆分）→ 双按钮卡片
+        # 3) 启用 AI 后：1 条利息建议、1 条户名不符的费用和 1 条代付建议分开确认
         e_r1 = Entry.objects.create(
             project=self.project,
             kind='receivable',
@@ -489,6 +489,7 @@ class ReconcileChatTests(Fixtures, TestCase):
             updated_by=self.users['finance'],
         )
         b_exp = self._bank(counterparty='某云计算公司', amount=Decimal('-600.00'), reason='云主机服务费')
+        interest = self._bank(counterparty='银行专户', amount=Decimal('37.13'), reason='存款收益')
 
         mocked_ai = [
             {
@@ -515,6 +516,15 @@ class ReconcileChatTests(Fixtures, TestCase):
                         'reason': '摘要写明代付客户首款',
                         'warnings': [],
                     },
+                    {
+                        'item_key': f'bank:{interest.pk}',
+                        'kind': 'non_operating',
+                        'non_operating_kind': 'interest',
+                        'confidence': 'high',
+                        'match_type': '存款收益',
+                        'reason': '银行专户存款收益',
+                        'warnings': [],
+                    },
                 ]
             }
         ]
@@ -528,12 +538,30 @@ class ReconcileChatTests(Fixtures, TestCase):
         self.assertIn('AI 智能对账建议', ai_reply)
         ai_card = self.pending('finance', kind='ai_reconcile')
         self.assertIn('仅确认 1 笔高置信无风险项', str(ai_card.buttons))
-        self.assertIn('确认全部 2 笔 AI 建议', str(ai_card.buttons))
+        self.assertIn('确认全部 3 笔 AI 建议', str(ai_card.buttons))
+        self.assertIn('户名', ai_card.detail)
         self.assertEqual(banking.remaining(b_exp), Decimal('600.00'))
         self.assertEqual(banking.remaining(b_alias), Decimal('2000.00'))
 
-        # 点「仅确认高置信无风险项」：只入账 b_exp，b_alias 留给人工复核
+        # 仅确认高置信无风险项，户名不同的费用和代付都不能随利息入账。
         self.press('finance', ai_card, 'ok_clean')
+        self.assertEqual(banking.remaining(interest), Decimal('0.00'))
+        self.assertEqual(banking.remaining(b_exp), Decimal('600.00'))
+        self.assertFalse(BankMatch.objects.filter(bank=b_exp).exists())
+        self.assertEqual(banking.remaining(b_alias), Decimal('2000.00'))
+        # 复核后可以单独确认原费用，不产生第二笔费用。
+        with (
+            patch.object(
+                ai, 'status', return_value={'ready': True, 'documents': False, 'name': '测试模型', 'document_name': ''}
+            ),
+            patch.object(ai, 'ask', return_value=[{'results': [mocked_ai[0]['results'][0]]}]),
+        ):
+            self.ask('finance', 'AI 匹配银行流水')
+        review = self.pending('finance', kind='ai_reconcile')
+        self.assertNotIn('ok_clean', str(review.buttons))
+        self.assertIn('户名', review.detail)
+        self.press('finance', review, 'ok')
+        self.assertEqual(CompanyExpense.objects.filter(title=exp.title).count(), 1)
         self.assertEqual(banking.remaining(b_exp), Decimal('0.00'))
         self.assertTrue(BankMatch.objects.filter(bank=b_exp, company_expense=exp).exists())
         self.assertEqual(banking.remaining(b_alias), Decimal('2000.00'))
