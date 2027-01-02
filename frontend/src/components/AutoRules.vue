@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { read, write } from '../api'
 import { message, requestKey } from '../utils/request'
@@ -18,13 +18,16 @@ const opened = ref('')
 const chase = ref<Row[] | null>(null)
 const checking = ref(false)
 const filing = ref<Row | null>(null)
+const groupInvoices = computed(() => forms.value.invoice_filing?.options.grouped === true)
+watch(groupInvoices, () => { filing.value = null })
 async function previewFiling() {
+  const grouped = groupInvoices.value
   checking.value = true
   error.value = ''
   filing.value = null
   try {
-    const result = await read('/business/auto-rules/', { preview: 'invoice_filing' })
-    if (opened.value === 'invoice_filing') filing.value = result
+    const result = await read('/business/auto-rules/', { preview: 'invoice_filing', ...(grouped ? { grouped: '1' } : {}) })
+    if (opened.value === 'invoice_filing' && grouped === groupInvoices.value) filing.value = result
   } catch (e) { error.value = message(e) }
   finally { checking.value = false }
 }
@@ -116,6 +119,7 @@ function state(rule: Row) {
   }
   if (rule.name === 'invoice_filing') {
     limits.push(rule.options.find((option: Row) => option.name === 'history')?.value ? '含历史未关联票' : '仅启用后新票')
+    if (rule.options.find((option: Row) => option.name === 'grouped')?.value) limits.push('同单多票整组关联')
     if (rule.options.find((option: Row) => option.name === 'assist')?.value) limits.push('AI 建议需确认')
   }
   return [who, ...limits, rule.sent ? '邮件已提交 ' + rule.sent + ' 件（送达待核实）' : '', rule.uncertain ? '发送结果待核实 ' + rule.uncertain + ' 件' : '', rule.done || rule.left ? `已自动办 ${rule.done} 件 · 留给人 ${rule.left} 件` : ''].filter(Boolean).join(' · ')
@@ -174,9 +178,11 @@ onMounted(load)
         <div v-if="rule.name === 'invoice_filing'">
           <p>只补原票关联，不发信、付款或转费用。启用后接管催票规则中的自动关联，原有催票邮件设置不变。</p>
           <p v-if="rule.last_analysis">最近一次主动分析 · {{ rule.last_analysis.time }} · 请求分析 {{ rule.last_analysis.requested }} 张，返回 {{ rule.last_analysis.received }} 张，列入核对卡 {{ rule.last_analysis.offered }} 张。{{ rule.last_analysis.failed ? '本批调用失败，请查看模型调用记录。' : '列入卡片不代表已经关联。' }}</p>
+          <p v-if="groupInvoices">同单多票按整组试算。每张票须明确指向同一单据，合计正好等于可开收票余额。有一张不符，整组留给财务核对。</p>
           <el-button :loading="checking" @click="previewFiling">试算全部未关联票</el-button>
           <div v-if="filing" class="filing-sample" role="region" tabindex="0" aria-label="发票归单试算">
             <strong>含历史票共 {{ filing.count }} 张，符合条件 {{ filing.ready }} 张，待核对 {{ filing.count - filing.ready }} 张。</strong>
+            <p v-if="filing.grouped">其中 {{ filing.batches }} 组同单多票符合条件。实际办理仅在指定范围内整组关联，不会拆开处理。</p>
             <p>只读试算，不调用模型。优先显示符合条件的前 30 张，实际处理时重新核对。</p>
             <p v-for="(row, index) in filing.results" :key="index">
               <strong>{{ row.ready ? '符合条件' : '待核对' }}</strong> · {{ row.direction_label }} {{ row.invoice_number }} · {{ row.partner_name }} · ¥{{ row.amount }}<br />

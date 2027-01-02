@@ -621,6 +621,141 @@ class FilingTests(RuleFixtures, AgentFixtures, TestCase):
         self.assertEqual(StockMove.objects.filter(kind='receipt').count(), 2)
         self.assertFalse(Payment.objects.exists())
 
+    def test_grouped_history_exact_split_purchases_and_sales_only_once(self):
+        from apps.business.models import CompanyExpense, Payment
+        from apps.core import ai
+        from apps.core.models import AuditLog
+
+        order = self.purchase(self.project, '10', '100.00')
+        for n, amount in enumerate(('399.99', '600.01')):
+            Invoice.objects.create(
+                direction='input',
+                partner=self.supplier,
+                invoice_number=f'IN-{n}',
+                invoice_date=date.today(),
+                amount=Decimal(amount),
+                note=order.code,
+            )
+        self.output('SPLIT-1', '4000')
+        self.rule('invoice_filing', 'finance', grouped=True)
+        self.output('SPLIT-2', '6000')
+        with patch.object(ai, 'ask') as model:
+            self.run_rules()
+            self.assertFalse(AuditLog.objects.filter(operation='invoice.link').exists())
+            self.rule('invoice_filing', 'finance', history=True)
+            self.run_rules()
+            self.assertFalse(AuditLog.objects.filter(operation='invoice.link').exists())
+            params = {'preview': 'invoice_filing', 'grouped': '1'}
+            self.get('finance', 'auto-rules/', params, status=403)
+            preview = self.get('admin', 'auto-rules/', params)
+            self.assertEqual((preview['ready'], preview['batches']), (4, 2), preview)
+            self.assertTrue(all('整组' in row['basis'] for row in preview['results']))
+            self.assertFalse(Invoice.objects.filter(project=self.project).exists())
+            self.rule('invoice_filing', 'finance', history=True, grouped=True)
+            self.run_rules()
+            self.run_rules()
+            model.assert_not_called()
+        self.assertEqual(Invoice.objects.filter(sale=self.sale, project=self.project).count(), 2)
+        self.assertEqual(Invoice.objects.filter(purchase=order, entry=order.entry).count(), 2)
+        self.assertEqual(AutoRecord.objects.filter(rule='invoice_filing', done=True).count(), 4)
+        self.assertEqual(AuditLog.objects.filter(operation='invoice.link', actor=self.users['finance']).count(), 4)
+        self.assertFalse(CompanyExpense.objects.exists())
+        self.assertFalse(Payment.objects.exists())
+
+    def test_grouped_uses_existing_invoices_and_never_skips_monthly_review(self):
+        from apps.business.services.autopilot import filing
+
+        order = self.purchase(self.project, '10', '100.00')
+        terms = order.payment_term
+        Invoice.objects.create(
+            direction='input',
+            partner=self.supplier,
+            invoice_number='HISTORY',
+            invoice_date=date.today(),
+            amount=Decimal('350'),
+            purchase=order,
+            entry=order.entry,
+            project=self.project,
+        )
+        for n, amount in enumerate(('150', '500')):
+            Invoice.objects.create(
+                direction='input',
+                partner=self.supplier,
+                invoice_number=f'NEXT-{n}',
+                invoice_date=date.today(),
+                amount=Decimal(amount),
+                note=order.code,
+            )
+        self.rule('invoice_filing', 'finance', grouped=True, history=True)
+        type(order).objects.filter(pk=order.pk).update(payment_term='month30')
+        self.run_rules()
+        self.assertEqual(Invoice.objects.filter(purchase=order).count(), 1)
+        type(order).objects.filter(pk=order.pk).update(payment_term=terms)
+        preview = filing.preview(self.users['finance'], grouped=True)
+        self.assertEqual((preview['count'], preview['ready'], preview['batches']), (2, 2, 1), preview)
+        self.run_rules()
+        self.assertEqual(Invoice.objects.filter(purchase=order).count(), 3)
+        self.assertEqual(AutoRecord.objects.filter(rule='invoice_filing', done=True).count(), 2)
+
+    def test_grouped_stale_sibling_and_second_failure_do_not_partially_link(self):
+        from apps.business.services import invoices
+        from apps.business.services.autopilot import filing
+        from apps.core.api import Conflict
+        from apps.core.models import AuditLog
+
+        self.rule('invoice_filing', 'finance', grouped=True, history=True)
+        self.output('ONE', '3000')
+        second = self.output('TWO', '7000')
+        setting = AutoRule.objects.select_related('actor').get(name='invoice_filing')
+        row = filing.plan(setting.actor, grouped=True)[0]
+        self.assertTrue(row['ready'])
+        Invoice.objects.filter(pk=second.pk).update(note=self.sale.code + ' 原票有误')
+        self.assertTrue(filing._file(setting, row, None))
+        self.assertFalse(Invoice.objects.filter(sale=self.sale).exists())
+        self.assertFalse(any(r['ready'] for r in filing.plan(setting.actor, grouped=True)))
+        Invoice.objects.filter(pk=second.pk).update(note=self.sale.code)
+        original = invoices._link
+
+        def fail_second(user, inv, *args, **kwargs):
+            if inv.pk == second.pk:
+                raise Conflict('第二张票核对失败')
+            return original(user, inv, *args, **kwargs)
+
+        with patch.object(invoices, '_link', side_effect=fail_second) as link:
+            self.run_rules()
+            self.assertEqual(link.call_count, 2)
+        self.assertFalse(AuditLog.objects.filter(operation='invoice.link').exists())
+        self.assertFalse(Invoice.objects.filter(sale=self.sale).exists())
+        self.assertEqual(
+            AutoRecord.objects.filter(rule='invoice_filing', done=False, detail__contains='第二张').count(), 2
+        )
+        self.run_rules()
+        self.assertEqual(Invoice.objects.filter(sale=self.sale).count(), 2)
+
+    def test_grouped_never_uses_a_subset_or_another_project(self):
+        from apps.business.services.autopilot import filing
+        from apps.core.models import Company
+
+        self.rule('invoice_filing', 'finance', grouped=True)
+        actor = self.users['finance']
+        first = self.output('SUB-1', '4000')
+        second = self.output('SUB-2', '6000')
+        extra = self.output('SUB-3', '0.01')
+        self.assertFalse(any(row['ready'] for row in filing.plan(actor, grouped=True)))
+        Invoice.objects.filter(pk=extra.pk).update(void_reason='作废')
+        self.assertTrue(all(row['ready'] for row in filing.plan(actor, grouped=True)))
+        with patch.object(filing, 'LIMIT', 1):
+            self.assertFalse(any(row['ready'] for row in filing.plan(actor, grouped=True)))
+        Invoice.objects.filter(pk=second.pk).update(project=self.active_project())
+        self.run_rules()
+        self.assertFalse(Invoice.objects.filter(sale=self.sale).exists())
+        Invoice.objects.filter(pk=second.pk).update(project=None)
+        Invoice.objects.filter(pk=first.pk).update(invoice_date=date.today() - timedelta(days=1))
+        Company.objects.update_or_create(pk=1, defaults={'locked_through': date.today() - timedelta(days=1)})
+        self.assertFalse(any(row['ready'] for row in filing.plan(actor, grouped=True)))
+        self.run_rules()
+        self.assertFalse(Invoice.objects.filter(sale=self.sale).exists())
+
     def test_reference_or_permission_change_prevents_stale_run(self):
         from apps.business.services.autopilot import filing
 

@@ -145,3 +145,29 @@ it('每日资金分析写明候选范围，主动选择历史后才能包含存�
   await flushPromises()
   expect(write).toHaveBeenCalledWith('/business/auto-rules/fund_review/', { enabled: true, actor: 7, options: { history: true } }, expect.any(String))
 })
+
+it('同单多票单独选择后可试算，关闭后清掉旧结果，不会启用历史或外发', async () => {
+  const config = { ...rule, name: 'invoice_filing', label: '发票自动归单', suggested: null, options: [
+    { name: 'grouped', label: '同单多票', kind: 'bool', value: false },
+  ] }
+  vi.mocked(read).mockResolvedValue({ rules: [config] })
+  const wrapper = mount(AutoRules, { global })
+  await flushPromises()
+  await wrapper.get('[aria-label="启用发票自动归单"]').setValue(true)
+  await wrapper.get('form input').setValue(true)
+  expect(wrapper.text()).toContain('有一张不符')
+  vi.mocked(read).mockResolvedValueOnce({ count: 2, ready: 2, grouped: true, batches: 1, results: [] })
+  await wrapper.findAll('button').find(b => b.text() === '试算全部未关联票')!.trigger('click')
+  await flushPromises()
+  expect(read).toHaveBeenCalledWith('/business/auto-rules/', { preview: 'invoice_filing', grouped: '1' })
+  expect(wrapper.text()).toContain('1 组同单多票符合条件')
+  expect(write).not.toHaveBeenCalled()
+  await wrapper.get('form input').setValue(false)
+  expect(wrapper.find('.filing-sample').exists()).toBe(false)
+  await wrapper.get('form input').setValue(true)
+  await wrapper.get('select').setValue('7')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/auto-rules/invoice_filing/', { enabled: true, actor: 7, options: { grouped: true } }, expect.any(String))
+  wrapper.unmount()
+})

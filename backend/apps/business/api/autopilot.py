@@ -28,7 +28,7 @@ class AutoRuleView(PermissionMixin, APIView):
 
     def get(self, request):
         if request.query_params.get('preview') == 'invoice_filing':
-            return Response(runner.filing_preview(request.user))
+            return Response(runner.filing_preview(request.user, grouped=request.query_params.get('grouped') == '1'))
         if request.query_params.get('preview') == 'invoice':
             return Response(runner.chase_preview(request.user))
         return Response(runner.settings_view(request.user))

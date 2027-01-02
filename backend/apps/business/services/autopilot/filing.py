@@ -1,7 +1,7 @@
 """只补原票关联。独立于催票、记账和付款，模型只能向指定财务提建议。"""
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import timedelta
 from decimal import Decimal
 
@@ -26,12 +26,12 @@ LEDGER = '/finance?section=invoices'
 SCAN = 'autorule.invoice_scan'
 
 
-def _check(inv, targets, rest, count, row):
+def _check(inv, targets, rest, count, row, *, grouped=False):
     if not targets:
         return '原票没有明确的采购单号、销售单号或合同号'
     if re.sub(r'采购单|销售单|合同|订单|编号|单号|号|货款|[\s、,，;；:：/＋+。]', '', rest):
         return '备注还有其他内容，请核对原件'
-    if any(count[inv.direction, pk] > 1 for pk in targets):
+    if not grouped and any(count[inv.direction, pk] > 1 for pk in targets):
         return '多张待关联发票指向同一单据，请核对是否分开开票'
     parts = {part['purchase']: Decimal(part['amount']) for part in row.get('allocations') or []}
     parts = parts or {row['target']: inv.amount}
@@ -44,14 +44,41 @@ def _check(inv, targets, rest, count, row):
             nodes = [n for n in order['nodes'] if n['amount'] == inv.amount]
             if len(nodes) > 1:
                 return '有多个同额收款节点'
-            if nodes and nodes[0]['id'] == row.get('entry'):
+            if nodes:
+                if nodes[0]['id'] != row.get('entry'):
+                    return '多张票指向同一收款节点'
                 continue
-        if parts[pk] != order['remaining']:
+        if not grouped and parts[pk] != order['remaining']:
             return '票面或分摊与可开收票余额不相等'
     return ''
 
 
-def plan(actor, *, since=None, partner=None):
+def _group_reason(group, refs, count, found, cutoff):
+    """整组按未消耗的原始余额核对，范围外或同时指向其他单据的票也会占用该单号。"""
+    if len(group) > LIMIT:
+        return f'同单超过 {LIMIT} 张，请财务复核'
+    first = group[0]
+    target = next(iter(refs[first.pk][0]))
+    if count[first.direction, target] != len(group):
+        return '还有历史票或跨单发票指向该单，请一起核对'
+    numbers = {re.sub(r'\s+', '', inv.invoice_number).casefold() for inv in group}
+    if '' in numbers or len(numbers) != len(group):
+        return '同单存在缺失或重复票号'
+    if cutoff and any(inv.invoice_date <= cutoff for inv in group):
+        return '同单有发票日期已锁账，请财务核对'
+    total = sum(inv.amount for inv in group)
+    if total != refs[first.pk][0][target]['remaining']:
+        return '同单多票的合计与可开收票余额不相等'
+    for inv in group:
+        row = found.get(inv.pk)
+        if not row or row.get('target') != target or row.get('allocations'):
+            return '同单有原票无法唯一匹配，请核对单号、项目和额度'
+        if reason := _check(inv, *refs[inv.pk], count, row, grouped=True):
+            return reason
+    return ''
+
+
+def plan(actor, *, since=None, partner=None, grouped=False):
     """试算始终在未扣除本批额度的原账上独立复核，避免依靠另一张尚未保存的发票。"""
     require_role(actor, FINANCE)
     waiting = invoices.waiting_invoices()
@@ -70,14 +97,36 @@ def plan(actor, *, since=None, partner=None):
     count = Counter((inv.direction, pk) for inv in all_rows for pk in refs[inv.pk][0])
     rows = []
     cutoff = Company.objects.filter(pk=1).values_list('locked_through', flat=True).first()
+    groups = defaultdict(list)
+    if grouped:
+        for inv in selected:
+            targets, _ = refs[inv.pk]
+            if len(targets) == 1:
+                groups[inv.direction, next(iter(targets))].append(inv)
+    batches = {}
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        reason = _group_reason(group, refs, count, found, cutoff)
+        batch = () if reason else tuple((inv.pk, found[inv.pk]['preview']) for inv in group)
+        for inv in group:
+            batches[inv.pk] = (reason, batch)
     for inv in selected:
         row = found.get(inv.pk)
-        if row:
+        locked = bool(cutoff and inv.invoice_date <= cutoff)
+        if not row:
+            row = missed[inv.pk]
+        if inv.pk in batches:
+            reason, batch = batches[inv.pk]
+            if batch:
+                row['batch'] = batch
+                row['basis'] = (
+                    f'同单 {len(batch)} 张合计 {refs[inv.pk][0][row["target"]]["remaining"]:.2f} 元，整组关联'
+                )
+        elif inv.pk in found:
             reason = _check(inv, *refs[inv.pk], count, row)
         else:
-            row = missed[inv.pk]
             reason = row.get('reason') or '单据或余额无法唯一对应'
-        locked = bool(cutoff and inv.invoice_date <= cutoff)
         if locked:
             reason = '发票日期已锁账，请财务核对'
         rows.append(
@@ -92,12 +141,14 @@ def plan(actor, *, since=None, partner=None):
     return rows
 
 
-def preview(user):
-    rows = plan(user)
+def preview(user, *, grouped=False):
+    rows = plan(user, grouped=grouped)
     ready = sum(row['ready'] for row in rows)
     return {
         'count': len(rows),
         'ready': ready,
+        'grouped': grouped,
+        'batches': sum(bool(r.get('batch')) and r['invoice'] == r['batch'][0][0] for r in rows),
         'results': [
             {
                 key: row.get(key)
@@ -119,42 +170,50 @@ def preview(user):
 
 
 def _file(setting, row, since):
-    key = f'link:{row["invoice"]}'
-    title = f'{row["partner_name"]} · {row["direction_label"]} {row["invoice_number"]}'
+    batch = row.get('batch') or ((row['invoice'], row['preview']),)
+    ids = [pk for pk, _ in batch]
     with transaction.atomic():
         mutation_lock()
         if not active_rule(setting, RULE):
             return False
         actor = current_reader(setting.actor)
         require_role(actor, FINANCE)
+        # 分组时只有一个目标。先锁全组发票和相关项目或合同，重新计算所属范围、完整组员和原票摘要。
+        locked = invoices.lock_invoice_sources(ids, [invoices.suggested_link(row)])
+        if len(locked) != len(ids):
+            return True
+        current = {
+            r['invoice']: r
+            for r in plan(actor, since=since, partner=row['partner_id'], grouped=options_of(setting, RULE)['grouped'])
+            if r['ready']
+        }
+        for pk, preview in batch:
+            fresh = current.get(pk)
+            if not fresh or fresh['preview'] != preview or fresh.get('batch') != row.get('batch'):
+                return True
+        links = [invoices.suggested_link(current[pk]) for pk in ids]
+        error = ''
         try:
             with transaction.atomic():
-                link = invoices.suggested_link(row)
-                locked = invoices.lock_invoice_sources([row['invoice']], [link])
-                if not locked or not invoices.waiting_invoices().filter(pk=row['invoice']).exists():
-                    return True
-                fresh = next(
-                    (r for r in plan(actor, since=since, partner=row['partner_id']) if r['invoice'] == row['invoice']),
-                    None,
-                )
-                if not fresh or not fresh['ready'] or fresh['preview'] != row['preview']:
-                    return True
                 invoices.link_invoices(
                     actor,
-                    child_key(RULE.name, row['invoice'], row['preview']),
-                    {'links': [link], 'only_unlinked': True},
+                    child_key(RULE.name, *(part for pair in batch for part in pair)),
+                    {'links': links, 'only_unlinked': True},
                 )
         except Exception as exc:
-            note(setting, key, title, '未关联，请财务核对原票。' + reason_of(exc), done=False, link=LEDGER)
-        else:
-            dest = '、'.join(row.get('parts') or [row['target_code']])
+            error = '未关联，请财务核对原票。' + reason_of(exc)
+        for pk in ids:
+            fresh = current[pk]
+            dest = '、'.join(fresh.get('parts') or [fresh['target_code']])
+            title = f'{fresh["partner_name"]} · {fresh["direction_label"]} {fresh["invoice_number"]}'
             note(
                 setting,
-                key,
+                f'link:{pk}',
                 title,
-                f'已关联 {dest}，含税 {row["amount"]} 元。{row["basis"]}。未新增收付款或费用。',
-                done=True,
+                error or f'已关联 {dest}，含税 {fresh["amount"]} 元。{fresh["basis"]}。未新增收付款或费用。',
+                done=not error,
                 link=LEDGER,
+                data={'invoices': ids} if len(ids) > 1 else None,
             )
     return True
 
@@ -236,13 +295,21 @@ def run(setting):
     if not options['history'] and not since:
         return
     try:
-        rows = plan(current_reader(setting.actor), since=since)
+        rows = plan(current_reader(setting.actor), since=since, grouped=options['grouped'])
         ready = [row for row in rows if row['ready']]
         # 先处理本轮已有明确去向的原票。其余发票另轮按最新余额判断。
         if ready:
             previous = set(AutoRecord.objects.filter(rule=RULE.name, done=False).values_list('key', flat=True))
             ready.sort(key=lambda r: f'link:{r["invoice"]}' in previous)
-            for row in ready[:LIMIT]:
+            remaining = LIMIT
+            for row in ready:
+                batch = row.get('batch')
+                if batch and row['invoice'] != batch[0][0]:
+                    continue
+                size = len(batch) if batch else 1
+                if size > remaining:
+                    continue
+                remaining -= size
                 if not _file(setting, row, since):
                     return
             if len(ready) > LIMIT:
@@ -274,12 +341,13 @@ RULE = Rule(
     name='invoice_filing',
     label='发票自动归单',
     brief='按原票明确单号和余额关联进项、销项发票，不催票，不付款',
-    about='只关联未处理的原票。合同、采购单、分摊金额和可开收票额度必须吻合。每轮至多 30 张。启用后接管催票规则的自动关联，催票邮件仍按原设置。可另选历史票和 AI 复核，AI 只建议，须财务确认。',
+    about='只关联未处理的原票。合同、采购单、分摊金额和可开收票额度必须吻合。可单独开启同单多票整组关联，每轮至多 30 张。启用后接管催票规则的自动关联，催票邮件仍按原设置。可另选历史票和 AI 复核，AI 只建议，须财务确认。',
     actor_label='以谁的名义归单',
     roles=frozenset(FINANCE),
     run=run,
     options={
         'history': Option('包含启用前已登记的未关联发票', 'bool', False),
+        'grouped': Option('同一单号分多张开票，合计与余额一致时整组关联', 'bool', False),
         'assist': Option('每日用 AI 分析疑难票并生成核对卡', 'bool', False),
     },
 )
