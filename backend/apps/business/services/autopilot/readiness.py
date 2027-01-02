@@ -2,9 +2,11 @@
 
 from datetime import timedelta
 
+from django.db.models import Count, Q
 from django.utils import timezone
 
-from apps.core import ai, mail, mailbox, wecom_bot
+from apps.core import ai, mail, mailbox, wecom, wecom_bot
+from apps.core.permissions import ADMIN, has_role
 
 from ...models import AgentSetting, AutoRule, BOMLine, InboxFolder, Partner, Project, PurchaseOrder
 
@@ -31,6 +33,25 @@ def gaps():
         lack('没有接通 AI 服务商', '说话办事、识别票据、送货单和外来表格都用不了', '/settings?section=ai')
     elif not status['documents']:
         lack('没有允许 AI 读取图片', '照片和扫描件不能识别', '/settings?section=ai')
+    if status['ready']:
+        settings = ai.settings_snapshot()
+        link = '/settings?section=ai'
+        if not ai.priority_enabled():
+            lack('未启用主动风险研判', '工作台只按本地规则排序，可按需开启每日模型研判', link)
+        if not ai._priced(settings):
+            lack('AI 模型单价未填全', '请补齐主模型与另选模型的输入、输出单价，才能估算费用', link)
+        if not settings.get('monthly_limit'):
+            lack('AI 月度费用未设上限', '按需设置预算，达到上限后保留本地巡检', link)
+    if not wecom.settings_snapshot()['enabled']:
+        lack('企业微信自建应用未启用', '考勤和周报通道不可用，机器人连接状态单独检查', company)
+    for setting in AgentSetting.objects.filter(enabled=True).select_related('owner'):
+        agent = AGENTS.get(setting.name)
+        if not agent:
+            continue
+        if not setting.owner or not setting.owner.is_active or not has_role(setting.owner, set(agent.roles)):
+            lack(f'{agent.label}负责人不可用', '请检查在职账号和对应岗位，再核对助手分工', '/settings?section=users')
+        elif has_role(setting.owner, ADMIN):
+            lack(f'{agent.label}负责人兼任管理员', '请核实是否确有需要，建议分开管理账号和业务账号', '/settings?section=users')
     bot = wecom_bot.settings_snapshot()
     if not bot['enabled']:
         lack('没有启用企业微信聊天助手', '员工办每件事都要登录系统', company)
@@ -48,6 +69,16 @@ def gaps():
     if not mailbox.ready():
         lack('公司邮箱未开启收信', '不能自动收取供应商回复和指定邮箱发来的附件', company)
     today = timezone.localdate()
+    missing = Partner.objects.filter(kind__in=['supplier', 'both'], is_active=True).aggregate(
+        email=Count('pk', filter=Q(email='')),
+        phone=Count('pk', filter=Q(phone='')),
+        tax=Count('pk', filter=Q(tax_id='')),
+    )
+    if any(missing.values()):
+        lack(
+            f'在用供应商缺邮箱 {missing["email"]} 家、电话 {missing["phone"]} 家、税号 {missing["tax"]} 家',
+            '用原编号批量补齐，启用发信前先预览催票清单。各项可能重叠', '/masterdata?section=partners',
+        )
     ordered = PurchaseOrder.objects.filter(order_date__gte=today - RECENT).exclude(status='cancelled')
     silent = list(
         Partner.objects.filter(pk__in=ordered.values('supplier'), email='', is_active=True).values_list(

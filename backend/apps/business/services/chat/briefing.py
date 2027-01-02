@@ -369,3 +369,47 @@ def ready(user, now):
 )
 def _check(user, item, button, words, key):
     return project_risks(user, mine=_managed_only(user)) if button == 'check' else '已收起今日提醒。'
+
+
+def _priority_rows(user):
+    from apps.core import ai
+
+    from ..agents import priorities
+
+    if not ai.priority_enabled():
+        return []
+    return priorities.summary(user, priorities.current(user))['rows']
+
+
+def priority_ready(user, now):
+    from apps.core import ai
+
+    if now.weekday() > 4 or not 8 <= now.hour < 18 or not ai.priority_enabled():
+        return
+    day = now.date().isoformat()
+    key = f'agent-priority:{day}'
+    if not cache.add(f'chat:{key}:{user.pk}', 1, 1800) or ChatItem.objects.filter(user=user, key=key).exists():
+        return
+    if any(row['urgent'] or row['blocked'] for row in _priority_rows(user)):
+        items.offer(
+            user, 'agent_priority', key, '岗位助手 · 今日重点',
+            '有紧急或受阻事项。点击查看当前建议，不会办理或入账。',
+            buttons=[['check', '查看重点', 1], ['no', '知道了', 2]], payload={'day': day}, link='/',
+        )
+
+
+@items.register(
+    'agent_priority',
+    visible=lambda user, item: item.payload['day'] == timezone.localdate().isoformat(),
+    waiting=lambda user, item: bool(_priority_rows(user)),
+)
+def check_priority(user, item, button, words, key):
+    if button != 'check':
+        return '已收起今日提醒。'
+    lines = ['**今日重点**']
+    for index, row in enumerate(_priority_rows(user), 1):
+        lines.append(
+            f'{index}. {row["label"]} · {row["groups"]} 组（{row["documents"]} 条）\n'
+            f'{row["reason"]}。' + (f'[去核对]({row["link"]})' if row['link'] else '')
+        )
+    return '\n\n'.join(lines) if len(lines) > 1 else '没有要你处理的事项。'

@@ -331,6 +331,11 @@ def current(company=None, document=False, fast=False):
     return _configured(company, document=document, fast=fast) if (company.ai_settings or {}).get('enabled') else None
 
 
+def priority_enabled():
+    saved = _company().ai_settings or {}
+    return bool(saved.get('enabled') and saved.get('agent_priority'))
+
+
 def status(company=None):
     """给业务页面用：现在能不能识别、能不能交 PDF 和图片、内容会发给谁。"""
     company = company or _company()
@@ -351,6 +356,7 @@ PURPOSES = {
     'invoice': '识别发票',
     'data-question': '问数据',
     'business-tools': '跨模块业务分析',
+    'agent-priority': '岗位风险研判',
     'field-note': '现场速记',
     'requirements': '整理客户技术要求',
     'supplier-reply': '识别供应商回复',
@@ -510,6 +516,7 @@ def settings_snapshot(company=None):
         'model': saved.get('model', ''),
         'documents': bool(saved.get('documents')),
         'report_polish': bool(saved.get('report_polish')),
+        'agent_priority': bool(saved.get('agent_priority')),
         **{name: saved.get(name, '') for name in AMOUNTS},
         'tested': saved.get('tested'),
         'key_configured': bool(_key(company)),
@@ -593,6 +600,7 @@ def update_settings(actor, key, data):
         'model',
         'documents',
         'report_polish',
+        'agent_priority',
         'api_key',
         'clear_key',
         'document',
@@ -602,7 +610,7 @@ def update_settings(actor, key, data):
     unknown = set(data) - allowed
     if unknown:
         raise ValidationError({name: '不支持的字段。' for name in sorted(unknown)})
-    for name in ('enabled', 'documents', 'report_polish', 'clear_key'):
+    for name in ('enabled', 'documents', 'report_polish', 'agent_priority', 'clear_key'):
         if name in data and not isinstance(data[name], bool):
             raise ValidationError({name: '必须为布尔值。'})
     api_key = _text_field(data, 'api_key', '密钥', 1000)
@@ -665,6 +673,7 @@ def update_settings(actor, key, data):
             'documents': data.get('documents', bool(saved.get('documents'))),
             # 周报润色会把项目名称、客户名称和金额发出去，单独开关，默认关闭。
             'report_polish': data.get('report_polish', bool(saved.get('report_polish'))),
+            'agent_priority': data.get('agent_priority', bool(saved.get('agent_priority'))),
             **{name: _amount(data.get(name, saved.get(name)), name) for name in AMOUNTS},
             'document': document,
             'fast': fast,
@@ -705,6 +714,7 @@ def update_settings(actor, key, data):
                         'model',
                         'documents',
                         'report_polish',
+                        'agent_priority',
                         'document',
                         'fast',
                         *AMOUNTS,

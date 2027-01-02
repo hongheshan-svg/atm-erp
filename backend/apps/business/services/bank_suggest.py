@@ -42,6 +42,7 @@ from ..models import (
     HRPayrollPeriod,
     InboxEntry,
     Partner,
+    Payment,
     Project,
     Reconciliation,
 )
@@ -118,6 +119,7 @@ class Context:
     """一次请求内共用的往来单位索引、本公司账户与「对方账号 → 往来单位」学习结果。"""
 
     def __init__(self):
+        self._registered = {}
         self._names = None
         self._accounts = None
         self._learned_names = None
@@ -126,6 +128,35 @@ class Context:
         self._own_accounts = None
         self._open_banks = None
         self._company_expenses = None
+
+    def prepare_payments(self, banks):
+        """巡检窗口一次取回已登记款项，保留银行别名、日期、方向及撤销过滤。"""
+        from .banking import cash_amount
+
+        index = defaultdict(list)
+        for bank in banks:
+            for ref in bank_identity.references(bank):
+                index[bank.account, ref, bank.amount > 0].append(bank)
+        self._registered = {bank.pk: [] for bank in banks}
+        payments = Payment.objects.filter(
+            account__in={key[0] for key in index},
+            reference__in={key[1] for key in index},
+            reversal_of__isnull=True,
+            reversal__isnull=True,
+        )
+        for payment in bank_identity.unmatched(payments).select_related('entry__project', 'entry__purchase__supplier'):
+            for bank in index.get((payment.account, payment.reference, cash_amount(payment) > 0), ()):
+                if bank_identity.reference_matches(bank, payment.reference, payment.date):
+                    self._registered[bank.pk].append(payment)
+
+    def registered(self, bank):
+        if bank.pk in self._registered:
+            return self._registered[bank.pk]
+        return list(
+            bank_identity.unmatched(bank_identity.bank_payments(bank)).select_related(
+                'entry__project', 'entry__purchase__supplier'
+            )
+        )
 
     def entries(self, partner, incoming):
         # 同一请求或同一批导入里不入账，同一往来单位的未结款项只查一次；入账后须调用 forget()。
@@ -136,6 +167,7 @@ class Context:
 
     def forget(self):
         """入账改变了余额：丢掉缓存的未结款项、代缴、开放流水和公司费用余额，下一条按最新数据重新计算。"""
+        self._registered = {}
         self._entries = {}
         self._remittances = None
         self._open_banks = None
@@ -211,7 +243,7 @@ class Context:
     def names(self):
         if self._names is None:
             index = {}
-            for partner in Partner.objects.filter(is_active=True).only('pk', 'name', 'kind'):
+            for partner in Partner.objects.filter(is_active=True).only('pk', 'name', 'kind', 'bank_account'):
                 index.setdefault(normalize(partner.name), []).append(partner)
             self._names = index
         return self._names
@@ -389,15 +421,7 @@ def suggest(bank, ctx=None, *, registered=True):
     incoming = bank.amount > 0
     memo = _memo(bank)
 
-    unmatched_payments = (
-        list(
-            bank_identity.unmatched(bank_identity.bank_payments(bank)).select_related(
-                'entry__project', 'entry__purchase__supplier'
-            )
-        )
-        if registered
-        else []
-    )
+    unmatched_payments = ctx.registered(bank) if registered else []
     has_unmatched_payment = bool(unmatched_payments)
     registered_rows = [payment for payment in unmatched_payments if abs(payment.amount) == left]
     if len(registered_rows) == 1 and (not bank.project_id or registered_rows[0].entry.project_id == bank.project_id):
@@ -418,7 +442,10 @@ def suggest(bank, ctx=None, *, registered=True):
             },
         )
 
-    if registered and not bank.project_id and not has_unmatched_payment:
+    if has_unmatched_payment:
+        # 同一流水号已有未核销款项但金额、项目或候选数量不符，不能退回到新认领。
+        return None
+    if registered and not bank.project_id:
         transfer = _internal_transfer(bank, left, ctx)
         if transfer:
             return transfer

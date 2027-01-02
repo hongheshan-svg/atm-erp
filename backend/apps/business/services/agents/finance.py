@@ -7,12 +7,14 @@
 """
 
 import hashlib
+import json
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db.models import Q
 from django.db.models.functions import Coalesce, TruncDate
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.permissions import FINANCE, has_role, projects_for
@@ -185,16 +187,24 @@ def _window(candidates, today):
     return rows[start : start + BANK_LIMIT]
 
 
+def _plan_id(found, left):
+    # 文字相同也可能换了目标，需核对分摊明细、余额与目标主键。
+    values = [found.get(name) for name in ('action', 'target', 'items', 'part', 'kind', 'project')]
+    return hashlib.sha256(json.dumps([values, str(left)], sort_keys=True, default=str).encode()).hexdigest()
+
+
 def _settled_bank(today):
     """银行已经收付、系统里只对得上一笔款项（或唯一内部互转/费用/非经营往来）的流水。"""
     context = bank_suggest.Context()
     rows, seen_transfers = [], set()
-    for bank in _window(
+    banks = _window(
         with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False))
         .filter(net_remaining__gt=0)
         .exclude(_by_hand()),
         today,
-    ):
+    )
+    context.prepare_payments(banks)
+    for bank in banks:
         found = bank_suggest.suggest(bank, context)
         if not (found and found['action'] and found['sure']):
             continue
@@ -204,6 +214,7 @@ def _settled_bank(today):
                 continue
             seen_transfers.add(pair)
         payload = {'bank': bank.pk, 'action': found['action'], 'label': found['label']}
+        payload['plan'] = _plan_id(found, bank.net_remaining)
         if found['action'] == 'internal_transfer':
             payload['counterpart'] = found['target']
         rows.append(
@@ -224,13 +235,15 @@ def _settled_bills(today):
     """承兑汇票已经收付、系统里只有一种对法的票据。"""
     context = bank_suggest.Context()
     rows = []
-    for bill in _window(
+    candidates = _window(
         bills.with_remaining(AcceptanceBill.objects.filter(void_reason=''))
         .filter(net_remaining__gt=0)
         .exclude(bill_suggest.by_hand()),
         today,
-    ):
-        found = bill_suggest.suggest(bill, context)
+    )
+    registered = bill_suggest.prepare_payments(candidates)
+    for bill in candidates:
+        found = bill_suggest.suggest(bill, context, prepared=registered)
         if not (found and found['action'] and found['sure']):
             continue
         direction = '收票' if bill.direction == AcceptanceBill.Direction.IN else '付票'
@@ -242,7 +255,10 @@ def _settled_bills(today):
                 reason=f'{found["label"]}。{found["basis"]}。',
                 facts=(('票据号', bill.bill_no), ('种类', bill.get_bill_type_display())),
                 link='/finance?section=bills',
-                payload={'bill': bill.pk, 'action': found['action'], 'label': found['label']},
+                payload={
+                    'bill': bill.pk, 'action': found['action'], 'label': found['label'],
+                    'plan': _plan_id(found, bill.net_remaining),
+                },
             )
         )
     return sorted(rows, key=lambda row: row.payload['bill'])
@@ -251,7 +267,7 @@ def _settled_bills(today):
 def book(actor, key, payload):
     """按此刻的数据重新核对，还是同一种对法才入账。"""
     # 不先锁流水：原有入账按项目、款项、流水的顺序加锁并重新核对余额，先锁流水会和人工认领互相等待。
-    bank = BankRecord.objects.get(pk=payload['bank'])
+    bank = with_remaining(BankRecord.objects.all()).get(pk=payload['bank'])
     if BankRecord.objects.filter(pk=bank.pk).filter(_by_hand()).exists():
         raise ValidationError('这笔流水需要人工核对。')
     found = bank_suggest.suggest(bank)
@@ -264,7 +280,11 @@ def book(actor, key, payload):
         )
     ):
         raise ValidationError('互转对方流水需要重新核对。')
-    if not (found and found['sure'] and (found['action'], found['label']) == (payload['action'], payload['label'])):
+    if not (
+        found and found['sure']
+        and (found['action'], found['label']) == (payload['action'], payload['label'])
+        and payload.get('plan') == _plan_id(found, bank.net_remaining)
+    ):
         raise ValidationError('这笔流水的对应关系有变化，请到银行流水核对。')
     matches = bank_suggest.apply(actor, key, bank, found, f'财务助手入账：{found["basis"]}'[:500])
     undo_hint = '撤销内部互转' if found['action'] == 'internal_transfer' else '解除匹配'
@@ -276,11 +296,15 @@ def book(actor, key, payload):
 
 def book_bill(actor, key, payload):
     """按此刻的数据重新核对承兑汇票，还是同一种对法才核销。"""
-    bill = AcceptanceBill.objects.get(pk=payload['bill'])
+    bill = bills.with_remaining(AcceptanceBill.objects.all()).get(pk=payload['bill'])
     if AcceptanceBill.objects.filter(pk=bill.pk).filter(bill_suggest.by_hand()).exists():
         raise ValidationError('这张票据需要人工核对。')
     found = bill_suggest.suggest(bill)
-    if not (found and found['sure'] and (found['action'], found['label']) == (payload['action'], payload['label'])):
+    if not (
+        found and found['sure']
+        and (found['action'], found['label']) == (payload['action'], payload['label'])
+        and payload.get('plan') == _plan_id(found, bill.net_remaining)
+    ):
         raise ValidationError('这张票据的对应关系有变化，请到承兑汇票核对。')
     matches = bill_suggest.apply(actor, key, bill, found, f'财务助手核销：{found["basis"]}'[:500])
     return {
@@ -328,13 +352,11 @@ def _unclaimed_bank(today, settled=()):
     return rows
 
 
-def _missing_invoices(today, projects):
+def _missing_invoices(today, projects, *, facts_now=None, approvals=None):
     """收货超过 30 天仍没收到发票；发票先抵最早的收货。"""
-    open_orders = {
-        pk: facts['invoiced']
-        for pk, facts in monthly.purchase_facts(f'{today:%Y-%m}').items()
-        if facts['uninvoiced'] > ZERO
-    }
+    if facts_now is None:
+        facts_now = monthly.purchase_facts(f'{today:%Y-%m}')
+    open_orders = {pk: facts['invoiced'] for pk, facts in facts_now.items() if facts['uninvoiced'] > ZERO}
     if not open_orders:
         return []
     orders = {
@@ -342,10 +364,10 @@ def _missing_invoices(today, projects):
         for order in PurchaseOrder.objects.filter(pk__in=open_orders, project__in=projects).select_related('supplier')
     }
     # 月结的先对账再开票：还没对账的不向供应商要票。
-    checked = {
-        supplier: {pk for _, shares in monthly.confirmed_uninvoiced(supplier) for pk in shares}
-        for supplier in {order.supplier_id for order in orders.values() if order.monthly_settled}
-    }
+    suppliers = {order.supplier_id for order in orders.values() if order.monthly_settled}
+    if approvals is None:
+        approvals = monthly.confirmed_batch(suppliers)
+    checked = {supplier: {pk for _, shares in approvals[supplier] for pk in shares} for supplier in suppliers}
     orders = {
         pk: order for pk, order in orders.items() if not order.monthly_settled or pk in checked[order.supplier_id]
     }
@@ -453,13 +475,13 @@ def _differences(user, today, projects):
     return rows[:LIMIT]
 
 
-def _unlinked(user):
+def _unlinked(user, waiting=None, approvals=None):
     # 包含规则启用前登记的单据，沿用发票页排重和匹配逻辑。只提示，不补跑历史自动入账。
     from .. import invoices
 
-    if not invoices.waiting_invoices().exists():
+    if waiting == []:
         return
-    suggestions = invoices.match_suggestions(user)
+    suggestions = invoices.match_suggestions(user, waiting=waiting, checked=approvals)
     for group, text in [('results', '有可核对的关联建议'), ('unmatched', '需人工查找对应单据')]:
         rows = suggestions[group]
         if rows:
@@ -478,6 +500,13 @@ def collect(user, today, desk=None):
     if not has_role(user, FINANCE):
         return []
     projects = projects_for(user, Project.objects.all(), FINANCE)
+    from .. import invoices
+
+    waiting = invoices.waiting_rows()
+    facts = monthly.purchase_facts(f'{today:%Y-%m}')
+    suppliers = {row['supplier'] for row in facts.values() if row['uninvoiced'] > ZERO}
+    suppliers.update(row.partner_id for row in waiting if row.direction == 'input')
+    approvals = monthly.confirmed_batch(suppliers, current=facts if today == timezone.localdate() else None)
     settled = _settled_bank(today)
     settled_bills = _settled_bills(today)
     settled_ids = [
@@ -489,8 +518,8 @@ def collect(user, today, desk=None):
         *_overdue_receivables(user, today, projects),
         *_payables(user, today, projects),
         *_unclaimed_bank(today, settled_ids),
-        *_missing_invoices(today, projects),
-        *_unlinked(user),
+        *_missing_invoices(today, projects, facts_now=facts, approvals=approvals),
+        *_unlinked(user, waiting, approvals),
         *_differences(user, today, projects),
     ]
 

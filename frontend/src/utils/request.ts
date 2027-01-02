@@ -10,7 +10,7 @@ export const request = axios.create({ baseURL: '/api', timeout: REQUEST_TIMEOUT 
 // 问数据、现场速记、识别回复和要求等要等 AI，最长 270 秒；岗位助手一次可能办几十件事。
 const IMPORT_PATH = /(?:import-(?:file|preview|confirm)|supplement-(?:preview|confirm)|inbox\/(?:files\/\d+\/(?:process|revert)|folders\/\d+\/upload)|core\/ai\/(?:test|models)|business\/(?:ask|assistant\/(?:open|say|press|skills\/draft)|field-notes|agents\/check|reports\/weekly|smart-reconcile\/(?:ai-analyze|apply-ai|apply-combos|triage|triage-apply)|invoices\/(?:ai-match|ai-apply)|inquiries\/\d+\/(?:ai-compare|ai-register-quotes)|projects\/\d+\/(?:smart-split|budget-suggestion)|purchases\/receive-multi|(?:bank-records|acceptance-bills)\/auto-apply)|judge-similar|read-(?:reply|requirements|title-block))\/$/
 const transfer = (config: InternalAxiosRequestConfig) =>
-  config.data instanceof FormData || config.responseType === 'blob' || IMPORT_PATH.test(config.url ?? '')
+  config.data instanceof FormData || config.responseType === 'blob' || IMPORT_PATH.test(config.url ?? '') || /business\/agents\/suggestions\/\?review=1$/.test(config.url ?? '')
 const ACCESS = 'access_token'
 const REFRESH = 'refresh_token'
 const CHANGED = '登录状态已变化，请重试。'

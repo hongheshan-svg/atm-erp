@@ -147,6 +147,12 @@ def deliver(owner, ids):
         if row.agent in AGENTS and eligible(owner, AGENTS[row.agent]) and buy_kinds.allowed(owner, row.buy_kind)
     ]
 
+    from .desk import staff
+    from .runner import scoped_rows
+
+    if any(AGENTS[row.agent].scope for row in rows):
+        settings = list(AgentSetting.objects.filter(enabled=True, auto=True).select_related('owner'))
+        rows = scoped_rows(owner, rows, settings, staff())
     try:
         letters = [row for row in rows if row.payload['to'] == 'partner']
         if letters:

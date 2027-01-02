@@ -12,7 +12,7 @@ type Provider = { key: string; name: string; region: string; base_url: string; m
 const regions: [string, string][] = [['cn', '国内服务商'], ['global', '境外服务商'], ['custom', '自己填写']]
 
 const saved = ref<Row | null>(null)
-const form = ref({ enabled: false, provider: '', base_url: '', model: '', documents: false, report_polish: false, price_in: '', price_out: '', monthly_limit: '', api_key: '' })
+const form = ref({ enabled: false, provider: '', base_url: '', model: '', documents: false, report_polish: false, agent_priority: false, price_in: '', price_out: '', monthly_limit: '', api_key: '' })
 const models = ref<string[]>([])
 // 整页文件（PDF、照片、Word、OFD）可以另选一个模型；不选就和上面用同一个。
 const other = ref({ on: false, provider: '', base_url: '', model: '', price_in: '', price_out: '', api_key: '' })
@@ -63,7 +63,7 @@ const status = computed(() => {
 })
 function apply(data: Row) {
   saved.value = data
-  form.value = { enabled: data.enabled, provider: data.provider, base_url: data.base_url, model: data.model, documents: data.documents, report_polish: !!data.report_polish, price_in: data.price_in || '', price_out: data.price_out || '', monthly_limit: data.monthly_limit || '', api_key: '' }
+  form.value = { enabled: data.enabled, provider: data.provider, base_url: data.base_url, model: data.model, documents: data.documents, report_polish: !!data.report_polish, agent_priority: !!data.agent_priority, price_in: data.price_in || '', price_out: data.price_out || '', monthly_limit: data.monthly_limit || '', api_key: '' }
   const whole = data.document
   other.value = { on: !!whole, provider: whole?.provider || '', base_url: whole?.base_url || '', model: whole?.model || '', price_in: whole?.price_in || '', price_out: whole?.price_out || '', api_key: '' }
   const quick = data.fast
@@ -225,6 +225,9 @@ onMounted(() => { void load(); void loadUsage() })
         <SettingRow title="小岗对话和问数据" note="发送提问的文字和系统里的字段名称，不发查到的业务数据" help="问题里写到的客户、项目名称会一起发出；问怎么操作时，相关的手册片段和公司技能也会发出。所有岗位都能用，各自只能查到有权看的数据。"><span>启用就会发</span></SettingRow>
         <SettingRow title="PDF、照片、Word 和 OFD" note="整页发送，客户名称、银行账号、金额都会传到所选的服务商" help="包括送货单、报销票据和签署的合同；考勤、个税文件还包括员工姓名和收入，不会遮盖。带文字的 PDF、Word 和 OFD 用原文核对数字；扫描件和照片没有原文可核对，不会自动入账，要等人确认。Word 和 OFD 只发文字，不发图片。关掉时表格识别照常可用。">
           <input v-model="form.documents" class="switch" type="checkbox" role="switch" aria-label="允许发送 PDF 和照片" :disabled="!!busy" />
+        </SettingRow>
+        <SettingRow title="主动风险研判" note="工作日巡查后，按本人待办推荐优先处理项" help="每人每天最多请求一次主模型，只发岗位风险类别、分组和数量、紧急及受阻标记。可能产生模型费用。结果在工作台和已接通的企业微信展示，不能自动授权、发信或入账。">
+          <input v-model="form.agent_priority" class="switch" type="checkbox" role="switch" aria-label="启用主动风险研判" :disabled="!!busy" />
         </SettingRow>
         <SettingRow title="润色周报" note="会发送项目名称、客户名称和金额" help="不开也能生成和复制周报。打开后，点“AI 润色”时名称先换成代号再发送，金额和日期照原样发送。">
           <input v-model="form.report_polish" class="switch" type="checkbox" role="switch" aria-label="允许 AI 润色周报" :disabled="!!busy" />

@@ -67,6 +67,7 @@ def run():
             continue
         try:
             rule.run(setting)
+            cache.set(f'autorule:scan:{name}', timezone.localtime().strftime('%m-%d %H:%M'), 86400)
             cache.delete(f'autorule:failed:{name}')
         except Exception:
             cache.set(f'autorule:failed:{name}', timezone.localtime().strftime('%m-%d %H:%M'), 86400)
@@ -179,6 +180,7 @@ def _row(rule, setting, users, ambiguous):
         'actor': setting.actor_id if setting else None,
         'problem': problem(setting, rule) if setting else '',
         'warning': _warning(setting, rule),
+        'last_scan': cache.get(f'autorule:scan:{rule.name}'),
         'sent': shown.filter(done=True, data__has_key='message_id').count(),
         'uncertain': shown.filter(done=False, data__has_key='sending').count(),
         'options': [
@@ -200,6 +202,7 @@ def _row(rule, setting, users, ambiguous):
 def _activity(user):
     from apps.core.models import ActionReceipt, AuditLog
 
+    from ...models import AgentRun, AgentSuggestion, InboxEntry
     from ..inbox import _visible, pending_files
 
     since = timezone.now() - timedelta(days=30)
@@ -215,6 +218,7 @@ def _activity(user):
         'reconcile-match',
         'bank-triage',
         'business-tools',
+        'agent-priority',
     )
     calls = {
         r['resource']: r
@@ -225,7 +229,27 @@ def _activity(user):
     }
     receipts = ActionReceipt.objects.filter(created_at__gte=since, result__isnull=False)
     files = _visible(user).filter(created_at__gte=since)
+    runs = AgentRun.objects.filter(started_at__gte=since)
+    open_rows = AgentSuggestion.objects.filter(status='open')
+    rules = AutoRecord.objects.filter(done=False)
+    blocked = Q(result__has_key='blocked')
+    uncertain = Q(data__has_key='sending')
     return {
+        'progress': {
+            'scans': runs.filter(error='').count(),
+            'failures': runs.exclude(error='').count(),
+            'recognized': files.filter(
+                Q(pk__in=InboxEntry.objects.values('file')) | Q(summary__rows__gt=0)
+                | Q(summary__recognized__isnull=False) & ~Q(summary__recognized=None)
+            ).count(),
+            'rejected': files.filter(status='rejected').count(),
+            'handled': AgentSuggestion.objects.filter(status='auto', handled_at__gte=since).count(),
+            'rules_done': AutoRecord.objects.filter(done=True, updated_at__gte=since).count(),
+            'blocked': open_rows.filter(blocked).count(),
+            'waiting': open_rows.exclude(blocked).count(),
+            'uncertain': rules.filter(uncertain).count(),
+            'rules_waiting': rules.exclude(uncertain).count(),
+        },
         'analyses': AuditLog.objects.filter(operation='ai.analysis', created_at__gte=since).aggregate(
             **{key: Count('pk', filter=Q(detail__outcome=key)) for key in ('complete', 'partial', 'failed', 'bounded')},
             invalid=Count('pk', filter=Q(detail__reason='invalid_tool')),

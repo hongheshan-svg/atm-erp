@@ -6,6 +6,7 @@
 """
 
 import re
+from collections import defaultdict
 from decimal import Decimal
 
 from django.db.models import Q, Sum
@@ -91,6 +92,27 @@ class Matcher:
             for sale in sales
         ]
 
+    def prepare_inputs(self, suppliers, checked=None):
+        """未关联进项票批量预载。_take 只消耗本次匹配的副本，不改变缺票巡检依据。"""
+        from .monthly import confirmed_batch, invoiced_totals
+
+        if not suppliers:
+            return
+        groups = defaultdict(list)
+        purchases = list(
+            PurchaseOrder.objects.filter(supplier_id__in=suppliers, entry__isnull=False)
+            .exclude(status__in=OPEN_PURCHASE)
+            .select_related('entry', 'project')
+        )
+        for order in purchases:
+            groups[order.supplier_id].append(order)
+        invoiced = invoiced_totals(order.pk for order in purchases)
+        checks = checked if checked is not None else confirmed_batch(suppliers)
+        for pk in suppliers:
+            months = [(month, shares.copy()) for month, shares in checks[pk]]
+            self.cache['confirmed', pk] = months
+            self.cache['input', pk] = self._purchase_rows(groups[pk], invoiced, months)
+
     def _purchases(self, partner):
         purchases = list(
             PurchaseOrder.objects.filter(supplier=partner, entry__isnull=False)
@@ -101,8 +123,12 @@ class Matcher:
         from .monthly import invoiced_totals
 
         invoiced = invoiced_totals(order.pk for order in purchases)
+        return self._purchase_rows(purchases, invoiced, self._confirmed(partner))
+
+    @staticmethod
+    def _purchase_rows(purchases, invoiced, months):
         confirmed = {}
-        for _, shares in self._confirmed(partner):
+        for _, shares in months:
             for pk, amount in shares.items():
                 confirmed[pk] = confirmed.get(pk, ZERO) + amount
         rows = [

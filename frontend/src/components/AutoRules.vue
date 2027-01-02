@@ -110,6 +110,11 @@ onMounted(load)
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <details v-if="activity" class="settings-fold">
       <summary>近 30 天识别与办理记录 · 收件 {{ activity.files }} 份 · 仍待处理 {{ activity.pending }} 份</summary>
+      <template v-if="activity.progress">
+        <p>近 30 天岗位巡检成功 {{ activity.progress.scans }} 次，失败 {{ activity.progress.failures }} 次。收件中有识别结果 {{ activity.progress.recognized }} 份，整份未处理 {{ activity.progress.rejected }} 份。</p>
+        <p>岗位助手自动处理 {{ activity.progress.handled }} 项（含提醒），规则办理完成 {{ activity.progress.rules_done }} 项。按各自记录统计，不相加计算入账笔数。</p>
+        <p>当前全部未结 · 助手受阻 {{ activity.progress.blocked }} 项，其他待跟进 {{ activity.progress.waiting }} 项。规则发送待核实 {{ activity.progress.uncertain }} 项，其他待复核 {{ activity.progress.rules_waiting }} 项。</p>
+      </template>
       <p v-if="activity.analyses">跨模块分析按请求统计（自启用结果记录起） · 完成 {{ activity.analyses.complete }} · 达到上限后汇总 {{ activity.analyses.bounded }} · 部分完成 {{ activity.analyses.partial }} · 未取得结果 {{ activity.analyses.failed }}。其中无效工具请求 {{ activity.analyses.invalid }} 次。一次分析可能多次调用模型。</p>
       <p>模型对账确认 {{ activity.reconciled }} 笔（从启用确认回执后统计），发票转费用 {{ activity.expense }} 张（含规则建议）。这里统计办理时的记录，撤销后仍保留。</p>
       <p>下列是模型调用次数。标准模板和已知表头可以通过规则读取，不需要调用模型。</p>
@@ -136,6 +141,7 @@ onMounted(load)
             <p v-for="row in chase" :key="row.name">{{ row.name }} · {{ row.email || '缺邮箱' }} · ¥ {{ row.amount }} · {{ row.orders.join('、') }} · {{ row.reason }}</p>
           </div>
         </div>
+        <p v-if="rule.enabled && rule.last_scan" class="muted">最近扫描 {{ rule.last_scan }}（近 24 小时）</p>
         <form class="rule-form" @submit.prevent="save(rule)">
           <label><span>{{ rule.actor_label }}</span>
             <select v-model="forms[rule.name]!.actor" required :aria-label="`${rule.label}：${rule.actor_label}`">

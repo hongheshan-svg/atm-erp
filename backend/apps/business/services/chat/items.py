@@ -26,7 +26,7 @@ REASON_WAIT = timedelta(minutes=30)
 KEEP = timedelta(days=7)
 SHORT = 200  # 卡片里放得下的字数；更长的另发一条正文
 OPEN = ChatItem.Status.OPEN
-INFO = ('news', 'report', 'slip', 'reminder', 'project_risk', 'cash_risk')  # 只是告诉一声，不算等人办的事
+INFO = ('news', 'report', 'slip', 'reminder', 'project_risk', 'cash_risk', 'agent_priority')  # 只是告诉一声，不算等人办的事
 
 
 @dataclass(frozen=True)
@@ -305,12 +305,40 @@ def _card_subtitle(detail, alerts, fields, body):
     return _clip('\n'.join(digest), SHORT)
 
 
+_PROTECTED = re.compile(r'\[[^\]\n]*\]\([^\s]+\)|https?://[^\s，。；]+|`[^`\n]+`|\*\*[^*\n]+\*\*')
+_FIELD_BREAK = re.compile(
+    r'(?<=[。；！？])\s*(?=\S)|(?<=\S)[ \u3000]+(?=(?:\d+[.、]\s+|[•▪]|[\u4e00-\u9fff]{2,8}：))'
+    r'|(?<=[，、｜])\s*(?=(?:金额|项目|供应商|交期|状态|原因|风险|建议|下一步|待办|负责人|当前审批|当前节点)：)'
+)
+
+
+def _paragraphs(raw):
+    """按业务字段和句末断行。URL、链接、金额小数、日期与单号保持完整。"""
+    for line in raw.splitlines():
+        if len(line) < 28 or line.lstrip().startswith(('#', '>', '~~~', '<font', '|')):
+            yield line
+            continue
+        parts = []
+        start = 0
+        for match in _PROTECTED.finditer(line):
+            parts.extend((_FIELD_BREAK.sub('\n', line[start:match.start()]), match.group()))
+            start = match.end()
+        parts.append(_FIELD_BREAK.sub('\n', line[start:]))
+        for part in ''.join(parts).splitlines():
+            if len(part) > 46 and '、' in part and re.match(r'^(可见记录|[^：]{1,8}助手)：', part):
+                label, value = part.split('：', 1)
+                yield f'**{label}**'
+                yield from ('• ' + item for item in value.split('、') if item)
+            else:
+                yield part
+
+
 def format_wecom_markdown(text, *, title=''):
     """将业务文本转为企业微信原生 Markdown（仅支持 #/**/>/link/<font color>），不污染网页端。"""
     raw = str(text or '').strip()
-    if not title and '\n' not in raw:
+    lines = list(_paragraphs(raw))
+    if not title and len(lines) <= 1 and len(raw) < 28:
         return raw
-    lines = raw.splitlines()
     out = []
     alerts = []
     body = []
@@ -333,6 +361,11 @@ def format_wecom_markdown(text, *, title=''):
                 out.append('')
             continue
         idx, raw_line, stripped = entry
+        if out and out[-1] and (
+            out[-1].startswith('### ') or _is_alert_line(stripped)
+            or re.match(r'^(?:\d+[.、]\s*|建议|下一步|处理办法|风险|请先核对)', stripped)
+        ):
+            out.append('')
         if not title and idx == 0 and stripped.startswith('**'):
             out.append(f'### {stripped}')
             continue
@@ -373,7 +406,11 @@ def format_wecom_markdown(text, *, title=''):
             out.append(f'{indent}<font color="warning">{stripped}</font>')
             continue
         out.append(raw_line)
-    return '\n'.join(out)
+    # Markdown 软换行在部分客户端会合并为一行，字段间用硬换行，段落间留空行。
+    return '\n'.join(
+        line + '  ' if line and i + 1 < len(out) and out[i + 1] and not line.startswith('### ') else line
+        for i, line in enumerate(out)
+    )
 
 
 def linked(text):
@@ -392,12 +429,13 @@ def link_url(path):
 
 
 def card(item):
-    alerts, fields, body_lines = extract_fields(item.detail)
+    detail = '\n'.join(_paragraphs(item.detail))
+    alerts, fields, body_lines = extract_fields(detail)
     body = {
         'card_type': 'button_interaction',
         'source': card_source(item.kind, item.title, item.detail),
         'main_title': {'title': item.title[:60]},
-        'sub_title_text': _card_subtitle(item.detail, alerts, fields, body_lines),
+        'sub_title_text': _card_subtitle(detail, alerts, fields, body_lines),
         'button_list': [{'text': text[:10], 'style': style, 'key': name} for name, text, style in item.buttons[:6]],
         'task_id': f'erp_{item.pk}_{item.round}_{int(item.created_at.timestamp())}',
     }
@@ -450,6 +488,7 @@ def press(user, item_id, button, *, words='', round=None):
             'monthly',
             'project_risk',
             'cash_risk',
+            'agent_priority',
             'pm_monthly',
             'purchase',
             'draft',

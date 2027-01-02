@@ -834,6 +834,14 @@ class WeComPhase1OpsTests(ChatFixtures, TestCase):
         self.assertIn('> <font color="warning">⚠️ 注意：超出 BOM 预算 20%</font>', md)
         self.assertIn('**当前节点**：<font color="info">采购经理审批</font>', md)
         self.assertEqual(items.format_wecom_markdown('已处理'), '已处理')
+        url = '[核对](https://erp.example/erp/purchases/58?tab=1)'
+        long = f'采购单：PO26091904，金额：1,234.56 元。风险提醒：逾期 3 天。下一步：请核对。{url}'
+        formatted = items.format_wecom_markdown(long)
+        self.assertGreaterEqual(formatted.count('\n'), 4)
+        self.assertIn('1,234.56', formatted)
+        self.assertIn('PO26091904', formatted)
+        self.assertIn(url, formatted)
+        self.assertIn('warning', formatted)
 
         # 4) 首页/待办卡片具备来源徽标与对齐岗位/待办字段。
         home = desk.home(self.users['manager'])

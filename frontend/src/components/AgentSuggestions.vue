@@ -116,6 +116,13 @@ onBeforeUnmount(() => { generation++ })
         <el-button v-if="data?.enabled" size="small" :loading="checking" title="会执行已启用的自动办理" @click="check(false)">现在查一遍</el-button>
       </div>
     </header>
+    <div v-if="data?.focus?.rows?.length" class="agent-note">
+      <strong>{{ data.focus.ai ? 'AI 建议先处理' : '优先跟进' }}</strong>
+      <p v-for="(row, index) in data.focus.rows" :key="row.label">
+        {{ Number(index) + 1 }}. {{ row.label }} · {{ row.groups }} 组（{{ row.documents }} 条） · {{ row.reason }}
+        <router-link v-if="row.link" :to="row.link">去核对</router-link>
+      </p>
+    </div>
     <div v-if="scan" class="agent-note" role="status">
       <strong>存量业务巡检</strong>
       <p v-for="row in scan.checks" :key="row.label">{{ row.label }} · {{ row.summary }}</p>
@@ -139,6 +146,7 @@ onBeforeUnmount(() => { generation++ })
           <span v-if="item.urgent" class="agent-urgent">紧急</span>
           <span class="agent-kind">{{ item.kind_label || item.agent_label }}</span>
           <strong>{{ item.title }}</strong>
+          <span v-if="item.documents > 1" class="agent-kind">本组 {{ item.documents }} 条</span>
           <span v-if="item.shared" class="agent-kind">同岗位共用，谁先处理算谁的</span>
         </div>
         <p>{{ item.reason }}</p>

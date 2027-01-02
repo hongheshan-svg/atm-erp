@@ -113,6 +113,37 @@ class AutoTests(AgentFixtures, TestCase):
             self.assertCountEqual(first + list(scan._window(candidates, monday)), rows)
         self.assertFalse(Payment.objects.exists())
 
+    def test_same_label_different_target_and_legacy_proposal_never_post(self):
+        from rest_framework.exceptions import ValidationError
+
+        from apps.business.services.agents import finance
+
+        first = self.owed(self.active_project())
+        self.received()
+        plan = finance._settled_bank(self.today())[0].payload
+        first.cancelled = True
+        first.save()
+        self.owed(first.project)
+        with self.assertRaises(ValidationError):
+            finance.book(self.users['finance'], 'different-target', plan)
+        plan.pop('plan')
+        with self.assertRaises(ValidationError):
+            finance.book(self.users['finance'], 'old-plan', plan)
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(BankMatch.objects.exists())
+
+    def test_permission_removed_before_auto_commit_does_not_book(self):
+        self.owed(self.active_project())
+        self.received()
+        self.enable('finance', 'finance', auto=True)
+        with self.captureOnCommitCallbacks() as callbacks:
+            self.check('finance')
+        self.assertTrue(callbacks)
+        User.objects.filter(pk=self.users['finance'].pk).update(role='warehouse')
+        for callback in callbacks:
+            callback()
+        self.assertFalse(Payment.objects.exists())
+
     def test_money_already_received_is_booked_once_and_only_when_certain(self):
         project = self.active_project()
         entry = self.owed(project)

@@ -586,3 +586,9 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - 付款：手工登记（`entries/{id}/pay|refund`、月结登记、报销核付、当场支付的费用）前检查，未批返回 409；银行和票据核销不拦，日期不早于 `boss_payment_since` 的提交补批。
 - 接口：`boss-approvals/` GET（总经理、管理员、财务，`?status=`）；POST 空体为补提（财务），`{kind: 'other', title, payee, amount, reason?}`（财务），`{kind: 'shipment', project, reason}`（项目经理）；`boss-approvals/{id}/approve|reject|resubmit/` POST `{reason?}`。`approval-progress/` GET 对所有岗位开放，只返回本人有关的单据。`projects/{id}/readiness/` 增加 `release`：''、needed、pending、approved。
 - 重要改动（`services/change_approval.py`）：规则增加 `boss_people`、`boss_due_date`、`boss_price_agreement`、`boss_budget`、`boss_reversal`、`boss_admin`（布尔，默认 false），`procurement-rules/` POST 开放给管理员和总经理。`core.actions.perform` 授权后先试办，要批的撤回写入并存 `kind=change` 的审批（`operation`、`payload`），返回 409 和 `pending_approval: true`；批准时以申请人账号重放原服务，照常授权和校验。`record.delete`、`module.purge`、`system.restore`、`inbox.revert` 只存内容指纹，批准后 24 小时内由申请人重新提交一次。请求中的密码不入库。
+
+### 岗位风险研判和自动办理统计
+
+- 管理员在 AI 设置中显式启用 agent_priority，旧配置默认关闭。工作日巡检后按本人可见的事项分组生成建议。仅向主模型发送分组序号、固定类别、数量和紧急、受阻计数，返回值只决定当前列表排序。权限、事项或模型可用性变化时按最新范围展示。不开启仍保留本地规则。
+- 工作台 agents/suggestions/ 的 focus 和企业微信“今日重点”共用授权范围。documents 是组内明细去重计数，单条未分组事项计一条。模型无权写入单据。历史无目标指纹的核销建议要重新巡检后再确认。
+- auto-rules/ 的 activity.progress 分开统计近 30 天岗位扫描、收件识别、助手处理及规则完成记录，未结按当前状态统计。不同记录可能指向同一业务，不能相加当作入账笔数。

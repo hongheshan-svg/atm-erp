@@ -111,3 +111,15 @@ it('列出助手已办的事，没办成的写明原因', async () => {
   expect(wrapper.text()).toContain('没有填邮箱')
   expect(wrapper.get('.agent-recent').text()).toContain('已生成采购草稿 PO3')
 })
+
+it('展示优先跟进的分组和实际条数，查看时不提交办理', async () => {
+  vi.mocked(read).mockResolvedValue(listing({
+    focus: { ai: true, rows: [{ label: '发票关联复核', groups: 1, documents: 151, reason: '核对原始单据', link: '/finance' }] },
+    items: [item({ documents: 151 })],
+  }))
+  const wrapper = await render()
+  expect(wrapper.text()).toContain('AI 建议先处理')
+  expect(wrapper.text()).toContain('1 组（151 条）')
+  expect(wrapper.text()).toContain('本组 151 条')
+  expect(write).not.toHaveBeenCalled()
+})

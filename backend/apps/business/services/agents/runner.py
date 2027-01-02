@@ -180,7 +180,7 @@ def _plan(agent):
                 sending += 1
                 continue
         else:
-            ready.append(row.pk)
+            ready.append((row.pk, row.owner_id, row.digest))
             continue
         row.result = {'blocked': problem}
         save(row, row.owner)
@@ -190,7 +190,7 @@ def _plan(agent):
 def _act(agent, ids):
     """逐件办理，每件一个事务：款项、账户、流水有固定的加锁顺序，几件合在一起会打乱它，还会长时间占着锁。"""
     deadline = time.monotonic() + BUDGET
-    for pk in ids:
+    for pk, owner_id, digest in ids:
         if time.monotonic() > deadline:
             return
         problem = ''
@@ -199,12 +199,15 @@ def _act(agent, ids):
                 mutation_lock()
                 row = AgentSuggestion.objects.select_for_update().get(pk=pk)
                 # 查完到现在，可能已经有人处理了。
-                if row.status != 'open':
+                if row.status != 'open' or row.owner_id != owner_id or row.digest != digest:
                     continue
                 owner = row.owner
                 if not eligible(owner, agent) or not buy_kinds.allowed(owner, row.buy_kind):
                     continue
-                if not AgentSetting.objects.filter(name=agent.name, enabled=True, auto=True).exists():
+                setting = AgentSetting.objects.filter(name=agent.name, enabled=True, auto=True).first()
+                if not setting or row.kind in agent.manual_apply:
+                    continue
+                if agent.scope and not scoped_rows(owner, [row], [setting], staff()):
                     continue
                 result = agent.apply[row.kind](owner, _child_key(row), row.payload)
                 row.status, row.handled_at, row.result = 'auto', timezone.now(), result
@@ -216,7 +219,9 @@ def _act(agent, ids):
             logger.exception('岗位助手 %s 自动办理失败', agent.name)
             problem = '没有办成，请到原页面处理。'
         if problem:
-            AgentSuggestion.objects.filter(pk=pk, status='open').update(result={'blocked': problem})
+            AgentSuggestion.objects.filter(pk=pk, status='open', owner_id=owner_id, digest=digest).update(
+                result={'blocked': problem}
+            )
 
 
 def _ran_today(setting, today):
@@ -280,7 +285,14 @@ def daily():
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     for name in AgentSetting.objects.filter(enabled=True, updated_at__lt=midnight).values_list('name', flat=True):
         if name in AGENTS:
-            run(name, wait=False)
+            # 只重试已整体回滚的扫描。成功过或部分办理受阻都不重放。
+            failures = AgentRun.objects.filter(agent=name, day=now.date()).exclude(error='').order_by('-pk')
+            recent = list(failures.values_list('finished_at', flat=True)[:2])
+            if len(recent) < 2 and (not recent or now - recent[0] >= timedelta(minutes=30)):
+                run(name, wait=False, retry_failed=True)
+    from . import priorities
+
+    priorities.daily(now)
 
 
 def run_all(*, force=False):
@@ -321,6 +333,29 @@ def _visible(user, users=None):
     return [s for s in settings if s.name in direct or s.name in busy], rows
 
 
+def scoped_rows(user, rows, settings, users):
+    """销售归属和项目分工可能在两轮巡检之间改变，不能继续展示旧分组内的单据。"""
+    owners = {setting.name: setting.owner for setting in settings}
+    live = {}
+    result = []
+    for row in rows:
+        if row.agent not in owners:
+            continue
+        agent = AGENTS[row.agent]
+        if agent.scope:
+            if agent.name not in live:
+                team = team_of(agent, users)
+                desk = desk_for(agent, user, choose(agent, owners[agent.name], users), team)
+                live[agent.name] = {
+                    (item.kind, item.key): item for item in agent.collect(user, timezone.localdate(), desk)
+                }
+            current = live[agent.name].get((row.kind, row.key))
+            if not current or set(row.members) != set(current.members) or row.digest != fingerprint(current):
+                continue
+        result.append(row)
+    return result
+
+
 def _row(row):
     agent = AGENTS[row.agent]
     return {
@@ -330,6 +365,7 @@ def _row(row):
         'kind': row.kind,
         'kind_label': agent.kinds.get(row.kind, ''),
         'title': row.title,
+        'documents': len(set(row.members or [])) or 1,
         'reason': row.reason,
         'facts': row.facts,
         'link': row.link,
@@ -355,12 +391,16 @@ def review(user):
     for agent in AGENTS.values():
         if not eligible(user, agent):
             continue
-        counts = Counter(
-            item.kind
-            for item in agent.collect(user, today)
-            if buy_kinds.allowed(user, item.buy) and item.holder in (None, user.pk)
+        counts, documents = Counter(), Counter()
+        for item in agent.collect(user, today):
+            if buy_kinds.allowed(user, item.buy) and item.holder in (None, user.pk):
+                counts[item.kind] += 1
+                documents[item.kind] += len(set(item.members)) or 1
+        summary = '、'.join(
+            f'{label} {counts[kind]} 组（{documents[kind]} 条）'
+            if documents[kind] > counts[kind] else f'{label} {counts[kind]} 项'
+            for kind, label in agent.kinds.items() if counts[kind]
         )
-        summary = '、'.join(f'{label} {counts[kind]} 项' for kind, label in agent.kinds.items() if counts[kind])
         checks.append({'label': agent.label, 'summary': summary or '本次未发现待跟进事项'})
     if has_role(user, inbox.ROLES):
         checks.append({'label': '收件目录', 'summary': f'待处理文件 {inbox.pending_files(user).count()} 份'})
@@ -370,6 +410,10 @@ def review(user):
 
 def mine(user):
     """工作台区块：本人跟的和同岗位共用的建议；管理员另外看到哪个助手停摆了。"""
+    from ..ask_data import current_reader
+    from . import priorities
+
+    user = current_reader(user)
     today = timezone.localdate()
     users = staff()
     settings, visible = _visible(user, users)
@@ -403,7 +447,12 @@ def mine(user):
                 alerts.append(f'{agent.label}：{_nobody(count)}')
             elif agent and (idle := uncovered(agent, default, team_of(agent, users))):
                 alerts.append(f'{agent.label}：{_uncovered(idle)}')
+    rows = scoped_rows(user, list(rows), settings, users)
+    recent = scoped_rows(user, list(recent), settings, users)
+    focus = priorities.summary(user, rows)
+    current_reader(user)
     return {
+        'focus': focus,
         'can_review': True,
         'enabled': bool(settings),
         'due': due,

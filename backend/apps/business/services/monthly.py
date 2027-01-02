@@ -2,6 +2,7 @@
 
 import calendar
 import uuid
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 
@@ -128,13 +129,16 @@ def uninvoiced_amount(delivered, invoiced):
     return max(ZERO, delivered - invoiced)
 
 
-def purchase_facts(month, supplier=None, kind=''):
+def purchase_facts(month, supplier=None, kind='', *, suppliers=None):
     """kind 为空是标准件、非标件都算。{采购单: 期初、收货、退货、净付款、收票进度、非本月对账单付款、当月发生笔数}，口径与 summary 相同，在数据库内汇总。"""
     start, end = bounds(month)
     moves = StockMove.objects.filter(
         purchase_line__purchase__entry__isnull=False, kind__in=['receipt', 'purchase_return', 'receipt_reversal']
     )
     payments = Payment.objects.filter(entry__purchase__isnull=False, date__lte=end)
+    if suppliers is not None:
+        moves = moves.filter(purchase_line__purchase__supplier_id__in=suppliers)
+        payments = payments.filter(entry__purchase__supplier_id__in=suppliers)
     if supplier is not None:
         moves = moves.filter(purchase_line__purchase__supplier_id=supplier)
         payments = payments.filter(entry__purchase__supplier_id=supplier)
@@ -230,21 +234,42 @@ def confirmed_uninvoiced(supplier):
 
     对账后收退货有变动的月份不算；之后又退了货的，以现在还没收票的净收货为限。
     """
-    statements = list(
-        SupplierStatement.objects.filter(
-            supplier_id=supplier,
-            void_reason='',
-        )
+    return confirmed_batch([supplier])[supplier]
+
+
+def confirmed_batch(suppliers, *, current=None):
+    """一次只读扫描按月和采购类别批量汇总。按供应商隔离有效额度，绝不跨次复用。"""
+    result = {pk: [] for pk in suppliers}
+    groups, periods = defaultdict(list), defaultdict(set)
+    statements = (
+        SupplierStatement.objects.filter(supplier_id__in=result, void_reason='')
         .exclude(~Q(review_status=SupplierStatement.ReviewStatus.APPROVED), prior_checks={})
         .select_related('created_by', 'reviewed_by')
-        .order_by('-month')[:STATEMENT_MONTHS]
+        .order_by('supplier_id', '-month', '-pk')
     )
-    if not statements:
-        return []
-    today = purchase_facts(f'{timezone.localdate():%Y-%m}', supplier)
+    for statement in statements:
+        rows = groups[statement.supplier_id]
+        if len(rows) < STATEMENT_MONTHS:
+            rows.append(statement)
+            periods[statement.month, statement.kind].add(statement.supplier_id)
+    if not groups:
+        return result
+    month_now = f'{timezone.localdate():%Y-%m}'
+    today = current if current is not None else purchase_facts(month_now, suppliers=groups)
+    grouped = defaultdict(dict)
+    for (month, kind), ids in periods.items():
+        facts = today if month == month_now and not kind else purchase_facts(month, kind=kind, suppliers=ids)
+        for pk, row in facts.items():
+            grouped[row['supplier'], month, kind][pk] = row
+    for supplier, rows in groups.items():
+        result[supplier] = _confirmed_shares(supplier, rows, today, grouped)
+    return result
+
+
+def _confirmed_shares(supplier, statements, today, grouped):
     result, taken = [], {}
     for statement in reversed(statements):
-        facts = purchase_facts(statement.month, supplier, statement.kind)
+        facts = grouped[supplier, statement.month, statement.kind]
         if statement.order_checks:
             valid = set(approved_sources(statement, facts))
             facts = {pk: row for pk, row in facts.items() if pk in valid}

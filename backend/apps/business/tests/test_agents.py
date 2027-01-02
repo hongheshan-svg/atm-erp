@@ -39,6 +39,44 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
     def setUp(self):
         self.setup_business()
 
+    def test_priority_is_scoped_aggregate_only_and_revalidated(self):
+        from django.core.cache import cache
+        from rest_framework.exceptions import PermissionDenied
+
+        from apps.business.services.agents import priorities
+        from apps.business.services.chat import briefing, items
+
+        self.enable()
+        user = self.users['purchaser']
+        with collecting('purchasing', reminder(title='绝密供应商', urgent=True, members=('11', '12', '12'))):
+            self.check()
+        rows = priorities.current(user)
+        self.assertFalse(priorities.current(self.users['warehouse']))
+        with patch.object(priorities.ai, 'priority_enabled', return_value=True), patch.object(
+            priorities.ai, 'ask', return_value=[{'order': [1]}]
+        ) as ask:
+            cache.delete(priorities._key(user, priorities._input(priorities._groups(rows))))
+            priorities._analyze(user, rows)
+            self.assertNotIn('绝密供应商', str(ask.call_args.args))
+            self.assertEqual(ask.call_args.kwargs['actor'], user)
+            focus = self.mine()['focus']
+            self.assertTrue(focus['ai'])
+            self.assertEqual(focus['rows'][0]['documents'], 2)
+            card = items.offer(user, 'agent_priority', 'priority-test', '重点',
+                               payload={'day': timezone.localdate().isoformat()})
+            self.assertIn('1 组（2 条）', briefing.check_priority(user, card, 'check', '', ''))
+            self.assertTrue(items.live(card))
+            AgentSuggestion.objects.update(members=['11'])
+            self.assertFalse(self.mine()['focus']['ai'])
+            rows = priorities.current(user)
+            ask.return_value = [{'order': [999]}]
+            priorities._analyze(user, rows)
+            self.assertFalse(self.mine()['focus']['ai'])
+            User.objects.filter(pk=user.pk).update(role='warehouse')
+            self.assertFalse(items.live(card))
+            with self.assertRaises(PermissionDenied):
+                priorities.current(user)
+
     def test_disabled_by_default_and_only_admin_can_enable(self):
         self.assertFalse(self.mine()['enabled'])
         self.check(status=403)

@@ -36,10 +36,13 @@ it('换服务商带出地址和模型，并要求重新填写密钥', async () =
   await wrapper.get('select').setValue('b')
   expect(wrapper.text()).not.toContain('已加密保存')
   expect(wrapper.text()).toContain('不在大陆提供')
+  const priority = wrapper.get('input[aria-label="启用主动风险研判"]')
+  expect((priority.element as HTMLInputElement).checked).toBe(false)
+  await priority.setValue(true)
   await wrapper.get('input[type=password]').setValue(' k-1 ')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', document: null, documents: false, report_polish: false, price_in: '', price_out: '', monthly_limit: '', api_key: 'k-1' }, expect.any(String))
+  expect(write).toHaveBeenCalledWith('/core/ai/settings/', { enabled: true, provider: 'b', base_url: 'https://b.test/v1', model: 'm2', document: null, documents: false, report_polish: false, agent_priority: true, price_in: '', price_out: '', monthly_limit: '', api_key: 'k-1' }, expect.any(String))
 })
 
 it('没有改动时不出现保存条，改了可以撤销', async () => {

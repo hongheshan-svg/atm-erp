@@ -83,6 +83,7 @@ def run_for(person):
         costs.ready,
         briefing.ready,
         briefing.cash_ready,
+        briefing.priority_ready,
         payments.ready,
         reports.due,
         reminders.ready,

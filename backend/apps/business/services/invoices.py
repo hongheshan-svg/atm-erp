@@ -709,12 +709,17 @@ def waiting_invoices():
     ).exclude(Q(note__contains='[已转公司费用') | Q(pk__in=expense_sources()))
 
 
-def match_suggestions(user):
+def waiting_rows():
+    return list(waiting_invoices().select_related('partner', 'created_by').order_by('invoice_date', 'pk'))
+
+
+def match_suggestions(user, *, waiting=None, checked=None):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
-    rows = waiting_invoices().select_related('partner')
-    for inv in rows.order_by('invoice_date', 'pk'):
+    rows = waiting if waiting is not None else waiting_rows()
+    matcher.prepare_inputs({row.partner_id for row in rows if row.direction == 'input'}, checked)
+    for inv in rows:
         row = {
             'invoice': inv.pk,
             'direction': inv.direction,

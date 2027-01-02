@@ -4,6 +4,7 @@
 """
 
 import hashlib
+from collections import defaultdict
 
 from django.db import transaction
 from django.db.models import Q
@@ -20,16 +21,31 @@ def by_hand():
     return Q(pk__in=BillMatch.objects.filter(reversal_of__isnull=False, bill__isnull=False).values('bill'))
 
 
-def _registered(bill, left):
+def _payments(filters):
     """已手工登记、尚未核销的同一张票据的收付款。"""
     live = {'reversal_of__isnull': True, 'reversal__isnull': True}
-    payments = (
-        Payment.objects.filter(method=bill.bill_type, reference__in={bill.bill_no, bill.reference_code}, **live)
-        .filter(Q(account='') | Q(account=bill.account) if bill.account else Q())
+    return (
+        Payment.objects.filter(**filters, **live)
         .exclude(pk__in=BillMatch.objects.filter(**live).values('payment'))
         .exclude(pk__in=BankMatch.objects.filter(payment__isnull=False, **live).values('payment'))
         .select_related('entry__project')
     )
+
+
+def prepare_payments(rows):
+    index = defaultdict(list)
+    for bill in rows:
+        for ref in {bill.bill_no, bill.reference_code}:
+            index[bill.bill_type, ref].append(bill)
+    found = {bill.pk: [] for bill in rows}
+    for payment in _payments({'method__in': {k[0] for k in index}, 'reference__in': {k[1] for k in index}}):
+        for bill in index.get((payment.method, payment.reference), ()):
+            if not bill.account or payment.account in ('', bill.account):
+                found[bill.pk].append(payment)
+    return found
+
+
+def _registered(bill, left, payments):
     signed = left if bill.direction == AcceptanceBill.Direction.IN else -left
     return [
         payment
@@ -39,13 +55,16 @@ def _registered(bill, left):
     ]
 
 
-def suggest(bill, ctx=None, *, registered=True):
-    left = bills.remaining(bill)
+def suggest(bill, ctx=None, *, registered=True, prepared=None):
+    left = bills.remaining(bill) if prepared is None else bill.net_remaining
     if bill.void_reason or left <= 0:
         return None
     ctx = ctx or Context()
     incoming = bill.direction == AcceptanceBill.Direction.IN
-    found = _registered(bill, left) if registered else []
+    payments = None
+    if registered:
+        payments = (prepared if prepared is not None else prepare_payments([bill]))[bill.pk]
+    found = _registered(bill, left, payments) if registered else []
     if len(found) == 1:
         payment = found[0]
         return {
@@ -59,6 +78,8 @@ def suggest(bill, ctx=None, *, registered=True):
             'sure': True,
             'sole_project': True,
         }
+    if payments:
+        return None
     partner, basis = ctx.partner_for(bill.counterparty, incoming)
     if partner is None:
         return None

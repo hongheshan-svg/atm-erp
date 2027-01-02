@@ -79,6 +79,14 @@ class AISettingsTests(AIFixtures):
                 self.assertEqual(response.status_code, 200, response.data)
                 self.assertTrue(ai.status()['ready'])
 
+    def test_priority_is_opt_in_and_survives_a_legacy_save(self):
+        data = {'enabled': True, 'provider': 'deepseek', 'model': 'deepseek-flash', 'api_key': 'synthetic-test'}
+        self.assertFalse(self.save(data).data['agent_priority'])
+        self.assertTrue(self.save({**data, 'agent_priority': True}, key='opt-in').data['agent_priority'])
+        self.assertTrue(self.save(data, key='old-client').data['agent_priority'])
+        self.assertTrue(ai.priority_enabled())
+        self.assertEqual(self.save({**data, 'agent_priority': 'yes'}, key='bad-flag').status_code, 400)
+
     def test_the_key_is_encrypted_and_never_comes_back(self):
         secret = 'sk-very-secret-value'
         response = self.save({'enabled': True, 'provider': 'deepseek', 'model': 'deepseek-flash', 'api_key': secret})

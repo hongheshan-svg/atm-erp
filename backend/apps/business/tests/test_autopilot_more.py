@@ -497,6 +497,9 @@ class ReadinessTests(RuleFixtures, AgentFixtures, TestCase):
         self.supplier.save()
         self.purchase(self.project, '1', '10.00', over_bom_reason='备件')
         result = self.get('admin', 'auto-rules/')
+        progress = result['activity']['progress']
+        self.assertEqual((progress['recognized'], progress['handled'], progress['blocked']), (0, 0, 0))
+        self.assertIn('岗位风险研判', str(result['activity']['calls']))
         rows, rules = result['gaps'], {row['name']: row for row in result['rules']}
         # 财务只有一个人，推荐他；能批采购的有好几个，不替管理员选。
         self.assertEqual(rules['invoice']['suggested'], self.users['finance'].pk)
