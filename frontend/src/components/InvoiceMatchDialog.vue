@@ -13,6 +13,19 @@ const emit = defineEmits<{ saved: [] }>()
 const rows = ref<Row[]>([])
 const unmatched = ref<Row[]>([])
 const category = ref('')
+const bankFilter = ref('')
+const bankStatus = (row: Row): string => row.funds?.status || '无同额流水'
+const bankCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const row of unmatched.value) {
+    const label = bankStatus(row)
+    counts.set(label, (counts.get(label) || 0) + 1)
+  }
+  return counts
+})
+watch(bankCounts, counts => {
+  if (!counts.has(bankFilter.value)) bankFilter.value = ''
+})
 const search = ref('')
 const categories = computed(() => {
   const counts = new Map<string, number>()
@@ -27,6 +40,7 @@ watch(categories, list => {
 const visible = computed(() => {
   const q = search.value.trim().toLowerCase()
   return unmatched.value.filter(row => (!category.value || row.category === category.value)
+    && (!bankFilter.value || bankStatus(row) === bankFilter.value)
     && (!q || [row.invoice_number, row.partner_name].some(value => String(value || '').toLowerCase().includes(q))))
 })
 const chosen = ref<number[]>([])
@@ -37,7 +51,7 @@ const review = ref<Row[]>([])
 const progress = ref('')
 const finished = ref(false)
 const completed = new Set<number>()
-const sourceName = (row: Row) => row.source === 'ai' ? '模型' : row.source === 'learned' ? '历史经验' : '规则'
+const sourceName = (row: Row) => row.source === 'payment' ? '原收付款' : row.source === 'ai' ? '模型' : row.source === 'learned' ? '历史经验' : '规则'
 const busy = ref(false)
 const error = ref('')
 let generation = 0
@@ -55,7 +69,7 @@ watch([() => user.value?.id, () => user.value?.roles?.join(',')], () => {
 })
 watch(opened, async value => {
   const id = ++generation
-  category.value = search.value = ''
+  category.value = bankFilter.value = search.value = ''
   if (!value) return
   aiBusy.value = false
   finished.value = false
@@ -120,7 +134,7 @@ async function runAiMatch() {
       const noCandidates = meta.submitted?.length === 0 && !meta.pending && !meta.error && meta.ready
       progress.value = [meta.used ? (meta.name || '已调用模型') : noCandidates ? '没有可送模型的候选，请查看待核原因' : '本批未取得模型结果',
         '模型已分析 ' + completed.size + ' 张', '待送 ' + (meta.pending || 0) + ' 张', '待重试 ' + (meta.retry || 0) + ' 张',
-        ...['规则', '历史经验', '模型'].map(label => label + '建议 ' + aiRows.value.filter(r => sourceName(r) === label).length + ' 张'),
+        ...['规则', '原收付款', '历史经验', '模型'].map(label => label + '建议 ' + aiRows.value.filter(r => sourceName(r) === label).length + ' 张'),
       ].join(' · ')
       if (meta.error || meta.retry || meta.ready === false) {
         error.value = meta.error || (meta.retry ? '部分发票未返回结果，请重试未完成项。' : '模型未就绪，请管理员检查 AI 配置。')
@@ -208,7 +222,12 @@ async function submit() {
         <el-table-column label="匹配到" min-width="180">
           <template #default="{ row }">{{ row.target_code }} · {{ row.target_name }}<small v-for="part in row.parts" :key="part" class="record-secondary">{{ part }}</small><small v-if="row.entry_title" class="record-secondary">节点 {{ row.entry_title }}</small></template>
         </el-table-column>
-        <el-table-column prop="basis" label="匹配依据" min-width="170" />
+        <el-table-column label="匹配依据" min-width="205">
+          <template #default="{ row }">
+            {{ row.basis }}
+            <div v-if="row.funds?.label" class="muted">流水线索（仅供核对） · {{ row.funds.label }}</div>
+          </template>
+        </el-table-column>
       </BusinessTable>
     </template>
     <details v-if="review.length" class="match-rest">
@@ -223,15 +242,24 @@ async function submit() {
           <option value="">全部原因（{{ unmatched.length }}）</option>
           <option v-for="[label, n] of categories" :key="label" :value="label">{{ label }}（{{ n }}）</option>
         </select>
+        <select v-model="bankFilter" aria-label="银行流水线索">
+          <option value="">全部流水状态</option>
+          <option v-for="[label, count] in bankCounts" :key="label" :value="label">{{ label }}（{{ count }}）</option>
+        </select>
         <input v-model="search" type="search" placeholder="票号或往来单位" aria-label="搜索待核发票" />
         <span>显示 {{ visible.length }} 张</span>
         <el-button :disabled="busy || aiBusy" @click="exportReview">导出全部待核清单（Excel）</el-button>
       </div>
-      <p class="muted">单票上限按现有台账逐张计算，不可累加。筛选只影响显示。导出按当前台账重新核对全部规则未匹配票，不含未确认的 AI 建议。</p>
+      <p class="muted">同户名、同方向、同额仅供查找原件。流水剩余金额不代表应付款，单票上限不可累加。筛选只影响显示。导出按当前台账重新核对全部规则未匹配票，不含未确认的 AI 建议。</p>
       <div class="review-list">
         <article v-for="row in visible" :key="row.invoice">
           <strong>{{ row.category || '待核对' }} · {{ row.invoice_number }}</strong> · {{ row.partner_name }} · ¥ {{ money(row.amount) }}
           <p>{{ row.direction_label }} {{ row.invoice_date }}<template v-if="row.available != null"> · 候选 {{ row.orders }} 份 · 单票上限 ¥ {{ money(row.available) }} · 差额 ¥ {{ money(row.gap) }}</template></p>
+          <p v-if="row.funds?.label">
+            流水线索 · {{ row.funds.label }}
+            <router-link v-if="row.funds.bank" :to="{ path: '/finance', query: { section: 'bank', project: 'all', resource: 'bank-records', focus: row.funds.bank } }" target="_blank" rel="noopener">查看流水 #{{ row.funds.bank }}</router-link>
+          </p>
+          <p v-if="row.funds?.payment">原收付款 #{{ row.funds.payment }} 含完整票号，请核对归属。</p>
           <p v-if="row.reason">{{ row.reason }}</p>
           <p v-if="row.action_hint && row.action_hint !== row.reason">{{ row.action_hint }}</p>
         </article>
@@ -254,7 +282,12 @@ async function submit() {
           </template>
         </el-table-column>
         <el-table-column label="来源" width="94"><template #default="{ row }">{{ sourceName(row) }}</template></el-table-column>
-        <el-table-column prop="basis" label="判断依据" min-width="175" />
+        <el-table-column label="判断依据" min-width="205">
+          <template #default="{ row }">
+            {{ row.basis }}
+            <div v-if="row.funds?.label" class="muted">流水线索（仅供核对） · {{ row.funds.label }}</div>
+          </template>
+        </el-table-column>
       </BusinessTable>
     </div>
     <template #footer>

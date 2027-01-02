@@ -262,11 +262,13 @@ def _assist(setting, scope):
             return True
 
     report = invoice_ai.analyze(setting.actor, {'use_ai': True}, scope=eligible, before_send=reserve)
-    suggestions = [r for r in report['results'] if r['source'] == 'ai' and r['action'] != 'company_expense']
-    if not requested:
+    suggestions = [
+        r for r in report['results'] if r['source'] in ('ai', 'payment') and r['action'] != 'company_expense'
+    ]
+    if not requested and not suggestions:
         return
     with transaction.atomic():
-        if not active_rule(setting, RULE):
+        if not active_rule(setting, RULE) or (not requested and busy()):
             return
         actor = current_reader(setting.actor)
         require_role(actor, FINANCE)
@@ -321,12 +323,22 @@ def run(setting):
             pending = [row for row in rows if not row['ready']]
             keys = [f'link:{row["invoice"]}' for row in ready]
             if pending:
+                from .. import invoice_funds
+
                 keys.append('review')
                 note(
                     setting,
                     'review',
                     f'{len(pending)} 张发票需核对原单',
-                    '\n'.join(f'{row["invoice_number"]} · {row["reason"]}' for row in pending[:10]),
+                    '\n'.join(
+                        filter(
+                            None,
+                            [
+                                invoice_funds.summary(pending),
+                                *(f'{row["invoice_number"]} · {row["reason"]}' for row in pending[:10]),
+                            ],
+                        )
+                    ),
                     done=False,
                     link=LEDGER,
                 )

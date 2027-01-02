@@ -537,6 +537,27 @@ INVOICE_WORDS = re.compile(
 
 def spoken_invoices(user, words):
     compact = re.sub(r'\s', '', words)
+    if compact.rstrip('。！!') in ('发票查流水', '核对发票流水', '发票与流水核对'):
+        from .. import invoice_funds, invoices
+
+        if not has_role(user, FINANCE):
+            return '发票与流水核对仅限财务或管理员使用。'
+        rows = invoices.waiting_rows()
+        hints = invoice_funds.index(user, rows)
+        lines = [
+            f'待归单发票 {len(rows)} 张。',
+            invoice_funds.summary([{'funds': h} for h in hints.values()]) or '暂无同户名、同方向且同额的有效流水。',
+        ]
+        for inv in rows:
+            hint = hints.get(inv.pk, {})
+            if hint.get('label'):
+                line = f'{inv.invoice_number} · ¥{inv.amount:.2f}\n{hint["label"]}'
+                if len(lines) >= 10 or len('\n'.join(lines)) + len(line) > DETAIL_LIMIT - 160:
+                    lines.append('其余线索请在自动匹配中筛选。')
+                    break
+                lines.append(line)
+        lines.append('[查看发票台账](/finance?section=invoices)')
+        return '\n\n'.join(lines)
     if not INVOICE_WORDS.fullmatch(compact):
         return ''
     return invoice_request(user, use_ai=bool(re.search(AI_WORDS, compact, re.I)))
@@ -573,6 +594,7 @@ def offer_invoices(user, report, *, use_ai=False, completed=(), scheduled=None):
                 f'{row["invoice_date"]} · {row["partner_name"]}',
                 *[f'→ {part}' for part in target],
                 ('模型建议，请复核：' if model else '依据：') + row['basis'],
+                *([f'流水线索（仅供核对）：{row["funds"]["label"]}'] if row.get('funds', {}).get('label') else []),
             ]
         )
         if len(visible) >= 10 or len('\n\n'.join([*lines, block])) > DETAIL_LIMIT - 420:
@@ -587,6 +609,10 @@ def offer_invoices(user, report, *, use_ai=False, completed=(), scheduled=None):
     if report['unmatched']:
         from collections import Counter
 
+        from .. import invoice_funds
+
+        if summary := invoice_funds.summary(report['unmatched']):
+            notices.append(summary)
         counts = Counter(row.get('category') for row in report['unmatched'] if row.get('category'))
         notices.append(f'{len(report["unmatched"])} 张尚未匹配，暂不关联。')
         if counts:
@@ -641,7 +667,7 @@ def _invoice_visible(user, item):
 
 
 def _invoice_current(user, item):
-    from .. import invoice_ai, invoices
+    from .. import invoice_ai, invoice_funds, invoices
 
     if not has_role(user, FINANCE):
         return False
@@ -654,8 +680,10 @@ def _invoice_current(user, item):
         .select_related('partner', 'created_by')
     )
     live = {inv.pk: inv for inv in pending}
+    evidence = invoice_funds.index(user, live.values())
     return all(
-        row['invoice'] in live and row['preview'] == invoice_ai.preview_id(user, live[row['invoice']], row)
+        row['invoice'] in live
+        and row['preview'] == invoice_ai.preview_id(user, live[row['invoice']], row, evidence_map=evidence)
         for row in rows
     )
 

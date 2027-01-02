@@ -523,7 +523,7 @@ def _differences(user, today, projects):
 
 def _unlinked(user, waiting=None, approvals=None):
     # 含启用规则前登记的历史发票。只生成可核对的关联清单，不在后台过账。
-    from .. import invoices
+    from .. import invoice_funds, invoices
 
     if waiting == []:
         return
@@ -564,8 +564,15 @@ def _unlinked(user, waiting=None, approvals=None):
             kind='invoice_review',
             key='invoice:unmatched',
             title=f'{len(rows)} 张未关联发票需人工查找对应单据',
-            reason='可对助手说“用 AI 匹配发票”。请核对原单及已付记录，关联发票无需再次付款。',
-            facts=tuple((row['invoice_number'], row['reason'] or '请核对销售合同') for row in rows[:10]),
+            reason=invoice_funds.summary(rows)
+            + '可对助手说“用 AI 匹配发票”。请核对原单及已付记录，关联发票无需再次付款。',
+            facts=tuple(
+                (
+                    row['invoice_number'],
+                    ' · '.join(filter(None, [row['reason'] or '请核对销售合同', row.get('funds', {}).get('label')])),
+                )
+                for row in rows[:10]
+            ),
             link='/finance?section=invoices',
             members=tuple(str(row['invoice']) for row in rows),
         )

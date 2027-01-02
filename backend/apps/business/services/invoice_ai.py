@@ -22,7 +22,7 @@ from apps.core.api import Conflict
 from apps.core.permissions import FINANCE, require_role
 
 from ..models import CompanyExpense, Invoice, PurchaseOrder, SalesOrder
-from . import ai_memory, expenses, invoices
+from . import ai_memory, expenses, invoice_funds, invoices
 from .common import ZERO, audit, fields, identity, rounded, save, text
 from .invoice_matching import Matcher
 from .monthly import invoiced_totals
@@ -174,9 +174,12 @@ def confirm_item(row):
     }
 
 
-def preview_id(actor, inv, row, *, candidates=None):
+def preview_id(actor, inv, row, *, candidates=None, evidence_map=None):
     action = confirm_item(row)
+    hint = (evidence_map if evidence_map is not None else invoice_funds.index(actor, [inv])).get(inv.pk)
     evidence = [actor.pk, action]
+    if hint:
+        evidence.append(hint)
     # 规则自带完整方案摘要。模型建议也要绑定当时展示的原单、项目和余额，
     # 即使金额仍能容纳，也不能拿旧卡片确认后来改过的合同。
     if not action.get('rule_check') and action['action'] in ('link_sale', 'link_purchase', 'allocate_purchases'):
@@ -227,6 +230,7 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
     )
     matcher = Matcher()
     matcher.prepare_inputs({inv.partner_id for inv in rows if inv.direction == 'input'})
+    evidence_map = invoice_funds.index(actor, rows)
     learned_exp = ai_memory.recall_invoice_expense_partners()
     sales_by_partner, pos_by_partner = _partner_candidates(rows)
 
@@ -254,6 +258,10 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
         rule_hit = matcher.suggest(
             inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)
         )
+        hint = evidence_map.get(inv.pk, {})
+        if hold := invoice_funds.hold_reason(hint, rule_hit):
+            unmatched.append({**base, 'reason': hold, 'state': 'review'})
+            continue
         if rule_hit:
             allocs = rule_hit.get('allocations')
             suggestions.append(
@@ -293,6 +301,34 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
         cands = [{**c, 'remaining': min(limits[c['id']], c['remaining'])} for c in cands if c['id'] in limits]
         if not cands and (has_orders or inv.project_id):
             unmatched.append({**base, 'reason': '项目、采购类别或对账额度不符，请核对原单。', 'state': 'review'})
+            continue
+        if hint.get('payment'):
+            target = hint['target']
+            named, _ = matcher.references(inv)
+            order = next((c for c in cands if c['id'] == target and c['remaining'] >= inv.amount), None)
+            if not order or (named and set(named) != {target}) or hint.get('status') in ('项目不符', '余额异常'):
+                unmatched.append(
+                    {**base, 'reason': '原收付款与候选单据、项目或可用额度不符，请核对。', 'state': 'review'}
+                )
+                continue
+            # 只提请财务核实，不能把收付款当成另一笔自动收支。
+            suggestions.append(
+                {
+                    **base,
+                    'action': 'link_sale' if inv.direction == 'output' else 'link_purchase',
+                    'target': target,
+                    'target_code': order['code'],
+                    'target_name': order.get('name') or order.get('project_name', ''),
+                    'entry': None,
+                    'allocations': [],
+                    'expense_category': '',
+                    'confidence': 'high',
+                    'source': 'payment',
+                    'basis': f'收付款 #{hint["payment"]}（{hint["payment_date"]}）单位、金额及完整票号一致，请核对原件',
+                    'default_checked': False,
+                }
+            )
+            matcher.reserve(inv.direction, inv.partner, {target: inv.amount})
             continue
         if inv.direction == 'input' and not cands:
             if inv.partner_id in learned_exp:
@@ -451,10 +487,16 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
             unmatched.append({**base, 'state': 'disabled', 'reason': '未调用模型，请检查 AI 设置或人工复核'})
 
     current_reader(actor)
+    invoice_funds.annotate(suggestions, evidence_map)
+    invoice_funds.annotate(unmatched, evidence_map)
     invoice_map = {inv.pk: inv for inv in rows}
     for row in suggestions:
         row['preview'] = preview_id(
-            actor, invoice_map[row['invoice']], row, candidates=(sales_by_partner, pos_by_partner)
+            actor,
+            invoice_map[row['invoice']],
+            row,
+            candidates=(sales_by_partner, pos_by_partner),
+            evidence_map=evidence_map,
         )
     invoices.allocation_labels(suggestions)
     if scope is None:
@@ -661,13 +703,20 @@ def apply(actor, key, data):
                 if any('preview' in r and not r.get('rule_check') for r in selected.values())
                 else None
             )
+            evidence_map = invoice_funds.index(user, locked)
             chosen = {row['invoice']: row for row in link_rows}
             for pk, request in selected.items():
                 inv = by_id[pk]
                 if 'preview' in request and request['preview'] != preview_id(
-                    user, inv, request, candidates=live_candidates
+                    user, inv, request, candidates=live_candidates, evidence_map=evidence_map
                 ):
                     raise Conflict('发票信息或处理方案已经变化，请重新分析。')
+                hint = evidence_map.get(pk, {})
+                if hint.get('has_expense') or (
+                    hint.get('payment')
+                    and (request.get('target') != hint['target'] or request['action'] == 'company_expense')
+                ):
+                    raise Conflict('已有收付款或费用记录，请核实原凭证，避免重复入账。')
                 hit = matcher.suggest(
                     inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)
                 )

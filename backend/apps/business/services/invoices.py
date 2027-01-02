@@ -36,7 +36,7 @@ from ..models import (
     Reconciliation,
     SalesOrder,
 )
-from . import buy_kinds, tabular, tax_invoices
+from . import buy_kinds, invoice_funds, tabular, tax_invoices
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, text
 from .invoice_matching import Matcher
 
@@ -794,6 +794,12 @@ def review_sheet(user, file_format):
             '差额',
             '处理建议',
             '匹配说明',
+            '流水核对（同户名同方向同额，仅供参考）',
+            '流水编号',
+            '流水日期',
+            '相差天数',
+            '流水剩余金额',
+            '含完整票号的收付款编号',
         ],
         [
             [
@@ -812,10 +818,14 @@ def review_sheet(user, file_format):
                     'reason',
                 )
             ]
+            + [
+                r.get('funds', {}).get(key, '')
+                for key in ('label', 'bank', 'bank_date', 'days', 'remaining', 'payment')
+            ]
             for r in rows
         ],
         file_format,
-        numeric={4, 6, 7, 8},
+        numeric={4, 6, 7, 8, 14, 15},
         text_columns=('C',),
         sheet_name='发票待核清单',
     )
@@ -826,6 +836,7 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
     rows = waiting if waiting is not None else waiting_rows()
+    evidence = invoice_funds.index(user, rows)
     cutoff = locked_through()
     matcher.prepare_inputs({row.partner_id for row in rows if row.direction == 'input'}, checked)
     for inv in rows:
@@ -842,13 +853,18 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
             unmatched.append({**row, 'reason': '发票日期已锁账，请核对所属期间。'})
             continue
         found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
-        if found:
+        hint = evidence.get(inv.pk, {})
+        if hold := invoice_funds.hold_reason(hint, found):
+            unmatched.append({**row, 'reason': hold})
+        elif found:
             results.append({**row, **found, 'preview': invoice_evidence(inv, found)})
         else:
             incoming = inv.direction == Invoice.Direction.INPUT
             unmatched.append(
                 {**row, 'reason': matcher.why_not(inv.partner, inv.amount) if incoming else matcher.blocked}
             )
+    invoice_funds.annotate(results, evidence)
+    invoice_funds.annotate(unmatched, evidence)
     allocation_labels(results)
     if not include_review:
         return {'results': results, 'unmatched': unmatched}
@@ -1035,6 +1051,7 @@ def link_invoices(actor, key, data, *, automatic=None):
             fresh_rows = match_suggestions(user, waiting=selected, include_review=False)['results']
             if links != [suggested_link(row) for row in fresh_rows]:
                 raise Conflict('发票、合同或分摊依据已变化，请刷新后重新核对。')
+        automatic_evidence = invoice_funds.index(user, found.values()) if automatic is not None else {}
         for pk, row in zip(ids, links, strict=True):
             inv = found.get(pk)
             if inv is None:
@@ -1044,6 +1061,7 @@ def link_invoices(actor, key, data, *, automatic=None):
                 fresh = Matcher().suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
                 if (
                     not fresh
+                    or invoice_funds.hold_reason(automatic_evidence.get(pk, {}), fresh)
                     or automatic.get('preview') != invoice_evidence(inv, fresh)
                     or any(
                         fresh.get(field) != automatic.get(field)

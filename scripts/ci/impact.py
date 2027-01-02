@@ -246,6 +246,7 @@ MODULE_FILES = {
         'VoucherPanel',
         'invoices',
         'tax_invoices',
+        'invoice_funds',
         'invoice_matching',
         'inbox',
         'InboxPanel',

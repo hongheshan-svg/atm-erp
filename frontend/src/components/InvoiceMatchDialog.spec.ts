@@ -13,6 +13,7 @@ const results = [
 const mount = () => shallowMount(InvoiceMatchDialog, { props: { modelValue: true }, global: { stubs: {
   ElDialog: { template: '<section><slot /><slot name="footer" /></section>' },
   ElButton: { props: ['disabled'], emits: ['click'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
+  RouterLink: { props: ['to'], template: '<a :data-focus="to.query.focus"><slot /></a>' },
   ElAlert: true, ElTableColumn: true,
 } } })
 beforeEach(() => vi.clearAllMocks())
@@ -77,6 +78,26 @@ it('切换财务账号时关闭历史发票预览并丢弃已返回的明细', a
   expect(wrapper.emitted('update:modelValue')).toContainEqual([false])
   expect(wrapper.text()).not.toContain('PAST-7')
   wrapper.unmount()
+})
+
+it('按流水状态交叉筛选，只有唯一流水才给出原记录入口', async () => {
+  vi.mocked(read).mockResolvedValue({ results: [], unmatched: [
+    { ...results[0], category: '额度不足', funds: { status: '部分核销', label: '流水剩余 ¥20.00', bank: 34 } },
+    { ...results[1], category: '缺少原单', funds: { status: '多笔待核', label: '请核对原件' } },
+    { invoice: 9, invoice_number: 'NONE', amount: '90' },
+  ] })
+  const wrapper = mount()
+  await flushPromises()
+  const filter = wrapper.get('[aria-label="银行流水线索"]')
+  await filter.setValue('部分核销')
+  expect(wrapper.get('article').text()).toContain('流水剩余 ¥20.00')
+  expect(wrapper.get('a').attributes('data-focus')).toBe('34')
+  await wrapper.get('[aria-label="待核原因"]').setValue('缺少原单')
+  expect(wrapper.text()).toContain('显示 0 张')
+  await filter.setValue('多笔待核')
+  expect(wrapper.get('article').text()).toContain('请核对原件')
+  expect(wrapper.find('a').exists()).toBe(false)
+  expect(write).not.toHaveBeenCalled()
 })
 
 it('按原因和往来单位筛选待核票，导出时由服务端重查全表', async () => {

@@ -164,6 +164,129 @@ class AISuiteTests(BusinessFixtures, TestCase):
             note=note,
         )
 
+    def test_bank_candidates_are_global_and_sign_sensitive_and_chat_never_posts(self):
+        from apps.business.services import invoice_funds
+        from apps.business.services.chat import reconcile
+
+        inv = self._unlinked_output('OUT-001', '12345')
+        bank = self._bank(counterparty=' ' + self.customer.name, amount=inv.amount)
+        self._bank(counterparty=self.customer.name, amount=-inv.amount)
+        self._bank(counterparty=self.customer.name, amount=inv.amount, needs_review=True)
+        self._bank(counterparty=self.customer.name, amount=inv.amount, void_reason='录错')
+        with patch.object(ai, 'ask') as model:
+            self.get('warehouse', 'invoices/match/', status=403)
+            result = self.get('finance', 'invoices/match/')['unmatched'][0]['funds']
+            self.assertEqual(result['bank'], bank.pk)
+            self.assertEqual(result['status'], '未核销')
+            self.assertEqual(result['remaining'], '12345.00')
+            self.assertNotIn(bank.account, str(result))
+            text = reconcile.spoken_invoices(self.users['finance'], '发票查流水')
+            self.assertIn('OUT-001', text)
+            self.assertIn('未核销 1 张', text)
+            self.assertNotIn(bank.reference, text)
+            self.assertNotIn('OUT-001', reconcile.spoken_invoices(self.users['member'], '发票查流水'))
+            other = self._unlinked_output('OUT-002', '12345')
+            Invoice.objects.filter(pk=other.pk).update(sale=self.project.sale)
+            multiple = invoice_funds.index(self.users['finance'], [inv])[inv.pk]
+            self.assertEqual(multiple['invoices'], 2)
+            self.assertNotIn('bank', multiple)
+            self._bank(counterparty=self.customer.name, amount=inv.amount)
+            multiple = invoice_funds.index(self.users['finance'], [inv])[inv.pk]
+            self.assertEqual(multiple['banks'], 2)
+            self.assertEqual(multiple['status'], '多笔待核')
+            model.assert_not_called()
+        self.assertFalse(BankMatch.objects.exists())
+
+    def test_bank_expense_protection_tracks_remaining_and_reversals_even_without_preview(self):
+        from apps.business.services import invoice_funds
+
+        inv = Invoice.objects.create(
+            direction='input',
+            partner=self.supplier,
+            amount=Decimal('200'),
+            invoice_date=date.fromisoformat(TODAY),
+            invoice_number='TEST-RENT',
+            note='房租',
+        )
+        bank = self._bank(counterparty=self.supplier.name, amount=-inv.amount)
+        exp = CompanyExpense.objects.create(
+            title='月租', amount=Decimal('120'), date=bank.date, payee=self.supplier.name
+        )
+        original = BankMatch.objects.create(bank=bank, company_expense=exp, amount=exp.amount, reason='原有分配')
+        with patch.object(ai, 'ask') as model:
+            row = self.post('finance', 'invoices/ai-match/', {})['unmatched'][0]
+            self.assertEqual(row['funds']['status'], '部分核销')
+            self.assertEqual(row['funds']['remaining'], '80.00')
+            self.assertIn('关联费用', row['reason'])
+            self.post(
+                'finance',
+                'invoices/ai-apply/',
+                {
+                    'items': [
+                        {
+                            'invoice': inv.pk,
+                            'action': 'company_expense',
+                            'expense_category': 'rent',
+                        }
+                    ]
+                },
+                status=409,
+            )
+            model.assert_not_called()
+        self.assertEqual(CompanyExpense.objects.count(), 1)
+        BankMatch.objects.create(
+            bank=bank, company_expense=exp, amount=-exp.amount, reversal_of=original, reason='撤销'
+        )
+        hint = invoice_funds.index(self.users['finance'], [inv])[inv.pk]
+        self.assertEqual(hint['status'], '未核销')
+        self.assertFalse(hint['has_expense'])
+
+    def test_exact_historical_payment_proposes_original_contract_and_dies_on_reversal(self):
+        from apps.business.models import Payment
+        from apps.business.services import invoice_ai
+
+        self.active_project()
+        inv = self._unlinked_output('001234567891', '6500')
+        bank = self._bank(counterparty=self.customer.name, amount=inv.amount)
+        entry = self.project.entries.get(kind='receivable')
+        payment = Payment.objects.create(entry=entry, date=bank.date, amount=inv.amount, reason='原票 001234567891')
+        BankMatch.objects.create(bank=bank, payment=payment, amount=payment.amount, reason='原有收款')
+        with patch.object(ai, 'ask') as model:
+            row = self.post('finance', 'invoices/ai-match/', {})['results'][0]
+            self.assertEqual(row['source'], 'payment')
+            self.assertFalse(row['default_checked'])
+            self.assertEqual(row['target'], self.project.sale.pk)
+            self.assertEqual(row['funds']['status'], '余额已用完')
+            chosen = {**invoice_ai.confirm_item(row), 'preview': row['preview']}
+            Payment.objects.create(entry=entry, date=bank.date, amount=-inv.amount, reversal_of=payment, reason='冲销')
+            self.post('finance', 'invoices/ai-apply/', {'items': [chosen]}, status=409)
+            model.assert_not_called()
+        inv.refresh_from_db()
+        self.assertIsNone(inv.sale_id)
+        self.assertEqual(BankMatch.objects.count(), 1)
+
+    def test_original_payment_confirmation_links_only_without_creating_cash(self):
+        from apps.business.models import Payment
+        from apps.business.services import invoice_ai, invoice_funds
+
+        self.active_project()
+        inv = self._unlinked_output('001234567899', '6500')
+        entry = self.project.entries.get(kind='receivable')
+        payment = Payment.objects.create(
+            entry=entry, date=inv.invoice_date, amount=inv.amount, reason='旧单', reference=inv.invoice_number
+        )
+        row = self.post('finance', 'invoices/ai-match/', {'use_ai': False})['results'][0]
+        self.assertEqual(row['funds']['payment'], payment.pk)
+        chosen = {**invoice_ai.confirm_item(row), 'preview': row['preview']}
+        self.post('finance', 'invoices/ai-apply/', {'items': [chosen]})
+        inv.refresh_from_db()
+        self.assertEqual(inv.sale_id, self.project.sale.pk)
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertFalse(BankMatch.objects.exists())
+        another = self._unlinked_output('00123456', '3500')
+        Payment.objects.create(entry=entry, date=inv.invoice_date, amount=another.amount, reason='原票 00123456789')
+        self.assertNotIn(another.pk, invoice_funds.index(self.users['finance'], [another]))
+
     def test_invoice_gap_review_finance_only_export_preserves_identifiers_and_no_business_writes(self):
         from io import BytesIO
 
@@ -172,6 +295,7 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.active_project()
         long_number = '00001234567890123456'
         large = self._unlinked_output(long_number, '12000')
+        bank = self._bank(counterparty=self.customer.name, amount=large.amount)
         self._unlinked_output('CONFLICT', '100', 'PO-99999999')
         self._unlinked_output('AMBIGUOUS', '100')
         missing = Invoice.objects.create(
@@ -197,7 +321,10 @@ class AISuiteTests(BusinessFixtures, TestCase):
             book = load_workbook(BytesIO(res.content), read_only=True)
             data = list(book.active.values)
             self.assertEqual(len(data), 5)
-            self.assertEqual(next(r for r in data if r[2] == long_number)[8], 2000)
+            exported = next(r for r in data if r[2] == long_number)
+            self.assertEqual(exported[8], 2000)
+            self.assertEqual(str(exported[12]), str(bank.pk))
+            self.assertEqual(exported[15], 12000)
             book.close()
             model.assert_not_called()
         missing.refresh_from_db()
@@ -272,6 +399,7 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.active_project()
         first = self._unlinked_output('OUTPUT-A', '6500')
         second = self._unlinked_output('OUTPUT-B', '6500')
+        bank = self._bank(counterparty=self.customer.name, amount=first.amount)
         decision = {
             'action': 'link_sale',
             'target_id': self.project.sale.pk,
@@ -286,6 +414,11 @@ class AISuiteTests(BusinessFixtures, TestCase):
         ):
             report = self.post('finance', 'invoices/ai-match/', {})
         self.assertEqual(model.call_args.kwargs['purpose'], 'invoice-match')
+        payload = str(model.call_args.args[1])
+        self.assertNotIn(bank.reference, payload)
+        self.assertNotIn(bank.account, payload)
+        self.assertNotIn('funds', payload)
+        self.assertEqual(report['results'][0]['funds']['status'], '多笔待核')
         self.assertEqual([row['invoice'] for row in report['results']], [first.pk])
         self.assertEqual(report['unmatched'][0]['invoice'], second.pk)
         row = report['results'][0]
