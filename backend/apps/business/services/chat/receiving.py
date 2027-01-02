@@ -42,13 +42,17 @@ def read(user, message):
     rows = found['purchases']
     rows = [row for row in rows if row['by_order']] or [row for row in rows if row['lines']]
     if not rows:
-        return '没有找到对应的待收货采购单' + MANUAL
+        return (
+            '没有找到对应的待收货采购单'
+            + MANUAL
+            + (f'\n{found["notices"][0]}' if found.get('order') and found['notices'] else '')
+        )
     if len(rows) == 1:
         return _start(user, message.pk, rows[0], found['number'], found['notices'])
     shown = rows[:4]
     combined = found.get('combined')
     has_multi = bool(combined and len(combined.get('orders') or ()) >= 2)
-    facts = [f'供应商：{shown[0]["supplier"]}']
+    facts = [f'供应商：{shown[0]["supplier"]}', *found['notices']]
     for index, row in enumerate(shown, 1):
         off = f'，{len(row["unmatched"])} 行对不上' if row['unmatched'] else ''
         facts.append(f'{index}. {row["code"]}　{row["project"]}　对上 {len(row["lines"])} 行{off}')
@@ -107,6 +111,10 @@ def _order(user, item, button, words, key):
         return '好的，没有入库' + MANUAL
     payload = item.payload
     if button == 'multi' and payload.get('combined'):
+        if payload['combined'].get('unmatched') or any(
+            ln.get('note') for order in payload['combined']['orders'] for ln in order['lines']
+        ):
+            return '有未核实的送货明细，不能合并入库' + MANUAL
         return _start_multi(user, payload['message'], payload['combined'], payload['number'], payload['notices'])
     return _start(user, payload['message'], payload['rows'][int(button[2:]) - 1], payload['number'], payload['notices'])
 
@@ -148,6 +156,8 @@ def _multi_receipt(user, item, button, words, key):
     if button == 'no':
         return '好的，没有入库' + MANUAL
     orders = item.payload['orders']
+    if any(line.get('note') for order in orders for line in order['lines']):
+        return '有未核实的送货明细，不能合并入库' + MANUAL
     loc = item.payload['location']
     number = item.payload.get('number') or ''
     codes = []

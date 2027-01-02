@@ -362,11 +362,13 @@ def _match_across_purchases(purchases, rows):
         return None
     flat_lines = [line for _, line in all_lines]
     line_to_po = {line.pk: po for po, line in all_lines}
+    items = {line.pk: line.item for line in flat_lines}
     left = {line.pk: _remaining(line) for line in flat_lines}
     filled, notes, unmatched = {}, {}, []
     for index, row in enumerate(rows):
         label = ' '.join(part for part in (row['code'], row['name'], row['specification']) if part)
-        found, reason = _candidates(row, flat_lines)
+        eligible = [line for line in flat_lines if _on_order(row, line_to_po[line.pk])]
+        found, reason = _candidates(row, eligible)
         if not found:
             unmatched.append({'index': index, 'label': label, 'quantity': row['quantity'], 'reason': reason})
             continue
@@ -413,6 +415,10 @@ def _match_across_purchases(purchases, rows):
         bucket['lines'].append(
             {
                 'line': line_pk,
+                'label': ' '.join(
+                    filter(None, [items[line_pk].code, items[line_pk].name, items[line_pk].specification])
+                ),
+                'unit': items[line_pk].unit,
                 'quantity': f'{qty.normalize():f}',
                 'note': '；'.join(dict.fromkeys(notes.get(line_pk, []))),
             }
@@ -427,22 +433,77 @@ def _match_across_purchases(purchases, rows):
     }
 
 
+def _delivery_table(actor, source):
+    from . import statement_reading, supplier_documents
+
+    columns = {name: statement_reading.COLUMNS[name] for name in (*DELIVERY_LINE, 'number', 'date', 'order')}
+    if not supplier_documents._by_synonym(columns, source.sheets):
+        raise ValidationError({'file': '送货表请保留品名或料号、数量等表头。无法识别的文件请在采购单上核对。'})
+    read = supplier_documents._table(source, columns, '供应商送货单', actor, supplement=True)
+    if read.head['multiple_sheets'] or read.head['multiple_totals'] or len(read.rows) > MAX_LINES:
+        raise ValidationError({'file': f'请分开不同送货单，每次上传一张表，最多 {MAX_LINES} 行。'})
+    if any(not line.endswith('是合计行') for line in read.skipped):
+        raise ValidationError({'file': '送货表中有无法识别的明细，请补充品名或料号再核对。'})
+    head = {'supplier': read.head['supplier']}
+    for key in ('date', 'number', 'order'):
+        values = {raw.get(key, '') for raw in [read.head, *read.rows]} - {''}
+        if key == 'order' and len(values) > 1 and read.head['order']:
+            raise ValidationError({'file': '表头和明细采购单号不同，请核对原 PO 和分单号。'})
+        if len(values) > 1 and key != 'order':
+            raise ValidationError({'file': '表中有不同送货单号或日期，请按送货单分开上传。'})
+        head[key] = next(iter(values)) if len(values) == 1 else ''
+    if read.head['order_column'] and any(not row.get('order') for row in read.rows):
+        raise ValidationError({'file': '采购单号列有空行，请补齐每行 PO 后再上传。'})
+    rows = [
+        {
+            **{key: raw.get(key, '') for key in DELIVERY_LINE},
+            'doubt': raw['doubt'],
+            'order': raw.get('order') or read.head['order'],
+        }
+        for raw in read.rows
+    ]
+    return head, rows
+
+
+def _on_order(row, purchase):
+    # 不能像物料规格那样去掉连字符，PO-1 与 PO1 可能分属不同项目。
+    from .statement_reading import _po_key
+
+    code = _po_key(row.get('order'))
+    return not code or code in {_po_key(purchase.code), _po_key(purchase.original_po)}
+
+
 def read_delivery(actor, upload):
+    from .ask_data import current_reader
+
     require_role(actor, WAREHOUSE)
-    parts, answers = ai_documents._ask(
-        _source(upload), DELIVERY_RULES, DELIVERY_SCHEMA, actor=actor, purpose='delivery-note'
-    )
-    head = {name: next((a[name].strip() for a in answers if a[name].strip()), '')[:100] for name in DELIVERY_HEAD}
-    rows = _lines(parts, answers)
+    source = sheets.read(upload)
+    parts = []
+    if source.kind == sheets.TABLE and not source.pages:
+        head, rows = _delivery_table(actor, source)
+    else:
+        parts, answers = ai_documents._ask(
+            source, DELIVERY_RULES, DELIVERY_SCHEMA, actor=actor, purpose='delivery-note'
+        )
+        head = {name: next((a[name].strip() for a in answers if a[name].strip()), '')[:100] for name in DELIVERY_HEAD}
+        if any(len({a[name].strip() for a in answers if a[name].strip()}) > 1 for name in DELIVERY_HEAD):
+            raise ValidationError({'file': '各页的供应商、单号或日期不一致，请分开核对。'})
+        rows = [{**row, 'order': head['order']} for row in _lines(parts, answers)]
+    actor = current_reader(actor)
+    require_role(actor, WAREHOUSE)
     if not rows:
         raise ValidationError({'file': '没有在文件里找到送货明细，请拍清楚后重试，或直接在采购单上点“收货”。'})
-    order, found, matched_pos = _key(head['order']), [], []
+    explicit = any(row['order'] for row in rows)
+    found, matched_pos = [], []
     for purchase in _open_purchases(actor):
-        by_order = bool(order) and order in {_key(purchase.code), _key(purchase.source_po)}
         by_supplier = _same_supplier(head['supplier'], purchase.supplier.name)
-        if not by_order and not by_supplier:
+        if not explicit and not by_supplier:
             continue
-        matched = _match(purchase, rows)
+        eligible = [row for row in rows if _on_order(row, purchase)]
+        if not eligible:
+            continue
+        by_order = explicit
+        matched = _match(purchase, eligible)
         if by_order or matched['lines']:
             matched_pos.append(purchase)
             found.append(
@@ -451,18 +512,38 @@ def read_delivery(actor, upload):
                     'code': purchase.original_po,
                     'supplier': purchase.supplier.name,
                     'project': f'{purchase.project.code} · {purchase.project.name}',
+                    'line_count': len(eligible),
                     'by_order': by_order,
                     'by_supplier': by_supplier,
                     **matched,
                 }
             )
     found.sort(key=lambda row: (not row['by_order'], len(row['unmatched'])))
-    combined = None if any(r['by_order'] for r in found) else _match_across_purchases(matched_pos, rows)
+    combined = _match_across_purchases(matched_pos, rows)
     notices = []
+    missing_orders = explicit and any(not any(_on_order(row, po) for po in matched_pos) for row in rows)
+    if missing_orders:
+        notices.append('有 PO 未找到可收明细，请核对分单号、项目权限或收货记录，不自动改配其他订单。')
+        combined = None
+    if combined and (
+        len(combined['orders']) > 20
+        or combined['unmatched']
+        or any(line['note'] for order in combined['orders'] for line in order['lines'])
+        or not all(r['by_supplier'] for r in found)
+    ):
+        notices.append('有明细、数量或供应商需要核实，请按单清点，已停用跨单合并收货。')
+        combined = None
     number = head['number']
     if len(number) >= 4 and '?' not in number:
         before = (
-            StockMove.objects.filter(kind='receipt', reason__contains=number, purchase_line__isnull=False)
+            StockMove.objects.filter(
+                kind='receipt',
+                reason__contains=number,
+                purchase_line__purchase_id__in=buy_kinds.scope(
+                    actor,
+                    PurchaseOrder.objects.filter(project__in=projects_for(actor, Project.objects.all(), WAREHOUSE)),
+                ).values('pk'),
+            )
             .select_related('purchase_line__purchase__supplier')
             .order_by('-pk')[:20]
         )
@@ -470,9 +551,12 @@ def read_delivery(actor, upload):
             (m for m in before if _same_supplier(head['supplier'], m.purchase_line.purchase.supplier.name)), None
         )
         if again:
+            combined = None
             notices.append(
                 f'送货单号 {number} 在采购单 {again.purchase_line.purchase.original_po} 收过货，请确认不是重复收货。'
             )
+    if found and any(not row['by_supplier'] for row in found):
+        notices.append('送货单位未核实，请对照原件确认供应商。')
     if any(page.scanned for page in parts):
         notices.append('照片和扫描件没有原文可核对，请按实物清点数量。')
     if not found:
@@ -482,5 +566,6 @@ def read_delivery(actor, upload):
         'rows': [{k: v for k, v in row.items() if k != 'doubt'} for row in rows],
         'purchases': found[:20],
         'combined': combined,
+        'missing_orders': missing_orders or len(found) > 20,
         'notices': notices,
     }

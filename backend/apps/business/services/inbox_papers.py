@@ -29,7 +29,7 @@ PAPERS = {
     Flow.STATEMENT: _rule(
         PURCHASERS, '供应商月度对账单：按原 PO 或分单号逐笔核对收退货。启用自动登记后，月末过后按批提交复核'
     ),
-    Flow.DELIVERY: _rule(WAREHOUSE, '送货单照片或 PDF：找到待收货的采购单，清点后入库'),
+    Flow.DELIVERY: _rule(WAREHOUSE, '送货单表格、照片或 PDF：按 PO 找到待收货的采购单，清点后入库'),
     Flow.TICKET: _rule(ALL_ROLES, '自己的发票、车票：填好报销单，核对后提交；只有本人能看到'),
 }
 
@@ -161,6 +161,6 @@ READERS = {
 
 def read(actor, flow, upload):
     # 表格形式的报价单、对账单程序自己能读，不需要 AI。
-    if flow not in {Flow.QUOTE, Flow.STATEMENT} and not ai.status()['ready']:
+    if flow not in {Flow.QUOTE, Flow.STATEMENT, Flow.DELIVERY} and not ai.status()['ready']:
         raise ValidationError({'file': '单据要靠 AI 识别，目前没有启用。请管理员在“设置 → AI 识别”里选择服务商。'})
     return READERS[flow](actor, upload)

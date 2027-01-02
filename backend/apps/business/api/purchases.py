@@ -48,7 +48,7 @@ from ..services import (
     supply,
     unapprove,
 )
-from ..services.common import live_receipts, price_text, rounded
+from ..services.common import identity, live_receipts, price_text, rounded
 from .common import ImportableMixin, ImportThrottle, ReadView, key
 
 
@@ -137,8 +137,9 @@ class PurchaseView(ImportableMixin, ReadView):
     )
     def read_delivery(self, request):
         """识别送货单，返回对应的采购单和建议数量；不写入，仍由仓库在收货表单里确认。"""
+        require_role(request.user, WAREHOUSE)
         if request.method == 'GET':
-            return Response(ai.status())
+            return Response({**ai.status(), 'tables': True})
         return Response(paper_reading.read_delivery(request.user, request.FILES.get('file')))
 
     @action(detail=False, methods=['get', 'post'], url_path='read-reply', throttle_classes=[ImportThrottle])
@@ -414,7 +415,7 @@ class PurchaseView(ImportableMixin, ReadView):
         act_key = key(request)
 
         def execute(user):
-            results = []
+            results, seen = [], set()
             with transaction.atomic():
                 for idx, item in enumerate(orders):
                     valid_row = (
@@ -422,7 +423,10 @@ class PurchaseView(ImportableMixin, ReadView):
                     )
                     if not valid_row:
                         raise ValidationError({'orders': {idx: '采购单收货项格式错误。'}})
-                    po_id = int(item['purchase'])
+                    po_id = identity(item['purchase'], 'purchase')
+                    if po_id in seen or not item['lines'] or not all(isinstance(line, dict) for line in item['lines']):
+                        raise ValidationError({'orders': {idx: '采购单重复或明细不完整，请重新核对。'}})
+                    seen.add(po_id)
                     sub = hashlib.sha256(f'{act_key}:mrecv:{idx}:{po_id}'.encode()).hexdigest()
                     clean_lines = [
                         {
@@ -431,7 +435,6 @@ class PurchaseView(ImportableMixin, ReadView):
                             **({'remark': ln['remark']} if ln.get('remark') else {}),
                         }
                         for ln in item['lines']
-                        if isinstance(ln, dict)
                     ]
                     payload = {'location': loc, 'lines': clean_lines, 'reason': reason}
                     if received_date:

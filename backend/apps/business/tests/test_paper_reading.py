@@ -141,6 +141,70 @@ class DeliveryTests(RecognitionFixtures, TestCase):
         )
         self.assertIn('SH-0901 在采购单', self.note(row(specification='6204-ZZ'))['notices'][0])
 
+    def delivery_sheet(self, *items):
+        return book(
+            [
+                [f'供应商：{self.supplier.name}'],
+                ['日期', '送货单号', '采购单号', '品名', '规格型号', '单位', '送货数量', '含税单价'],
+                *[['2026-09-20', 'DN-127', code, '测试轴承', '6204-ZZ', '件', qty, 9876.54] for code, qty in items],
+            ]
+        )
+
+    def test_spreadsheet_allocates_same_part_by_stated_po_without_disclosing_prices(self):
+        other = self.purchase(self.active_project())
+        sheet = self.delivery_sheet((other.code, 2), (self.order.code, 3))
+        found = self.upload(self.url, sheet, role='warehouse')
+        self.assertEqual(found['number'], 'DN-127')
+        self.assertEqual(
+            {o['id']: o['lines'][0]['quantity'] for o in found['combined']['orders']},
+            {other.pk: '2', self.order.pk: '3'},
+        )
+        self.assertEqual(len(self.ai.requests), 0)
+        self.assertNotIn('9876', str(found))
+        self.assertFalse(StockMove.objects.filter(kind='receipt').exists())
+        self.upload(self.url, sheet, role='purchaser', status=403)
+
+    def test_delivery_does_not_substitute_another_purchase_with_the_same_supplier(self):
+        other = self.purchase(self.active_project())
+        detail = row(specification='6204-ZZ', quantity='2')
+        self.assertEqual([r['id'] for r in self.note(detail, order=other.code)['purchases']], [other.pk])
+        self.assertEqual(self.note(detail, order='UNKNOWN')['purchases'], [])
+        self.order.code = 'PO-X-1'
+        self.order.save()
+        self.assertFalse(self.note(detail, order='PO-X1')['purchases'])
+        self.assertFalse(StockMove.objects.filter(kind='receipt').exists())
+
+    def test_delivery_excess_or_unmatched_row_never_gets_one_click_multi_receipt(self):
+        other = self.purchase(self.active_project())
+        for inputs in (
+            [(self.order.code, 6), (other.code, 2)],
+            [(self.order.code, 1), (other.code, 2), ('NO-SUCH-PO', 1)],
+        ):
+            sheet = self.delivery_sheet(*inputs)
+            result = self.upload(self.url, sheet, role='warehouse')
+            self.assertIsNone(result['combined'])
+            self.assertTrue(result['notices'])
+        self.assertFalse(StockMove.objects.filter(kind='receipt').exists())
+
+    def test_multi_receipt_rejects_repeated_order_and_malformed_sibling_atomically(self):
+        part = {'purchase': self.order.pk, 'lines': [{'line': self.order.lines.get().pk, 'quantity': '1'}]}
+        for second in (
+            part,
+            {'purchase': 'bad-id', 'lines': part['lines']},
+            {'purchase': self.order.pk, 'lines': [None]},
+        ):
+            self.post(
+                'warehouse', 'purchases/receive-multi/', {'location': '主仓', 'orders': [part, second]}, status=400
+            )
+            self.assertFalse(StockMove.objects.filter(kind='receipt').exists())
+
+    def test_delivery_inbox_accepts_a_sheet_and_requires_an_explicit_po_on_every_row(self):
+        folder = self.folder('delivery', roles=['warehouse'])
+        info = self.put(folder, self.delivery_sheet((self.order.code, 2)), role='warehouse')
+        self.assertIn(self.order.code, info['message'])
+        self.upload(self.url, self.delivery_sheet((self.order.code, 2), ('', 1)), role='warehouse', status=400)
+        self.assertFalse(StockMove.objects.filter(kind='receipt').exists())
+
     def test_quantities_that_need_a_person(self):
         cases = {
             '比待收多 3': (row(specification='6204-ZZ', quantity='8', unit='件'), '5'),

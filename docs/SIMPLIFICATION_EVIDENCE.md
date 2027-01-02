@@ -1,5 +1,9 @@
 # 精简实施与验收证据
 
+## 供应商送货表与仓库清点
+
+Excel、CSV 送货明细复用收件和采购待收数量校验。表格只提取仓库所需信息，按原 PO 或分单限定候选。合并前显示项目、物料、数量和单位。收到不完整明细、重复采购单或无法识别的 ID 时整组回滚。验收见 test_paper_reading.DeliveryTests、test_ai_suite 和 DeliveryNoteReader.spec.ts。
+
 ## 混合收付核对
 
 财务助手、智能对账页和对话复用同一套联合结算候选与核销事务。银行及承兑组合不能复用已登记的资金，单笔与组合合计撞额时停止。联合结算由财务整组确认，后台不静默入账。验收见 test_smart_reconcile 和 test_agent_auto。

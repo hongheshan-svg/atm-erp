@@ -46,3 +46,33 @@ it('按送货单填好数量打开原收货表单，没送的行不勾选，收�
   expect([body.get('purchase'), body.get('category')]).toEqual(['7', 'other'])
   expect(wrapper.text()).toContain('已收货')
 })
+
+it('仅启用表格时按项目展示跨单分配，同次重试复用收货凭据', async () => {
+  vi.mocked(read).mockResolvedValue({ ready: false, documents: false, tables: true })
+  const wrapper = mount(DeliveryNoteReader, { global: { plugins: [ElementPlus], stubs: { ActionDialog: true } } })
+  await flushPromises()
+  const input = wrapper.get('input[type=file]')
+  expect(input.attributes('accept')).toBe('.xlsx,.xls,.csv')
+  const orders = [1, 2].map(id => ({
+    id, code: 'PO1', project: '项目' + id, lines: [{ line: id, label: '支架', quantity: String(id), unit: '件' }],
+  }))
+  vi.mocked(write).mockResolvedValueOnce({ number: 'SH1', rows: [{}, {}], notices: [], purchases: [], combined: { orders } })
+  Object.defineProperty(input.element, 'files', { value: [new File(['x'], '送货.xlsx')] })
+  await input.trigger('change')
+  await flushPromises()
+  expect(wrapper.text()).toContain('项目2')
+  expect(wrapper.text()).toContain('支架 × 2 件')
+  const button = wrapper.findAll('button').find(b => b.text().includes('合并收货'))!
+  vi.mocked(write).mockRejectedValueOnce(new Error('网络中断'))
+  await button.trigger('click')
+  await flushPromises()
+  vi.mocked(write).mockResolvedValueOnce({ count: 2 }).mockRejectedValueOnce(new Error('附件未保存'))
+  await button.trigger('click')
+  await flushPromises()
+  const calls = vi.mocked(write).mock.calls.filter(([url]) => url.endsWith('/receive-multi/'))
+  expect(calls).toHaveLength(2)
+  expect(calls[0]![2]).toBeTruthy()
+  expect(calls[0]![2]).toBe(calls[1]![2])
+  expect(wrapper.text()).toContain('请勿再次入库')
+  expect(wrapper.text()).toContain('已合并收货')
+})

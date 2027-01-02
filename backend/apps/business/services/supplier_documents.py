@@ -131,13 +131,23 @@ def _columns(source, columns, title, actor, *, supplement=False):
     found = _by_synonym(columns, source.sheets)
     if found:
         sheet, index, known = found
-        missing = {'order', 'date', 'quantity', 'unit_price', 'amount'} - known.keys()
+        required = (
+            {'order', 'quantity'} if 'amount' not in columns else {'order', 'date', 'quantity', 'unit_price', 'amount'}
+        )
+        missing = (required & columns.keys()) - known.keys()
         if not supplement or not missing or not ai.status()['ready']:
             return (*found, 'program')
         # 只问未知表头，不发送供应商抬头和业务数据，不允许模型重排已识别的列。
         header = source.sheets[sheet][index]
         occupied = {n for numbers in known.values() for n in numbers}
         unknown = [n for n, value in enumerate(header) if n not in occupied and layouts._cell(value)]
+        if 'amount' not in columns:
+            # 仓库送货表不能将价格、金额等财务字段补认成采购号或数量。
+            unknown = [
+                n
+                for n in unknown
+                if not re.search(r'价|金额|税|货款|余额|成本|price|amount|cost', layouts._cell(header[n]), re.I)
+            ]
         if not unknown:
             return (*found, 'program')
         wanted = [
@@ -245,6 +255,10 @@ def _table(source, columns, title, actor, *, supplement=False):
     if supplement:
         head['multiple_sheets'] = any(name != sheet and len(other) > 1 for name, other in source.sheets.items())
         head['multiple_totals'] = len(totals) > 1
+        head['number'] = _labelled(lines, '送货单号|发货单号|出库单号')
+        head['order'] = _labelled(lines, '采购单号|采购订单号|原PO号|PO号')
+        head['date'] = _labelled(lines, '送货日期|发货日期|出库日期')
+        head['order_column'] = 'order' in where
     return Read(rows, head, by, provider=ai.status()['name'] if by == 'columns' else '', skipped=skipped)
 
 

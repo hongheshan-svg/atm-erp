@@ -12,6 +12,7 @@ import ActionDialog from './ActionDialog.vue'
 // 拍送货单 → 找到对应的采购单 → 打开原来的收货表单并填好数量，仓库核对后才入库。
 const emit = defineEmits<{ changed: [] }>()
 const available = ref(false)
+const documents = ref(false)
 const busy = ref(false)
 const error = ref('')
 const note = ref<Row | null>(null)
@@ -22,8 +23,12 @@ const command = ref<Command | null>(null)
 let original: File | null = null
 let opened: Row | null = null
 let generation = 0
+let combinedKey = ''
 onBeforeUnmount(() => { generation++ })
-read('/business/purchases/read-delivery/').then(status => { available.value = !!status?.ready && !!status.documents }).catch(() => {})
+read('/business/purchases/read-delivery/').then(status => {
+  documents.value = !!status?.ready && !!status.documents
+  available.value = !!status?.tables || documents.value
+}).catch(() => {})
 
 const { inboxError, release, finish } = useInboxFile('delivery', () => available.value, file => recognise(file))
 function choose(event: Event) {
@@ -41,6 +46,7 @@ async function recognise(file: File) {
   note.value = null
   done.value = []
   multiDone.value = false
+  combinedKey = requestKey()
   original = file
   try {
     const body = new FormData()
@@ -68,6 +74,7 @@ async function open(purchase: Row) {
       const text = found.get(String(line.line))?.note
       return text ? [`${String(line.material_label || '').replace('\n', ' ')}：${text}`] : []
     })
+    doubts.push(...(note.value?.notices || []))
     opened = purchase
     command.value = {
       ...next,
@@ -86,7 +93,8 @@ async function saved() {
   emit('changed')
   if (!purchase || !file) return
   done.value.push(purchase.id)
-  void finish()
+  const others = (note.value?.purchases || []).some((row: Row) => row.by_order && !done.value.includes(row.id))
+  if (!others && !note.value?.missing_orders && !purchase.unmatched?.length) void finish()
   try {
     const body = new FormData()
     body.append('purchase', String(purchase.id))
@@ -99,7 +107,7 @@ async function saved() {
 
 async function receiveCombined() {
   const combined = note.value?.combined as Row | undefined
-  if (!combined?.orders?.length || busy.value) return
+  if (!combined?.orders?.length || busy.value || done.value.length) return
   const loc = multiLocation.value.trim() || '主仓'
   busy.value = true
   error.value = ''
@@ -115,7 +123,7 @@ async function receiveCombined() {
         orders,
         reason: note.value?.number ? `送货单 ${note.value.number} 跨单合并收货` : '送货单跨单合并收货',
       },
-      requestKey(),
+      combinedKey,
     )
     multiDone.value = true
     for (const o of combined.orders as Row[]) done.value.push(Number(o.id))
@@ -130,7 +138,7 @@ async function receiveCombined() {
     }
     ElMessage.success(`已完成跨单合并收货（共 ${combined.orders.length} 张采购单）。`)
   } catch (e) {
-    error.value = message(e)
+    error.value = multiDone.value ? `收货已保存，附件保存失败。请勿再次入库。${message(e)}` : message(e)
   } finally {
     busy.value = false
   }
@@ -139,17 +147,20 @@ async function receiveCombined() {
 
 <template>
   <section v-if="available" class="delivery-note" aria-label="识别送货单">
-    <label class="file-button">{{ busy && !note ? '正在识别…' : '拍照 / 上传送货单' }}<input type="file" accept="image/*,.pdf,.docx,.ofd" :disabled="busy" aria-label="选择送货单照片或 PDF" @change="choose" /></label>
-    <span class="muted">系统找出对应的采购单并填好数量，核对后再入库。</span>
+    <label class="file-button">{{ busy && !note ? '正在识别…' : documents ? '拍照 / 上传送货单' : '上传送货表格' }}<input type="file" :accept="documents ? 'image/*,.pdf,.docx,.ofd,.xlsx,.xls,.csv' : '.xlsx,.xls,.csv'" :disabled="busy" aria-label="选择送货单照片或 PDF、Excel、CSV" @change="choose" /></label>
+    <span class="muted">支持 Excel 和 CSV，启用 AI 文档识别后还可上传照片或 PDF。请清点后入库。</span>
     <el-alert v-if="inboxError" :title="inboxError" type="warning" :closable="false" role="alert" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
     <div v-if="note" class="delivery-result" role="status">
       <p><strong>{{ note.supplier || '没有读出送货单位' }}</strong><template v-if="note.number"> · 送货单号 {{ note.number }}</template><template v-if="note.date"> · {{ note.date }}</template> · 共 {{ note.rows.length }} 行</p>
       <ul v-if="note.notices.length" class="delivery-warn"><li v-for="text in note.notices" :key="text">{{ text }}</li></ul>
-      <div v-if="note.combined?.orders?.length > 1" class="delivery-combined">
+      <div v-if="note.combined?.orders?.length > 1 && (!done.length || multiDone)" class="delivery-combined">
         <div>
           <strong>跨单送货智能拆分（共覆盖 {{ note.combined.orders.length }} 张采购单，按交期先后 FIFO 分配）</strong>
-          <small>{{ (note.combined.orders || []).map((o: Row) => `${o.code}（${(o.lines || []).length} 行）`).join('、') }}</small>
+          <div v-for="order in note.combined.orders" :key="order.id" class="delivery-allocation">
+            <strong>{{ order.code }} · {{ order.project }}</strong>
+            <small v-for="line in order.lines" :key="line.line">{{ line.label || '物料' }} × {{ line.quantity }} {{ line.unit }}</small>
+          </div>
         </div>
         <div class="delivery-combined-actions">
           <input v-model="multiLocation" aria-label="跨单收货库位" placeholder="收货库位" :disabled="busy || multiDone" style="width:110px" />
@@ -161,7 +172,7 @@ async function receiveCombined() {
         <li v-for="purchase in note.purchases" :key="purchase.id">
           <div>
             <strong>{{ purchase.code }}</strong> · {{ purchase.project }}
-            <small>{{ purchase.supplier }} · 对上 {{ note.rows.length - purchase.unmatched.length }} / {{ note.rows.length }} 行{{ purchase.by_order ? ' · 采购单号一致' : '' }}{{ purchase.by_supplier ? '' : ' · 送货单位和供应商名称不一致，请核对' }}</small>
+            <small>{{ purchase.supplier }} · 对上 {{ (purchase.line_count ?? note.rows.length) - purchase.unmatched.length }} / {{ purchase.line_count ?? note.rows.length }} 行{{ purchase.by_order ? ' · 采购单号一致' : '' }}{{ purchase.by_supplier ? '' : ' · 送货单位和供应商名称不一致，请核对' }}</small>
             <details v-if="purchase.unmatched.length"><summary>没对上的 {{ purchase.unmatched.length }} 行</summary><ul><li v-for="row in purchase.unmatched" :key="row.index">{{ row.label }} × {{ row.quantity || '?' }}：{{ row.reason }}</li></ul></details>
           </div>
           <span v-if="done.includes(purchase.id)">已收货</span>
@@ -183,6 +194,7 @@ async function receiveCombined() {
 .delivery-orders > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--surface-border); border-radius: 8px; background: #fff; }
 .delivery-orders small { display: block; color: var(--ink-4); }
 .delivery-combined { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; padding: 10px 12px; border: 1px solid var(--el-color-success); border-radius: 8px; background: var(--el-color-success-light-9, #f0f9eb); }
+.delivery-allocation { margin-top: 8px; overflow-wrap: anywhere; }
 .delivery-combined small { display: block; color: var(--ink-3); }
 .delivery-combined-actions { display: inline-flex; align-items: center; gap: 8px; }
 @media (max-width: 600px) { .delivery-note > .muted { display: block; margin: 6px 0 0; } .delivery-orders > li { flex-direction: column; align-items: stretch; } }
