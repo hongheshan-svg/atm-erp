@@ -39,6 +39,24 @@ class InboxFolderDetailView(InboxView):
         return Response(inbox.delete_folder(request.user, key(request), pk, request.data))
 
 
+class InboxSortView(InboxView):
+    parser_classes = [MultiPartParser]
+    throttle_classes = [ImportThrottle]
+
+    def post(self, request):
+        from ..services import inbox_routing
+
+        if (
+            set(request.data) - {'file', 'use_ai'}
+            or len(request.FILES.getlist('file')) != 1
+            or request.data.getlist('use_ai') not in ([], ['0'], ['1'])
+        ):
+            raise ValidationError('一次分拣一份文件，请核对 AI 分拣选项。')
+        return Response(
+            inbox_routing.suggest(request.user, request.FILES['file'], use_ai=request.data.get('use_ai') == '1')
+        )
+
+
 class InboxUploadView(InboxView):
     parser_classes = [MultiPartParser]
     throttle_classes = [ImportThrottle]
@@ -52,10 +70,19 @@ class InboxUploadView(InboxView):
             ):
                 raise ValidationError({'file': '一次只试识别一个文件。'})
             return Response(inbox.trial_file(request.user, pk, request.FILES['file']))
-        if set(request.data) - {'file', 'account'} or len(request.FILES.getlist('file')) != 1:
+        if (
+            set(request.data) - {'file', 'account', 'revision'}
+            or len(request.data.getlist('revision')) > 1
+            or len(request.FILES.getlist('file')) != 1
+        ):
             raise ValidationError({'file': '请一次上传一个文件。'})
         account = request.data.get('account', '')
-        return Response(inbox.upload(request.user, key(request), pk, request.FILES['file'], account), status=201)
+        return Response(
+            inbox.upload(
+                request.user, key(request), pk, request.FILES['file'], account, revision=request.data.get('revision')
+            ),
+            status=201,
+        )
 
 
 class InboxFileView(InboxView):

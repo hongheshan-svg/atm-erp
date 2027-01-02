@@ -655,6 +655,17 @@ def _adapt(actor, upload, mapping, original):
     return layouts.adapt(actor, 'bank', '银行流水', FOREIGN_COLUMNS, upload, mapping=mapping, original=original)
 
 
+def identify_account(rows):
+    """分拣只依据标准网银表头和本方账号。返回 None 表示非已知网银表，空串表示缺少账号。"""
+    headers = [[string(value) for value in row] for row in rows[:25]]
+    if (index := _detect_icbc(headers)) is not None:
+        return _extract_icbc_account(rows[index + 1 :])
+    if (index := _detect_hxb(headers)) is not None:
+        return _extract_hxb_meta(rows[:index])[0]
+    bank, start, _ = _detect_extra_bank(rows, headers)
+    return _extract_metadata_account(rows[: start - 1]) if bank else None
+
+
 def _parse(upload, manual_account, actor, mapping):
     adapted = None
     try:

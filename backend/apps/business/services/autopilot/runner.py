@@ -262,6 +262,7 @@ def _activity(user):
     since = timezone.now() - timedelta(days=30)
     purposes = (
         'columns',
+        'inbox-sort',
         'table',
         'invoice',
         'supplier-statement',

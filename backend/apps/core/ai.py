@@ -373,6 +373,7 @@ PURPOSES = {
     'weekly_report': '周报润色',
     'chat': '听懂助手里说的话',
     'chat-photo': '分辨发给助手的照片',
+    'inbox-sort': '收件目录智能分拣',
     'guide': '按使用手册回答操作问题',
     'forms': '按一句话填表单',
     'skills': '把公司制度整理成技能',

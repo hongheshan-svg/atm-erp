@@ -635,11 +635,13 @@ SHARED_PATHS = (
         # 收件目录里的单据交给各模块原来的识别入口。
         (
             'backend/apps/business/services/inbox_papers.py',
+            'backend/apps/business/services/inbox_routing.py',
+            'frontend/src/components/InboxSorter.vue',
             'backend/apps/business/tests/test_inbox_papers.py',
             'frontend/src/utils/inbox-file.ts',
             'frontend/src/utils/inbox-file.spec.ts',
         ),
-        ('sales', 'purchases', 'inventory', 'finance', 'hr'),
+        ('sales', 'projects', 'purchases', 'inventory', 'finance', 'hr', 'masterdata'),
     ),
     (
         # AI 服务商设置在设置页，识别用在各导入入口和收件目录。

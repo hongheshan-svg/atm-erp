@@ -86,7 +86,7 @@ def choices(user):
     return kinds
 
 
-def _by_words(text, kinds):
+def _by_words(text, kinds, *, strict=False):
     words = {
         **WORDS,
         TICKET: r'报销|车票|打车|餐费|住宿|机票|行程单',
@@ -100,6 +100,8 @@ def _by_words(text, kinds):
         **tables.WORDS,
     }
     found = [kind for kind, pattern in words.items() if kind in kinds and re.search(pattern, text or '', re.I)]
+    if strict and len(found) > 1:
+        return 'ambiguous'
     # “报销这张发票”说的是报销，不是进项发票。
     if TICKET in found:
         return TICKET
@@ -125,9 +127,13 @@ def _look(user, message, kinds):
         return Flow.BILLS
     if source.sheets and (found := tables.by_headings(source, kinds)):
         return found
+    return classify(user, source, kinds)
+
+
+def classify(user, source, kinds, *, purpose='chat-photo'):
     # 普通表格只看表头和前几行，和按列识别时发的一样；照片、PDF、Word 要管理员允许才发。
     plain = source.kind == sheets.TABLE and not source.pages
-    if not ai.status()['ready' if plain else 'documents'] or not kinds:
+    if not kinds or not ai.status().get('ready' if plain else 'documents'):
         return None
     text, images = '', None
     if source.kind == sheets.IMAGE:
@@ -138,18 +144,25 @@ def _look(user, message, kinds):
     else:
         text = f'\n内容开头：\n{tables.sample(source)}'
     try:
-        answer = ai.ask(
+        answers = ai.ask(
             RULES + '；'.join(f'{kind} {ABOUT[kind]}' for kind in kinds) + '；other 其他',
-            [f'文件名：{message.filename}。这是哪种单据？{text}'],
+            [f'文件名：{source.name}。这是哪种单据？{text}'],
             _object((), kind={'type': 'string', 'enum': [*kinds, 'other']}),
             actor=user,
-            purpose='chat-photo',
+            purpose=purpose,
             images=[images] if images else None,
             document=not plain,
-        )[0]['kind']
+        )
     except ai.AIError:
+        if purpose != 'chat-photo':
+            raise ValidationError('AI 分拣暂不可用，请检查模型调用记录或手选目录。') from None
         return None
-    return answer if answer in kinds else None
+    answer = (
+        answers[0].get('kind')
+        if isinstance(answers, list) and len(answers) == 1 and isinstance(answers[0], dict)
+        else None
+    )
+    return answer if isinstance(answer, str) and answer in kinds else None
 
 
 def arrive(user, message):

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { download, read, write } from '../api'
-import { can } from '../session'
+import { can, user } from '../session'
 import type { Row } from '../types'
 import { dateTimeText } from '../utils/datetime'
 import { pageSize } from '../pagination'
@@ -12,6 +12,7 @@ import { message, requestKey } from '../utils/request'
 import BusinessTable from './BusinessTable.vue'
 import ImportColumns from './ImportColumns.vue'
 import InboxFolderDialog from './InboxFolderDialog.vue'
+import InboxSorter from './InboxSorter.vue'
 import ListPagination from './ListPagination.vue'
 
 // 收件目录：把银行流水、发票和业务表格拖进对应目录，系统读取、核对、入账；这里只列要人处理的。
@@ -126,18 +127,25 @@ async function act(id: number, name: string, body: Row = {}) {
   }
   return row
 }
+async function uploadOne(target: Row, file: File, key: string) {
+  const body = new FormData()
+  body.append('file', file)
+  if (target.revision) body.append('revision', target.revision)
+  const row = await write(`/business/inbox/folders/${target.id}/upload/`, body, key)
+  if (row.more && !stopped) return act(row.id, 'process', { since: row.since })
+  return row
+}
 async function put(target: Row, list: FileList | null | undefined) {
   const chosen = [...(list || [])]
   if (!chosen.length || !target.is_active) return
   const failed: string[] = []
   await run('正在上传…', async () => {
+    const owner = user.value?.id
     for (const [index, file] of chosen.entries()) {
+      if (stopped || owner !== user.value?.id) break
       busy.value = `正在处理 ${file.name}（${index + 1}/${chosen.length}）…`
       try {
-        const body = new FormData()
-        body.append('file', file)
-        const row = await write(`/business/inbox/folders/${target.id}/upload/`, body, requestKey())
-        if (row.more) await act(row.id, 'process', { since: row.since })
+        await uploadOne(target, file, requestKey())
       } catch (e) { failed.push(`${file.name}：${message(e)}`) }
     }
     if (failed.length) throw new Error(failed.join('；'))
@@ -212,6 +220,8 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
     <p v-if="busy" class="inbox-busy" role="status">{{ busy }}</p>
     <p v-if="data && !data.ai.ready" class="muted">AI 识别没有启用：目前只认已支持的网银原表、税务系统清单和确认过的格式。<router-link v-if="can(['admin'])" to="/settings?section=ai">去启用</router-link><span v-else>需要识别其他格式时，请联系管理员在设置里启用。</span></p>
     <p v-if="data && !folders.length">暂无可用的收件目录。{{ data.editable ? '先新建一个，例如“工行基本户流水”。' : '请联系管理员核对目录和岗位权限。' }}</p>
+    <InboxSorter v-if="data && folders.some(row => row.is_active)" :key="user?.id" :folders="folders" :ai="data.ai"
+      :busy="!!busy" :upload="uploadOne" @working="busy = $event" @changed="emit('changed'); load()" @open="open" />
     <div v-if="trial" class="panel" role="status">
       <strong>试识别 · {{ trial.name }} · {{ trial.source }}</strong>
       <p>未创建收件文件，未入账。<template v-if="trial.rows != null">共 {{ trial.rows }} 行，重复或待核 {{ trial.known }} 行。以下最多展示 10 行。</template></p>

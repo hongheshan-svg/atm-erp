@@ -121,6 +121,85 @@ class InboxFixtures(BusinessFixtures):
 
 
 class InboxFolderTests(InboxFixtures, TestCase):
+    def sort_file(self, file, *, role='finance', use_ai=False, status=200):
+        response = self.clients[role].post(
+            '/api/business/inbox/sort/', {'file': file, 'use_ai': '1' if use_ai else '0'}, format='multipart'
+        )
+        self.assertEqual(response.status_code, status, response.data)
+        return response.data
+
+    def test_mixed_preview_respects_account_conflicts_and_rechecks_on_upload(self):
+        chosen = self.folder(account=ACCOUNT)
+        self.folder(account='999999999999')
+        self.folder('invoice')
+        raw = bank_file([('2026-09-01', '5', '客户')]).read()
+
+        def sample(name='未知.xlsx'):
+            return SimpleUploadedFile(name, raw)
+
+        with patch.object(inbox.ai, 'ask') as ask:
+            result = self.sort_file(sample(), use_ai=True)
+            self.assertEqual(result['folder'], chosen)
+            self.assertIsNone(self.sort_file(sample('发票.xlsx'), use_ai=True)['folder'])
+            self.assertIsNone(self.sort_file(sample('发票和对账单.xlsx'), use_ai=True)['folder'])
+            ask.assert_not_called()
+        self.assertFalse(InboxFile.objects.exists())
+        self.patch_folder(chosen, auto_post=True)
+        self.put(chosen, sample(), revision=result['revision'], status=409)
+        self.assertFalse(InboxFile.objects.exists())
+        self.assertFalse(BankRecord.objects.exists())
+        self.patch_folder(chosen, auto_post=False)
+        current = self.sort_file(sample())
+        uploaded = self.put(chosen, sample(), revision=current['revision'])
+        again = self.sort_file(sample('改名.xlsx'))
+        self.assertEqual(again['existing'], uploaded['id'])
+        self.assertIsNone(again['folder'])
+        self.assertEqual(InboxFile.objects.count(), 1)
+
+    def test_sort_default_folders_and_forbidden_types(self):
+        inbox.install_default_folders()
+        raw = workbook([invoice(1)])
+        with patch.object(inbox.ai, 'ask') as ask:
+            actual = self.sort_file(SimpleUploadedFile('九月.xlsx', raw), use_ai=True)
+            self.assertEqual(actual['folder'], InboxFolder.objects.get(flow='invoice').pk)
+            self.put(actual['folder'], SimpleUploadedFile('九月.xlsx', raw))
+            hidden = self.sort_file(SimpleUploadedFile('九月.xlsx', raw), role='warehouse', use_ai=True)
+            self.assertIsNone(hidden['folder'])
+            self.assertIsNone(hidden['existing'])
+            statement = self.sort_file(
+                SimpleUploadedFile('供应商对账单.csv', '甲,乙\n1,2'.encode()), role='purchase_manager'
+            )
+            self.assertEqual(statement['folder'], InboxFolder.objects.get(flow='statement').pk)
+            ask.assert_not_called()
+
+    def test_sort_limits_model_to_available_types_and_rechecks_actor(self):
+        chosen = self.folder('invoice')
+        self.folder('bank', is_active=False)
+
+        def sample():
+            return SimpleUploadedFile('未知.csv', '甲,乙\n1,2'.encode())
+
+        def revoke(*args, **kwargs):
+            user = self.users['finance']
+            type(user).objects.filter(pk=user.pk).update(role='member')
+            return [{'kind': 'invoice'}]
+
+        with (
+            patch.object(inbox.ai, 'status', return_value={'ready': True, 'documents': False}),
+            patch.object(inbox.ai, 'ask') as ask,
+        ):
+            self.assertIsNone(self.sort_file(sample())['folder'])
+            ask.assert_not_called()
+            ask.return_value = [{'kind': 'invoice'}]
+            self.assertEqual(self.sort_file(sample(), use_ai=True)['folder'], chosen)
+            self.assertEqual(ask.call_args.kwargs['purpose'], 'inbox-sort')
+            self.assertNotIn('银行流水', ask.call_args.args[0])
+            ask.return_value = [{'kind': 'contract'}]
+            self.assertIsNone(self.sort_file(sample(), use_ai=True)['folder'])
+            ask.side_effect = revoke
+            self.sort_file(sample(), use_ai=True, status=403)
+        self.assertFalse(InboxFile.objects.exists())
+
     def test_system_defaults_follow_role_union_without_external_intake_and_preserve_custom_choices(self):
         configured = self.folder(name='承兑汇票', roles=[], is_active=False)
         rows = inbox.install_default_folders()

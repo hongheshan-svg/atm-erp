@@ -257,7 +257,7 @@ def overview(user):
                 'table': folder.flow in TABLES,
                 'paper': folder.flow in PAPERS,
                 'files': received.get(folder.pk, 0),
-                'revision': folder.updated_at.isoformat() if admin else None,
+                'revision': folder.updated_at.isoformat(),
                 'waiting': waiting_rows.get(folder.pk, 0) + stuck.get(folder.pk, 0),
                 'balance_passed': connected.get(folder.pk, 0),
             }
@@ -473,7 +473,17 @@ def _check_drop(user, folder, sender):
 
 
 def upload(
-    actor, key, folder_id, file, account='', *, unattended=False, mailed_from='', designated=False, from_chat=False
+    actor,
+    key,
+    folder_id,
+    file,
+    account='',
+    *,
+    unattended=False,
+    mailed_from='',
+    designated=False,
+    from_chat=False,
+    revision=None,
 ):
     """收下一份文件并马上处理。同一份内容在一个目录里只收一次。unattended：不是本人在页面上放的。"""
     folder = lookup(InboxFolder, folder_id, 'folder')
@@ -487,6 +497,8 @@ def upload(
         # 锁住目录：和停用、改岗位互斥，同一份文件同时传两次时后一次能查到前一次。
         current = get_object_or_404(InboxFolder.objects.select_for_update(), pk=folder.pk)
         _require(user, current)
+        if revision is not None and revision != current.updated_at.isoformat():
+            raise Conflict('目录设置已变更，请刷新后重新核对投递目录和自动入账设置。')
         if designated:
             _check_drop(user, current, mailed_from)
         if current.flow != folder.flow or not current.is_active:
@@ -531,7 +543,8 @@ def _content(folder, file):
     if not name or len(name) > 250 or any(ord(char) < 32 for char in name):
         raise ValidationError({'file': '文件名无效或超过 250 字符。'})
     if Path(name).suffix.lower() not in sheets.SUFFIXES:
-        raise ValidationError({'file': f'只收 {"、".join(sheets.SUFFIXES)} 文件。{FLOWS[folder.flow]["hint"]}。'})
+        hint = FLOWS[folder.flow]['hint'] + '。' if folder else ''
+        raise ValidationError({'file': f'只收 {"、".join(sheets.SUFFIXES)} 文件。{hint}'})
     content = file.read(sheets.MAX_DOCUMENT + 1)
     if not content or len(content) > sheets.MAX_DOCUMENT:
         raise ValidationError({'file': '文件不能为空，也不能超过 10 MB。'})
