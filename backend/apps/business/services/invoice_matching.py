@@ -358,7 +358,7 @@ class Matcher:
                     named.add(row['id'])
                     rest = re.sub(rf'(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9-])', ' ', rest, flags=re.I)
         if missing := unresolved_pos(rest):
-            return f'同一供应商未匹配到可归单的采购单（{"、".join(missing[:3])}），请核对原 PO。'
+            return f'以下采购单号未匹配到同一供应商的有效原单（{"、".join(missing[:3])}），请核对原 PO。'
         if REFERENCE.search(rest):
             return '备注里的单号未全部对应，请核对供应商和原 PO。'
         eligible = {
