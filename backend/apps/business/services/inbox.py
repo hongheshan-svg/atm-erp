@@ -475,6 +475,8 @@ def _visible(user):
         other = [name for name in buy_kinds.KINDS if name != kind]
         others = InboxFile.objects.filter(summary__buy_kind__in=other).exclude(created_by=user)
         files = files.exclude(pk__in=others.values('pk'))
+        # 合并来件同时含两类采购的信息，换岗后也不能继续查看。
+        files = files.exclude(pk__in=InboxFile.objects.filter(summary__batches__has_any_keys=other).values('pk'))
     return files
 
 
@@ -492,7 +494,11 @@ def require_current(actor, file):
 
     fresh = current_reader(actor)
     current = _file(fresh, file.pk)
-    if current.status != file.status or _settings(current.folder) != _settings(file.folder):
+    if (
+        current.status != file.status
+        or current.summary != file.summary
+        or _settings(current.folder) != _settings(file.folder)
+    ):
         raise Conflict('目录已停用或设置发生变化，请刷新后核对。')
 
 

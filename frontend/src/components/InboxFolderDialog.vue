@@ -47,7 +47,8 @@ async function save() {
       <fieldset><legend>哪些岗位可以放文件（管理员始终可以）</legend><label v-for="role in roles" :key="role.value" class="check"><input v-model="form.roles" type="checkbox" :value="role.value" :disabled="busy" /><span>{{ role.label }}</span></label></fieldset>
       <label v-if="form.flow === 'bank'" class="field"><span>本方银行账号（选填）</span><input v-model="form.account" maxlength="40" :disabled="busy" /><small class="muted">文件里没有本方账号时用它；文件里的账号和它不一致时，整份不处理。</small></label>
       <label v-if="!flow?.paper" class="check"><input v-model="form.auto_post" type="checkbox" :disabled="busy" /><span>{{ flow?.table ? '核对无误的自动导入' : '能确定的自动入账' }}</span></label>
-      <p v-if="flow?.paper" class="muted">读出内容后给出入口，由人在原来的页面核对保存；和系统完全一致的对账单直接完成。{{ form.flow === 'ticket' ? '每个人只看得到自己放的票据。' : '' }}</p>
+      <p v-if="form.flow === 'statement'" class="muted">每行填写日期、原 PO 或分单号、物料、数量、含税单价和金额。同月可以分批提交。比对完成后，已启用自动登记的批次会在次月按采购权限提交复核。</p>
+      <p v-else-if="flow?.paper" class="muted">读出内容后给出入口，由人在原来的页面核对保存。{{ form.flow === 'ticket' ? '每个人只看得到自己放的票据。' : '' }}</p>
       <p v-else-if="flow?.table" class="muted">不勾选时读出内容后等人点“导入”。勾选后，每一行都通过检查才自动导入；看不清、疑似重复或有一行出错的仍由人处理。导入的单据照常走审批。</p>
       <p v-else-if="trial" class="muted">不勾选时只读取文件、给出建议，由财务点“入账”。建议先试用一段时间再打开。近 {{ trial.days }} 天按建议入账 {{ trial.accepted }} 笔，之后撤销 {{ trial.undone }} 笔。</p>
       <p v-if="drop?.problem && form.flow !== 'ticket'" class="muted">服务器文件夹自动收取用不了：{{ drop.problem }}。</p>

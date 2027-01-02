@@ -198,7 +198,7 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
       <article v-for="item in folders" :key="item.id" class="panel inbox-folder" :class="{ dragging: dragging === item.id, off: !item.is_active }" @dragover.prevent="dragging = item.id" @dragleave="dragging = 0" @drop.prevent="drop(item, $event)">
         <h3>{{ item.name }}<small>{{ item.flow_label }}{{ item.is_active ? '' : ' · 已停用' }}</small></h3>
         <p class="muted">{{ item.hint }}</p>
-        <p>{{ item.paper ? '读出后由人核对保存' : item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
+        <p>{{ item.flow === 'statement' ? '按 PO 分批比对，自动登记取决于办理规则' : item.paper ? '读出后由人核对保存' : item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
         <p v-if="data?.editable && item.intake" class="muted">{{ item.intake }}</p>
         <p v-if="item.drop_user && data?.drop && !data.drop.problem" class="muted">服务器文件夹：{{ item.drop_place }}</p>
         <div v-if="item.is_active && ['bank', 'invoice', 'statement'].includes(item.flow)">

@@ -21,6 +21,7 @@ from apps.business.models import (
     SupplierStatement,
     Task,
 )
+from apps.business.services import monthly
 from apps.business.services.autopilot import plans, runner, stock, weekly
 from apps.core import mail
 from apps.core.preferences import Comment
@@ -29,7 +30,7 @@ from apps.core.tests.mail_server import FakeMail, configure_mail
 from .agent_fixtures import AgentFixtures
 from .test_autopilot import RuleFixtures
 from .test_commercial_chain import freeze_today
-from .test_layouts import RecognitionFixtures, book
+from .test_layouts import RecognitionFixtures, book, columns
 from .test_mailroom import FakeInbox, letter
 
 PATH = 'apps.business.services.autopilot.'
@@ -106,6 +107,176 @@ class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
         self.next_month()
         self.run_rules()
         self.assertIn('有变动', self.record(rule='statement').detail)
+        self.assertFalse(SupplierStatement.objects.exists())
+
+    def other_order(self, qty=3):
+        order = self.purchase(self.active_project(), '10', '100.00')
+        lines = [{'line': order.lines.get().pk, 'quantity': str(qty)}]
+        self.post('warehouse', f'purchases/{order.pk}/receive/', {'lines': lines})
+        return order
+
+    def batch(self, *lines, number='SH'):
+        rows = [['2026-09-30', number, code, '伺服电机', '台', qty, 100, qty * 100] for code, qty in lines]
+        return self.put(self.folder_, book([[f'供应商：{self.supplier.name}'], self.header, *rows]), role='purchaser')
+
+    def test_batches_wait_for_review_then_continue_without_overwriting_or_replaying(self):
+        second, third = self.other_order(), self.other_order(2)
+        self.assertEqual(self.batch((self.order_.code, 4), (second.code, 3))['status'], 'done')
+        self.assertEqual(self.batch((third.code, 2))['status'], 'done')
+        self.next_month()
+        self.run_rules()
+        first = SupplierStatement.objects.get()
+        self.assertEqual(set(first.order_checks), {str(self.order_.pk), str(second.pk)})
+        self.assertEqual(first.received, 700)
+        self.assertIn('上一批', self.record(rule='statement', done=False).detail)
+        self.post(
+            'purchase_manager',
+            'reconciliations/supplier-monthly/review/',
+            {
+                'supplier': self.supplier.pk,
+                'month': '2026-09',
+                'review_token': monthly.review_token(first),
+                'reason': '核对第一批',
+            },
+        )
+        self.run_rules()
+        self.run_rules()
+        current = SupplierStatement.objects.get(void_reason='')
+        self.assertEqual(current.received, 200)
+        self.assertEqual(set(current.order_checks), {str(third.pk)})
+        self.assertEqual(set(current.prior_checks), set(first.order_checks))
+        self.assertEqual(SupplierStatement.objects.count(), 2)
+        self.assertEqual(AutoRecord.objects.filter(rule='statement', done=True).count(), 2)
+
+    def test_original_po_resolves_cross_project_splits_and_ignores_unrelated_receipts(self):
+        other = self.other_order()
+        self.order_.source_po = self.order_.code
+        self.order_.save()
+        other.source_po = self.order_.code
+        other.code = self.order_.code + '-1'
+        other.save()
+        self.assertEqual(self.batch((self.order_.code, 4), (self.order_.code, 3))['status'], 'done')
+        self.other_order(1)
+        self.next_month()
+        self.run_rules()
+        self.assertEqual(set(SupplierStatement.objects.get().order_checks), {str(self.order_.pk), str(other.pk)})
+
+    def test_reissued_file_does_not_resubmit_rejected_batch(self):
+        self.batch((self.order_.code, 4))
+        self.next_month()
+        self.run_rules()
+        first = SupplierStatement.objects.get()
+        self.post(
+            'purchase_manager',
+            'reconciliations/supplier-monthly/reject/',
+            {
+                'supplier': self.supplier.pk,
+                'month': '2026-09',
+                'review_token': monthly.review_token(first),
+                'reason': '退回核实',
+            },
+        )
+        self.batch((self.order_.code, 4), number='SH2')
+        self.run_rules()
+        self.assertEqual(SupplierStatement.objects.count(), 1)
+        self.assertIn('历史批次', self.record(rule='statement', done=False).detail)
+
+    def test_unnamed_supplier_attachment_to_ai_header_to_erp_review(self):
+        from django.core.files.storage import default_storage
+
+        self.rule('mail_file', 'purchaser')
+        self.answer = columns('表头', 1, order=0)
+        data = book(
+            [
+                ['九月对账单'],
+                [f'供应商：{self.supplier.name}'],
+                [*self.header[:2], '贵司订购凭据', *self.header[3:]],
+                ['2026-09-30', 'SH', self.order_.code, '伺服电机', '台', 4, 100, 400],
+            ]
+        )
+        path = default_storage.save('protected/mail/statement', data)
+        MailMessage.objects.create(
+            number='<statement>',
+            received_at=timezone.now(),
+            sender=self.supplier.email,
+            subject='本月附件',
+            body='请查收',
+            partner=self.supplier,
+            attachments=[{'name': '09.xlsx', 'size': data.size, 'file': path}],
+        )
+        self.next_month()
+        self.run_rules()
+        self.run_rules()
+        self.assertEqual(InboxFile.objects.get().summary['read_by'], 'columns')
+        self.assertEqual(len(self.ai.requests), 1)
+        self.assertIn('贵司订购凭据', self.sent())
+        self.assertNotIn(self.order_.code, self.sent())
+        self.assertNotIn('伺服电机', self.sent())
+        current = SupplierStatement.objects.get()
+        self.assertEqual(current.review_status, 'pending_review')
+        self.assertEqual(set(current.order_checks), {str(self.order_.pk)})
+        self.assertEqual(current.received, 400)
+
+    def test_unsafe_ai_column_does_not_replace_original_cells_or_send(self):
+        self.answer = columns('表头', 1, order=99)
+        data = book(
+            [
+                [f'供应商：{self.supplier.name}'],
+                [*self.header[:2], '客户引用', *self.header[3:]],
+                ['2026-09-30', 'SH', self.order_.code, '伺服电机', '台', 4, 100, 400],
+            ]
+        )
+        file = self.put(self.folder_, data, role='purchaser')
+        self.assertEqual(file['status'], 'pending')
+        self.next_month()
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertFalse(SupplierStatement.objects.exists())
+
+    def test_unknown_po_or_missing_number_keeps_entire_file_for_review(self):
+        for code in ('', 'PO-NOT-FOUND'):
+            self.assertEqual(self.batch((self.order_.code, 4), (code, 1))['status'], 'pending')
+        self.next_month()
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertFalse(SupplierStatement.objects.exists())
+
+    def test_older_difference_cannot_be_mailed_after_correction(self):
+        self.statement([5, 100, 500])
+        self.statement([4, 100, 400])
+        self.next_month()
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertEqual(SupplierStatement.objects.count(), 1)
+
+    def test_differences_omit_the_other_project_and_stop_after_receipt_change(self):
+        other = self.other_order()
+        self.statement([5, 100, 500])
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(len(box.sent), 1)
+        self.assertNotIn(other.code, box.sent[0].body)
+        self.batch((self.order_.code, 6))
+        self.receive(2)
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertEqual(box.sent, [])
+        self.assertIn('有变动', self.record(rule='statement', done=False).detail)
+
+    def test_different_sender_or_legacy_scope_cannot_authorize_submission(self):
+        self.statement([4, 100, 400])
+        file = InboxFile.objects.get()
+        InboxFile.objects.filter(pk=file.pk).update(mailed_from='unrelated@example.com')
+        self.next_month()
+        self.run_rules()
+        self.assertIn('发件邮箱', self.record(rule='statement').detail)
+        file.summary.pop('batches')
+        InboxFile.objects.filter(pk=file.pk).update(mailed_from='', summary=file.summary)
+        self.run_rules()
+        self.assertIn('旧文件', self.record(rule='statement').detail)
         self.assertFalse(SupplierStatement.objects.exists())
 
     def test_differences_are_mailed_once(self):

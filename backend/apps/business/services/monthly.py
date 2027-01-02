@@ -952,7 +952,7 @@ def summary(user, supplier, month, kind='', *, purchases=None):
     }
 
 
-def detail_rows(user, supplier, month, kind='', *, purchases=None):
+def detail_rows(user, supplier, month, kind='', *, purchases=None, with_orders=False):
     """kind 为空是本人能看的全部类别。查询该供应商在指定月份内的每一笔收货、退货及反审冲回物料明细（供供应商逐行核账导出）。"""
     require_role(user, PURCHASE_MONEY_READERS)
     start, end = bounds(month)
@@ -987,6 +987,7 @@ def detail_rows(user, supplier, month, kind='', *, purchases=None):
             {
                 'date': day.isoformat(),
                 'kind': kind_labels.get(move.kind, move.kind),
+                **({'order_id': line.purchase_id, 'buy_kind': line.purchase.kind} if with_orders else {}),
                 'po_code': line.purchase.code,
                 'original_po': line.purchase.original_po,
                 'project_name': move.project.name if move.project_id else '',

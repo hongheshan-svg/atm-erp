@@ -13,7 +13,7 @@ from apps.core import ai
 from apps.core.permissions import ADMIN, ALL_ROLES, PURCHASERS, SALES, WAREHOUSE
 
 from ..models import InboxFolder, Partner
-from . import contract_reading, monthly, paper_reading, quote_reading, statement_reading
+from . import contract_reading, paper_reading, quote_reading, statement_reading
 from .buy_kinds import LABELS
 
 Flow = InboxFolder.Flow
@@ -26,7 +26,9 @@ def _rule(roles, hint):
 PAPERS = {
     Flow.CONTRACT: _rule(SALES, '客户签回的销售合同：找到对应的销售单，核对后签约'),
     Flow.QUOTE: _rule(PURCHASERS, '供应商报价单：找到对应的询价单，核对后登记报价'),
-    Flow.STATEMENT: _rule(PURCHASERS, '供应商月度对账单：和系统的收货逐行比对，完全一致的直接完成'),
+    Flow.STATEMENT: _rule(
+        PURCHASERS, '供应商月度对账单：按原 PO 或分单号逐笔核对收退货。启用自动登记后，月末过后按批提交复核'
+    ),
     Flow.DELIVERY: _rule(WAREHOUSE, '送货单照片或 PDF：找到待收货的采购单，清点后入库'),
     Flow.TICKET: _rule(ALL_ROLES, '自己的发票、车票：填好报销单，核对后提交；只有本人能看到'),
 }
@@ -92,24 +94,33 @@ def _difference_text(row):
 
 
 def _statement(actor, upload):
-    read = statement_reading.read_file(actor, upload)
+    read = statement_reading.read_file(actor, upload, supplement=True)
     name, month = read.head.get('supplier', ''), statement_reading.month_of(read)
     supplier = _supplier(name)
     link = _link('/purchases', section='monthly', supplier=supplier and supplier.pk, month=month)
     if not supplier or not month:
         lacking = [*([] if supplier else ['供应商']), *([] if month else ['月份'])]
         return Found(f'{name or "供应商"} 的对账单，没有认出{"和".join(lacking)}，请选择后比对', link)
-    kind, found = statement_reading.compare_any(actor, supplier.pk, month, upload, read)
+    kind, found, evidence = statement_reading.incoming(actor, supplier.pk, month, upload, read)
     link = _link('/purchases', section='monthly', supplier=supplier.pk, month=month, kind=kind or None)
     label = f'{supplier.name} {month} {LABELS.get(kind, "")}对账单'
+    if evidence:
+        label += f'（{sum(map(len, evidence["batches"].values()))} 张采购单）'
     data = {
+        **evidence,
         'supplier': supplier.pk,
         'month': month,
         'kind': kind,
         'buy_kind': kind,
-        'receipts': monthly.receipts_hash(actor, supplier.pk, month, kind),
+        'read_by': read.by,
     }
-    if not found['differences'] and found['complete'] and float(found['difference']) == 0 and not found['notices']:
+    if (
+        found['matched']
+        and not found['differences']
+        and found['complete']
+        and found['difference'] == '0.00'
+        and not found['notices']
+    ):
         return Found(
             f'{label}和系统完全一致：{found["matched"]} 笔，合计 {found["ours_total"]} 元',
             link,

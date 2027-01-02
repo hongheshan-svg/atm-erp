@@ -118,10 +118,40 @@ def _flow(name, subject, partner):
     return None
 
 
+def _statement_sheet(setting, message, index, name):
+    """无类型文件名和标题时，仅本地读取单表的明确对账标题，不向模型投递未知附件。"""
+    if Path(name).suffix.lower() not in ('.xlsx', '.xls', '.csv') or message.partner.kind == 'customer':
+        return None
+    if any(re.search(words, f'{name} {message.subject}', re.I) for words in WORDS.values()):
+        return None
+    folders = list(InboxFolder.objects.filter(flow=Flow.STATEMENT, is_active=True)[:2])
+    if len(folders) != 1 or not inbox.can_drop(setting.actor, folders[0]):
+        return None
+    partners = mailroom._partners(message.sender)
+    if len(partners) != 1 or partners[0].pk != message.partner_id:
+        return None
+    _, content = mailroom.attachment(setting.actor, message.pk, index)
+    source = sheets.read(content)
+    if source.kind != sheets.TABLE or len(source.sheets) != 1:
+        return None
+    rows = next(iter(source.sheets.values()))
+    title = ' '.join(str(value or '')[:80] for row in rows[:4] for value in row[:8])
+    if (
+        re.search(r'对[账帐]单|statement of account', title, re.I)
+        and _flow(title, '', message.partner) == Flow.STATEMENT
+    ):
+        return content
+    return None
+
+
 def _route(setting, message, index, name):
     flow = _flow(name, message.subject, message.partner)
+    content = None
     if flow is None:
-        return '', '认不出是哪种单据'
+        content = _statement_sheet(setting, message, index, name)
+        if content is None:
+            return '', '认不出是哪种单据'
+        flow = Flow.STATEMENT
     folders = [folder for folder in InboxFolder.objects.filter(flow=flow, is_active=True)]
     label = Flow(flow).label
     if len(folders) != 1:
@@ -130,7 +160,8 @@ def _route(setting, message, index, name):
         return '', f'{setting.actor.display_name or setting.actor.username} 不能使用“{folders[0].name}”目录'
     if not message.sender:
         return '', '缺少发件邮箱，请人工核对'
-    _, content = mailroom.attachment(setting.actor, message.pk, index)
+    if content is None:
+        _, content = mailroom.attachment(setting.actor, message.pk, index)
     try:
         result = inbox.upload(
             setting.actor,
@@ -185,7 +216,7 @@ FILES = Rule(
     name='mail_file',
     label='来信附件自动进目录',
     brief='邮件里的报价单、对账单、发票等，自动放进对应的收件目录',
-    about='按文件名和邮件标题认出报价单、对账单、发票、送货单、客户合同，放进对应的收件目录，再按目录原来的设置处理。同一种目录有多个，或认不出类型时留给人。PDF 和照片会发给所选的 AI 服务商。',
+    about='按文件名和邮件标题认出报价单、对账单、发票、送货单、客户合同，放进对应的收件目录，再按目录原来的设置处理。无类型名称的单表附件也会检查表内对账单标题和发件邮箱。同一种目录有多个，或认不出类型时留给人。PDF 和照片会发给所选的 AI 服务商。',
     actor_label='以谁的名义放入',
     roles=frozenset(ADMIN | PURCHASERS | SALES | FINANCE),
     run=files,

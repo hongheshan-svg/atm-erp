@@ -127,10 +127,29 @@ def _by_synonym(columns, tables):
     return None
 
 
-def _columns(source, columns, title, actor):
+def _columns(source, columns, title, actor, *, supplement=False):
     found = _by_synonym(columns, source.sheets)
     if found:
-        return (*found, 'program')
+        sheet, index, known = found
+        missing = {'order', 'date', 'quantity', 'unit_price', 'amount'} - known.keys()
+        if not supplement or not missing or not ai.status()['ready']:
+            return (*found, 'program')
+        # 只问未知表头，不发送供应商抬头和业务数据，不允许模型重排已识别的列。
+        header = source.sheets[sheet][index]
+        occupied = {n for numbers in known.values() for n in numbers}
+        unknown = [n for n, value in enumerate(header) if n not in occupied and layouts._cell(value)]
+        if not unknown:
+            return (*found, 'program')
+        wanted = [
+            {'key': key, 'label': columns[key]['label'], 'hint': columns[key].get('hint', ''), 'required': False}
+            for key in sorted(missing)
+        ]
+        try:
+            _, _, added = layouts._ask(title, wanted, {'表头': [[header[n] for n in unknown]]}, source, actor)
+        except ValidationError:
+            return (*found, 'program')
+        extra = {key: [unknown[indices[0]]] for key, indices in added.items() if key in missing and len(indices) == 1}
+        return (sheet, index, {**known, **extra}, 'columns' if extra else 'program')
     if not ai.status()['ready']:
         raise ValidationError(
             {
@@ -173,8 +192,8 @@ def _supplier(lines):
     return ''
 
 
-def _table(source, columns, title, actor):
-    sheet, index, mapping, by = _columns(source, columns, title, actor)
+def _table(source, columns, title, actor, *, supplement=False):
+    sheet, index, mapping, by = _columns(source, columns, title, actor, supplement=supplement)
     table, copies = source.sheets[sheet], source.copies.get(sheet, ())
     header = [layouts._cell(value) for value in table[index]]
     where = {key: numbers[0] for key, numbers in mapping.items()}
@@ -223,6 +242,9 @@ def _table(source, columns, title, actor):
         'amount_header': header[where['amount']] if where.get('amount') is not None else '',
         'total': totals[-1] if totals else '',
     }
+    if supplement:
+        head['multiple_sheets'] = any(name != sheet and len(other) > 1 for name, other in source.sheets.items())
+        head['multiple_totals'] = len(totals) > 1
     return Read(rows, head, by, provider=ai.status()['name'] if by == 'columns' else '', skipped=skipped)
 
 
@@ -251,11 +273,11 @@ def _document(source, rules, head_fields, line_fields, purpose, actor):
     return Read(rows, head, 'document', any(page.scanned for page in parts), ai.status()['document_name'])
 
 
-def read(upload, *, columns, title, rules, head_fields, line_fields, purpose, actor, limit):
+def read(upload, *, columns, title, rules, head_fields, line_fields, purpose, actor, limit, supplement=False):
     """columns: {字段: {label, names, hint}}，用于表格；head_fields/line_fields: {字段: 说明}，用于 PDF 和照片。"""
     source = sheets.read(upload)
     if source.kind == sheets.TABLE:
-        result = _table(source, columns, title, actor)
+        result = _table(source, columns, title, actor, supplement=supplement)
     else:
         wording = '\n'.join(f'{name}：{label}' for name, label in {**head_fields, **line_fields}.items())
         result = _document(source, f'{rules}\n字段说明：\n{wording}', head_fields, line_fields, purpose, actor)
