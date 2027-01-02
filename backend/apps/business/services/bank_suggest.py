@@ -1063,6 +1063,27 @@ def _remittance(bank, left, ctx, memo=''):
     return None
 
 
+def expense_warning(bank, expense, left, ctx=None):
+    # 同一物业、宽带等可能按月重复同额扣款。先核对完整户名与日期，再反向查流水是否唯一。
+    payee = normalize(expense.payee)
+    if len(payee) < 2 or normalize(bank.counterparty) != payee:
+        return '收款方户名未完整对应，请核对费用凭据'
+    if abs((bank.date - expense.date).days) > 31:
+        return '流水与费用日期相差超过 31 天，请核对所属月份'
+    if left != abs(bank.amount) or left != expense.amount:
+        return '涉及部分核销，请核对原始金额与已核销记录'
+    if ctx is not None and any(
+        other.pk != bank.pk
+        and other.amount < 0
+        and other.net_remaining == left
+        and normalize(other.counterparty) == payee
+        and abs((other.date - expense.date).days) <= 31
+        for other in ctx.open_banks()
+    ):
+        return '同一收款方有多笔同额流水，请核对银行回单'
+    return ''
+
+
 def _company_expense(bank, left, ctx, memo):
     """公司日常运营费用：支出未指定项目，金额正好等于唯一一条未核销公司费用且收款方或标题吻合。"""
     if bank.amount >= 0 or bank.project_id:
@@ -1091,6 +1112,7 @@ def _company_expense(bank, left, ctx, memo):
         if payee_hit
         else f'摘要与公司费用「{exp.title}」吻合且金额相等'
     )
+    doubt = expense_warning(bank, exp, left, ctx)
     return {
         'action': 'company_expense',
         'project': None,
@@ -1099,7 +1121,8 @@ def _company_expense(bank, left, ctx, memo):
         'label': f'核销公司费用：{exp.title} · {left:.2f}',
         'basis': basis,
         'exact': True,
-        'sure': True,
+        'sure': not doubt,
+        **({'doubt': doubt} if doubt else {}),
     }
 
 

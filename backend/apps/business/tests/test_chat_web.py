@@ -148,6 +148,39 @@ class AnalysisTests(ChatFixtures, TestCase):
         self.assertEqual(len([r for r in self.ai.requests if r['body'].get('tools')]), 2)
         self.assertEqual(AuditLog.objects.filter(operation='ai.analysis').latest('id').detail['reads'], 6)
 
+    def test_query_handles_scoped_column_labels_and_per_turn_ids_but_not_invalid_filters(self):
+        self.active_project()
+        first = tool_reply(('project_risk', {'code': ''}), ('erp_review', {}))
+        next_call = tool_reply(query_tool('projects', columns=['项目编号'], sort_by='项目编号'))
+        for reply in (first, next_call):
+            reply[1]['choices'][0]['message']['tool_calls'][0]['id'] = 'call_0'
+        result = self.say(
+            'general_manager',
+            '综合分析近期业务情况',
+            said('query'),
+            first,
+            next_call,
+            tool_reply(('finish', {'order': [3, 2, 1], 'action': 'none'})),
+        )
+        self.assertIn('项目编号', result)
+        self.assertEqual(
+            AuditLog.objects.filter(operation='ai.analysis').latest('id').detail,
+            {'outcome': 'complete', 'reads': 3, 'reason': 'finish'},
+        )
+        messages = [r['body'] for r in self.ai.requests if r['body'].get('tools')][-1]['messages']
+        ids = [item['tool_call_id'] for item in messages if item['role'] == 'tool']
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual(ids[-1], messages[-2]['tool_calls'][0]['id'])
+        with patch('apps.business.services.ask_data._run') as run:
+            bad = query_tool(
+                'projects', columns=['项目编号'], filters=[{'field': '项目编号', 'op': 'eq', 'values': ['forged999']}]
+            )
+            self.say('general_manager', '综合分析近期业务情况', said('query'), tool_reply(bad))
+            run.assert_not_called()
+        detail = AuditLog.objects.filter(operation='ai.analysis').latest('id').detail
+        self.assertEqual(detail.get('query_issue'), 'fields_or_conditions')
+        self.assertNotIn('forged999', str(detail))
+
     def test_review_is_scoped_and_invalid_followup_is_counted(self):
         answer = self.say(
             'member',

@@ -849,6 +849,8 @@ def _validate_ai_row(row, source_map, candidates):
         if not exp_pair or amt is None or amt > remaining or amt > exp_pair[1]:
             return None
         exp, _ = exp_pair
+        if warning := bank_suggest.expense_warning(src['obj'], exp, amt, bank_suggest.Context()):
+            warnings.append(warning)
         if amt < remaining:
             base['is_partial'] = True
             warnings.append(f'部分核销 ¥{amt:.2f}，该流水仍余 ¥{remaining - amt:.2f} 待处理')

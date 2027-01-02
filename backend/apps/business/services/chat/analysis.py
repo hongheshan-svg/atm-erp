@@ -93,7 +93,11 @@ def _tools(user, available, directory):
     if available:
         fields = {k: v for k, v in ask_data.SCHEMA['properties'].items() if k not in {'title', 'answerable', 'reason'}}
         fields['dataset'] = _enum(available)
-        add('query_data', '每次查询一个可见数据集，按需多次调用。未用的数组填空数组。', **fields)
+        add(
+            'query_data',
+            '每次查询一个可见数据集，字段用目录中的英文键。所有参数必填，不用的数组填 []，不排序填 sort_by 空串、descending false，不指定条数填 limit 100。',
+            **fields,
+        )
     add(
         'finish',
         '按重要性排序，不能新增事实。无可用工具传空数组。',
@@ -132,7 +136,19 @@ def _query(user, args, sources):
         len(args[key]) > limit for key, limit in [('filters', 12), ('columns', 12), ('measures', 6), ('group_by', 3)]
     ):
         raise ValueError
-    query = ask_data._check(args, sources)
+    # 展示列和明细排序允许使用当前账号目录中唯一的中文表头，不替换过滤条件或汇总口径。
+    fields = sources[args['dataset']][1]
+
+    def column(key):
+        if key in fields or not key:
+            return key
+        keys = [field for field, (_, label) in fields.items() if label == key]
+        return keys[0] if len(keys) == 1 else key
+
+    plan = {**args, 'columns': [column(key) for key in args['columns']]}
+    if not args['group_by']:
+        plan['sort_by'] = column(args['sort_by'])
+    query = ask_data._check(plan, sources)
     payload = ask_data._run(user, query, sources)
     title = payload['dataset']
     digest = {k: payload[k] for k in ('dataset', 'matched', 'totals')}
@@ -216,10 +232,18 @@ def _read(user, name, args, question, context):
 
 def _parse(calls, tools, seen):
     batch = []
+    local = set()
     for call in calls:
         key, fn = call['id'], call['function']
-        if call['type'] != 'function' or not re.fullmatch(r'[\w.-]{1,128}', key) or key in seen:
+        if call['type'] != 'function' or not re.fullmatch(r'[\w.-]{1,128}', key) or key in local:
             raise ValueError
+        local.add(key)
+        # 有些模型每一轮重新编号。保留同一轮的重复检查，历史上下文按新编号一一对应。
+        if key in seen:
+            key = f'read_{len(seen)}'
+            while key in seen:
+                key += '_'
+            call['id'] = key
         seen.add(key)
         name = fn['name']
         if not isinstance(fn['arguments'], str) or len(fn['arguments']) > 6000:
@@ -232,13 +256,13 @@ def _parse(calls, tools, seen):
     return batch
 
 
-def _record(user, outcome, reason, count):
+def _record(user, outcome, reason, count, issue=''):
     # 只记分析是否完成和原因，不留问题、模型参数、单据内容或金额。
     AuditLog.objects.create(
         actor=user,
         operation='ai.analysis',
         resource='ai:analysis',
-        detail={'outcome': outcome, 'reason': reason, 'reads': count},
+        detail={'outcome': outcome, 'reason': reason, 'reads': count, **({'query_issue': issue} if issue else {})},
     )
 
 
@@ -313,6 +337,7 @@ def answer(user, words, before, config, turn=None):
     reads, seen, order, action = [], set(), [], 'none'
     # 第三轮取证或第六次查询后在本地收尾，避免把历史工具调用再发给只允许 finish 的模型。
     reason = 'limit'
+    issue = ''
     # 新问句有明确对象时不混入前一笔单据。
     context = words if briefing.PROJECT.search(words) else '\n'.join([*before[-1:], *previous, words])
     for _ in range(MAX_TURNS):
@@ -349,7 +374,18 @@ def answer(user, words, before, config, turn=None):
         try:
             if len(calls) > MAX_READS:
                 raise ValueError
+            issue = (
+                'format'
+                if any(
+                    isinstance(c, dict)
+                    and isinstance(c.get('function'), dict)
+                    and c['function'].get('name') == 'query_data'
+                    for c in calls
+                )
+                else ''
+            )
             batch = _parse(calls, tools, seen)
+            issue = ''
             if batch[0][1] == 'finish':
                 order, action = batch[0][2]['order'], batch[0][2]['action']
                 reason = 'finish' if reads else 'no_evidence'
@@ -358,9 +394,12 @@ def answer(user, words, before, config, turn=None):
                 raise ValueError
             messages.append({'role': 'assistant', 'content': None, 'tool_calls': calls})
             for key, name, args in batch:
+                issue = 'repeat' if name == 'query_data' else ''
                 if any((name, args) == old[:2] for old in reads):
                     raise ValueError
+                issue = 'context' if name == 'query_data' else ''
                 finding = _read(ask_data.current_reader(user), name, args, words, context)
+                issue = ''
                 reads.append((name, args, finding, context))
                 context += '\n' + '\n'.join(
                     str(v)
@@ -372,7 +411,17 @@ def answer(user, words, before, config, turn=None):
                 messages.append({'role': 'tool', 'tool_call_id': key, 'content': content})
             if len(reads) >= MAX_READS:
                 break
-        except (ValueError, KeyError, TypeError, StopIteration, RecursionError, ask_data._Invalid, ValidationError):
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            StopIteration,
+            RecursionError,
+            ask_data._Invalid,
+            ValidationError,
+        ) as exc:
+            if isinstance(exc, ask_data._Invalid):
+                issue = 'fields_or_conditions'
             # 未列出的工具、越权字段、无效过滤条件都不能回退为宽范围查询。
             reason = 'invalid_tool'
             break
@@ -388,7 +437,7 @@ def answer(user, words, before, config, turn=None):
         order, action, reason = [], 'none', 'changed'
     partial = reason not in {'limit', 'finish'}
     outcome = 'failed' if not current else 'partial' if partial else 'bounded' if reason == 'limit' else 'complete'
-    _record(user, outcome, reason, len(current))
+    _record(user, outcome, reason, len(current), issue if reason == 'invalid_tool' else '')
     if turn and not partial:
         lists = [codes for row in current if (codes := _project_codes(row))]
         if len(lists) == 1:

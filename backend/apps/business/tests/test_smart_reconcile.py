@@ -748,9 +748,10 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         self.assertFalse(s_unrec['executable'])
         self.assertEqual(s_unrec['guidance_link'], '/finance?section=entries')
 
-        # E) 干净的高置信公司费用 → default_checked=True
+        # E) 即便模型高置信，收款户名不一致也不能默认勾选。
         s_exp = by_key[f'ai:bank:{b_exp.pk}']
-        self.assertTrue(s_exp['default_checked'])
+        self.assertFalse(s_exp['default_checked'])
+        self.assertIn('户名', ''.join(s_exp['warnings']))
 
         # 财务勾选 A、B、C、E 批量确认入账
         confirm_items = [

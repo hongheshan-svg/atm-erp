@@ -2029,6 +2029,34 @@ class BankAutoMatchTests(BusinessFixtures, TestCase):
         defaults.update(kwargs)
         return BankRecord.objects.create(**defaults)
 
+    def test_recurring_expenses_require_one_full_payment_close_to_the_expense_date(self):
+        from apps.business.models import CompanyExpense
+        from apps.business.services import bank_suggest
+
+        today = date.fromisoformat(TODAY)
+        expense = CompanyExpense.objects.create(
+            category='rent', title='厂房租金', payee='园区服务公司', amount=Decimal('3020'), date=today
+        )
+
+        def outgoing(name, days):
+            return self._bank(
+                counterparty=name, amount=-expense.amount, date=today - timedelta(days=days), reason=expense.title
+            )
+
+        prior = outgoing('园区服务有限公司', 32)
+        wrong = outgoing('其他公司', 0)
+        first = outgoing('园区服务有限公司', 31)
+        self.assertTrue(bank_suggest.suggest(first)['sure'])
+        second = outgoing('园区服务有限公司', 0)
+        for row, hint in ((prior, '31 天'), (wrong, '户名'), (first, '同额'), (second, '同额')):
+            found = bank_suggest.suggest(row)
+            self.assertFalse(found['sure'])
+            self.assertIn(hint, found['doubt'])
+        preview = self.get('finance', 'bank-records/auto-apply/')
+        self.assertEqual(preview['doubt_count'], 4)
+        self.assertEqual(preview['ready_count'], 0)
+        self.assertFalse(BankMatch.objects.filter(company_expense=expense).exists())
+
     def test_auto_apply_covers_transfer_salary_expense_non_operating_and_multi_receivable(self):
         from apps.business.models import BankAccount, BankOffset, CompanyExpense, HRPayrollItem, HRPayrollPeriod
 
