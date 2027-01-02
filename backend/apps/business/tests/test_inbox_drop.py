@@ -39,8 +39,9 @@ class InboxDropTests(InboxFixtures, TestCase):
     def test_bank_bill_shared_folder_feeds_automatic_reconciliation_only_once(self):
         from apps.business.models import AcceptanceBill, AgentSetting, BillMatch, Payment
 
-        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload
+        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload, enable_bill_account
 
+        enable_bill_account()
         _, place = self.shared(flow='bills', auto=True)
         row = _bank_raw_row(
             counterparty=self.customer.name, trade_date='2026-09-12', amount='10000.00', sub_range='1-1000000'

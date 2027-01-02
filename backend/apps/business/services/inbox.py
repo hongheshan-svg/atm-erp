@@ -368,6 +368,8 @@ def trial_file(actor, folder_id, file):
         rows = data['rows']
         known = data['summary']['skipped_existing']
         notes.append(data['summary']['check'])
+        if reason := data['summary'].get('manual_reason'):
+            notes.append(reason)
         examples = [
             ' · '.join(str(row['data'][key]) for key in ('trade_date', 'direction', 'bill_no', 'sub_range', 'amount'))
             + ' · '
@@ -927,7 +929,8 @@ def _read_bills(actor, file, post, asked, mapping, review_id):
         )
         if mapping:
             summary['mapping'] = mapping
-        _conclude(actor, file, Status.PENDING, '；'.join([message + '请核对原件后导入台账。', *notices]), summary)
+        message += info['manual_reason'] + '请核对原件后导入台账。'
+        _conclude(actor, file, Status.PENDING, '；'.join([message, *notices]), summary)
         return
     with transaction.atomic():
         if ready:
@@ -1002,13 +1005,15 @@ def _read_paper(actor, file, asked):
 
 def _sample(resource, preview):
     """读出的内容，供人导入前核对；整列都空的不列，导入后不再保留。"""
-    rows = [(row['row'], row['data'], row.get('status', '')) for row in preview['rows'][:200]]
-    choices = bills_import.STANDARD_COLUMNS if resource == BILLS else transfers.SCHEMAS[resource][1]
+    source = preview['rows'] if resource == BILLS else preview['rows'][:200]
+    rows = [(row['row'], row['data'], row.get('status', '')) for row in source]
+    limit = None if resource == BILLS else 100
+    choices = bills_import.INTAKE_COLUMNS if resource == BILLS else transfers.SCHEMAS[resource][1]
     columns = [(label, key) for label, key in choices if any(data.get(key) for _, data, _ in rows)]
     return {
         'columns': [label for label, _ in columns],
         'rows': [
-            {'row': line, 'status': status, 'values': [str(data.get(key) or '')[:100] for _, key in columns]}
+            {'row': line, 'status': status, 'values': [str(data.get(key) or '')[:limit] for _, key in columns]}
             for line, data, status in rows
         ],
     }

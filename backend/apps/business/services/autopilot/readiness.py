@@ -8,7 +8,7 @@ from django.utils import timezone
 from apps.core import ai, mail, mailbox, wecom, wecom_bot
 from apps.core.permissions import ADMIN, has_role
 
-from ...models import AgentSetting, AutoRule, BOMLine, InboxFolder, Partner, Project, PurchaseOrder
+from ...models import AgentSetting, AutoRule, BankAccount, BOMLine, InboxFolder, Partner, Project, PurchaseOrder
 
 RECENT = timedelta(days=180)
 
@@ -134,6 +134,16 @@ def gaps():
         (InboxFolder.Flow.STATEMENT, '供应商对账单'),
     ):
         active = [f for f in folders if f.flow == flow]
+        if (
+            flow == inbox.BILLS
+            and any(f.auto_post for f in active)
+            and not BankAccount.objects.filter(is_active=True).exists()
+        ):
+            lack(
+                '承兑自动登记缺少本方账户',
+                '在「本公司银行账户」登记并启用账号，否则网银电票需逐份核对',
+                '/finance?section=bank',
+            )
         if not active:
             lack(f'缺少{label}收件目录', '请管理员添加目录并指定可操作岗位', '/inbox')
             continue

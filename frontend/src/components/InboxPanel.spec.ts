@@ -82,6 +82,18 @@ it('业务表格先看读出的内容再导入，不提供整份撤销', async (
   detail.unmount()
 })
 
+it('超过两百笔的承兑清单可翻到末行，不会提交登记', async () => {
+  const rows = Array.from({ length: 201 }, (_, index) => ({ row: index + 2, values: [`票号-${index + 1}`] }))
+  files = [{ ...file, flow: 'bills', rows: rows.length, table: true, status: 'pending', review_id: 'large', ready: rows.length, sample: { columns: ['票据包号码'], rows } }]
+  const wrapper = await render('&file=7')
+  expect(wrapper.findAll('.inbox-sample tbody tr')).toHaveLength(100)
+  await wrapper.get('.inbox-file .btn-next').trigger('click')
+  await wrapper.get('.inbox-file .btn-next').trigger('click')
+  expect(wrapper.get('.inbox-sample').text()).toContain('票号-201')
+  expect(write).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
 it('承兑汇票逐行核对后只提交本次预览，支持回台账核销', async () => {
   files = [{ ...file, flow: 'bills', table: true, status: 'pending', review_id: 'verified-file', ready: 1, invalid: 2, posted: 0, review: true, sample: { columns: ['票据包号码'], rows: [{ row: 2, status: '可导入', values: ['BILL1001'] }] } }]
   vi.mocked(write).mockResolvedValue(files[0]!)

@@ -69,6 +69,15 @@ def _xlsx_upload(headers, rows, filename='bills.xlsx'):
     )
 
 
+def enable_bill_account():
+    from apps.business.models import BankAccount
+    from apps.core.models import Company
+
+    row = _bank_raw_row()
+    Company.objects.update_or_create(pk=1, defaults={'name': row[2]})
+    return BankAccount.objects.update_or_create(account=row[3], defaults={'is_active': True})[0]
+
+
 def _bank_raw_row(
     *,
     bill_no='531065300001720250425001576422',

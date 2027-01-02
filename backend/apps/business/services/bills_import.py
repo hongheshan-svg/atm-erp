@@ -18,9 +18,10 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.actions import perform
+from apps.core.models import Company
 from apps.core.permissions import FINANCE, project_allowed, require_role
 
-from ..models import AcceptanceBill, Project
+from ..models import AcceptanceBill, BankAccount, Project
 from . import bills, layouts
 from .bank_suggest import Context
 from .bom_import import MAX_BYTES, UnknownFormat, message, read_xlsx
@@ -368,6 +369,15 @@ def _display_row(data, bill_type_code, direction_code):
     }
 
 
+INTAKE_COLUMNS = [
+    *STANDARD_COLUMNS,
+    ('机构名称', 'org_name'),
+    ('处理结果', 'process_result'),
+    ('操作', 'operation_action'),
+    ('票据历史状态', 'history_status'),
+]
+
+
 def _resolve_project(actor, code):
     if not code:
         return None
@@ -449,6 +459,8 @@ def _parse(actor, upload, mapping):
     else:
         mode = 'bank_raw'
         start_idx = bank_idx + 1
+    if mode == 'template':
+        col_map = {key: i for i, (_, key) in enumerate(STANDARD_COLUMNS)}
     records = []
     errors = []
     seen_keys = set()
@@ -567,6 +579,12 @@ def _parse(actor, upload, mapping):
             direction = DIRECTION_MAP.get(raw_op)
             if not direction:
                 raise ValidationError('收付方向须填写收票（签收）或付票（申请）。')
+            if not adapted:
+                for field in ('bill_no', 'account'):
+                    index = col_map[field]
+                    value = row[index] if index is not None and index < len(row) else None
+                    if isinstance(value, (int, float)) and abs(value) >= 10**15:
+                        raise ValidationError('票号或账号以长数字保存，可能已丢失精度。请从原始文件按文本重新导出。')
             _check_not_scientific(bill_no, '票据包号码')
             _check_not_scientific(account, '本方账号')
             if not bill_no:
@@ -635,7 +653,18 @@ def _parse(actor, upload, mapping):
                     'row': row_no,
                     'status': status,
                     'skip': skip_flag,
-                    'data': _display_row(payload, bill_type, direction),
+                    'data': {
+                        **_display_row(payload, bill_type, direction),
+                        'project': project_code,
+                        'drawer': drawer,
+                        'payee': payee,
+                        'issue_date': issue_date,
+                        'business_type': biz_type,
+                        **{
+                            key: source.get(key, '')
+                            for key in ('org_name', 'process_result', 'operation_action', 'history_status')
+                        },
+                    },
                     'payload': payload,
                     'source': source,
                     'fingerprint': _fingerprint(payload),
@@ -754,21 +783,53 @@ def _bank_final(item):
     )
 
 
+def _manual_reason(records, *, lock=False):
+    new = [r for r in records if not r['skip']]
+    if not new:
+        return ''
+    for item in new:
+        data = item['payload']
+        if item['source'].get('mode') != 'bank_raw':
+            continue
+        span = _range(data['sub_range'])
+        if span and span[1] - span[0] + 1 != Decimal(data['amount']) * 100:
+            return f'第 {item["row"]} 行子票区间按分计算与交易金额不一致，请核对原件。'
+        if re.search('撤回|撤销|作废|拒签|拒绝|失败|未成功|待签收|未签收', item['source']['history_status']):
+            return f'第 {item["row"]} 行票据历史状态与签收凭据有冲突，请核对原件。'
+    if not all(_bank_final(r) for r in new):
+        return '只有具备明确签收凭据、本方账号和有效分段的网银原表能自动登记。'
+    accounts = {r['payload']['account'] for r in new}
+    profiles = Company.objects.filter(pk=1)
+    own = BankAccount.objects.filter(is_active=True, account__in=accounts).order_by('pk')
+    if lock:
+        profiles = profiles.select_for_update()
+        own = own.select_for_update()
+    company = profiles.values_list('name', flat=True).first()
+    enabled = set(own.values_list('account', flat=True))
+    for r in new:
+        if r['payload']['account'] not in enabled:
+            return f'第 {r["row"]} 行本方账号未登记或已停用，请在「本公司银行账户」核对。'
+        org = r['source'].get('org_name')
+        if org and (not company or company == '我的公司' or company.strip() != org):
+            return f'第 {r["row"]} 行机构名称与公司资料不一致，请核对原件。'
+    return ''
+
+
 def preview(actor, upload, *, mapping=None, intake=False):
     require_role(actor, FINANCE)
     records, errors, summary, adapted = _parse(actor, upload, mapping)
     if intake and not errors:
         _check_intake(records)
-        new = [item for item in records if not item['skip']]
-        summary['automatic'] = bool(new) and all(_bank_final(item) for item in new)
-        summary['review_id'] = hashlib.sha256(
-            json.dumps([(r['row'], r['payload'], r['skip'], r['source']) for r in records], sort_keys=True).encode()
-        ).hexdigest()
+        reason = summary['manual_reason'] = _manual_reason(records)
+        summary['automatic'] = not reason and any(not r['skip'] for r in records)
+        evidence = [(r['row'], r['payload'], r['skip'], r['source']) for r in records]
+        summary['review_id'] = hashlib.sha256(json.dumps([evidence, reason], sort_keys=True).encode()).hexdigest()
     token = (
         signing.dumps(
             {
                 'actor': actor.pk,
                 'intake': intake,
+                'manual_reason': summary.get('manual_reason', ''),
                 'records': [
                     {
                         'row': r['row'],
@@ -832,6 +893,8 @@ def confirm(actor, token, *, key=None):
         with transaction.get_connection().cursor() as cursor:
             cursor.execute('SELECT pg_advisory_xact_lock(%s)', [731960919])
         if batch.get('intake'):
+            if _manual_reason(batch['records'], lock=True) != batch['manual_reason']:
+                raise ValidationError('本方账户或公司资料已变化，请重新处理后核对。')
             _check_intake(batch['records'], lock=True)
         created = skipped_existing = skipped_invalid = 0
         from .bill_suggest import prepare_payments, tag_project

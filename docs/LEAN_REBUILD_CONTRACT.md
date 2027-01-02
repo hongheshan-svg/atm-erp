@@ -539,7 +539,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | 接口 | 说明 |
 | --- | --- |
 | `GET/POST /api/business/inbox/folders/`，`PATCH …/{id}/` | 目录与待处理数量；新建、修改仅管理员。`mail_from`：银行流水、承兑汇票和发票目录自动收附件的发件邮箱，须同时填 `drop_user`；收下的文件带 `mailed_from`，不受 `auto_post` 影响，须人点入账 |
-| `POST /api/business/inbox/folders/{id}/upload/` | 一次一份文件，返回处理结果。承兑目录 `flow=bills` 沿用财务与管理员权限，自动登记仅适用于有明确签收证据的银行原表，邮件与聊天须确认。待导入文件带 `review_id`，process 提交 `post=true` 和对应 `review_id` 后重验原件及台账，拒绝作废或重叠子票，后续核销复用财务助手；`more` 为真时带 `since` 继续调用 `process` |
+| `POST /api/business/inbox/folders/{id}/upload/` | 一次一份文件，返回处理结果。承兑目录 `flow=bills` 沿用财务与管理员权限，自动登记仅适用于本方账号已启用、所填机构名称一致且有明确签收证据的银行原表，邮件与聊天须确认。待导入文件带 `review_id`，process 提交 `post=true` 和对应 `review_id` 后重验原件及台账，拒绝作废或重叠子票，后续核销复用财务助手；`more` 为真时带 `since` 继续调用 `process` |
 | `GET /api/business/inbox/files/`、`entries/` | 文件及逐行去向；`entries` 默认只列要人处理的，`view=all` 列全部 |
 | `POST /api/business/inbox/files/{id}/process\|revert\|remove/` | `process` 可带 `post`、`account`、`gap_reason`、`mapping`；`revert` 必填 `reason` |
 | `POST /api/business/inbox/entries/dismiss/` | `{ids, reason}` 标为不用处理，`undo` 恢复 |

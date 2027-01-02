@@ -255,6 +255,11 @@ def _bill_card(user, result):
                     + (' · ' + fields['子票区间'] if fields.get('子票区间') else ''),
                     '对手：' + fields.get('交易对手', ''),
                     '本方账号：' + fields.get('本方账号', ''),
+                    '签收凭据：' + fields.get('处理结果', ''),
+                    '承兑方：'
+                    + (fields.get('承兑行/人全称') or '未填')
+                    + ' · 到期 '
+                    + (fields.get('票据到期日') or '未填'),
                 ]
             )
         )

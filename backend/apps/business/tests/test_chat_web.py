@@ -821,8 +821,9 @@ class ImportTests(ChatFixtures, TestCase):
         from apps.business.models import AcceptanceBill, InboxFolder, Payment
         from apps.business.services.chat import web
 
-        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload
+        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload, enable_bill_account
 
+        enable_bill_account()
         Company.objects.update(ai_settings={})
         folder = self.folder('bills', auto=True)
         file = _csv_upload(BANK_RAW_HEADERS, [_bank_raw_row(trade_date='2026-09-12')], '明细.csv')
@@ -845,8 +846,9 @@ class ImportTests(ChatFixtures, TestCase):
     def test_wecom_bill_confirm_and_oversize_preview(self):
         from apps.business.models import AcceptanceBill
 
-        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload
+        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload, enable_bill_account
 
+        enable_bill_account()
         self.folder('bills', auto=True)
         first = _bank_raw_row(trade_date='2026-09-12')
         reply = self.photo(

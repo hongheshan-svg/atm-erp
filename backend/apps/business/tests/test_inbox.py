@@ -505,6 +505,58 @@ class InboxBankTests(InboxFixtures, TestCase):
 class InboxBillTests(InboxFixtures, TestCase):
     number = '531065300001720250425001576422'
 
+    def setUp(self):
+        super().setUp()
+        from .test_bills import enable_bill_account
+
+        self.account = enable_bill_account()
+
+    def test_inconsistent_bank_evidence_or_rounded_number_is_not_registered(self):
+        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _xlsx_upload
+
+        folder = self.folder('bills', auto=True)
+        mismatch = self.put(folder, self.raw({'amount': '92000.01'}))
+        self.assertIn('子票区间', mismatch['message'])
+        self.assertEqual(mismatch['status'], 'pending')
+        row = _bank_raw_row(trade_date='2026-09-12')
+        row[-1] = '已撤回'
+        abnormal = self.put(folder, _xlsx_upload(BANK_RAW_HEADERS, [row]))
+        self.assertIn('历史状态', abnormal['message'])
+        self.assertEqual(abnormal['status'], 'pending')
+        row[0] = int(self.number)
+        rounded = self.put(folder, _xlsx_upload(BANK_RAW_HEADERS, [row]))
+        self.assertEqual(rounded['status'], 'rejected')
+        self.assertIn('丢失精度', rounded['message'])
+        self.assertFalse(AcceptanceBill.objects.exists())
+        self.assertFalse(Payment.objects.exists())
+
+    def test_unknown_or_changed_account_requires_new_review(self):
+        folder = self.folder('bills', auto=True)
+        self.account.is_active = False
+        self.account.save()
+        pending = self.put(folder, self.raw({}))
+        self.assertEqual(pending['status'], 'pending')
+        self.assertIn('本方账号', pending['message'])
+        self.account.is_active = True
+        self.account.save()
+        self.act(pending['id'], data={'post': True, 'review_id': pending['review_id']}, status=409)
+        Company.objects.filter(pk=1).update(name='另一家公司')
+        mismatch = self.put(folder, self.raw({'note': '再次导出'}))
+        self.assertIn('机构名称', mismatch['message'])
+        self.assertEqual(mismatch['status'], 'pending')
+        self.assertFalse(AcceptanceBill.objects.exists())
+        self.assertFalse(Payment.objects.exists())
+
+    def test_review_shows_last_bill_after_two_hundred_rows(self):
+        rows = [{'bill_no': str(10**29 + i)} for i in range(201)]
+        rows[-1]['note'] = '附' * 120
+        pending = self.put(self.folder('bills'), self.raw(*rows))
+        sample = InboxFile.objects.get(pk=pending['id']).summary['sample']
+        self.assertEqual(len(sample['rows']), 201)
+        self.assertIn(rows[-1]['note'], sample['rows'][-1]['values'])
+        self.assertIn('处理结果', sample['columns'])
+        self.assertFalse(AcceptanceBill.objects.exists())
+
     def raw(self, *rows):
         from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload
 

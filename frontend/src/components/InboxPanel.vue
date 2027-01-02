@@ -55,6 +55,11 @@ onBeforeUnmount(() => { stopped = true; sequence++ })
 
 const focus = computed(() => String(route.query.file || ''))
 const focused = computed<Row | null>(() => focus.value ? files.value.results.find((row: Row) => String(row.id) === focus.value) || null : null)
+const samplePage = ref(1)
+const sampleLimit = 100
+const sampleRows = computed<Row[]>(() => focused.value?.sample?.rows || [])
+const visibleRows = computed(() => sampleRows.value.slice((samplePage.value - 1) * sampleLimit, samplePage.value * sampleLimit))
+watch([focus, () => focused.value?.review_id, () => sampleRows.value.length], () => { samplePage.value = 1 })
 const folders = computed<Row[]>(() => (data.value?.folders || []).filter((row: Row) => row.is_active || data.value?.editable))
 
 async function load() {
@@ -216,10 +221,11 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
       <h3>{{ focused.name }}</h3>
       <p><strong>{{ focused.status_label }}</strong><template v-if="focused.message">：{{ focused.message }}</template></p>
       <ImportColumns v-if="focused.recognized && focused.status === 'rejected'" :recognized="focused.recognized" always submit-label="对应关系正确，开始处理" :busy="!!busy" @submit="again(focused!, { mapping: $event })" />
-      <div v-if="focused.sample" class="inbox-sample" tabindex="0" role="region" aria-label="读出的内容">
+      <div v-if="focused.sample" :key="samplePage" class="inbox-sample" tabindex="0" role="region" aria-label="读出的内容">
         <table><thead><tr><th>行</th><th v-for="name in focused.sample.columns" :key="name">{{ name }}</th></tr></thead>
-          <tbody><tr v-for="line in focused.sample.rows" :key="line.row"><td>{{ line.row }}<small v-if="line.status" class="inbox-sub">{{ line.status }}</small></td><td v-for="(value, index) in line.values" :key="index">{{ value || '—' }}</td></tr></tbody></table>
+          <tbody><tr v-for="line in visibleRows" :key="line.row"><td>{{ line.row }}<small v-if="line.status" class="inbox-sub">{{ line.status }}</small></td><td v-for="(value, index) in line.values" :key="index">{{ value || '—' }}</td></tr></tbody></table>
       </div>
+      <el-pagination v-if="sampleRows.length > sampleLimit" v-model:current-page="samplePage" :page-size="sampleLimit" :total="sampleRows.length" layout="prev, pager, next, total" :pager-count="5" small aria-label="核对明细翻页" />
       <p v-if="focused.sample && focused.rows > focused.sample.rows.length" class="muted">只列出前 {{ focused.sample.rows.length }} 行，共 {{ focused.rows }} 行。</p>
       <p v-if="focused.flow === 'bills' && focused.review" class="inbox-warn">请核实原件、交易对手、签收状态和子票区间。只登记已生效的票据。</p>
       <p v-else-if="focused.review" class="inbox-warn">这份文件里有看不清或核对不上的地方，不会自动入账。请和原件比对后再确认。</p>
