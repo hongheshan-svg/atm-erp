@@ -1,5 +1,20 @@
 import { test, expect, login, openRowAction } from './fixtures'
 
+test('工作台巡检本人可见的 ERP 存量，不发起办理', async ({ page }, info) => {
+  await login(page, 'admin', process.env.E2E_ADMIN_PASSWORD!)
+  await page.goto('/erp/workbench')
+  const panel = page.locator('.agent-box')
+  const request = page.waitForResponse(r => r.url().includes('/business/agents/suggestions/?review=1'))
+  await panel.getByRole('button', { name: '存量巡检（只读）', exact: true }).click()
+  const result = await request
+  expect(result.request().method()).toBe('GET')
+  expect(result.status()).toBe(200)
+  await panel.getByText(/查看本人可查的/).click()
+  await expect(panel.locator('.source-counts')).toContainText('采购单')
+  await expect(panel.locator('.source-counts')).toContainText('银行流水')
+  await panel.screenshot({ path: info.outputPath('erp-existing-data.png'), animations: 'disabled' })
+})
+
 test('设置页签按需加载，键盘切换并保留内容', async ({ page }, info) => {
   const requests: string[] = []
   page.on('request', request => {

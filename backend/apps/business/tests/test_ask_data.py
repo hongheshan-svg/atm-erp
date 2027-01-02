@@ -89,6 +89,10 @@ class AskTests(RecognitionFixtures, TestCase):
         self.purchase(self.project, qty='5', price='100')
         offered = {item['label'] for item in self.get('warehouse', 'ask/')['datasets']}
         self.assertIn('采购单', offered)
+        review = self.get('warehouse', 'agents/suggestions/', {'review': 1})
+        counts = {row['label']: row['count'] for row in review['sources']}
+        self.assertEqual(set(counts), offered)
+        self.assertGreater(counts['采购单'], 0)
         self.assertFalse(offered & {'应收应付与费用', '银行流水', '项目成本与毛利', '发票'})
         # 仓库看不到采购价：字段不提供，硬要查也不给。
         refused = self.ask(plan('purchases', measures=[measure('amount')]), role='warehouse')

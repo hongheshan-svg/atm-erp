@@ -519,6 +519,20 @@ class InboxInvoiceTests(InboxFixtures, TestCase):
         self.assertEqual(Invoice.objects.count(), 1)
         self.assertNotIn('财务助手', str(self.get('purchaser', 'agents/suggestions/', {'review': 1})['checks']))
 
+    def test_auto_post_setting_checked_again_after_recognition(self):
+        folder = self.folder('invoice', auto=True)
+        original = transfers.preview
+
+        def changed(*args, **kwargs):
+            result = original(*args, **kwargs)
+            InboxFolder.objects.filter(pk=folder).update(auto_post=False)
+            return result
+
+        with patch.object(transfers, 'preview', side_effect=changed):
+            result = self.put(folder, self.tax_file(invoice(1)))
+        self.assertEqual(result['status'], 'rejected')
+        self.assertFalse(Invoice.objects.exists())
+
     def test_dismissed_invoice_is_not_imported_with_another_row(self):
         folder = self.folder('invoice')
         self.put(folder, self.tax_file(invoice(1)))

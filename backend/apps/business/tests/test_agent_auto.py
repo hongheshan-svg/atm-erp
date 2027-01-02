@@ -99,6 +99,20 @@ class AutoTests(AgentFixtures, TestCase):
             created_by=self.users['finance'],
         )
 
+    def test_finance_review_rotates_without_random_repeats(self):
+        from datetime import date
+
+        from apps.business.services.agents import finance as scan
+
+        rows = [self.received(f'ROUND-{n}', '77') for n in range(3)]
+        candidates = BankRecord.objects.filter(pk__in=[b.pk for b in rows])
+        friday, saturday, monday = date(2026, 10, 9), date(2026, 10, 10), date(2026, 10, 12)
+        with patch.object(scan, 'BANK_LIMIT', 2):
+            first = list(scan._window(candidates, friday))
+            self.assertEqual(first, list(scan._window(candidates, saturday)))
+            self.assertCountEqual(first + list(scan._window(candidates, monday)), rows)
+        self.assertFalse(Payment.objects.exists())
+
     def test_money_already_received_is_booked_once_and_only_when_certain(self):
         project = self.active_project()
         entry = self.owed(project)

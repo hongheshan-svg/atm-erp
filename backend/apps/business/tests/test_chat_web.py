@@ -136,6 +136,18 @@ class AnalysisTests(ChatFixtures, TestCase):
             {'outcome': 'bounded', 'reads': 3, 'reason': 'limit'},
         )
 
+    def test_six_reads_finish_without_extra_turn(self):
+        answer = self.say(
+            'general_manager',
+            '综合分析近期业务情况',
+            said('query'),
+            tool_reply(('my_access', {}), ('my_work', {}), ('cashflow', {'days': 30})),
+            tool_reply(('cashflow', {'days': 60}), ('cashflow', {'days': 90}), ('project_risk', {'code': ''})),
+        )
+        self.assertIn('查询上限', answer)
+        self.assertEqual(len([r for r in self.ai.requests if r['body'].get('tools')]), 2)
+        self.assertEqual(AuditLog.objects.filter(operation='ai.analysis').latest('id').detail['reads'], 6)
+
     def test_review_is_scoped_and_invalid_followup_is_counted(self):
         answer = self.say(
             'member',

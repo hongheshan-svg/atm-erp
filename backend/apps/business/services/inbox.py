@@ -486,6 +486,16 @@ def _file(user, file_id):
     return file
 
 
+def require_current(actor, file):
+    # 模型识别用时可能较长，办理前须按当前账号、投递人、目录设置重新判断。
+    from .ask_data import current_reader
+
+    fresh = current_reader(actor)
+    current = _file(fresh, file.pk)
+    if current.status != file.status or _settings(current.folder) != _settings(file.folder):
+        raise Conflict('目录已停用或设置发生变化，请刷新后核对。')
+
+
 def original(user, file_id):
     file = _file(user, file_id)
     return file.original_name, _reopen(file)
@@ -558,7 +568,7 @@ def process(actor, file_id, data, *, unattended=False, initial=False, designated
         if (initial or unattended) and (file.processed_at or file.status == Status.REVERTED):
             # 同一请求重放只返回当前状态。整份撤销后，只有人主动重新处理才能恢复。
             return {**file_views([file])[0], 'more': False, 'since': None}
-        post, mapping = asked or (folder.auto_post and not file.mailed_from), data.get('mapping')
+        post, mapping = asked or (folder.is_active and folder.auto_post and not file.mailed_from), data.get('mapping')
         if data.get('account'):
             file.account = bank_import.own_account(text(data, 'account', maximum=40))
         try:
@@ -575,6 +585,8 @@ def process(actor, file_id, data, *, unattended=False, initial=False, designated
                 raise Conflict(exc.message) from exc
             _conclude(actor, file, Status.REJECTED, exc.message, exc.flags)
         else:
+            if folder.flow == BANK:
+                require_current(actor, file)
             resume = since
             since = since or timezone.now()
             more = folder.flow == BANK and _post_bank(actor, file, post, resume, asked)
@@ -665,6 +677,7 @@ def _read_bank(actor, file, gap_reason, mapping):
     notices = [*(notice['message'].rstrip('。') for notice in preview['notices'][:3]), *seen]
     try:
         with transaction.atomic():
+            require_current(actor, file)
             newest = BankRecord.all_objects.aggregate(top=Max('pk'))['top'] or 0
             if fresh:
                 bank_import.confirm(actor, preview['token'])
@@ -704,7 +717,9 @@ def _post_bank(actor, file, post, since, asked):
             return True
         # 有看不清或核对不上的地方，自动入账的目录也要等人点一下。
         explicit = asked and entry.file_id == file.pk
-        unattended = post and not entry.file.mailed_from and not entry.file.summary.get('review')
+        unattended = (
+            file.folder.is_active and post and not entry.file.mailed_from and not entry.file.summary.get('review')
+        )
         _try_bank(actor, entry, ctx, explicit or unattended)
     return False
 
@@ -811,6 +826,7 @@ def _read_invoices(actor, file, post, asked, mapping):
         with transaction.atomic():
             created = {}
             if post and fresh:
+                require_current(actor, file)
                 result = transfers.confirm(
                     actor, 'invoices', preview['token'], confirm_rows=again, only_invoice_rows=fresh
                 )
@@ -861,6 +877,7 @@ def _read_table(actor, file, post, asked, mapping):
     try:
         with transaction.atomic():
             if ready:
+                require_current(actor, file)
                 summary['imported'] = transfers.confirm(actor, resource, preview['token'])['count']
             _conclude(actor, file, Status.DONE, '；'.join(notes), summary, imported=summary.get('imported', 0))
     except APIException as exc:
@@ -878,6 +895,7 @@ def _read_paper(actor, file, asked):
         found = inbox_papers.read(actor, file.folder.flow, _reopen(file))
     except ValidationError as exc:
         raise _Rejected(_reason(exc)) from exc
+    require_current(actor, file)
     link = found.link + ('&' if '?' in found.link else '?') + f'inbox={file.pk}'
     status = Status.DONE if found.finished else Status.PENDING
     _conclude(actor, file, status, found.message, found.data if found.finished else {**found.data, 'link': link})
@@ -1157,6 +1175,9 @@ def dismiss(actor, key, data):
         )
         if len(entries) != len(ids):
             raise ValidationError({'ids': '有的行已经不存在，请刷新后重试。'})
+        visible = _visible(user).filter(pk__in={entry.file_id for entry in entries})
+        if set(visible.values_list('pk', flat=True)) != {entry.file_id for entry in entries}:
+            raise PermissionDenied('无权处理所选文件。')
         for entry in entries:
             _require(user, entry.file.folder)
             _record(user, entry, dismissed=reason)

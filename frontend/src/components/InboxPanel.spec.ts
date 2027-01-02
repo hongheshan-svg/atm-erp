@@ -26,6 +26,18 @@ async function render(query = '') {
   return wrapper
 }
 
+it('管理员可从缺少的单据流程预选目录，保存前不启用', async () => {
+  vi.mocked(read).mockImplementation(async path => path.endsWith('folders/')
+    ? { editable: true, folders: [], flows: [{ value: 'bank', label: '银行流水', roles: [] }, { value: 'invoice', label: '发票', roles: [] }], trial: { days: 90, accepted: 0, undone: 0 }, ai: { ready: false } }
+    : { count: 0, results: [] })
+  const wrapper = await render()
+  await wrapper.findAll('button').find(b => b.text() === '新建发票目录')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.findComponent({ name: 'InboxFolderDialog' }).props('initialFlow')).toBe('invoice')
+  expect(write).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
 it('拖入文件后没做完的接着处理到完', async () => {
   vi.mocked(write).mockResolvedValueOnce({ ...file, more: true, since: 'T1' }).mockResolvedValueOnce({ ...file, more: true, since: 'T1' }).mockResolvedValueOnce(file)
   const wrapper = await render()

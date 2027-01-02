@@ -850,6 +850,7 @@ def _internal_transfer(bank, left, ctx):
     if len(candidates) != 1:
         return None
     other = candidates[0]
+    manual = BankRecord.objects.filter(pk=other.pk).filter(by_hand()).exists()
     basis = (
         f'对方账号为本公司账户 {other.account}，且 {other.date} 存在唯一反向等额流水'
         if (target_account and target_account != bank.account)
@@ -863,7 +864,8 @@ def _internal_transfer(bank, left, ctx):
         'label': f'内部账户互转核销：{other.date} {other.account} · {left:.2f}',
         'basis': basis,
         'exact': True,
-        'sure': True,
+        'sure': not manual,
+        **({'doubt': '对方流水需人工核对，不能从另一侧自动核销'} if manual else {}),
     }
 
 

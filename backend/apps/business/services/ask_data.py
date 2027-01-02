@@ -312,6 +312,30 @@ def _available(user):
     return result
 
 
+def inventory(user):
+    # 只按实际列表权限计数，不载入全部单据。派生分析按需计算，不叠加到业务单据数。
+    from .expenses import visible_claims
+    from .invoices import visible_invoices
+
+    result = []
+    for name, (dataset, _, view) in _available(user).items():
+        if name == 'invoices':
+            rows = visible_invoices(user)
+        elif name == 'expense_claims':
+            rows = visible_claims(user)
+        elif view is not None:
+            rows = view.filter_queryset(view.get_queryset())
+            if name == 'purchase_lines':
+                rows = PurchaseLine.objects.filter(purchase__in=rows.values('pk'))
+        else:
+            result.append({'label': dataset.label, 'count': None})
+            continue
+        if dataset.live:
+            rows = rows.filter(**{dataset.live: ''})
+        result.append({'label': dataset.label, 'count': rows.count()})
+    return result
+
+
 def _enum(dataset, view, key):
     if key in dataset.enums:
         return dataset.enums[key]

@@ -41,6 +41,7 @@ def _register(setting, file):
     doubts = _doubts(found)
     if doubts:
         return '', '；'.join(doubts[:3])
+    inbox.require_current(setting.actor, file)
     inquiries.quote(
         setting.actor,
         child_key('quote', file.pk),
@@ -61,8 +62,11 @@ def _register(setting, file):
 
 
 def run(setting):
-    files = InboxFile.objects.filter(
-        folder__flow=InboxFolder.Flow.QUOTE, status=InboxFile.Status.PENDING, created_at__gte=setting.since
+    files = inbox._visible(setting.actor).filter(
+        folder__is_active=True,
+        folder__flow=InboxFolder.Flow.QUOTE,
+        status=InboxFile.Status.PENDING,
+        created_at__gte=setting.since,
     )
     for file in files.order_by('id'):
         key = f'file:{file.pk}'

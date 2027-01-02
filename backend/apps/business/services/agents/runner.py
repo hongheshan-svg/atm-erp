@@ -349,7 +349,7 @@ def review(user):
     from .. import ask_data, inbox
 
     user = ask_data.current_reader(user)
-    sources = [dataset.label for dataset, _, _ in ask_data._available(user).values()]
+    sources = ask_data.inventory(user)
     checks = []
     today = timezone.localdate()
     for agent in AGENTS.values():
@@ -404,6 +404,7 @@ def mine(user):
             elif agent and (idle := uncovered(agent, default, team_of(agent, users))):
                 alerts.append(f'{agent.label}：{_uncovered(idle)}')
     return {
+        'can_review': True,
         'enabled': bool(settings),
         'due': due,
         'assistants': assistants,

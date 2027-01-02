@@ -108,18 +108,24 @@ onBeforeUnmount(() => { generation++ })
 </script>
 
 <template>
-  <section v-if="data?.enabled || alerts.length" class="panel agent-box" aria-labelledby="agent-heading">
+  <section v-if="data?.can_review || data?.enabled || alerts.length" class="panel agent-box" aria-labelledby="agent-heading">
     <header>
-      <h2 id="agent-heading">岗位助手<template v-if="items.length">（{{ items.length }} 件要你处理）</template></h2>
+      <h2 id="agent-heading">{{ data?.enabled || alerts.length ? '岗位助手' : '业务巡检' }}<template v-if="items.length">（{{ items.length }} 件要你处理）</template></h2>
       <div class="toolbar">
         <el-button size="small" :loading="reviewing" @click="review">存量巡检（只读）</el-button>
         <el-button v-if="data?.enabled" size="small" :loading="checking" title="会执行已启用的自动办理" @click="check(false)">现在查一遍</el-button>
       </div>
     </header>
-    <div v-if="scan" role="status">
+    <div v-if="scan" class="agent-note" role="status">
       <strong>存量业务巡检</strong>
       <p v-for="row in scan.checks" :key="row.label">{{ row.label }} · {{ row.summary }}</p>
-      <p class="muted">本人可查询的数据包括{{ scan.sources.join('、') }}。巡检按岗位规则检查，含历史记录，可能与待办重叠。未执行入账、审批或发信。</p>
+      <details>
+        <summary>查看本人可查的 {{ scan.sources.length }} 类数据</summary>
+        <div class="source-counts">
+          <span v-for="source in scan.sources" :key="source.label">{{ source.label }} · {{ source.count == null ? '按需分析' : source.count + ' 条' }}</span>
+        </div>
+      </details>
+      <p class="muted">巡检包含历史记录，可能与待办重叠。流水与承兑候选较多时，每类每轮最多核对 500 条，按工作日轮换。未执行入账、审批或发信。</p>
     </div>
     <el-alert v-for="text in alerts" :key="text" :title="text" type="warning" :closable="false" show-icon />
     <el-alert v-for="row in failures" :key="row.name" :title="`${row.label}：${row.error}`" type="error" :closable="false" />
@@ -197,6 +203,7 @@ onBeforeUnmount(() => { generation++ })
 .agent-dismiss { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .agent-dismiss input { flex: 1 1 180px; min-width: 0; }
 .agent-empty, .agent-note { margin: 0; padding: 12px 20px; font-size: 13px; }
+.source-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 6px; margin: 10px 0; }
 .agent-note { border-top: 1px solid var(--line-3); font-size: 12px; }
 @media (max-width: 600px) { .agent-box > header, .agent-box li, .agent-empty, .agent-note { padding-left: 14px; padding-right: 14px; } }
 </style>

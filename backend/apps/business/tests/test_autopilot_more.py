@@ -12,6 +12,7 @@ from apps.business.models import (
     AutoRecord,
     AutoRule,
     InboxFile,
+    InboxFolder,
     Invoice,
     Item,
     MailMessage,
@@ -90,6 +91,14 @@ class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
         )
         self.run_rules()
         self.assertFalse(SupplierStatement.objects.filter(void_reason='').exists())
+
+    def test_removed_folder_role_stops_automatic_statement(self):
+        self.statement([4, 100, 400])
+        self.next_month()
+        InboxFolder.objects.filter(pk=self.folder_).update(roles=[])
+        self.run_rules()
+        self.assertFalse(SupplierStatement.objects.exists())
+        self.assertFalse(AutoRecord.objects.filter(rule='statement').exists())
 
     def test_goods_received_after_the_comparison_stop_it(self):
         self.statement([4, 100, 400])

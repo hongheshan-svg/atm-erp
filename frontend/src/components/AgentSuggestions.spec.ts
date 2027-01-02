@@ -77,10 +77,11 @@ it('不用处理可以填原因', async () => {
 
 it('存量巡检只读取本人可查的记录，不启动办理', async () => {
   const wrapper = await render()
-  vi.mocked(read).mockResolvedValueOnce({ sources: ['采购单'], checks: [{ label: '采购助手', summary: '低库存 1 项' }] })
+  vi.mocked(read).mockResolvedValueOnce({ sources: [{ label: '采购单', count: 3 }], checks: [{ label: '采购助手', summary: '低库存 1 项' }] })
   await button(wrapper, '存量巡检（只读）').trigger('click')
   await flushPromises()
   expect(wrapper.text()).toContain('低库存 1 项')
+  expect(wrapper.text()).toContain('采购单 · 3 条')
   expect(write).not.toHaveBeenCalled()
   wrapper.unmount()
 })

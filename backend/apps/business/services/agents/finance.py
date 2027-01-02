@@ -38,7 +38,7 @@ FACT_ROWS = 5
 DUE_DAYS = 7
 UNCLAIMED_DAYS = 5
 INVOICE_WAIT_DAYS = 30
-BANK_LIMIT = 500  # 一次最多核对几条流水；更多时随机取，几天内轮到全部
+BANK_LIMIT = 500  # 一次最多核对几条流水或承兑；按工作日轮换，不随机抽取
 
 
 def _money(value):
@@ -176,15 +176,24 @@ def _by_hand():
     return bank_suggest.by_hand()
 
 
-def _settled_bank():
+def _window(candidates, today):
+    # 同日稳定，防止多轮取证因重复随机抽取产生不同结果。周末沿用周五，工作日依次轮转。
+    rows = candidates.order_by('pk')
+    batches = max(1, (rows.count() + BANK_LIMIT - 1) // BANK_LIMIT)
+    workday = (today.toordinal() - 1) // 7 * 5 + min(today.weekday(), 4)
+    start = workday % batches * BANK_LIMIT
+    return rows[start : start + BANK_LIMIT]
+
+
+def _settled_bank(today):
     """银行已经收付、系统里只对得上一笔款项（或唯一内部互转/费用/非经营往来）的流水。"""
     context = bank_suggest.Context()
     rows, seen_transfers = [], set()
-    for bank in (
+    for bank in _window(
         with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False))
         .filter(net_remaining__gt=0)
-        .exclude(_by_hand())
-        .order_by('?')[:BANK_LIMIT]
+        .exclude(_by_hand()),
+        today,
     ):
         found = bank_suggest.suggest(bank, context)
         if not (found and found['action'] and found['sure']):
@@ -211,15 +220,15 @@ def _settled_bank():
     return sorted(rows, key=lambda row: row.payload['bank'])
 
 
-def _settled_bills():
+def _settled_bills(today):
     """承兑汇票已经收付、系统里只有一种对法的票据。"""
     context = bank_suggest.Context()
     rows = []
-    for bill in (
+    for bill in _window(
         bills.with_remaining(AcceptanceBill.objects.filter(void_reason=''))
         .filter(net_remaining__gt=0)
-        .exclude(bill_suggest.by_hand())
-        .order_by('?')[:BANK_LIMIT]
+        .exclude(bill_suggest.by_hand()),
+        today,
     ):
         found = bill_suggest.suggest(bill, context)
         if not (found and found['action'] and found['sure']):
@@ -469,8 +478,8 @@ def collect(user, today, desk=None):
     if not has_role(user, FINANCE):
         return []
     projects = projects_for(user, Project.objects.all(), FINANCE)
-    settled = _settled_bank()
-    settled_bills = _settled_bills()
+    settled = _settled_bank(today)
+    settled_bills = _settled_bills(today)
     settled_ids = [
         bank_id for row in settled for bank_id in (row.payload['bank'], row.payload.get('counterpart')) if bank_id
     ]

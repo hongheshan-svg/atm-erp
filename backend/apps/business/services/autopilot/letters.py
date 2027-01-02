@@ -11,7 +11,7 @@ from django.utils import timezone
 from apps.core.api import Conflict
 from apps.core.permissions import ADMIN, FINANCE, PURCHASERS, SALES
 
-from ...models import InboxFolder, MailMessage
+from ...models import InboxFolder
 from .. import inbox, mailroom, purchase_expedite, sheets, supplier_reply
 from .base import Rule, child_key, note, reason_of, recorded
 
@@ -27,9 +27,11 @@ WORDS = {
 
 
 def _letters(setting):
-    return MailMessage.objects.filter(
-        handled_at=None, automatic=False, created_at__gte=setting.since, partner__isnull=False
-    ).select_related('partner')
+    return (
+        mailroom.visible(setting.actor)
+        .filter(handled_at=None, automatic=False, created_at__gte=setting.since, partner__isnull=False)
+        .select_related('partner')
+    )
 
 
 def _why_not(row):

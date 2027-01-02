@@ -158,11 +158,14 @@ def _read(user, name, args, question, context):
         from ..agents.runner import review
 
         scan = review(user)
-        lines = ['**存量业务巡检**（只读，按当前权限）', '可查询：' + '、'.join(scan['sources'])]
+        counts = [f'{src["label"]} {src["count"]} 条' for src in scan['sources'] if src['count'] is not None]
+        lines = ['**存量业务巡检**（只读，按当前权限）', '可见记录：' + '、'.join(counts)]
         for row in scan['checks']:
             lines.append(row['label'] + '：' + row['summary'])
+        if has_role(user, FINANCE):
+            lines.append('流水与承兑候选按工作日轮换，每类每轮最多核对 500 条。')
         lines.append('巡检结果含历史数据，可能与待办重叠，不代表已经办理。')
-        return Finding(name, '\n'.join(lines), {'巡检': scan['checks']})
+        return Finding(name, '\n'.join(lines), {'巡检': scan['checks'], '可见记录': counts})
     if name == 'my_work':
         pending = (
             ChatItem.objects.filter(user=user, status=items.OPEN).exclude(kind__in=items.INFO).order_by('-updated_at')

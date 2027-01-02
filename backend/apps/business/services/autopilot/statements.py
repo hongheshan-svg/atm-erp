@@ -9,7 +9,7 @@ from django.utils import timezone
 from apps.core.permissions import BUSINESS_PURCHASE_MANAGER, PURCHASE_ROLES, has_role
 
 from ...models import InboxFile, InboxFolder, Partner
-from .. import monthly
+from .. import inbox, monthly
 from .base import Rule, child_key, note, reason_of, recorded, sweep
 from .post import letter, working_hours
 
@@ -73,14 +73,20 @@ def _ask(setting, file, supplier, month, link):
 
 
 def run(setting):
-    files = InboxFile.objects.filter(
-        folder__flow=InboxFolder.Flow.STATEMENT,
-        status__in=[InboxFile.Status.PENDING, InboxFile.Status.DONE],
-        created_at__gte=setting.since,
-        summary__has_key='supplier',
-    ).order_by('id')
+    files = (
+        inbox._visible(setting.actor)
+        .filter(
+            folder__is_active=True,
+            folder__flow=InboxFolder.Flow.STATEMENT,
+            status__in=[InboxFile.Status.PENDING, InboxFile.Status.DONE],
+            created_at__gte=setting.since,
+            summary__has_key='supplier',
+        )
+        .order_by('id')
+    )
     keys = []
     for file in files:
+        inbox.require_current(setting.actor, file)
         supplier = Partner.objects.filter(pk=file.summary['supplier']).first()
         month = file.summary['month']
         if supplier is None or not month:
