@@ -94,3 +94,34 @@ it('一次启用只含岗位上只有一个人的规则，先确认清单', asyn
   expect(confirm.mock.calls[0]![0]).toContain('小额采购自动批准：李经理，单张限额（元） 2000.00')
   expect(vi.mocked(write).mock.calls.map(call => call[0])).toEqual(['/business/auto-rules/purchase/', '/business/auto-rules/plan/'])
 })
+
+it('仅试算历史发票不启用规则，外发和历史范围须分开选择', async () => {
+  const config = { ...rule, name: 'invoice_filing', label: '发票自动归单', suggested: null, options: [
+    { name: 'history', label: '包含历史', kind: 'bool', value: false },
+    { name: 'assist', label: '主动分析', kind: 'bool', value: false },
+  ] }
+  vi.mocked(read).mockResolvedValue({ rules: [config] })
+  const wrapper = mount(AutoRules, { global })
+  await flushPromises()
+  await wrapper.get('[aria-label="启用发票自动归单"]').setValue(true)
+  vi.mocked(read).mockResolvedValueOnce({ count: 2, ready: 1, results: [
+    { ready: true, invoice_number: 'TEST-1', target_code: 'PO1234', amount: '100.00' },
+    { ready: false, invoice_number: 'TEST-2', reason: '需核对原件' },
+  ] })
+  await wrapper.findAll('button').find(b => b.text() === '试算全部未关联票')!.trigger('click')
+  await flushPromises()
+  expect(read).toHaveBeenCalledWith('/business/auto-rules/', { preview: 'invoice_filing' })
+  expect(wrapper.text()).toContain('PO1234')
+  expect(wrapper.text()).toContain('需核对原件')
+  expect(write).not.toHaveBeenCalled()
+  await wrapper.get('select').setValue('7')
+  const inputs = wrapper.findAll('form input')
+  await inputs[0]!.setValue(true)
+  expect(wrapper.text()).not.toContain('可能产生费用')
+  await inputs[1]!.setValue(true)
+  expect(wrapper.text()).toContain('发送范围包含历史')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/auto-rules/invoice_filing/', { enabled: true, actor: 7, options: { history: true, assist: true } }, expect.any(String))
+  wrapper.unmount()
+})

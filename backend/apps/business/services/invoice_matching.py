@@ -193,6 +193,16 @@ class Matcher:
             and row['remaining'] > 0
         }
 
+    def references(self, inv):
+        """只认原票上完整的合同/销售单/采购单号，外部 PO 包括所有项目。"""
+        targets, rest = {}, inv.note or ''
+        for row in self._candidates(inv.direction, inv.partner):
+            for code in (row['code'], row.get('source_po') or row['contract']):
+                if code and len(code) >= 4 and mentions(inv.note or '', code):
+                    targets[row['id']] = row
+                    rest = re.sub(rf'(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9-])', ' ', rest, flags=re.I)
+        return targets, rest
+
     def reserve(self, direction, partner, parts):
         # 只改变当前分析的副本，避免同批建议重复使用同一笔未开票余额。
         if direction == 'input':

@@ -17,6 +17,17 @@ const saving = ref('')
 const opened = ref('')
 const chase = ref<Row[] | null>(null)
 const checking = ref(false)
+const filing = ref<Row | null>(null)
+async function previewFiling() {
+  checking.value = true
+  error.value = ''
+  filing.value = null
+  try {
+    const result = await read('/business/auto-rules/', { preview: 'invoice_filing' })
+    if (opened.value === 'invoice_filing') filing.value = result
+  } catch (e) { error.value = message(e) }
+  finally { checking.value = false }
+}
 async function previewChase() {
   checking.value = true
   error.value = ''
@@ -33,6 +44,7 @@ const fresh = (row: Row): Form => ({
 // 展开或收起都从已保存的值开始，没保存的改动不留着。
 function open(rule: Row, show: boolean) {
   chase.value = null
+  filing.value = null
   forms.value[rule.name] = fresh(rule)
   opened.value = show ? rule.name : ''
 }
@@ -63,7 +75,8 @@ async function save(rule: Row, enabled = true) {
   error.value = ''
   try {
     await write(`/business/auto-rules/${rule.name}/`, { enabled: form.enabled, actor: form.actor || null, options: form.options }, requestKey())
-    ElMessage.success(form.enabled ? `${rule.label}已启用，从现在起新来的才自动办。` : `${rule.label}已停用。`)
+    const history = rule.name === 'invoice_filing' && form.options.history
+    ElMessage.success(history && enabled ? '已启用发票自动归单，包含历史未关联票。' : form.enabled ? `${rule.label}已启用，从现在起新来的才自动办。` : `${rule.label}已停用。`)
     opened.value = ''
     await load()
   } catch (e) { error.value = message(e) } finally { saving.value = '' }
@@ -94,6 +107,10 @@ function state(rule: Row) {
   if (!rule.enabled) return rule.brief
   const who = rule.candidates.find((person: Row) => person.id === rule.actor)?.name
   const limits = rule.options.filter((option: Row) => option.kind !== 'bool').map((option: Row) => `${option.label.replace('（元）', '')} ${option.value}${option.label.includes('（元）') ? ' 元' : ''}`)
+  if (rule.name === 'invoice_filing') {
+    limits.push(rule.options.find((option: Row) => option.name === 'history')?.value ? '含历史未关联票' : '仅启用后新票')
+    if (rule.options.find((option: Row) => option.name === 'assist')?.value) limits.push('AI 建议需确认')
+  }
   return [who, ...limits, rule.sent ? '邮件已提交 ' + rule.sent + ' 件（送达待核实）' : '', rule.uncertain ? '发送结果待核实 ' + rule.uncertain + ' 件' : '', rule.done || rule.left ? `已自动办 ${rule.done} 件 · 留给人 ${rule.left} 件` : ''].filter(Boolean).join(' · ')
 }
 function trouble(rule: Row) {
@@ -141,6 +158,20 @@ onMounted(load)
             <p v-for="row in chase" :key="row.name">{{ row.name }} · {{ row.email || '缺邮箱' }} · ¥ {{ row.amount }} · {{ row.orders.join('、') }} · {{ row.reason }}</p>
           </div>
         </div>
+        <div v-if="rule.name === 'invoice_filing'">
+          <p>只补原票关联，不发信、付款或转费用。启用后接管催票规则中的自动关联，原有催票邮件设置不变。</p>
+          <el-button :loading="checking" @click="previewFiling">试算全部未关联票</el-button>
+          <div v-if="filing" class="filing-sample" role="region" tabindex="0" aria-label="发票归单试算">
+            <strong>含历史票共 {{ filing.count }} 张，符合条件 {{ filing.ready }} 张，待核对 {{ filing.count - filing.ready }} 张。</strong>
+            <p>只读试算，不调用模型。优先显示符合条件的前 30 张，实际处理时重新核对。</p>
+            <p v-for="(row, index) in filing.results" :key="index">
+              <strong>{{ row.ready ? '符合条件' : '待核对' }}</strong> · {{ row.direction_label }} {{ row.invoice_number }} · {{ row.partner_name }} · ¥{{ row.amount }}<br />
+              {{ row.ready ? [row.parts?.join('、') || row.target_code, row.basis].join(' · ') : row.reason }}
+            </p>
+          </div>
+          <p v-if="forms[rule.name]!.options.history">启用后也会处理以前登记的未关联票。已作废、已关联、已转费用的原票不处理。</p>
+          <p v-if="forms[rule.name]!.options.assist">每天至多一批 5 张。往来单位、发票日期、金额、备注和候选单据会发送给已配置的模型，可能产生费用。建议由指定财务确认。{{ forms[rule.name]!.options.history ? '发送范围包含历史未关联票。' : '' }}</p>
+        </div>
         <p v-if="rule.enabled && rule.last_scan" class="muted">最近扫描 {{ rule.last_scan }}（近 24 小时）</p>
         <form class="rule-form" @submit.prevent="save(rule)">
           <label><span>{{ rule.actor_label }}</span>
@@ -169,4 +200,9 @@ onMounted(load)
 .rule-form label > select { width: 180px; }
 .rule-form label > .auto-amount { width: 130px; text-align: right; }
 .rule-form > div { display: flex; justify-content: flex-end; }
+</style>
+
+<style scoped>
+.filing-sample { max-height: 38vh; overflow: auto; margin: 10px 0; padding: 12px; background: var(--brand-wash-2); overflow-wrap: anywhere; }
+.filing-sample p { padding-top: 8px; border-top: 1px solid var(--surface-border); }
 </style>

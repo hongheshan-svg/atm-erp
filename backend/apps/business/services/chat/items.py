@@ -86,6 +86,14 @@ def open_for(user):
 
         allowed = inbox.pending_bill_files(user).values('summary__review_id')
         rows = rows.exclude(kind='bill_import') | rows.filter(kind='bill_import', payload__review_id__in=allowed)
+    if rows.filter(kind='invoice_link', payload__has_key='filing').exists():
+        from ..autopilot.filing import card_version
+
+        scheduled = rows.filter(kind='invoice_link', payload__has_key='filing')
+        version = card_version(user)
+        if version:
+            scheduled = scheduled.exclude(payload__filing=version)
+        rows = rows.exclude(pk__in=scheduled.values('pk'))
     return rows
 
 

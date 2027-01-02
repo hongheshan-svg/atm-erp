@@ -29,6 +29,45 @@ from .test_commercial_chain import TODAY, BusinessFixtures, ConcurrencyHelpers, 
 
 
 class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, TransactionTestCase):
+    def test_parallel_filing_scans_commit_one_original_invoice_link(self):
+        from threading import Barrier
+
+        from apps.business.models import AutoRecord, AutoRule, Invoice
+        from apps.business.services.autopilot import filing
+        from apps.core.models import AuditLog
+
+        setting = AutoRule.objects.create(
+            name='invoice_filing', actor=self.users['finance'], enabled=True, options={'history': True}
+        )
+        invoice = Invoice.objects.create(
+            partner=self.customer,
+            direction='output',
+            invoice_number='RUN-1',
+            invoice_date=TODAY,
+            amount=self.project.sale.contract_amount,
+            note=self.project.sale.code,
+        )
+        gate = Barrier(2)
+
+        def run():
+            close_old_connections()
+            try:
+                rule = AutoRule.objects.select_related('actor').get(pk=setting.pk)
+                plan = filing.plan(rule.actor)
+                gate.wait(timeout=10)
+                return filing._file(rule, plan[0], None)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(run) for _ in range(2)]
+            self.assertTrue(all(job.result(timeout=30) for job in results))
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.sale, self.project.sale)
+        self.assertEqual(AutoRecord.objects.filter(rule='invoice_filing', done=True).count(), 1)
+        self.assertEqual(AuditLog.objects.filter(operation='invoice.link').count(), 1)
+        self.assertFalse(Payment.objects.exists())
+
     def test_invoice_desk_and_assistant_confirm_the_same_history_only_once(self):
         from apps.business.models import Invoice
         from apps.business.services import invoice_ai, invoices

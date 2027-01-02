@@ -491,6 +491,173 @@ class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
         self.assertEqual((message.owner, message.partner), (self.users['finance'], self.supplier))
 
 
+class FilingTests(RuleFixtures, AgentFixtures, TestCase):
+    def setUp(self):
+        self.setup_business()
+        self.project = self.active_project()
+        self.sale = self.project.sale
+
+    def output(self, number='OLD-SALE', amount='10000.00', note=None):
+        return Invoice.objects.create(
+            direction='output',
+            partner=self.customer,
+            invoice_number=number,
+            invoice_date=date.today(),
+            amount=Decimal(amount),
+            note=self.sale.code if note is None else note,
+        )
+
+    def test_preview_and_independent_history_switch_link_only_original_invoices(self):
+        from apps.business.models import CompanyExpense, Payment
+        from apps.core import ai
+        from apps.core.models import AuditLog
+
+        first = self.purchase(self.project, '10', '100.00')
+        second = self.purchase(self.active_project(), '10', '30.00')
+        received = Invoice.objects.create(
+            direction='input',
+            partner=self.supplier,
+            invoice_number='OLD-BUY',
+            invoice_date=date.today(),
+            amount=Decimal('1300.00'),
+            note=f'{first.code}，{second.code}',
+        )
+        issued = self.output()
+        self.get('manager', 'auto-rules/', {'preview': 'invoice_filing'}, status=403)
+        self.rule('invoice_filing', 'warehouse', status=400)
+        with patch.object(ai, 'ask') as model, FakeMail() as box:
+            preview = self.get('admin', 'auto-rules/', {'preview': 'invoice_filing'})
+            self.assertEqual((preview['count'], preview['ready']), (2, 2), preview)
+            self.assertFalse(AutoRecord.objects.exists())
+            self.rule('invoice_filing', 'finance')
+            self.run_rules()
+            self.assertFalse(AuditLog.objects.filter(operation='invoice.link').exists())
+            self.rule('invoice_filing', 'finance', history=True)
+            self.run_rules()
+            self.run_rules()
+            model.assert_not_called()
+            self.assertFalse(box.sent)
+        issued.refresh_from_db()
+        self.assertEqual((issued.sale, issued.entry.project), (self.sale, self.project))
+        self.assertEqual({p.entry.purchase: p.amount for p in received.allocations.all()}, {first: 1000, second: 300})
+        self.assertEqual(Invoice.objects.count(), 2)
+        self.assertEqual(AutoRecord.objects.filter(rule='invoice_filing', done=True).count(), 2)
+        self.assertEqual(AuditLog.objects.filter(operation='invoice.link', actor=self.users['finance']).count(), 2)
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(CompanyExpense.objects.exists())
+
+    def test_claimed_balances_ambiguous_references_and_manual_annotations_are_not_automatic(self):
+        self.rule('invoice_filing', 'finance')
+        self.rule('invoice', 'finance')
+        self.output()
+        self.output('OTHER')
+        purchase = self.purchase(self.project, '10', '100.00')
+        bought = Invoice.objects.create(
+            direction='input',
+            partner=self.supplier,
+            invoice_number='BUY',
+            invoice_date=date.today(),
+            amount=Decimal('1000.00'),
+            note=f'{purchase.code} 原票有误',
+        )
+        self.run_rules()
+        self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+        bought.refresh_from_db()
+        self.assertIsNone(bought.purchase_id)
+        self.assertTrue(self.record(rule='invoice_filing', key='review').detail)
+        Invoice.objects.filter(invoice_number='OTHER').update(void_reason='退票')
+        self.run_rules()
+        self.assertEqual(Invoice.objects.get(sale=self.sale).invoice_number, 'OLD-SALE')
+        self.assertFalse(Invoice.objects.filter(purchase=purchase).exists())
+
+    def test_reference_or_permission_change_prevents_stale_run(self):
+        from apps.business.services.autopilot import filing
+
+        self.rule('invoice_filing', 'finance', history=True)
+        original = self.output()
+        setting = AutoRule.objects.select_related('actor').get(name='invoice_filing')
+        plan = filing.plan(setting.actor)
+        Invoice.objects.filter(pk=original.pk).update(note='需复核')
+        self.assertTrue(filing._file(setting, plan[0], None))
+        Invoice.objects.filter(pk=original.pk).update(note=self.sale.code)
+        self.rule('invoice_filing', 'finance', enabled=False)
+        filing.run(setting)
+        self.rule('invoice_filing', 'finance', history=True)
+        self.users['finance'].role = 'member'
+        self.users['finance'].save()
+        self.run_rules()
+        original.refresh_from_db()
+        self.assertIsNone(original.sale_id)
+        self.assertFalse(AutoRecord.objects.filter(done=True).exists())
+
+    def test_model_only_analyzes_authorized_new_ambiguous_invoices_once_then_waits_for_confirmation(self):
+        from apps.business.models import ChatItem, Payment
+        from apps.business.services.chat import items, reconcile
+        from apps.core import ai
+
+        self.active_project()
+        self.output('BEFORE', amount='600', note='启用前不发送')
+        self.rule('invoice_filing', 'finance', assist=True)
+        target = self.output('AFTER', amount='600', note='本月自动化设备')
+        decision = {
+            'invoice_id': target.pk,
+            'action': 'link_sale',
+            'target_id': self.sale.pk,
+            'confidence': 'medium',
+            'reason': '客户注明设备用途',
+        }
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', return_value=[{'results': [decision]}]) as model,
+        ):
+            self.run_rules()
+            self.run_rules()
+            self.assertEqual(model.call_count, 1)
+            self.assertNotIn('启用前不发送', str(model.call_args))
+            self.assertIn('本月自动化设备', str(model.call_args))
+            self.assertEqual(model.call_args.kwargs['actor'], self.users['finance'])
+            self.assertEqual(model.call_args.kwargs['purpose'], 'invoice-match')
+            card = ChatItem.objects.get(kind='invoice_link')
+            self.assertIn('模型建议', card.detail)
+            self.assertTrue(reconcile._invoice_current(self.users['finance'], card))
+            self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+            self.assertIn('不是发给你的', items.press(self.users['member'], card.pk, 'ok')[1])
+            self.assertIn('已关联 1 张', items.press(self.users['finance'], card.pk, 'ok')[1])
+            self.output('NEXT', amount='600', note='明天再分析')
+            self.run_rules()
+            self.assertEqual(model.call_count, 1)
+        self.assertEqual(Invoice.objects.get(sale=self.sale).pk, target.pk)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_scheduled_model_card_is_hidden_after_disabling_and_invalid_answers_cannot_write(self):
+        from apps.business.models import ChatItem
+        from apps.business.services.chat import items
+        from apps.core import ai
+
+        self.active_project()
+        self.rule('invoice_filing', 'finance', assist=True)
+        good = self.output('GOOD', '600', '设备配套')
+        bad = self.output('BAD', '700', '附件配套')
+        answer = {'action': 'link_sale', 'confidence': 'high', 'reason': '用途相符'}
+        decisions = [
+            {**answer, 'invoice_id': good.pk, 'target_id': self.sale.pk},
+            {**answer, 'invoice_id': bad.pk, 'target_id': 9999999},
+        ]
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', return_value=[{'results': decisions}]),
+        ):
+            self.run_rules()
+        user = self.users['finance']
+        card = ChatItem.objects.get(kind='invoice_link')
+        self.assertEqual([r['invoice'] for r in card.payload['items']], [good.pk])
+        self.assertTrue(items.open_for(user).filter(pk=card.pk).exists())
+        self.rule('invoice_filing', 'finance', assist=False)
+        self.assertFalse(items.open_for(user).filter(pk=card.pk).exists())
+        self.assertIn('权限', items.press(user, card.pk, 'ok')[1])
+        self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
+
+
 class ScheduleTests(SimpleTestCase):
     def test_dates_run_backwards_from_delivery_and_avoid_weekends(self):
         dates = plans.schedule(date(2026, 9, 1), date(2026, 12, 26))

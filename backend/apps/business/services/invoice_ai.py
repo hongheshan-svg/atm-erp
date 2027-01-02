@@ -192,7 +192,7 @@ def _rank_candidates(inv, cands):
     return sorted(cands, key=priority)[:15]
 
 
-def analyze(actor, data=None):
+def analyze(actor, data=None, *, scope=None, before_send=None):
     """分析未关联有效发票，返回规则 + 闭环记忆 + AI 辅助推荐清单。"""
     from .ask_data import current_reader
 
@@ -208,9 +208,11 @@ def analyze(actor, data=None):
     if not isinstance(completed, list) or not all(type(pk) is int for pk in completed):
         raise ValidationError('已分析的发票清单无效。')
     completed = set(completed)
+    waiting = invoices.waiting_invoices()
+    if scope is not None:
+        waiting = waiting.filter(pk__in=scope)
     rows = list(
-        invoices.waiting_invoices()
-        .select_related('partner', 'project', 'created_by')
+        waiting.select_related('partner', 'project', 'created_by')
         .order_by('invoice_date', 'pk')
         .exclude(pk__in=completed)
     )
@@ -324,7 +326,7 @@ def analyze(actor, data=None):
         total_cand_rem = sum((c['remaining'] for c in cands), ZERO)
         if cands and total_cand_rem >= inv.amount:
             ai_queue.append((inv, base, _rank_candidates(inv, cands)))
-        elif inv.direction == 'input' and not cands:
+        elif inv.direction == 'input' and not cands and scope is None:
             ai_queue.append((inv, base, []))
         else:
             reason = (
@@ -357,6 +359,8 @@ def analyze(actor, data=None):
         ]
         try:
             actor = current_reader(actor)
+            if before_send and not before_send(submitted):
+                raise ai.AIError('本轮已安排分析或设置已改变。')
             answers = ai.ask(
                 INVOICE_AI_RULES,
                 [f'待关联发票与候选单据：\n{payload}'],

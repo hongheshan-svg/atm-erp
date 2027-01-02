@@ -21,7 +21,7 @@ from ...serializers import ambiguous_people, person_name
 from .. import inbox
 from ..common import audit, fields, identity, integer, save
 from ..procurement_rules import decimal_value
-from . import attendance, claims, hours, invoices, letters, plans, purchases, quotes, statements, stock, weekly
+from . import attendance, claims, filing, hours, invoices, letters, plans, purchases, quotes, statements, stock, weekly
 from .base import bool_option, options_of
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ RULES = {
         plans.DELAY,
         letters.FILES,
         quotes.RULE,
+        filing.RULE,
         invoices.RULE,
         statements.RULE,
         claims.RULE,
@@ -162,6 +163,8 @@ def records(user):
 
 def _suggested(rule, users):
     """除管理员外只有一个人符合岗位时推荐他；几个人都行的由管理员定。"""
+    if rule.name == filing.RULE.name:
+        return None  # 历史范围和外发模型须单独设置，不能随“一次启用”打开。
     people = [user for user in users if has_role(user, rule.roles) and not has_role(user, ADMIN)]
     return people[0].pk if len(people) == 1 else None
 
@@ -174,6 +177,8 @@ def _warning(setting, rule):
     problems = []
     if failed := cache.get(f'autorule:failed:{rule.name}'):
         problems.append(f'{failed} 上次运行异常，请管理员核查运行日志')
+    if rule.name == filing.RULE.name and setting.options.get('assist') and not ai.status()['ready']:
+        problems.append('AI 未就绪，仍按原单号和余额核对，疑难票暂不送模型')
     if rule.name in ('invoice', 'statement') and not mail.ready():
         problems.append('公司发件邮箱未配置，邮件无法发出，其他步骤仍可运行')
     if rule.name in ('mail_file', 'reply', 'quote') and not mail.settings_snapshot().get('receive'):
@@ -181,6 +186,11 @@ def _warning(setting, rule):
     if rule.name in ('weekly', 'attendance') and not wecom.settings_snapshot()['enabled']:
         problems.append('企业微信自建应用未启用，聊天机器人不能替代此通道')
     return '。'.join(problems)
+
+
+def filing_preview(user):
+    require_role(user, ADMIN)
+    return filing.preview(user)
 
 
 def chase_preview(user):

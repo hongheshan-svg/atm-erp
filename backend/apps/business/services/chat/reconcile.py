@@ -485,11 +485,17 @@ def spoken_invoices(user, words):
 def invoice_request(user, *, use_ai=False, completed=()):
     """网页、企微复用台账建议。只确认用户能看到的整张原票，费用另行核对。"""
     from .. import invoice_ai
-    from .talk import _once
 
     if not has_role(user, FINANCE):
         return '发票关联由财务或管理员在收付款 → 发票台账办理。'
     report = invoice_ai.analyze(user, {'use_ai': use_ai, 'completed': list(completed)})
+    return offer_invoices(user, report, use_ai=use_ai, completed=completed)
+
+
+def offer_invoices(user, report, *, use_ai=False, completed=(), scheduled=None):
+    from .. import invoice_ai
+    from .talk import _once
+
     meta = report['ai']
     lines, visible = [], []
     proposals = [row for row in report['results'] if row['action'] != 'company_expense']
@@ -522,7 +528,7 @@ def invoice_request(user, *, use_ai=False, completed=()):
         notices.append(f'{len(report["unmatched"])} 张尚未匹配，暂不关联。')
     if use_ai and (meta['error'] or meta['retry'] or not meta['ready']):
         notices.append('模型未就绪或有结果缺失，请到发票台账重试。')
-    more = bool(
+    more = not scheduled and bool(
         (visible and len(proposals) > len(visible)) or (meta['pending'] and meta['completed'] and not meta['retry'])
     )
     if not visible and not more:
@@ -530,6 +536,9 @@ def invoice_request(user, *, use_ai=False, completed=()):
     actions = [{**invoice_ai.confirm_item(row), 'preview': row['preview']} for row in visible]
     rule_ids = [row['invoice'] for row in visible if row['source'] == 'rule']
     payload = {'items': actions, 'rules': rule_ids}
+    if scheduled:
+        payload['filing'] = scheduled
+        notices.insert(0, '自动巡检发现的模型建议，未写入台账。')
     buttons = []
     if visible:
         if 0 < len(rule_ids) < len(visible):
@@ -553,6 +562,16 @@ def invoice_request(user, *, use_ai=False, completed=()):
         again=True,
     )
     return '请核对票号、金额和关联单据。确认后整批保存。' if visible else '本批没有可直接关联的发票。'
+
+
+def _invoice_visible(user, item):
+    if not user.is_active or not has_role(user, FINANCE):
+        return False
+    if version := item.payload.get('filing'):
+        from ..autopilot.filing import card_version
+
+        return version == card_version(user)
+    return True
 
 
 def _invoice_current(user, item):
@@ -597,9 +616,7 @@ def _after_invoices(user, item, button):
     return ''
 
 
-@register(
-    'invoice_link', visible=lambda user, item: has_role(user, FINANCE), waiting=_invoice_current, after=_after_invoices
-)
+@register('invoice_link', visible=_invoice_visible, waiting=_invoice_current, after=_after_invoices)
 def _invoice_link(user, item, button, words, key):
     from .. import invoice_ai
 

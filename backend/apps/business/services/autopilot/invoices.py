@@ -19,6 +19,9 @@ LISTED = 30
 
 
 def _link(setting):
+    # 新归单规则范围更严格，不能由原催票流程再次按宽松条件代办。
+    if AutoRule.objects.filter(name='invoice_filing', enabled=True).exists():
+        return
     fresh = set(
         invoices.waiting_invoices()
         .filter(direction='input', created_at__gte=setting.since)
@@ -40,6 +43,8 @@ def _link(setting):
                     .filter(pk=setting.pk, enabled=True, actor=setting.actor, since=setting.since)
                     .exists()
                 ):
+                    return
+                if AutoRule.objects.filter(name='invoice_filing', enabled=True).exists():
                     return
                 invoices.link_invoices(
                     setting.actor,

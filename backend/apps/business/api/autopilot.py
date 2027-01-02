@@ -27,6 +27,8 @@ class AutoRuleView(PermissionMixin, APIView):
     parser_classes = [JSONParser]
 
     def get(self, request):
+        if request.query_params.get('preview') == 'invoice_filing':
+            return Response(runner.filing_preview(request.user))
         if request.query_params.get('preview') == 'invoice':
             return Response(runner.chase_preview(request.user))
         return Response(runner.settings_view(request.user))
