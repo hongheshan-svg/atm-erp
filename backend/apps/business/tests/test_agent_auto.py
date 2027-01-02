@@ -53,7 +53,7 @@ class AutoTests(AgentFixtures, TestCase):
 
     def test_money_matters_are_never_automatic(self):
         reminders = {
-            'finance': set(registry.AGENTS['finance'].kinds) - {'bank_history', 'bill_history'},
+            'finance': set(registry.AGENTS['finance'].kinds) - {'bank_history', 'bill_history', 'joint_history'},
             'purchasing': {'shortage_manual', 'low_stock', 'returned_purchase', 'stale_draft'},
             'project': {'over_budget', 'stale_forecast'},
             'sales': {'pending_quote', 'stale_sale'},
@@ -142,6 +142,48 @@ class AutoTests(AgentFixtures, TestCase):
         User.objects.filter(pk=self.users['finance'].pk).update(role='warehouse')
         for callback in callbacks:
             callback()
+        self.assertFalse(Payment.objects.exists())
+
+    def joint_sources(self):
+        from apps.business.models import AcceptanceBill
+
+        project = self.active_project()
+        self.owed(project, '10800')
+        bank = self.received(amount='4800')
+        bill = AcceptanceBill.objects.create(
+            bill_type=AcceptanceBill.BillType.BANK,
+            direction=AcceptanceBill.Direction.IN,
+            bill_no='539000000000000000000000000098',
+            amount='6000.00',
+            trade_date=bank.date,
+            counterparty=self.customer.name,
+            created_by=self.users['finance'],
+            updated_by=self.users['finance'],
+        )
+        return bank, bill
+
+    def test_finance_assistant_prepares_one_joint_confirmation_without_silent_posting(self):
+        from apps.business.models import BillMatch
+
+        self.joint_sources()
+        self.run_auto('finance', 'finance')
+        row = self.suggestion('joint_history')
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(self.rows('unclaimed_bank'))
+        self.assertIn('10800.00', row.title)
+        self.assertTrue(self.act(row, 'confirm', 'finance')['done'])
+        self.run_auto('finance', 'finance', enable=False)
+        self.assertEqual(BankMatch.objects.count(), 1)
+        self.assertEqual(BillMatch.objects.count(), 1)
+        self.assertEqual(Payment.objects.count(), 2)
+        self.assertEqual(len(self.rows('joint_history')), 1)
+
+    def test_joint_proposal_expires_if_bank_needs_review(self):
+        bank, _ = self.joint_sources()
+        self.run_auto('finance', 'finance')
+        row = self.suggestion('joint_history')
+        BankRecord.objects.filter(pk=bank.pk).update(needs_review=True)
+        self.assertFalse(self.act(row, 'confirm', 'finance')['done'])
         self.assertFalse(Payment.objects.exists())
 
     def test_money_already_received_is_booked_once_and_only_when_certain(self):

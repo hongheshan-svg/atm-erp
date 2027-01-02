@@ -35,6 +35,7 @@ GUIDES = {
     'unclaimed_bank': '先查已登记收付款，再核对流水归属',
     'bank_history': '核对账号、余额和历史认领，勿重复登记',
     'bill_history': '核对票号和原核销记录',
+    'joint_history': '核对流水和承兑对应的每笔款项后整组确认',
     'overdue_tasks': '确认卡住的任务和负责人，更新后续排期',
     'order_shortage': '先核库存、在途采购和需求日期，避免重复下单',
     'chase': '先核对到货登记、供应商回复和最新交期',

@@ -533,8 +533,10 @@ def compare(actor, data, upload, read=None, *, incoming_rows=None):
         if len(pairs) + len(extra) != len(rows):
             strict = False
         for row, other in pairs:
+            found = _compare_pair(row, other, money)
             if incoming_rows is not None and (
-                any(row[field] != other[field] for field in ('date', 'unit_price', 'amount'))
+                row['date'] != other['date']
+                or (not found and any(row[field] != other[field] for field in ('unit_price', 'amount')))
                 or (
                     row['code']
                     and documents.spec_key(row['code'])
@@ -542,7 +544,6 @@ def compare(actor, data, upload, read=None, *, incoming_rows=None):
                 )
             ):
                 strict = False
-            found = _compare_pair(row, other, money)
             differences.extend(found)
             matched += not found
         matched += len(rows) - len(pairs) - len(extra)
@@ -562,7 +563,7 @@ def compare(actor, data, upload, read=None, *, incoming_rows=None):
         notices.append('对账单有的行读不出金额，合计差额没有计算。')
     stated = documents.number(head.get('total')) if chosen is None else None
     if incoming_rows is not None:
-        if not differences and not strict:
+        if not strict:
             notices.append('日期、编码、单价、金额或合并行需要逐笔核实。')
         if head.get('total') and (stated is None or stated != theirs_total):
             notices.append('表尾合计与明细未能精确核对。')

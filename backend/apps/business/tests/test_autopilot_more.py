@@ -101,6 +101,17 @@ class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
         self.assertFalse(SupplierStatement.objects.exists())
         self.assertFalse(AutoRecord.objects.filter(rule='statement').exists())
 
+    def test_removing_folder_rights_hides_previously_processed_receipt(self):
+        self.statement([4, 100, 400])
+        self.next_month()
+        self.run_rules()
+        records = AutoRecord.objects.filter(rule='statement', done=True)
+        buyer = self.users['purchaser']
+        self.assertTrue(runner._own(records, buyer).exists())
+        InboxFolder.objects.filter(pk=self.folder_).update(roles=[])
+        self.assertFalse(runner._own(records, buyer).exists())
+        self.assertTrue(records.exists())
+
     def test_goods_received_after_the_comparison_stop_it(self):
         self.statement([4, 100, 400])
         self.receive(1)
@@ -207,6 +218,7 @@ class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
         self.next_month()
         self.run_rules()
         self.run_rules()
+        self.assertTrue(self.record(rule='mail_file').done, self.record(rule='mail_file').detail)
         self.assertEqual(InboxFile.objects.get().summary['read_by'], 'columns')
         self.assertEqual(len(self.ai.requests), 1)
         self.assertIn('贵司订购凭据', self.sent())

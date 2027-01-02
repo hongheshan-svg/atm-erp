@@ -135,7 +135,15 @@ def _statement_sheet(setting, message, index, name):
     if source.kind != sheets.TABLE or len(source.sheets) != 1:
         return None
     rows = next(iter(source.sheets.values()))
-    title = ' '.join(str(value or '')[:80] for row in rows[:4] for value in row[:8])
+    # “送货单号”是对账明细列。只读表头之前的独立标题行，避免与送货单混淆。
+    headings = []
+    for row in rows[:4]:
+        cells = list(dict.fromkeys(str(value).strip() for value in row if value is not None and str(value).strip()))
+        if len(cells) > 1:
+            break
+        if cells:
+            headings.append(cells[0][:100])
+    title = ' '.join(headings)
     if (
         re.search(r'对[账帐]单|statement of account', title, re.I)
         and _flow(title, '', message.partner) == Flow.STATEMENT

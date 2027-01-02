@@ -18,6 +18,7 @@ from apps.core.permissions import ADMIN, ALL_ROLES, MANAGERS, has_role, projects
 
 from ...models import AutoRecord, AutoRule, Project
 from ...serializers import ambiguous_people, person_name
+from .. import inbox
 from ..common import audit, fields, identity, integer, save
 from ..procurement_rules import decimal_value
 from . import attendance, claims, hours, invoices, letters, plans, purchases, quotes, statements, stock, weekly
@@ -98,6 +99,17 @@ def _own(rows, user):
         return rows.none()
     allowed = [rule.name for rule in RULES.values() if has_role(user, rule.roles)]
     own = rows.filter(rule__in=allowed).filter(Q(actor=user) | Q(data__people__contains=[user.pk]))
+    if 'statement' in allowed:
+        # 岗位仍可采购，但目录授权或采购类别可能已收窄。无法回查原文件的旧提示只留管理员审计。
+        visible_files = inbox._visible(user).filter(folder__is_active=True, folder__flow='statement').order_by()
+        readable = ~Q(rule='statement')
+        for prefix in ('batch:', 'diff:'):
+            readable |= Q(
+                key__in=visible_files.annotate(record_key=Concat(Value(prefix), Cast('pk', CharField()))).values(
+                    'record_key'
+                )
+            )
+        own = own.filter(readable)
     if has_role(user, MANAGERS):
         # 兼容旧排程记录，按当时和现在都保留的稳定业务键复核项目范围。
         visible = projects_for(user, Project.objects.all(), MANAGERS).order_by()

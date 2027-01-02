@@ -35,6 +35,7 @@ from ..models import (
 from . import bank_suggest, banking, bill_suggest, bills, reconciliation
 from .bank_suggest import AUTO_LIMIT, OPEN_PROJECTS, Context, _label, _memo, _order, _used, message, normalize
 from .common import ZERO, identity, text
+from .purchase_contract import fingerprint
 
 COMBO_MAX_INSTRUMENTS = 6
 COMBO_MAX_TARGETS = 8
@@ -202,15 +203,32 @@ def _open_reconciliations(partner, project_id=None, ctx=None):
 
 def _unique_target_match(rows, total, incoming):
     """在一组未结应收或已确认付款对账单里查找总额精确等于 total 的唯一匹配集合。"""
+    # 单笔恰好等于合计时，其他较小款项仍可能组成同额；项目、月份、原 PO 也不能优先掩盖另一组解。
     singles = [row for row in rows if row[1] == total]
-    if len(singles) == 1:
-        # 检查是否同时等于多笔合计（避免歧义）
-        multi_equal = len(rows) >= 2 and sum((amt for _, amt in rows), ZERO) == total
-        if multi_equal:
-            return None, ''
-        return singles, '单笔款项'
     if len(singles) > 1:
+        return None, '同额款项不唯一'
+    sub = [row for row in rows if row[1] < total]
+    available = sum((amount for _, amount in sub), ZERO)
+    chosen = singles or None
+    if available >= total:
+        if available == total:
+            if singles:
+                return None, '单笔和多笔合计均可匹配'
+            chosen = sub
+        elif len(sub) > COMBO_MAX_TARGETS:
+            return None, '候选数超过逐一核对范围'
+        else:
+            for size in range(2, len(sub) + 1):
+                for subset in combinations(sub, size):
+                    if sum((amount for _, amount in subset), ZERO) != total:
+                        continue
+                    if chosen:
+                        return None, '存在多种等额组合'
+                    chosen = list(subset)
+    if not chosen:
         return None, ''
+    if singles:
+        return singles, '单笔款项'
 
     groups = {}
     if incoming:
@@ -239,26 +257,8 @@ def _unique_target_match(rows, total, incoming):
         if len(rows) >= 2 and sum((amt for _, amt in rows), ZERO) == total:
             groups.setdefault(frozenset(r[0].pk for r in rows), ('全部未付对账单合计', rows))
 
-    if len(groups) == 1:
-        title, chosen = next(iter(groups.values()))
-        return chosen, title
-    if len(groups) > 1:
-        return None, ''
-
-    sub = [row for row in rows if row[1] < total]
-    if len(sub) > COMBO_MAX_TARGETS:
-        return None, ''
-    found = None
-    for size in range(2, len(sub) + 1):
-        for chosen in combinations(sub, size):
-            if sum((amt for _, amt in chosen), ZERO) != total:
-                continue
-            if found is not None:
-                return None, ''
-            found = list(chosen)
-    if found:
-        return found, '唯一组合合计'
-    return None, ''
+    description = groups.get(frozenset(row[0].pk for row in chosen))
+    return chosen, description[0] if description else '唯一组合合计'
 
 
 def _allocate_sources_to_targets(sources, targets):
@@ -295,11 +295,22 @@ def _allocate_sources_to_targets(sources, targets):
     return plan
 
 
-def _combo_key(sources, targets, incoming):
-    src_part = ','.join(sorted(f'{s["kind"]}:{s["id"]}:{s["amount"]:.2f}' for s in sources))
-    tgt_part = ','.join(sorted(f'{t["kind"]}:{t["id"]}:{t["amount"]:.2f}' for t in targets))
-    raw = f'{"in" if incoming else "out"}|{src_part}|{tgt_part}'
-    return 'combo:' + hashlib.sha256(raw.encode()).hexdigest()[:16]
+def _combo_key(bundle, matched_targets, incoming):
+    # 同额改户、改项目或换单后让旧卡片和旧预览失效。原始账号、票号不返回客户端。
+    sources = sorted(
+        (
+            item['kind'],
+            item['id'],
+            item['amount'],
+            item['date'],
+            item['project_id'],
+            item['counterparty'],
+            item['obj'].updated_at,
+        )
+        for item in bundle
+    )
+    targets = sorted((obj.pk, amount, obj.updated_at) for obj, amount in matched_targets)
+    return 'combo:' + fingerprint([incoming, sources, targets])[:24]
 
 
 def combo_candidates(project_id=None, limit=AUTO_LIMIT):
@@ -321,7 +332,17 @@ def combo_candidates(project_id=None, limit=AUTO_LIMIT):
 
     grouped = defaultdict(lambda: {'banks': [], 'bills': [], 'partner': None})
 
-    for bank in bank_base.order_by('date', 'pk')[:limit]:
+    bank_rows = list(bank_base.order_by('date', 'pk')[: limit + 1])
+    bill_rows = list(bill_base.order_by('trade_date', 'pk')[: limit + 1]) if bank_rows else []
+    if not bill_rows:
+        return {'ready_count': 0, 'doubt_count': 0, 'ready': [], 'doubt': []}
+    incomplete = len(bank_rows) > limit or len(bill_rows) > limit
+    ctx.prepare_payments(bank_rows)
+    registered_bills = bill_suggest.prepare_payments(bill_rows)
+    for bank in bank_rows[:limit]:
+        # 流水号或票号对应已登记款项，即使金额不符，也不得改走组合核销再次记账。
+        if ctx.registered(bank):
+            continue
         single = bank_suggest.suggest(bank, ctx)
         if single and single.get('action') and single.get('sure'):
             continue
@@ -332,8 +353,10 @@ def combo_candidates(project_id=None, limit=AUTO_LIMIT):
         grouped[key]['partner'] = partner
         grouped[key]['banks'].append((bank, bank.net_remaining, basis))
 
-    for bill in bill_base.order_by('trade_date', 'pk')[:limit]:
-        single = bill_suggest.suggest(bill, ctx)
+    for bill in bill_rows[:limit]:
+        if registered_bills[bill.pk]:
+            continue
+        single = bill_suggest.suggest(bill, ctx, prepared=registered_bills)
         if single and single.get('action') and single.get('sure'):
             continue
         incoming = bill.direction == AcceptanceBill.Direction.IN
@@ -376,6 +399,7 @@ def combo_candidates(project_id=None, limit=AUTO_LIMIT):
             }
             for bl, rem, basis in bucket['bills']
         ]
+        truncated = incomplete or len(instruments) > COMBO_MAX_INSTRUMENTS
         if len(instruments) > 12:
             instruments = instruments[:12]
 
@@ -387,7 +411,7 @@ def combo_candidates(project_id=None, limit=AUTO_LIMIT):
         if not all_targets:
             continue
 
-        matches = []
+        matches, unclear = [], set()
         max_size = min(COMBO_MAX_INSTRUMENTS, len(instruments))
         for size in range(2, max_size + 1):
             for bundle in combinations(instruments, size):
@@ -412,6 +436,8 @@ def combo_candidates(project_id=None, limit=AUTO_LIMIT):
                     continue
                 total = sum((item['amount'] for item in bundle), ZERO)
                 matched_targets, match_desc = _unique_target_match(scoped_targets, total, incoming)
+                if not matched_targets and match_desc:
+                    unclear.update((item['kind'], item['id']) for item in bundle)
                 if (
                     matched_targets
                     and not incoming
@@ -438,7 +464,9 @@ def combo_candidates(project_id=None, limit=AUTO_LIMIT):
                 tgt_freq[obj.pk] > 1 for obj, _ in matched_targets
             )
             doubts = []
-            if overlapping:
+            if truncated:
+                doubts.append('流水或票据超过联合核对范围，无法排除其他组合')
+            if overlapping or any((item['kind'], item['id']) in unclear for item in bundle):
                 doubts.append('存在多种流水与票据组合方式，请人工核对')
             if not incoming:
                 early = bank_suggest.early_payment(
@@ -484,14 +512,7 @@ def combo_candidates(project_id=None, limit=AUTO_LIMIT):
                     for obj, amt in matched_targets
                 ]
             )
-            ckey = _combo_key(
-                [{'kind': item['kind'], 'id': item['id'], 'amount': item['amount']} for item in bundle],
-                [
-                    {'kind': 'entry' if incoming else 'reconciliation', 'id': obj.pk, 'amount': amt}
-                    for obj, amt in matched_targets
-                ],
-                incoming,
-            )
+            ckey = _combo_key(bundle, matched_targets, incoming)
             src_summary = ' + '.join(item['label'] for item in bundle)
             tgt_summary = '、'.join(t['label'] for t in targets_payload[:3]) + (
                 f' 等 {len(targets_payload)} 笔' if len(targets_payload) > 3 else ''
@@ -558,6 +579,7 @@ def _execute_combo(actor, key, combo, reason):
 
 def apply_combos(actor, key, data):
     """执行确定的「银行流水 + 承兑汇票」联合结算核销（每次按最新数据重算核对）。"""
+    require_role(actor, FINANCE)
     payload = data or {}
     if not isinstance(payload, dict) or set(payload) - {'keys', 'project', 'reason'}:
         raise ValidationError('请提交有效的联合结算核销参数。')

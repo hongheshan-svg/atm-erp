@@ -496,7 +496,10 @@ def require_current(actor, file):
     current = _file(fresh, file.pk)
     if (
         current.status != file.status
-        or current.summary != file.summary
+        or (
+            current.folder.flow == Flow.STATEMENT
+            and (current.summary != file.summary or current.mailed_from != file.mailed_from)
+        )
         or _settings(current.folder) != _settings(file.folder)
     ):
         raise Conflict('目录已停用或设置发生变化，请刷新后核对。')

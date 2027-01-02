@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.db import transaction
 from django.test import TestCase
 
 from apps.business.models import (
@@ -214,6 +215,49 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         self.assertIn('早于首次有效收货', combo['doubt'][0]['doubt'])
         self.assertEqual(self.post('finance', 'smart-reconcile/apply-combos/', {})['count'], 0)
         self.assertFalse(Payment.objects.exists())
+
+    def test_joint_amount_may_be_one_or_several_receivables(self):
+        for amount in ('10800', '5000', '5800'):
+            self._receivable(self.project, '设备款', amount)
+        self._bank(amount=Decimal('4800'))
+        self._bill(amount=Decimal('6000'))
+        self.assertEqual(self.post('finance', 'smart-reconcile/apply-combos/', {})['count'], 0)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_joint_payment_cannot_reuse_registered_bill_or_bank_reference(self):
+        self._receivable(self.project, '设备款', '10800')
+        other = self._receivable(self.project, '往期收款', '700')
+        bank = self._bank(amount=Decimal('4800'))
+        bill = self._bill(amount=Decimal('6000'))
+        for ref, method, account in [
+            (bill.bill_no, bill.bill_type, bill.account),
+            (bank.reference, 'transfer', bank.account),
+        ]:
+            with self.subTest(method=method), transaction.atomic():
+                Payment.objects.create(
+                    entry=other,
+                    amount='200',
+                    date=bank.date,
+                    method=method,
+                    account=account,
+                    reference=ref,
+                    reason='手工登记',
+                    created_by=self.users['finance'],
+                )
+                self.assertEqual(self.post('finance', 'smart-reconcile/apply-combos/', {})['count'], 0)
+                self.assertEqual(Payment.objects.count(), 1)
+                transaction.set_rollback(True)
+
+    def test_partial_candidate_window_cannot_prove_uniqueness(self):
+        from apps.business.services import smart_reconcile
+
+        self._receivable(self.project, '设备款', '10800')
+        self._bank(amount=Decimal('4800'))
+        self._bank(amount=Decimal('4800'))
+        self._bill(amount=Decimal('6000'))
+        result = smart_reconcile.combo_candidates(limit=1)
+        self.assertFalse(result['ready'])
+        self.assertIn('范围', result['doubt'][0]['doubt'])
 
     def test_layer1_joint_bank_and_bill_combo_for_receivable_and_payable(self):
         # 1) 销售应收：应收 10800 = 银行转入 4800 + 银承收票 6000（避免与默认 10000 合同款重额）

@@ -9,7 +9,7 @@ from django.utils import timezone
 from apps.core.api import Conflict
 from apps.core.permissions import PURCHASE_ROLES
 
-from ...models import AutoRule, InboxFile, InboxFolder, Partner, SupplierStatement
+from ...models import AutoRecord, AutoRule, InboxFile, InboxFolder, Partner, SupplierStatement
 from .. import inbox, mailroom, monthly, statement_reading
 from .base import Rule, child_key, note, reason_of, recorded, sweep
 from .post import letter, working_hours
@@ -106,22 +106,27 @@ def run(setting):
     # 同一 PO 有更晚的来件，不能拿旧版登记或把过时的差异发出去。
     keys, seen = [], {}
     work = []
+    completed = set(AutoRecord.objects.filter(rule=setting.name, done=True).values_list('key', flat=True))
     for file in files:
         data = file.summary
         group = (data['supplier'], data['month'])
         selected = {pk for ids in data.get('batches', {}).values() for pk in ids}
         covered = seen.setdefault(group, set())
         overlap = bool(covered & selected)
+        fully_covered = selected <= covered
         covered.update(selected)
-        if not overlap and (data.get('matched') or data.get('differences')):
-            work.append(file)
-    for file in reversed(work):
+        if data.get('matched') or data.get('differences'):
+            key = f'batch:{file.pk}' if data.get('matched') else f'diff:{file.pk}'
+            legacy = f'statement:{group[0]}:{group[1]}' + (':custom' if data.get('kind') == 'custom' else '')
+            if key in completed or (not selected and legacy in completed):
+                continue
+            if overlap and fully_covered:
+                continue
+            work.append((file, key, overlap))
+    for file, key, overlap in reversed(work):
         data = file.summary
         matched = data.get('matched')
-        key = f'batch:{file.pk}' if matched else f'diff:{file.pk}'
         before = recorded(setting.name, key)
-        if before and before.done:
-            continue
         supplier = Partner.objects.filter(pk=data['supplier'], kind__in=['supplier', 'both'], is_active=True).first()
         month = data['month']
         if supplier is None or not month:
@@ -133,6 +138,8 @@ def run(setting):
         count = sum(map(len, data.get('batches', {}).values()))
         title = f'{supplier.name} {month} 对账 · {count} 张采购单' if count else f'{supplier.name} {month} 旧对账单'
         try:
+            if overlap:
+                raise Conflict('部分采购单有更新的来件，请核对未覆盖的分单')
             if matched:
                 result = _check(setting, file, supplier, month)
             else:

@@ -17,7 +17,7 @@ from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from apps.core.permissions import FINANCE, has_role, projects_for
+from apps.core.permissions import FINANCE, has_role, projects_for, require_role
 
 from ...models import (
     AcceptanceBill,
@@ -28,10 +28,11 @@ from ...models import (
     Reconciliation,
     StockMove,
 )
-from .. import bank_suggest, bill_suggest, bills, cashflow_forecast, monthly
+from .. import bank_suggest, bill_suggest, bills, cashflow_forecast, monthly, smart_reconcile
 from ..banking import with_remaining
 from ..common import RECEIPT_CREDIT_KINDS, ZERO
 from ..payment_terms import due_amount, schedule, with_balances
+from ..purchase_contract import fingerprint
 from ..reconciliation import difference
 from .base import Agent, Suggestion
 
@@ -318,6 +319,44 @@ def book_bill(actor, key, payload):
     }
 
 
+def _joint_history():
+    """自动核对混合收付。财务看到每一笔来源和去向，整组一次确认。"""
+    proposals = []
+    used = set()
+    for combo in smart_reconcile.combo_candidates()['ready']:
+        used.update(item['id'] for item in combo['sources'] if item['kind'] == 'bank')
+        direction = '到账' if combo['direction'] == 'in' else '已付'
+        proposals.append(
+            Suggestion(
+                kind='joint_history',
+                key=combo['key'],
+                title=f'{combo["partner_name"]} · {direction} ¥{combo["total"]} 待联合核销',
+                reason=f'{combo["basis"]}。请核对下列来源和去向，确认后整组核销。',
+                facts=tuple(
+                    [(f'来源 {n}', item['label']) for n, item in enumerate(combo['sources'], 1)]
+                    + [
+                        (f'去向 {n}', f'{item["label"]} · ¥{item["amount"]}')
+                        for n, item in enumerate(combo['targets'], 1)
+                    ]
+                ),
+                link='/finance?section=bank',
+                payload={'key': combo['key'], 'plan': fingerprint(combo)},
+            )
+        )
+    return proposals, used
+
+
+def book_joint(actor, key, payload):
+    require_role(actor, FINANCE)
+    combo = next(
+        (group for group in smart_reconcile.combo_candidates()['ready'] if group['key'] == payload.get('key')), None
+    )
+    if not combo or fingerprint(combo) != payload.get('plan'):
+        raise ValidationError('联合核销的来源或对应款项已变动，请重新核对。')
+    result = smart_reconcile._execute_combo(actor, key, combo, '财务助手联合核销：' + combo['basis'][:450])
+    return {**result, 'detail': f'已核销 {combo["partner_name"]} 的流水及票据合计 ¥{combo["total"]}。'}
+
+
 def _unclaimed_bank(today, settled=()):
     cutoff = today - timedelta(days=UNCLAIMED_DAYS)
     groups = defaultdict(list)
@@ -519,15 +558,17 @@ def collect(user, today, desk=None):
     approvals = monthly.confirmed_batch(suppliers, current=facts if today == timezone.localdate() else None)
     settled = _settled_bank(today)
     settled_bills = _settled_bills(today)
+    joint, combined_ids = _joint_history()
     settled_ids = [
         bank_id for row in settled for bank_id in (row.payload['bank'], row.payload.get('counterpart')) if bank_id
     ]
     return [
         *settled,
         *settled_bills,
+        *joint,
         *_overdue_receivables(user, today, projects),
         *_payables(user, today, projects),
-        *_unclaimed_bank(today, settled_ids),
+        *_unclaimed_bank(today, set(settled_ids) | combined_ids),
         *_missing_invoices(today, projects, facts_now=facts, approvals=approvals, pending=pending),
         *_unlinked(user, waiting, approvals),
         *_differences(user, today, projects),
@@ -537,11 +578,12 @@ def collect(user, today, desk=None):
 AGENT = Agent(
     name='finance',
     label='财务助手',
-    about='直接办：银行流水与承兑汇票中只有一种对法的确定记录自动入账（含收付款认领/核销、内部互转、工资代发与代缴、公司费用、银行手续费与结息）。留给人：新的付款和催款、存在疑点或对不准的流水、缺发票、对账差异。',
+    about='直接办：银行流水与承兑汇票中只有一种对法的确定记录自动入账（含收付款认领/核销、内部互转、工资代发与代缴、公司费用、银行手续费与结息）。流水与承兑合付的自动核对整组，由财务一次确认。留给人：新的付款和催款、存在疑点或对不准的流水、缺发票、对账差异。',
     roles=('finance',),
     kinds={
         'bank_history': '流水入账',
         'bill_history': '票据核销',
+        'joint_history': '流水与票据联合核销',
         'overdue_receivable': '逾期应收',
         'cash_gap': '资金缺口',
         'payable_due': '到期应付',
@@ -551,5 +593,6 @@ AGENT = Agent(
         'reconciliation_diff': '对账差异',
     },
     collect=collect,
-    apply={'bank_history': book, 'bill_history': book_bill},
+    apply={'bank_history': book, 'bill_history': book_bill, 'joint_history': book_joint},
+    manual_apply=frozenset({'joint_history'}),
 )
