@@ -231,6 +231,21 @@ class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
             }
         )
 
+    def test_historical_unlinked_invoice_stops_chase_without_reposting(self):
+        inv = self.invoice()
+        Invoice.objects.filter(pk=inv.pk).update(
+            created_at=AutoRule.objects.get(name='invoice').since - timedelta(days=2)
+        )
+        self.later(35)
+        preview = self.get('admin', 'auto-rules/', {'preview': 'invoice'})['results']
+        self.assertIn('暂缓催票', preview[0]['reason'])
+        for _ in range(2):
+            self.assertFalse(self.chase())
+        self.assertEqual(AutoRecord.objects.filter(rule='invoice', done=False).count(), 1)
+        inv.refresh_from_db()
+        self.assertIsNone(inv.purchase_id)
+        self.assertEqual(Invoice.objects.count(), 1)
+
     def test_registered_invoice_is_linked_when_only_one_order_fits(self):
         invoice = self.invoice(note=self.order_.code)
         self.run_rules()

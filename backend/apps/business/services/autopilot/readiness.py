@@ -51,7 +51,11 @@ def gaps():
         if not setting.owner or not setting.owner.is_active or not has_role(setting.owner, set(agent.roles)):
             lack(f'{agent.label}负责人不可用', '请检查在职账号和对应岗位，再核对助手分工', '/settings?section=users')
         elif has_role(setting.owner, ADMIN):
-            lack(f'{agent.label}负责人兼任管理员', '请核实是否确有需要，建议分开管理账号和业务账号', '/settings?section=users')
+            lack(
+                f'{agent.label}负责人兼任管理员',
+                '请核实是否确有需要，建议分开管理账号和业务账号',
+                '/settings?section=users',
+            )
     bot = wecom_bot.settings_snapshot()
     if not bot['enabled']:
         lack('没有启用企业微信聊天助手', '员工办每件事都要登录系统', company)
@@ -77,7 +81,8 @@ def gaps():
     if any(missing.values()):
         lack(
             f'在用供应商缺邮箱 {missing["email"]} 家、电话 {missing["phone"]} 家、税号 {missing["tax"]} 家',
-            '用原编号批量补齐，启用发信前先预览催票清单。各项可能重叠', '/masterdata?section=partners',
+            '用原编号批量补齐，启用发信前先预览催票清单。各项可能重叠',
+            '/masterdata?section=partners',
         )
     ordered = PurchaseOrder.objects.filter(order_date__gte=today - RECENT).exclude(status='cancelled')
     silent = list(

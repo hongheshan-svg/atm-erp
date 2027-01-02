@@ -52,9 +52,10 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
             self.check()
         rows = priorities.current(user)
         self.assertFalse(priorities.current(self.users['warehouse']))
-        with patch.object(priorities.ai, 'priority_enabled', return_value=True), patch.object(
-            priorities.ai, 'ask', return_value=[{'order': [1]}]
-        ) as ask:
+        with (
+            patch.object(priorities.ai, 'priority_enabled', return_value=True),
+            patch.object(priorities.ai, 'ask', return_value=[{'order': [1]}]) as ask,
+        ):
             cache.delete(priorities._key(user, priorities._input(priorities._groups(rows))))
             priorities._analyze(user, rows)
             self.assertNotIn('绝密供应商', str(ask.call_args.args))
@@ -62,8 +63,9 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
             focus = self.mine()['focus']
             self.assertTrue(focus['ai'])
             self.assertEqual(focus['rows'][0]['documents'], 2)
-            card = items.offer(user, 'agent_priority', 'priority-test', '重点',
-                               payload={'day': timezone.localdate().isoformat()})
+            card = items.offer(
+                user, 'agent_priority', 'priority-test', '重点', payload={'day': timezone.localdate().isoformat()}
+            )
             self.assertIn('1 组（2 条）', briefing.check_priority(user, card, 'check', '', ''))
             self.assertTrue(items.live(card))
             AgentSuggestion.objects.update(members=['11'])
@@ -76,6 +78,28 @@ class AgentFrameworkTests(AgentFixtures, TestCase):
             self.assertFalse(items.live(card))
             with self.assertRaises(PermissionDenied):
                 priorities.current(user)
+
+    def test_automated_priority_runs_once_and_does_not_act_on_failure(self):
+        from django.core.cache import cache
+
+        from apps.business.services.agents import priorities
+
+        self.enable()
+        user = self.users['purchaser']
+        with collecting('purchasing', reminder(urgent=True, holder=user.pk)):
+            self.check()
+        now = timezone.localtime()
+        cache.delete(f'agent:priority-run:{now.date()}:{user.pk}')
+        with (
+            patch.object(priorities.ai, 'priority_enabled', return_value=True),
+            patch.object(priorities.ai, 'status', return_value={'ready': True}),
+            patch.object(priorities.ai, 'ask', side_effect=priorities.ai.AIError('unavailable')) as ask,
+        ):
+            priorities.daily(now)
+            priorities.daily(now)
+            self.assertEqual(ask.call_count, 1)
+            self.assertEqual(ask.call_args.kwargs['actor'], user)
+            self.assertEqual(AgentSuggestion.objects.get().status, 'open')
 
     def test_disabled_by_default_and_only_admin_can_enable(self):
         self.assertFalse(self.mine()['enabled'])

@@ -392,9 +392,14 @@ def priority_ready(user, now):
         return
     if any(row['urgent'] or row['blocked'] for row in _priority_rows(user)):
         items.offer(
-            user, 'agent_priority', key, '岗位助手 · 今日重点',
+            user,
+            'agent_priority',
+            key,
+            '岗位助手 · 今日重点',
             '有紧急或受阻事项。点击查看当前建议，不会办理或入账。',
-            buttons=[['check', '查看重点', 1], ['no', '知道了', 2]], payload={'day': day}, link='/',
+            buttons=[['check', '查看重点', 1], ['no', '知道了', 2]],
+            payload={'day': day},
+            link='/',
         )
 
 

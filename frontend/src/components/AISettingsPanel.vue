@@ -226,7 +226,7 @@ onMounted(() => { void load(); void loadUsage() })
         <SettingRow title="PDF、照片、Word 和 OFD" note="整页发送，客户名称、银行账号、金额都会传到所选的服务商" help="包括送货单、报销票据和签署的合同；考勤、个税文件还包括员工姓名和收入，不会遮盖。带文字的 PDF、Word 和 OFD 用原文核对数字；扫描件和照片没有原文可核对，不会自动入账，要等人确认。Word 和 OFD 只发文字，不发图片。关掉时表格识别照常可用。">
           <input v-model="form.documents" class="switch" type="checkbox" role="switch" aria-label="允许发送 PDF 和照片" :disabled="!!busy" />
         </SettingRow>
-        <SettingRow title="主动风险研判" note="工作日巡查后，按本人待办推荐优先处理项" help="每人每天最多请求一次主模型，只发岗位风险类别、分组和数量、紧急及受阻标记。可能产生模型费用。结果在工作台和已接通的企业微信展示，不能自动授权、发信或入账。">
+        <SettingRow title="主动风险研判" note="工作日巡查后，按本人待办推荐优先处理项" help="每人每天最多请求一次主模型，只发岗位风险类别、分组和数量、紧急、受阻和重复风险标记。可能产生模型费用。结果在工作台和已接通的企业微信展示，不能自动授权、发信或入账。">
           <input v-model="form.agent_priority" class="switch" type="checkbox" role="switch" aria-label="启用主动风险研判" :disabled="!!busy" />
         </SettingRow>
         <SettingRow title="润色周报" note="会发送项目名称、客户名称和金额" help="不开也能生成和复制周报。打开后，点“AI 润色”时名称先换成代号再发送，金额和日期照原样发送。">

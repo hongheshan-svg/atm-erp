@@ -36,7 +36,19 @@ GUIDES = {
     'bank_history': '核对账号、余额和历史认领，勿重复登记',
     'bill_history': '核对票号和原核销记录',
     'overdue_tasks': '确认卡住的任务和负责人，更新后续排期',
-    'shortage': '先核库存、在途采购和需求日期，避免重复下单',
+    'order_shortage': '先核库存、在途采购和需求日期，避免重复下单',
+    'chase': '先核对到货登记、供应商回复和最新交期',
+    'assembly_shortage': '对照缺料和装配计划，先核在途物料',
+    'milestone_risk': '检查前置任务和负责人，再调整排期',
+    'cash_gap': '按到期日复核可用资金与收支计划',
+    'overdue_receivable': '先核实未认领的回款，再联系客户',
+    'pending_acceptance': '核对发货记录和待验收事项',
+}
+
+
+SIGNALS = {
+    ('payable_due', 'payment_evidence'): ('同额支出未核销', '有同额支出未核销，请先查银行回单和历史付款，勿重复付款'),
+    ('missing_invoice', 'pending_invoice'): ('缺票供应商已有未关联票', '先确认同一供应商的未关联进项票，暂缓催票'),
 }
 
 
@@ -47,25 +59,42 @@ def _groups(rows):
         if row.kind not in agent.kinds:
             continue
         label = f'{agent.label} · {agent.kinds[row.kind]}'
-        group = groups.setdefault(label, {
-            'label': label, 'groups': 0, 'documents': 0, 'urgent': 0, 'blocked': 0,
-            'reason': GUIDES.get(row.kind, '打开原单核对当前进度和责任人'), 'link': row.link,
-        })
+        group = groups.setdefault(
+            label,
+            {
+                'label': label,
+                'groups': 0,
+                'documents': 0,
+                'urgent': 0,
+                'blocked': 0,
+                'signal': '',
+                'reason': GUIDES.get(row.kind, '打开原单核对当前进度和责任人'),
+                'link': row.link,
+            },
+        )
         group['groups'] += 1
         group['documents'] += len(set(row.members or [])) or 1
         group['urgent'] += int(row.urgent)
+        if signal := SIGNALS.get((row.kind, (row.payload or {}).get('risk'))):
+            group['signal'], group['reason'] = signal
+            group['link'] = row.link
         if row.result.get('blocked'):
             group['blocked'] += 1
             group['reason'] = '查看受阻原因，核对是否已办成再处理'
             group['link'] = row.link
-    return sorted(groups.values(), key=lambda g: (-g['urgent'], -g['blocked'], -g['documents'], g['label']))
+    return sorted(
+        groups.values(), key=lambda g: (not g['signal'], -g['urgent'], -g['blocked'], -g['documents'], g['label'])
+    )
 
 
 def _input(groups):
-    return json.dumps([
-        {'index': i, **{k: row[k] for k in ('label', 'groups', 'documents', 'urgent', 'blocked')}}
-        for i, row in enumerate(groups, 1)
-    ], ensure_ascii=False)
+    return json.dumps(
+        [
+            {'index': i, **{k: row[k] for k in ('label', 'groups', 'documents', 'urgent', 'blocked', 'signal')}}
+            for i, row in enumerate(groups, 1)
+        ],
+        ensure_ascii=False,
+    )
 
 
 def _key(user, text):
@@ -75,7 +104,9 @@ def _key(user, text):
 def summary(user, rows):
     groups = _groups(rows)
     order = cache.get(_key(user, _input(groups))) if groups and ai.priority_enabled() else None
-    indexes = dict.fromkeys([*(order or []), *range(1, len(groups) + 1)])
+    # 模型不可压下重复付款与重复催票信号，即使返回的是有效序号。
+    protected = [i for i, group in enumerate(groups, 1) if group['signal']]
+    indexes = dict.fromkeys([*protected, *(order or []), *range(1, len(groups) + 1)])
     return {'ai': bool(order), 'rows': [groups[i - 1] for i in list(indexes)[:3]]}
 
 
@@ -99,7 +130,8 @@ def _analyze(user, rows):
     result = ai.ask(PROMPT, [text], SCHEMA, actor=current_reader(user), purpose='agent-priority', timeout=12)[0]
     order = result.get('order') if isinstance(result, dict) else None
     if not (
-        isinstance(order, list) and 1 <= len(order) <= 3
+        isinstance(order, list)
+        and 1 <= len(order) <= 3
         and all(type(i) is int and 1 <= i <= len(groups) for i in order)
         and len(set(order)) == len(order)
     ):
@@ -117,9 +149,11 @@ def daily(now):
     active = set(AgentSuggestion.objects.filter(agent__in=checked, status='open').values_list('agent', flat=True))
     if not active:
         return
-    called = set(AuditLog.objects.filter(
-        operation='ai.ask', resource='ai:agent-priority', created_at__date=day
-    ).values_list('actor_id', flat=True))
+    called = set(
+        AuditLog.objects.filter(operation='ai.ask', resource='ai:agent-priority', created_at__date=day).values_list(
+            'actor_id', flat=True
+        )
+    )
     remaining = 2
     for user in staff():
         if user.pk in called or not any(eligible(user, AGENTS[k]) for k in active if k in AGENTS):

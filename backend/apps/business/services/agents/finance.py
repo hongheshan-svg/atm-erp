@@ -146,6 +146,7 @@ def _payables(user, today, projects):
                 facts=_more(facts, len(items)),
                 link='/finance?section=entries',
                 urgent=bool(suspects) or first < today,
+                payload={'risk': 'payment_evidence'} if suspects else {},
                 members=tuple(f'{entry.pk}:{day}' for entry, day, _ in items),
             )
         )
@@ -256,7 +257,9 @@ def _settled_bills(today):
                 facts=(('票据号', bill.bill_no), ('种类', bill.get_bill_type_display())),
                 link='/finance?section=bills',
                 payload={
-                    'bill': bill.pk, 'action': found['action'], 'label': found['label'],
+                    'bill': bill.pk,
+                    'action': found['action'],
+                    'label': found['label'],
                     'plan': _plan_id(found, bill.net_remaining),
                 },
             )
@@ -281,7 +284,8 @@ def book(actor, key, payload):
     ):
         raise ValidationError('互转对方流水需要重新核对。')
     if not (
-        found and found['sure']
+        found
+        and found['sure']
         and (found['action'], found['label']) == (payload['action'], payload['label'])
         and payload.get('plan') == _plan_id(found, bank.net_remaining)
     ):
@@ -301,7 +305,8 @@ def book_bill(actor, key, payload):
         raise ValidationError('这张票据需要人工核对。')
     found = bill_suggest.suggest(bill)
     if not (
-        found and found['sure']
+        found
+        and found['sure']
         and (found['action'], found['label']) == (payload['action'], payload['label'])
         and payload.get('plan') == _plan_id(found, bill.net_remaining)
     ):
@@ -352,7 +357,7 @@ def _unclaimed_bank(today, settled=()):
     return rows
 
 
-def _missing_invoices(today, projects, *, facts_now=None, approvals=None):
+def _missing_invoices(today, projects, *, facts_now=None, approvals=None, pending=()):
     """收货超过 30 天仍没收到发票；发票先抵最早的收货。"""
     if facts_now is None:
         facts_now = monthly.purchase_facts(f'{today:%Y-%m}')
@@ -411,18 +416,22 @@ def _missing_invoices(today, projects, *, facts_now=None, approvals=None):
                 '麻烦尽快开具并寄给我们。如果已经寄出，请告知发票号码。谢谢！',
             ]
         )
+        needs_review = supplier.pk in pending
         facts = [('未收发票合计', _money(total))]
         facts += [(f'{order.code}（{day} 收货）', _money(amount)) for day, order, amount in items[:FACT_ROWS]]
         rows.append(
             Suggestion(
                 kind='missing_invoice',
                 key=f'supplier:{supplier.pk}',
-                title=f'{supplier.name} 的发票还没收到',
-                reason=f'收货超过 {INVOICE_WAIT_DAYS} 天未开票，最早 {first} 收货。',
+                title=f'{supplier.name} 的发票待核对' if needs_review else f'{supplier.name} 的发票还没收到',
+                reason='存在已登记但未关联的进项票，请先核对原单，暂缓催票。'
+                if needs_review
+                else f'收货超过 {INVOICE_WAIT_DAYS} 天未开票，最早 {first} 收货。',
                 facts=_more(facts, len(items)),
                 link='/finance?section=invoices',
-                message=message,
-                urgent=(today - first).days >= 60,
+                message='' if needs_review else message,
+                urgent=needs_review or (today - first).days >= 60,
+                payload={'risk': 'pending_invoice'} if needs_review else {},
                 members=tuple(str(order.pk) for _, order, _ in items),
             )
         )
@@ -505,7 +514,8 @@ def collect(user, today, desk=None):
     waiting = invoices.waiting_rows()
     facts = monthly.purchase_facts(f'{today:%Y-%m}')
     suppliers = {row['supplier'] for row in facts.values() if row['uninvoiced'] > ZERO}
-    suppliers.update(row.partner_id for row in waiting if row.direction == 'input')
+    pending = {row.partner_id for row in waiting if row.direction == 'input'}
+    suppliers.update(pending)
     approvals = monthly.confirmed_batch(suppliers, current=facts if today == timezone.localdate() else None)
     settled = _settled_bank(today)
     settled_bills = _settled_bills(today)
@@ -518,7 +528,7 @@ def collect(user, today, desk=None):
         *_overdue_receivables(user, today, projects),
         *_payables(user, today, projects),
         *_unclaimed_bank(today, settled_ids),
-        *_missing_invoices(today, projects, facts_now=facts, approvals=approvals),
+        *_missing_invoices(today, projects, facts_now=facts, approvals=approvals, pending=pending),
         *_unlinked(user, waiting, approvals),
         *_differences(user, today, projects),
     ]

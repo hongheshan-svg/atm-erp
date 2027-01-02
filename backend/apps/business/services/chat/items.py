@@ -26,7 +26,15 @@ REASON_WAIT = timedelta(minutes=30)
 KEEP = timedelta(days=7)
 SHORT = 200  # 卡片里放得下的字数；更长的另发一条正文
 OPEN = ChatItem.Status.OPEN
-INFO = ('news', 'report', 'slip', 'reminder', 'project_risk', 'cash_risk', 'agent_priority')  # 只是告诉一声，不算等人办的事
+INFO = (
+    'news',
+    'report',
+    'slip',
+    'reminder',
+    'project_risk',
+    'cash_risk',
+    'agent_priority',
+)  # 只是告诉一声，不算等人办的事
 
 
 @dataclass(frozen=True)
@@ -321,7 +329,7 @@ def _paragraphs(raw):
         parts = []
         start = 0
         for match in _PROTECTED.finditer(line):
-            parts.extend((_FIELD_BREAK.sub('\n', line[start:match.start()]), match.group()))
+            parts.extend((_FIELD_BREAK.sub('\n', line[start : match.start()]), match.group()))
             start = match.end()
         parts.append(_FIELD_BREAK.sub('\n', line[start:]))
         for part in ''.join(parts).splitlines():
@@ -361,9 +369,14 @@ def format_wecom_markdown(text, *, title=''):
                 out.append('')
             continue
         idx, raw_line, stripped = entry
-        if out and out[-1] and (
-            out[-1].startswith('### ') or _is_alert_line(stripped)
-            or re.match(r'^(?:\d+[.、]\s*|建议|下一步|处理办法|风险|请先核对)', stripped)
+        if (
+            out
+            and out[-1]
+            and (
+                out[-1].startswith('### ')
+                or _is_alert_line(stripped)
+                or re.match(r'^(?:\d+[.、]\s*|建议|下一步|处理办法|风险|请先核对)', stripped)
+            )
         ):
             out.append('')
         if not title and idx == 0 and stripped.startswith('**'):

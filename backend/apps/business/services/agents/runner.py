@@ -398,8 +398,10 @@ def review(user):
                 documents[item.kind] += len(set(item.members)) or 1
         summary = '、'.join(
             f'{label} {counts[kind]} 组（{documents[kind]} 条）'
-            if documents[kind] > counts[kind] else f'{label} {counts[kind]} 项'
-            for kind, label in agent.kinds.items() if counts[kind]
+            if documents[kind] > counts[kind]
+            else f'{label} {counts[kind]} 项'
+            for kind, label in agent.kinds.items()
+            if counts[kind]
         )
         checks.append({'label': agent.label, 'summary': summary or '本次未发现待跟进事项'})
     if has_role(user, inbox.ROLES):

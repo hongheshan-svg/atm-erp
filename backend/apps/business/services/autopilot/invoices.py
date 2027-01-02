@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from apps.core.permissions import FINANCE
 
-from ...models import Invoice, Partner, PurchaseOrder, StockMove
+from ...models import PurchaseOrder, StockMove
 from .. import invoices, monthly
 from ..common import ZERO
 from .base import Option, Rule, child_key, note, options_of, reason_of, sweep
@@ -19,9 +19,9 @@ LISTED = 30
 
 def _link(setting):
     fresh = set(
-        Invoice.objects.filter(direction='input', created_at__gte=setting.since, void_reason='').values_list(
-            'pk', flat=True
-        )
+        invoices.waiting_invoices()
+        .filter(direction='input', created_at__gte=setting.since)
+        .values_list('pk', flat=True)
     )
     if not fresh:
         return
@@ -59,9 +59,10 @@ def _owed(setting, days):
     }
     result = {}
     # 月结的先对账确认金额，再请供应商开票；没对账的不催。
-    for supplier in sorted({order.supplier_id for order in orders.values() if order.monthly_settled}):
+    by_supplier = monthly.confirmed_batch({order.supplier_id for order in orders.values() if order.monthly_settled})
+    for supplier in sorted(by_supplier):
         confirmed = {}
-        for _, shares in monthly.confirmed_uninvoiced(supplier):
+        for _, shares in by_supplier[supplier]:
             for pk, amount in shares.items():
                 confirmed[pk] = confirmed.get(pk, ZERO) + amount
         rows = [
@@ -96,13 +97,20 @@ def _owed(setting, days):
 
 def _recipients(setting, days):
     year, week, _ = timezone.localdate().isocalendar()
-    for supplier_id, rows in _owed(setting, days).items():
-        supplier = Partner.objects.get(pk=supplier_id)
+    owed = _owed(setting, days)
+    pending = set(
+        invoices.waiting_invoices().filter(direction='input', partner_id__in=owed).values_list('partner_id', flat=True)
+    )
+    for supplier_id, rows in owed.items():
+        supplier = rows[0][0].supplier
         if supplier.invoice_type == 'none' or not supplier.is_active:
             continue
         total = sum((row[1] for row in rows), ZERO)
         key = f'chase:{supplier_id}:{year}-{week:02d}'
-        yield key, supplier, rows, total
+        yield key, supplier, rows, total, supplier_id in pending
+
+
+CHECK_INVOICE = '该供应商有已登记但未关联的发票，暂缓催票。请先到发票台账核对原单，避免重复开票。'
 
 
 def preview(setting):
@@ -110,12 +118,14 @@ def preview(setting):
     from .post import UNSURE, delivery_problem
 
     result = []
-    for key, partner, rows, total in _recipients(setting, options_of(setting, RULE)['days']):
+    for key, partner, rows, total, pending in _recipients(setting, options_of(setting, RULE)['days']):
         before = recorded(setting.name, key)
         if before and before.done:
             reason = '本周已经处理，不重复发送'
         elif before and 'sending' in before.data:
             reason = UNSURE
+        elif pending:
+            reason = CHECK_INVOICE
         else:
             reason = delivery_problem(setting, key, partner) or '待工作时段再次核验'
         result.append(
@@ -131,7 +141,25 @@ def preview(setting):
 
 
 def _chase(setting, days):
-    for key, supplier, rows, total in _recipients(setting, days):
+    from .base import recorded
+
+    for key, supplier, rows, total, pending in _recipients(setting, days):
+        if pending:
+            before = recorded(setting.name, key)
+            if before and (before.done or 'sending' in before.data):
+                yield key
+                continue
+            review_key = f'invoice-review:{supplier.pk}'
+            yield review_key
+            note(
+                setting,
+                review_key,
+                f'{supplier.name} 催票前核对',
+                CHECK_INVOICE,
+                done=False,
+                link='/finance?section=invoices',
+            )
+            continue
         yield key
         body = '\n'.join(
             [
@@ -166,7 +194,7 @@ RULE = Rule(
     name='invoice',
     label='催发票和自动关联',
     brief='对账后请供应商按确认的金额开票，每周催一次；收到的票自动对上采购单',
-    about='只管启用以后收的货。账期是月结的，采购完成对账后请供应商按确认的金额开票；其他的过了下面的天数还没收到发票才催。每周一封邮件，60 天内最多 4 封，之后转给人。已登记的进项发票，按已对账未开票的金额、备注单号自动分到采购单；超过对账金额的留给人。对方发来的电子发票由“来信附件自动进目录”放进发票目录登记。档案里写“无需开票”的不催。',
+    about='只管启用以后收的货。账期是月结的，采购完成对账后请供应商按确认的金额开票；其他的过了下面的天数还没收到发票才催。每周一封邮件，60 天内最多 4 封，之后转给人。已登记的进项发票，按已对账未开票的金额、备注单号自动分到采购单；超过对账金额的留给人。对方发来的电子发票由“来信附件自动进目录”放进发票目录登记。档案里写“无需开票”的不催。有未关联进项发票的供应商先核对再催票。',
     actor_label='以谁的名义催票',
     roles=frozenset(FINANCE),
     run=run,

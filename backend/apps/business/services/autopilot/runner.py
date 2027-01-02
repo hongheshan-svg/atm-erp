@@ -93,7 +93,10 @@ def _record(row):
 
 def _own(rows, user):
     """以本人名义办的，和指明要本人处理的（如项目经理）。"""
-    return rows.filter(Q(actor=user) | Q(data__people__contains=[user.pk]))
+    if not user.is_active:
+        return rows.none()
+    allowed = [rule.name for rule in RULES.values() if has_role(user, rule.roles)]
+    return rows.filter(rule__in=allowed).filter(Q(actor=user) | Q(data__people__contains=[user.pk]))
 
 
 def apply_record(actor, key, pk):
@@ -239,7 +242,8 @@ def _activity(user):
             'scans': runs.filter(error='').count(),
             'failures': runs.exclude(error='').count(),
             'recognized': files.filter(
-                Q(pk__in=InboxEntry.objects.values('file')) | Q(summary__rows__gt=0)
+                Q(pk__in=InboxEntry.objects.values('file'))
+                | Q(summary__rows__gt=0)
                 | Q(summary__recognized__isnull=False) & ~Q(summary__recognized=None)
             ).count(),
             'rejected': files.filter(status='rejected').count(),
