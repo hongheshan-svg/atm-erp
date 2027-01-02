@@ -1277,7 +1277,7 @@ def check(actor, key, data):
                 statement.reviewed_at = timezone.now()
                 statement.review_note = '发起人具备复核权限，自动通过'
             save(statement, user)
-        linked = link_waiting(user, supplier) if approved else 0
+        linked = link_waiting(user, supplier, month, chosen if chosen is not None else facts.keys()) if approved else 0
         after = purchase_facts(month, supplier, kind) if linked else facts
         left = sum((r['uninvoiced'] for pk, r in after.items() if chosen is None or pk in chosen), ZERO)
         done = audit(
@@ -1378,7 +1378,9 @@ def review(actor, key, data):
         save(statement, user)
         from .invoices import link_waiting
 
-        linked = link_waiting(user, supplier) if stage_done else 0
+        linked = (
+            link_waiting(user, supplier, month, chosen if chosen is not None else facts.keys()) if stage_done else 0
+        )
         after = purchase_facts(month, supplier, statement.kind or kind) if linked else facts
         left = sum((r['uninvoiced'] for pk, r in after.items() if chosen is None or pk in chosen), ZERO)
         done = audit(

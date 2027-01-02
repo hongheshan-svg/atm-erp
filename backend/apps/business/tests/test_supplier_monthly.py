@@ -10,7 +10,7 @@ from django.test import TestCase
 from django.utils import timezone
 from openpyxl import load_workbook
 
-from apps.business.models import Partner, Payment, Reconciliation, StockMove, SupplierStatement
+from apps.business.models import Invoice, Partner, Payment, Reconciliation, StockMove, SupplierStatement
 from apps.business.services import monthly
 from apps.core.models import AuditLog
 
@@ -166,6 +166,53 @@ class SupplierMonthlyOverviewTests(BusinessFixtures, TestCase):
         result = self.check()
         self.assertEqual((result['linked'], result['to_invoice']), (2, '0.00'))
         self.assertEqual(self.shares(first, second), [200, 300])
+
+    def test_foreign_po_never_matches_by_equal_amount_even_after_review(self):
+        purchase = self.received()
+        self.bill('500.00', 'WRONG1', note='PO-99999999')
+        self.check()
+        self.bill('200.00', 'WRONG2', note=f'{purchase.code}、PO-99999999')
+        self.assertEqual(self.shares(purchase), [0])
+        report = self.get('finance', 'invoices/match/')
+        self.assertFalse(report['results'])
+        self.assertTrue(all('单号' in row['reason'] for row in report['unmatched']))
+
+    def test_review_may_only_link_waiting_invoices_for_its_selected_orders(self):
+        first, other = self.received(), self.received(self.active_project(), '3')
+        for purchase, amount in [(first, 200), (other, 300)]:
+            Invoice.objects.create(
+                direction='input',
+                invoice_number=f'WAIT-{purchase.pk}',
+                partner=self.supplier,
+                invoice_date=timezone.localdate(),
+                amount=amount,
+                note=purchase.code,
+            )
+        params = {'supplier': self.supplier.pk, 'month': self.month}
+        report = self.get('purchaser', PATH, params)
+        sent = self.post(
+            'purchaser',
+            PATH + 'check/',
+            {**params, 'purchases': [first.pk], 'expected_snapshot': report['snapshot_hash']},
+        )
+        result = self.post('purchase_manager', PATH + 'review/', {**params, 'review_token': sent['review_token']})
+        self.assertEqual(result['linked'], 1)
+        self.assertEqual(self.shares(first, other), [200, 0])
+        self.assertEqual(Invoice.objects.count(), 2)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_equal_months_with_different_pos_need_a_reference(self):
+        old = self.received()
+        last = str(timezone.localdate().replace(day=1) - timedelta(days=1))[:7]
+        with connection.cursor() as cursor:
+            cursor.execute(f'UPDATE {StockMove._meta.db_table} SET received_date = %s', [f'{last}-15'])
+        new = self.received(self.active_project())
+        self.check(self.get('purchaser', PATH, {'month': last})['rows'][0], month=last)
+        self.check()
+        self.bill('200.00')
+        self.assertEqual(self.shares(old, new), [0, 0])
+        self.bill('200.00', 'EXPLICIT', note=new.code)
+        self.assertEqual(self.shares(old, new), [0, 200])
 
     def test_each_month_is_matched_by_its_own_amount(self):
         old = self.received()

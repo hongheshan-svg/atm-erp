@@ -224,6 +224,10 @@ def analyze(actor, data=None):
             )
             continue
 
+        if matcher.blocked:
+            unmatched.append({**base, 'reason': matcher.blocked, 'state': 'review'})
+            continue
+
         # 2. 无在办采购单的进项票：检查已学习费用供应商或水电物业关键词
         cands = (
             sales_by_partner.get(inv.partner_id, [])
@@ -530,6 +534,32 @@ def apply(actor, key, data):
                 selected
             ):
                 raise Conflict('有发票已入账、已关联或已作废，请刷新复核。')
+            # AI 分析和点确认之间，备注、订单或对账状态都可能发生变化。
+            matcher = Matcher()
+            matcher.prepare_inputs({inv.partner_id for inv in locked if inv.direction == 'input'})
+            chosen = {row['invoice']: row for row in link_rows}
+            for inv in locked:
+                if inv.direction != 'input':
+                    continue
+                hit = matcher.suggest(
+                    inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)
+                )
+                if matcher.blocked:
+                    raise Conflict(matcher.blocked)
+                if hit:
+                    plan = chosen.get(inv.pk, {})
+                    if hit.get('allocations'):
+                        expected = {part['purchase']: Decimal(part['amount']) for part in hit['allocations']}
+                        try:
+                            submitted = {
+                                part['purchase']: Decimal(str(part['amount'])) for part in plan.get('allocations', [])
+                            }
+                        except (ArithmeticError, TypeError, ValueError):
+                            raise ValidationError('分摊金额或目标无效。') from None
+                        if submitted != expected:
+                            raise Conflict('发票分摊依据已变化，请重新分析。')
+                    elif plan.get('purchase') != hit['target']:
+                        raise Conflict('发票关联依据已变化，请重新分析。')
             if link_rows:
                 sub_key = hashlib.sha256(f'{key}:links'.encode()).hexdigest()
                 res = invoices.link_invoices(

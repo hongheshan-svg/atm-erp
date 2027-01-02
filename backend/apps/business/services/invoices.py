@@ -829,31 +829,51 @@ def _unlinked_input():
     return waiting_invoices().filter(direction=Invoice.Direction.INPUT).select_related('partner', 'project', 'document')
 
 
-def _auto_link(user, inv, matcher):
+def _auto_link(user, inv, matcher, *, limits=None):
     """对得上就关联采购单，返回依据；对不上或不合规则的留给人，不影响登记和对账本身。"""
     found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
     if not found:
         return ''
     parts = found.get('allocations')
     row = {'allocations': parts} if parts else {'purchase': found['target']}
+    amounts = {part['purchase']: Decimal(part['amount']) for part in parts} if parts else {found['target']: inv.amount}
+    if limits is not None and any(value > limits.get(pk, ZERO) for pk, value in amounts.items()):
+        # 建议已占用本轮候选余额。超出本批复核范围时整票跳过，不拆成另一张建议。
+        matcher.cache.clear()
+        return ''
     before = inv.purchase, inv.entry, inv.project
     try:
         with transaction.atomic():
             _link(user, inv, {'invoice': inv.pk, **row}, automatic=found['basis'])
     except (Conflict, ValidationError):
         inv.purchase, inv.entry, inv.project = before
+        matcher.cache.clear()
         return ''
+    if limits is not None:
+        for pk, value in amounts.items():
+            limits[pk] -= value
     return f'{found["target_code"]}（{found["basis"]}）'
 
 
-def link_waiting(user, supplier):
+def link_waiting(user, supplier, month, purchases):
     """采购完成对账后，把这家供应商先到的、还没关联的发票挂到采购单；返回关联的张数。调用前须已锁定相关项目。"""
-    matcher = Matcher()
+    from .monthly import confirmed_uninvoiced
+
     rows = _unlinked_input().filter(partner_id=supplier).select_for_update(of=('self',))
-    return sum(bool(_auto_link(user, inv, matcher)) for inv in rows.order_by('invoice_date', 'pk'))
+    if not rows.exists():
+        return 0
+    approved = confirmed_uninvoiced(supplier)
+    limits = {
+        pk: value for period, shares in approved if period == month for pk, value in shares.items() if pk in purchases
+    }
+    if not limits:
+        return 0
+    matcher = Matcher()
+    matcher.prepare_inputs({supplier}, {supplier: approved})
+    return sum(bool(_auto_link(user, inv, matcher, limits=limits)) for inv in rows.order_by('invoice_date', 'pk'))
 
 
-def link_invoices(actor, key, data):
+def link_invoices(actor, key, data, *, automatic=None):
     """给已登记的发票补关联或更换销售单 / 采购单，任一张不合规则整批不保存。"""
     fields(data, {'links', 'only_unlinked'})
     links = data.get('links')
@@ -885,7 +905,21 @@ def link_invoices(actor, key, data):
             inv = found.get(pk)
             if inv is None:
                 raise ValidationError({'links': '有发票已不存在，请刷新后重试。'})
-            if data.get('only_unlinked'):
+            if automatic is not None:
+                # 自动规则在预览之后仍可能遇到新 PO、改备注或撤销对账。额度充足不能证明原匹配仍然唯一。
+                fresh = Matcher().suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
+                if (
+                    not fresh
+                    or any(
+                        fresh.get(field) != automatic.get(field)
+                        for field in ('target', 'entry', 'allocations', 'basis')
+                    )
+                    or inv.direction != 'input'
+                    or f'{inv.amount:.2f}' != automatic['amount']
+                    or inv.pk != automatic['invoice']
+                ):
+                    raise Conflict('发票或匹配依据已变化，请重新核对。')
+            if data.get('only_unlinked') or automatic is not None:
                 if inv.entry_id or inv.purchase_id or inv.sale_id or inv.allocations.exists():
                     raise Conflict('发票归属已变化，请刷新后重新核对。')
                 if inv.direction == 'output':
@@ -908,7 +942,7 @@ def link_invoices(actor, key, data):
                         raise ValidationError('分摊金额无效。') from None
                     if not amount.is_finite() or amount <= 0 or amount > limits.get(part['purchase'], ZERO):
                         raise Conflict('候选单据或可开收票额度已变化，请重新核对。')
-            _link(user, inv, row)
+            _link(user, inv, row, **({'automatic': automatic['basis']} if automatic else {}))
         return {'count': len(ids)}
 
     return perform(

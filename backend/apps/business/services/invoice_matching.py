@@ -62,6 +62,7 @@ def _shared(parts, basis):
 class Matcher:
     def __init__(self):
         self.cache = {}
+        self.blocked = ''
 
     def _sales(self, partner):
         sales = list(SalesOrder.objects.filter(customer=partner, status='signed').select_related('project'))
@@ -193,16 +194,65 @@ class Matcher:
         """该单位还没开完（收完）票的单据数；为 0 说明这张发票本来就没有单据可关联。"""
         return sum(_open(order) > 0 for order in self._candidates(direction, partner))
 
+    def _conflict(self, partner, note, amount, project, kind):
+        """先核对明确的单号和项目，再按金额匹配。冲突不能降级成猜测其他单据。"""
+        orders = self._candidates('input', partner)
+        named = set()
+        rest = note
+        for row in orders:
+            for code in (row['code'], row['source_po']):
+                if code and len(code) >= 4 and mentions(note, code):
+                    named.add(row['id'])
+                    rest = re.sub(rf'(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9-])', ' ', rest, flags=re.I)
+        if REFERENCE.search(rest):
+            return '备注里的单号未全部对应，请核对供应商和原 PO。'
+        eligible = {
+            row['id']: row
+            for row in orders
+            if (not project or row['project'] == project) and (not kind or row['kind'] == kind)
+        }
+        if named - eligible.keys() or len({eligible[pk]['kind'] for pk in named}) > 1:
+            return '单号涉及其他项目或采购类别，请人工核对。'
+        if named and amount > sum((max(ZERO, eligible[pk]['remaining']) for pk in named), ZERO):
+            if not any(eligible[pk]['monthly'] for pk in named):
+                return '票面金额超过指定采购单的未收票余额，请核对已关联发票。'
+        exact = set()
+        for _, shares in self._confirmed(partner):
+            parts = tuple(
+                sorted(
+                    (pk, value)
+                    for pk, value in shares.items()
+                    if value > 0 and pk in eligible and (not named or pk in named)
+                )
+            )
+            if parts and sum(value for _, value in parts) == amount:
+                exact.add(parts)
+        if len(exact) > 1:
+            return '多个对账批次金额相同且采购单不同，请核对发票对应的 PO。'
+        if len(named) > 1:
+            if exact:
+                if {pk for pk, _ in next(iter(exact))} != named:
+                    return '票面只对应部分指定采购单，请核对分摊。'
+            elif (
+                any(eligible[pk]['remaining'] <= 0 for pk in named)
+                or sum(eligible[pk]['remaining'] for pk in named) != amount
+            ):
+                return '多张指定采购单的未收票余额与票面不符，请核对分摊。'
+        return ''
+
     def suggest(self, direction, partner, note, amount, project=None, kind=None):
         """这张发票该挂哪里；分到几张采购单时带 allocations。project: 登记时已选的项目，只在这个项目里找。
 
         kind: 标准采购员、非标采购员登记的，只在他那一类里找。
         """
         note = note or ''
+        self.blocked = self._conflict(partner, note, amount, project, kind) if direction == 'input' else ''
+        if self.blocked:
+            return None
         whole = self._from_confirmed(partner, note, amount, project, kind, whole=True) if direction == 'input' else None
         if whole:
             return whole
-        found = self.find(direction, partner, note, amount, kind)
+        found = self.find(direction, partner, note, amount, kind, project=project)
         if found and (not project or found['project'] == project):
             return {
                 'target': found['id'],
@@ -284,6 +334,8 @@ class Matcher:
 
     def why_not(self, partner, amount):
         """进项发票没有自动关联的原因；该供应商没有待收票的采购单时返回空串。"""
+        if self.blocked:
+            return self.blocked
         waiting = [order for order in self._candidates('input', partner) if order['open'] > 0]
         if not waiting:
             return ''
@@ -296,7 +348,7 @@ class Matcher:
             return '标准件、非标件都有没收的票，分不清是哪一类，请点“关联单据”选择'
         return '对不准是哪张采购单，请点“关联单据”选择'
 
-    def find(self, direction, partner, note, amount, kind=None):
+    def find(self, direction, partner, note, amount, kind=None, *, project=None):
         """返回 {'id', 'code', 'name', 'entry', 'entry_title', 'basis'}，不能唯一确定时返回 None。"""
         candidates = self._candidates(direction, partner)
         if direction == 'input' and any(
@@ -304,6 +356,8 @@ class Matcher:
         ):
             # 备注写的是整张外部 PO，不能把票面金额都记在第一个项目上。
             return None
+        if project:
+            candidates = [c for c in candidates if c['project'] == project]
         if kind:
             candidates = [c for c in candidates if c.get('kind') == kind]
         order, basis = self._choose(direction, candidates, note or '', amount)
@@ -345,7 +399,7 @@ class Matcher:
     def _choose(direction, candidates, note, amount):
         named = [c for c in candidates if any(name and len(name) >= 4 and mentions(note, name) for name in c['names'])]
         if len(named) == 1:
-            if named[0].get('monthly') and named[0]['remaining'] < amount:
+            if direction == 'input' and named[0]['remaining'] < amount:
                 return None, ''  # 月结的先对账，金额也不能超过对账确认的。
             return named[0], '备注中写有单号'
         same = [

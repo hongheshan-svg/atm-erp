@@ -2,13 +2,14 @@
 
 from datetime import timedelta
 
+from django.db import transaction
 from django.db.models import Sum
 from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 
 from apps.core.permissions import FINANCE
 
-from ...models import PurchaseOrder, StockMove
+from ...models import AutoRule, PurchaseOrder, StockMove
 from .. import invoices, monthly
 from ..common import ZERO
 from .base import Option, Rule, child_key, note, options_of, reason_of, sweep
@@ -33,11 +34,19 @@ def _link(setting):
         link = {'allocations': parts} if parts else {'purchase': row['target'], 'entry': row['entry']}
         chosen = '-'.join(str(part['purchase']) for part in parts) if parts else row['target']
         try:
-            invoices.link_invoices(
-                setting.actor,
-                child_key('invoice', row['invoice'], chosen),
-                {'links': [{'invoice': row['invoice'], **link}], 'only_unlinked': True},
-            )
+            with transaction.atomic():
+                if (
+                    not AutoRule.objects.select_for_update()
+                    .filter(pk=setting.pk, enabled=True, actor=setting.actor, since=setting.since)
+                    .exists()
+                ):
+                    return
+                invoices.link_invoices(
+                    setting.actor,
+                    child_key('invoice', row['invoice'], chosen),
+                    {'links': [{'invoice': row['invoice'], **link}], 'only_unlinked': True},
+                    automatic=row,
+                )
         except Exception as exc:
             detail, done = f'没有自动关联：{reason_of(exc)}', False
         else:

@@ -96,7 +96,7 @@ def _register(setting, file):
         missing = f'，还有 {remaining} 行没报' if remaining else ''
         action = f'已登记 {found["supplier_name"]} 的 {added} 行报价' if added else '报价与已登记内容一致，无需重复登记'
         message = f'{action}{missing}。{recommendation(inquiry)}。'
-        inbox._conclude(setting.actor, file, InboxFile.Status.DONE, message, target, added=added)
+        inbox._conclude(setting.actor, file, InboxFile.Status.DONE, f'{action}{missing}。', target, added=added)
         return message, ''
 
 
@@ -109,7 +109,8 @@ def run(setting):
     )
     for file in files.order_by('id'):
         key = f'file:{file.pk}'
-        if recorded(setting.name, key) or not file.summary.get('link'):
+        previous = recorded(setting.name, key)
+        if not file.summary.get('link') or (previous and (previous.done or previous.updated_at >= file.updated_at)):
             continue
         link = file.summary['link']
         try:

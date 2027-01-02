@@ -198,6 +198,30 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.assertEqual(result['ai']['pending'], 0)
         self.assertFalse(CompanyExpense.objects.exists())
 
+    def test_explicit_foreign_po_is_not_sent_to_model_or_applied_as_an_expense(self):
+        from apps.core import ai
+
+        inv = Invoice.objects.create(
+            direction='input',
+            invoice_type='vat_normal',
+            invoice_number='PO-CHECK',
+            invoice_date=date.fromisoformat(TODAY),
+            partner=self.supplier,
+            amount=Decimal('99.00'),
+            note='水电费 PO-987654321',
+        )
+        with patch.object(ai, 'ask') as ask:
+            result = self.post('finance', 'invoices/ai-match/', {'use_ai': True})
+            ask.assert_not_called()
+        self.assertEqual(result['unmatched'][0]['state'], 'review')
+        self.post(
+            'finance',
+            'invoices/ai-apply/',
+            {'items': [{'invoice': inv.pk, 'action': 'company_expense', 'expense_category': 'utilities'}]},
+            status=409,
+        )
+        self.assertFalse(CompanyExpense.objects.exists())
+
     def test_invoice_ai_splits_multi_purchase_and_converts_utility_invoice_to_expense(self):
         po1 = self.purchase(self.project, price='100', qty='2')  # 200
         po2 = self.purchase(self.project, price='150', qty='2')  # 300

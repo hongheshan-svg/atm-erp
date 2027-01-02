@@ -488,6 +488,24 @@ class FileTests(RuleFixtures, InboxFixtures, TestCase):
         self.run_rules()
         self.assertEqual(InquiryQuote.objects.get().inquiry, self.inquiry)
 
+    def test_late_newer_inquiries_do_not_hide_an_old_match(self):
+        from apps.business.services import quote_reading
+
+        Inquiry.objects.bulk_create(
+            [Inquiry(project=self.project, title=f'其他{i}', kind=self.inquiry.kind) for i in range(101)]
+        )
+        read = quote_reading.incoming(self.users['purchaser'], self.sheet())
+        self.assertEqual(quote_reading.open_inquiries(self.users['purchaser'], read), [(self.inquiry, 1, 1)])
+
+    def test_wrong_mailbox_does_not_register_a_suppliers_price(self):
+        self.quote_folder()
+        self.rule('mail_file', 'purchaser')
+        self.letter('气缸报价.xlsx')
+        self.supplier.email = 'updated@example.com'
+        self.supplier.save()
+        self.run_rules()
+        self.assertFalse(InquiryQuote.objects.exists())
+
     def test_withdrawn_supplier_line_stays_withdrawn(self):
         folder = self.quote_folder()
         self.put(folder, self.sheet(), role='purchaser')
@@ -501,8 +519,11 @@ class FileTests(RuleFixtures, InboxFixtures, TestCase):
     def test_quote_and_file_roll_back_together(self):
         folder = self.quote_folder()
         self.put(folder, self.sheet(), role='purchaser')
-        with patch('apps.business.services.inbox._conclude', side_effect=RuntimeError('interrupted')):
-            self.run_rules()
+        with (
+            patch('apps.business.services.inbox._conclude', side_effect=RuntimeError('interrupted')),
+            self.assertLogs('apps.business.services.autopilot.base', 'ERROR'),
+        ):
+            runner.run()
         self.assertFalse(InquiryQuote.objects.exists())
         self.assertEqual(InboxFile.objects.get().status, 'pending')
 

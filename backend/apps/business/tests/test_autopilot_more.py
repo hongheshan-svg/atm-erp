@@ -429,6 +429,24 @@ class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
         self.assertIsNone(inv.purchase_id)
         self.assertEqual(Invoice.objects.count(), 1)
 
+    def test_stale_invoice_target_is_rechecked_before_automatic_link(self):
+        from apps.business.services import invoices
+
+        invoice = self.invoice(note=self.order_.code)
+        other = self.purchase(self.active_project())
+        preview = invoices.match_suggestions(self.users['finance'])
+        self.assertEqual(preview['results'][0]['target'], self.order_.pk)
+        Invoice.objects.filter(pk=invoice.pk).update(note=other.code)
+        with patch.object(invoices, 'match_suggestions', return_value=preview):
+            self.run_rules()
+        invoice.refresh_from_db()
+        self.assertIsNone(invoice.purchase_id)
+        self.assertFalse(self.record(rule='invoice').done)
+        self.run_rules()
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.purchase_id, other.pk)
+        self.assertEqual(Invoice.objects.count(), 1)
+
     def test_registered_invoice_is_linked_when_only_one_order_fits(self):
         invoice = self.invoice(note=self.order_.code)
         self.run_rules()
