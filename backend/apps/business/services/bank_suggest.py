@@ -20,6 +20,7 @@ doubt 写明为什么不确定；财务在银行流水页面逐条确认时不�
 """
 
 import hashlib
+import json
 import re
 from collections import defaultdict
 from itertools import combinations
@@ -413,6 +414,12 @@ def _named(entries, memo):
         if found:
             return found, f'，摘要写有单号 {"、".join(sorted(hits))}'
     return entries, ''
+
+
+def plan_id(found, left):
+    # 文字相同也可能换了目标，需核对分摊明细、余额与目标主键。
+    values = [found.get(name) for name in ('action', 'target', 'items', 'part', 'kind', 'project')]
+    return hashlib.sha256(json.dumps([values, f'{left:.2f}'], sort_keys=True, default=str).encode()).hexdigest()
 
 
 def registered_group(source, payments, left, ctx):
@@ -1277,6 +1284,7 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
                     'counterparty': bank.counterparty,
                     'amount': str(bank.amount),
                     'remaining': str(bank.net_remaining),
+                    'plan': plan_id(found, bank.net_remaining),
                     'action': found['action'],
                     'label': found['label'],
                     'basis': found['basis'],
@@ -1323,7 +1331,7 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
     return result
 
 
-def auto_apply(actor, key, data):
+def auto_apply(actor, key, data, *, expected=None):
     """立即对当前确定流水（sure=True）自动入账，跳过人工撤销过和存在疑点的流水。"""
     payload = data or {}
     if not isinstance(payload, dict) or set(payload) - {'ids', 'project', 'reason'}:
@@ -1350,6 +1358,9 @@ def auto_apply(actor, key, data):
         if bank is None or bank.void_reason or bank.needs_review or remaining(bank) <= 0:
             continue
         found = suggest(bank, ctx)
+        if expected is not None and (not found or expected.get(bank_id) != plan_id(found, remaining(bank))):
+            failed.append({'id': bank_id, 'reason': '原单或分摊发生变化，请重新核对。'})
+            continue
         if not found or not found['action']:
             continue
         if not found['sure']:

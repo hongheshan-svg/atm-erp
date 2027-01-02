@@ -148,6 +148,26 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         self.assertFalse(self.post('finance', path, {'ids': [bank.pk]})['count'])
         self.assertEqual(Payment.objects.count(), 2)
 
+    def test_group_same_summary_different_payment_cannot_be_confirmed_from_old_card(self):
+        from apps.business.models import ChatItem
+        from apps.business.services.chat import items, reconcile
+
+        bank = self._bank()
+        self._registered_parts(bank)
+        user = self.users['finance']
+        reconcile.request(user, '匹配银行流水')
+        card = ChatItem.objects.get(user=user, kind='reconcile')
+        found = bank_suggest.suggest(bank)
+        swapped = {**found, 'items': [{**row, 'payment': row['payment'] + 1000} for row in found['items']]}
+        with patch.object(bank_suggest, 'suggest', return_value=swapped):
+            _, result, _ = items.press(user, card.pk, 'ok')
+            self.assertIn('已经变化', result)
+            actual = bank_suggest.auto_apply(
+                user, 'changed', {'ids': [bank.pk]}, expected={bank.pk: card.payload['bank'][0][-1]}
+            )
+            self.assertIn('分摊发生变化', actual['failed'][0]['reason'])
+        self.assertFalse(BankMatch.objects.exists())
+
     def test_bill_group_keeps_original_payments_and_rejects_ambiguous_subranges(self):
         bill = self._bill()
         ids = self._registered_parts(bill)
@@ -252,6 +272,36 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         with patch.object(smart_reconcile, 'AI_MAX_CANDIDATES', 1):
             candidates = smart_reconcile._build_ai_candidates([source])
         self.assertEqual(list(candidates['receivables']), [target.pk])
+
+    def test_wecom_never_confirms_hidden_allocations_or_truncated_suggestions(self):
+        from apps.business.models import ChatItem
+        from apps.business.services.chat import items, reconcile
+
+        row = {
+            'source_kind': 'bank',
+            'source_id': 1,
+            'action': 'allocate',
+            'executable': True,
+            'remaining': '400.00',
+            'date': TODAY,
+            'counterparty': '虚构客户',
+            'confidence': 'medium',
+            'match_type': '代付',
+            'reason': '核对摘要',
+            'warnings': ['请确认代付关系'],
+            'items': [{'entry': n, 'amount': '100.00', 'label': f'第{n}个项目'} for n in range(1, 5)],
+        }
+        oversized = {**row, 'source_id': 2, 'items': [{'entry': 9, 'label': '明细' * 2100, 'amount': '400'}]}
+        result = {'ai_ready': True, 'suggestions': [row, oversized], 'message': '测试'}
+        user = self.users['finance']
+        with patch.object(smart_reconcile, 'ai_analyze', return_value=result):
+            reconcile.ai_request(user, '用AI对账')
+        card = ChatItem.objects.get(user=user, kind='ai_reconcile')
+        self.assertEqual([r['source_id'] for r in card.payload['items']], [1])
+        self.assertIn('\n→ 第4个项目 · ¥100.00\n依据：', card.detail)
+        self.assertIn('未包含在本次确认', card.detail)
+        self.assertIn('第 1 笔（虚构客户）', items.format_wecom_markdown(card.detail, title=card.title))
+        self.assertIn('1 笔', card.title)
 
     def test_chat_can_continue_without_creating_a_payment(self):
         from apps.business.models import ChatItem

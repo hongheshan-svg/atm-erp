@@ -617,6 +617,11 @@ async function applyTriage() {
                 <span class="auto-match-label">→ {{ item.label }}</span>
                 <a v-if="!item.executable && item.guidance_link" :href="`/erp${item.guidance_link}`" class="guidance-link">前往对账</a>
               </span>
+              <template v-if="item.items?.length > 1">
+                <span v-for="(part, index) in item.items" :key="index" class="ai-reason">
+                  {{ index + 1 }}. {{ part.label }} · ¥{{ money(part.amount) }}
+                </span>
+              </template>
               <span class="muted ai-reason">依据：{{ item.reason }}</span>
               <span v-for="(warn, wIdx) in item.warnings" :key="wIdx" class="auto-match-doubt">⚠ {{ warn }}</span>
             </span>

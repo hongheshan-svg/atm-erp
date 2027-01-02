@@ -17,7 +17,7 @@ from itertools import combinations
 from django.core import signing
 from django.db import transaction
 from django.db.models import Case, DecimalField, F, Q, Sum, Value, When
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Abs, Coalesce
 from rest_framework.exceptions import APIException, ValidationError
 
 from apps.core import ai
@@ -641,9 +641,9 @@ def _build_ai_candidates(items, project_id=None):
 
     def priority(incoming, party_field, project_field, amount_field):
         sources = [item for item in items if item['incoming'] == incoming]
-        names = {item['counterparty'] for item in sources if item['counterparty']}
-        projects = {item['project_id'] for item in sources if item['project_id']}
-        amounts = {item['remaining'] for item in sources}
+        names = {item['counterparty'] for item in sources if item.get('counterparty')}
+        projects = {item['project_id'] for item in sources if item.get('project_id')}
+        amounts = {item['remaining'] for item in sources if item.get('remaining') is not None}
         direct = Q(**{party_field + '__in': names})
         project = Q(**{project_field + '__in': projects})
         amount = Q(**{amount_field + '__in': amounts})
@@ -700,7 +700,7 @@ def _build_ai_candidates(items, project_id=None):
         rec_qs = (
             rec_qs.annotate(
                 available=F('approved_amount')
-                - Coalesce(Sum('payments__amount', filter=Q(payments__reversal_of__isnull=True)), ZERO)
+                - Coalesce(Sum(Abs('payments__amount'), filter=Q(payments__reversal_of__isnull=True)), ZERO)
             )
             .filter(available__gt=0)
             .order_by(priority(False, 'entry__purchase__supplier__name', 'entry__project_id', 'available'), 'pk')
@@ -1067,7 +1067,8 @@ def _pending_page(actor, scope, project_id, limit, token):
         found = bank_suggest.suggest(source, ctx) if bank else bill_suggest.suggest(source, ctx, prepared=prepared)
         if found and found.get('action') and found.get('sure'):
             continue
-        if ctx.registered(source) if bank else prepared[source.pk]:
+        registered = ctx.registered(source) if bank else prepared[source.pk]
+        if registered:
             held += 1
             continue
         incoming = source.amount > ZERO if bank else source.direction == AcceptanceBill.Direction.IN

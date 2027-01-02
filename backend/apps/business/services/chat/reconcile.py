@@ -15,7 +15,7 @@ from apps.core.permissions import FINANCE, has_role
 
 from ...models import AcceptanceBill, BankRecord
 from .. import bank_suggest, banking, bill_suggest, bills, smart_reconcile
-from .items import offer, register
+from .items import DETAIL_LIMIT, offer, register
 
 BANK_WORDS = r'银行流水|流水|回款|到账'
 BILL_WORDS = r'承兑汇票|承兑|汇票|票据'
@@ -64,12 +64,8 @@ def _scope(words):
     return 'both'
 
 
-def _snapshot(preview):
-    return [[row['id'], row['remaining'], row['action'], row['label']] for row in preview['ready'][:MOST]]
-
-
-def _combo_snapshot(combos):
-    return [[row['key'], row['total'], row['label']] for row in combos['ready'][:MOST]]
+def _snapshot(row):
+    return [row['id'], row['remaining'], row['action'], row['label'], row['plan']]
 
 
 def request(user, words):
@@ -122,14 +118,30 @@ def request(user, words):
         return f'当前没有可直接自动匹配的确定{noun}{extra}'
 
     lines = []
-    for row in bank_ready:
-        lines.append(f'• [流水] {row["date"]} {row["counterparty"] or "无户名"} {row["amount"]} 元 → {row["label"]}')
-    for row in bill_ready:
-        lines.append(f'• [票据] {row["date"]} {row["counterparty"] or "无对手方"} {row["amount"]} 元 → {row["label"]}')
-    for row in combo_ready:
-        lines.append(f'• [联合结算] {row["partner_name"]} 合计 {row["total"]} 元 → {row["label"]}')
+    bank_snap, bill_snap, combo_snap = [], [], []
 
-    listed = len(bank_ready) + len(bill_ready) + len(combo_ready)
+    def include(block, snapshots, snapshot):
+        if len('\n'.join([*lines, block])) <= DETAIL_LIMIT - 360:
+            lines.append(block)
+            snapshots.append(snapshot)
+
+    for tag, records, snapshots in [('流水', bank_ready, bank_snap), ('票据', bill_ready, bill_snap)]:
+        for row in records:
+            include(
+                f'• [{tag}] {row["date"]} {row["counterparty"] or "无户名"} {row["amount"]} 元\n→ {row["label"]}',
+                snapshots,
+                _snapshot(row),
+            )
+    for row in combo_ready:
+        include(
+            f'• [联合结算] {row["partner_name"]} 合计 {row["total"]} 元\n→ {row["label"]}',
+            combo_snap,
+            [row['key'], row['total'], row['label']],
+        )
+
+    listed = len(lines)
+    if not listed:
+        return f'明细过长，没有入账。请到[收付款页面]({link})核对完整清单。'
     if total_ready > listed:
         lines.append(f'另有 {total_ready - listed} 笔确定记录未展开，请到收付款页面或分批处理。')
     if total_pending:
@@ -140,9 +152,6 @@ def request(user, words):
         lines.append(f'已跳过 {total_manual} 笔人工撤销过的记录。')
     lines.append('入账后有误可在对应行随时撤销匹配、撤销内部互转或撤销票据核销。')
 
-    bank_snap = _snapshot(bank_preview) if bank_preview else []
-    bill_snap = _snapshot(bill_preview) if bill_preview else []
-    combo_snap = _combo_snapshot(combos)
     payload = {'scope': scope, 'bank': bank_snap, 'bills': bill_snap, 'combos': combo_snap}
     title = f'自动匹配 {listed} 笔确定{noun}'
     offer(
@@ -166,17 +175,11 @@ def _same(user, item):
     expected_bills = item.payload.get('bills') or []
     expected_combos = item.payload.get('combos') or []
     if expected_bank:
-        current = {
-            row['id']: [row['id'], row['remaining'], row['action'], row['label']]
-            for row in bank_suggest.auto_preview(include_extras=False)['ready']
-        }
+        current = {row['id']: _snapshot(row) for row in bank_suggest.auto_preview(include_extras=False)['ready']}
         if any(current.get(entry[0]) != entry for entry in expected_bank):
             return False
     if expected_bills:
-        current = {
-            row['id']: [row['id'], row['remaining'], row['action'], row['label']]
-            for row in bill_suggest.auto_preview(include_extras=False)['ready']
-        }
+        current = {row['id']: _snapshot(row) for row in bill_suggest.auto_preview(include_extras=False)['ready']}
         if any(current.get(entry[0]) != entry for entry in expected_bills):
             return False
     if expected_combos:
@@ -188,7 +191,7 @@ def _same(user, item):
     return bool(expected_bank or expected_bills or expected_combos)
 
 
-@register('reconcile', waiting=_same)
+@register('reconcile', waiting=_same, visible=lambda user, item: has_role(user, FINANCE))
 def _reconcile(user, item, button, words, key):
     if button == 'no':
         return '好的，一笔都没有匹配。'
@@ -203,13 +206,23 @@ def _reconcile(user, item, button, words, key):
     done_parts, skipped_count, failed_reasons = [], 0, []
 
     if bank_ids:
-        res = bank_suggest.auto_apply(user, f'{key}:bank', {'ids': bank_ids, 'reason': '小岗助手自动匹配入账'})
+        res = bank_suggest.auto_apply(
+            user,
+            f'{key}:bank',
+            {'ids': bank_ids, 'reason': '小岗助手自动匹配入账'},
+            expected={entry[0]: entry[-1] for entry in item.payload['bank']},
+        )
         if res['count']:
             done_parts.append(f'{res["count"]} 笔银行流水')
         skipped_count += len(res['skipped'])
         failed_reasons.extend(row['reason'] for row in res['failed'])
     if bill_ids:
-        res = bill_suggest.auto_apply(user, f'{key}:bills', {'ids': bill_ids, 'reason': '小岗助手自动匹配核销'})
+        res = bill_suggest.auto_apply(
+            user,
+            f'{key}:bills',
+            {'ids': bill_ids, 'reason': '小岗助手自动匹配核销'},
+            expected={entry[0]: entry[-1] for entry in item.payload['bills']},
+        )
         if res['count']:
             done_parts.append(f'{res["count"]} 张承兑汇票')
         skipped_count += len(res['skipped'])
@@ -243,6 +256,34 @@ def _pack_ai_item(row):
         'reason': f'{row["match_type"]}：{row["reason"]}',
         'clean': bool(row.get('default_checked')),
     }
+
+
+def _visible_ai_rows(rows):
+    # 卡片标题和按钮的笔数必须与能看到的完整建议一致，分摊超过三项也要列全。
+    confidence = {'high': '高置信', 'medium': '中置信', 'low': '低置信'}
+    visible, blocks = [], []
+    for row in rows:
+        n = len(visible) + 1
+        source = '流水' if row['source_kind'] == 'bank' else '票据'
+        who = row['counterparty'] or '无户名'
+        target = row.get('items') or []
+        lines = [
+            f'{n}. {source} · {row["date"]} · {who}',
+            f'待匹配 ¥{row["remaining"]} · {confidence.get(row["confidence"], "待核")} · {row["match_type"]}',
+        ]
+        if target:
+            lines.extend(f'→ {part["label"]} · ¥{part["amount"]}' for part in target)
+        else:
+            lines.append(f'→ {row["label"]}')
+        lines.append(f'依据：{row["reason"]}')
+        lines.extend(f'⚠️ 第 {n} 笔（{who}） {warn}' for warn in row.get('warnings') or [])
+        block = '\n'.join(lines)
+        # 预留底部操作说明和待核记录提示。省略的行不送到确认接口。
+        if len('\n\n'.join([*blocks, block])) > DETAIL_LIMIT - 360:
+            continue
+        visible.append(row)
+        blocks.append(block)
+    return visible, blocks
 
 
 def ai_request(user, words, *, cursor='', scope=None):
@@ -298,23 +339,17 @@ def ai_request(user, words, *, cursor='', scope=None):
             )
         return f'{result["message"]}{review} 请到[收付款页面]({link})人工核对。'
 
-    conf_label = {'high': '高置信', 'medium': '中置信', 'low': '低置信'}
-    lines = []
-    for row in executable:
-        tag = '流水' if row['source_kind'] == 'bank' else '票据'
-        c_tag = conf_label.get(row['confidence'], '待核')
-        lines.append(
-            f'• [{c_tag}·{row["match_type"]}][{tag}] {row["date"]} {row["counterparty"] or "无户名"} '
-            f'待匹配 {row["remaining"]} 元 → {row["label"]}'
-        )
-        lines.append(f'  依据：{row["reason"]}')
-        for warn in row.get('warnings') or []:
-            lines.append(f'  ⚠ {warn}')
+    visible, blocks = _visible_ai_rows(executable)
+    if not visible:
+        return f'建议明细过长，没有入账。请到[收付款页面]({link})核对完整分摊。'
+    lines = ['\n\n'.join(blocks), '']
+    if len(visible) < len(executable):
+        lines.append(f'另有 {len(executable) - len(visible)} 笔明细较长，未包含在本次确认中，请到收付款页面核对。')
     if advisory:
-        lines.append(f'另有 {len(advisory)} 笔应付疑似尚未确认付款对账单，需先确认对账单后再核销。')
-    lines.append('所有 AI 建议已通过服务端余额、方向与对账单校验；确认入账后将自动沉淀代付/简称学习，有误可随时撤销。')
+        lines.append(f'另有 {len(advisory)} 笔应付需先确认对账单。')
+    lines.append('请逐笔核对金额与去向。确认后才入账。')
 
-    packed = [_pack_ai_item(row) for row in executable]
+    packed = [_pack_ai_item(row) for row in visible]
     clean_count = sum(1 for row in packed if row['clean'])
     total = len(packed)
     if 0 < clean_count < total:
@@ -427,4 +462,6 @@ def _ai_reconcile(user, item, button, words, key):
     if res['failed']:
         reasons = '；'.join(dict.fromkeys(row['reason'] for row in res['failed']))
         parts.append(f'{len(res["failed"])} 笔未入账：{reasons}'[:300])
-    return '；'.join(parts) + '。已确认的代付/简称户名将自动沉淀学习，有误可在对应行随时撤销。'
+    if res['count']:
+        parts.append('已记录确认过的代付或简称。有误可在对应行撤销。')
+    return '\n'.join(parts)

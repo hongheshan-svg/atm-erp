@@ -24,6 +24,7 @@ from ..common import save
 
 REASON_WAIT = timedelta(minutes=30)
 KEEP = timedelta(days=7)
+DETAIL_LIMIT = 4000
 SHORT = 200  # 卡片里放得下的字数；更长的另发一条正文
 OPEN = ChatItem.Status.OPEN
 INFO = (
@@ -79,7 +80,7 @@ def offer(user, kind, key, title, detail='', *, buttons=CONFIRM, payload=None, l
 
     again：本人又说了一遍，办过或取消过的也重新出一张，由本人再确认。
     """
-    detail, title = str(detail).strip()[:4000], str(title).strip()[:120]
+    detail, title = str(detail).strip()[:DETAIL_LIMIT], str(title).strip()[:120]
     row = ChatItem.objects.filter(user=user, key=key).first()
     if row and row.status == OPEN and (row.title, row.detail, row.payload) == (title, detail, payload or {}):
         return row
@@ -134,6 +135,7 @@ KIND_SOURCE = {
     'projexp': ('项目费用', 3),
     'bankclaim': ('到账认领', 3),
     'reconcile': ('自动对账', 3),
+    'ai_reconcile': ('智能对账', 3),
     'costs': ('费用审批', 3),
     'posting': ('账务确认', 3),
     'accept': ('交付验收', 3),
@@ -470,7 +472,7 @@ def finished_card(item, text):
         'card_type': 'text_notice',
         'source': {'desc': badge, 'desc_color': 2 if (failed or rejected) else 0},
         'main_title': {'title': item.title[:60]},
-        'sub_title_text': (prefix + str(text or ''))[:200],
+        'sub_title_text': _clip(prefix + '\n'.join(_paragraphs(str(text or ''))), SHORT),
         'card_action': {'type': 1, 'url': link_url(item.link) or 'https://work.weixin.qq.com/'},
         'task_id': f'erp_{item.pk}_{item.round}_{int(item.created_at.timestamp())}',
     }

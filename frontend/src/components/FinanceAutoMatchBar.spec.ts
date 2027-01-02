@@ -177,7 +177,7 @@ it('支持联合结算一键核销、待对账指引展示与 AI 智能对账批
           direction: 'in',
           action: 'allocate',
           target: 9,
-          items: [{ entry: 9, amount: '3000.00' }],
+          items: [{ entry: 9, amount: '2000.00', label: '第一项目进度款' }, { entry: 10, amount: '1000.00', label: '第二项目尾款' }],
           confidence: 'high',
           match_type: '代付识别',
           label: '认领到应收 ¥3000.00：预付款',
@@ -213,6 +213,7 @@ it('支持联合结算一键核销、待对账指引展示与 AI 智能对账批
   // 默认只勾选无风险提醒的高置信项（1 条）
   expect(wrapper.text()).toContain('批量确认勾选的 AI 建议（1）')
   expect(wrapper.text()).toContain('对方户名与客户名称不同')
+  expect(wrapper.text()).toContain('第二项目尾款')
 
   // 手动全选可执行项（2 条）后批量确认
   await wrapper.findAll('button').find(b => b.text() === '全选可执行项')!.trigger('click')

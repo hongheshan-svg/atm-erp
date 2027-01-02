@@ -187,7 +187,7 @@ def redeem(actor, key, bill_id, data):
     return bill_action(actor, key, 'bill.redeem', {'id': bill_id, 'data': data}, execute)
 
 
-def insert_bill(user, data, *, import_evidence=None, suggest_ctx=None, endorsed_from=None):
+def insert_bill(user, data, *, import_evidence=None, defer_project=False, endorsed_from=None):
     fields(
         data,
         {
@@ -278,7 +278,8 @@ def insert_bill(user, data, *, import_evidence=None, suggest_ctx=None, endorsed_
     )
     from .bill_suggest import tag_project
 
-    tag_project(user, bill, suggest_ctx)
+    if not defer_project:
+        tag_project(user, bill)
     return bill
 
 

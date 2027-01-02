@@ -755,7 +755,9 @@ def confirm(actor, token, *, key=None):
         with transaction.get_connection().cursor() as cursor:
             cursor.execute('SELECT pg_advisory_xact_lock(%s)', [731960919])
         created = skipped_existing = skipped_invalid = 0
-        suggest_ctx = Context()
+        from .bill_suggest import prepare_payments, tag_project
+
+        inserted = []
         results = []
         for item in batch['records']:
             if item['skip'] == 'invalid' or not item['payload']:
@@ -778,10 +780,17 @@ def confirm(actor, token, *, key=None):
                 user,
                 payload,
                 import_evidence={'fingerprint': item['fingerprint'], 'source': item['source']},
-                suggest_ctx=suggest_ctx,
+                defer_project=True,
             )
             created += 1
             results.append({'id': bill.pk})
+            bill.net_remaining = bill.amount
+            inserted.append(bill)
+        # 同批票据可能共用裸票号，全部写入后再核对分段和登记。
+        ctx = Context()
+        prepared = prepare_payments(inserted)
+        for bill in inserted:
+            tag_project(user, bill, ctx, prepared=prepared)
         layouts.confirm(user, batch.get('layout'))
         return {
             'resource': 'acceptance-bills',

@@ -101,11 +101,11 @@ def suggest(bill, ctx=None, *, registered=True, prepared=None):
     )
 
 
-def tag_project(user, bill, ctx=None):
+def tag_project(user, bill, ctx=None, *, prepared=None):
     """登记或导入后，往来单位（或备注单号）只对应一个项目时直接标归属项目（只打标签，不动钱）。"""
     if bill.project_id:
         return
-    found = suggest(bill, ctx, registered=False)
+    found = suggest(bill, ctx, registered=False, prepared=prepared)
     # 仅凭金额从多个项目里猜中的不标：标了项目就不能再认领到别的项目，猜错会拦住财务。
     if (
         found
@@ -213,6 +213,7 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
                     'counterparty': bill.counterparty,
                     'amount': str(bill.amount),
                     'remaining': str(bill.net_remaining),
+                    'plan': bank_suggest.plan_id(found, bill.net_remaining),
                     'action': found['action'],
                     'label': found['label'],
                     'basis': found['basis'],
@@ -259,7 +260,7 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
     return result
 
 
-def auto_apply(actor, key, data):
+def auto_apply(actor, key, data, *, expected=None):
     """立即对当前确定票据（sure=True）自动核销，跳过人工撤销过和存在疑点的票据。"""
     payload = data or {}
     if not isinstance(payload, dict) or set(payload) - {'ids', 'project', 'reason'}:
@@ -287,6 +288,11 @@ def auto_apply(actor, key, data):
         if bill is None or bill.void_reason or bills.remaining(bill) <= 0:
             continue
         found = suggest(bill)
+        if expected is not None and (
+            not found or expected.get(bill_id) != bank_suggest.plan_id(found, bills.remaining(bill))
+        ):
+            failed.append({'id': bill_id, 'reason': '原单或分摊发生变化，请重新核对。'})
+            continue
         if not found or not found['action']:
             continue
         if not found['sure']:

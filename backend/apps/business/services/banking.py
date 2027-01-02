@@ -196,7 +196,7 @@ def duplicate_reference():
         raise
 
 
-def insert_record(user, data, *, import_evidence=None, suggest_ctx=None):
+def insert_record(user, data, *, import_evidence=None, defer_project=False):
     """Validate and insert one bank record inside the caller's perform (transaction, authorization, receipt).
 
     Callers wrap it in duplicate_reference(). A signed bank import calls it once per new row under its single
@@ -267,7 +267,8 @@ def insert_record(user, data, *, import_evidence=None, suggest_ctx=None):
 
     # 新登记的流水还没有任何匹配，未匹配金额就是全额；导入时整批共用一个往来单位索引。
     bank.net_remaining = abs(bank.amount)
-    tag_project(user, bank, suggest_ctx)
+    if not defer_project:
+        tag_project(user, bank)
     return bank
 
 

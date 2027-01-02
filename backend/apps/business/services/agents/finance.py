@@ -7,7 +7,6 @@
 """
 
 import hashlib
-import json
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
@@ -189,12 +188,6 @@ def _window(candidates, today):
     return rows[start : start + BANK_LIMIT]
 
 
-def _plan_id(found, left):
-    # 文字相同也可能换了目标，需核对分摊明细、余额与目标主键。
-    values = [found.get(name) for name in ('action', 'target', 'items', 'part', 'kind', 'project')]
-    return hashlib.sha256(json.dumps([values, str(left)], sort_keys=True, default=str).encode()).hexdigest()
-
-
 def _settled_bank(today):
     """银行已经收付、系统里只对得上一笔款项（或唯一内部互转/费用/非经营往来）的流水。"""
     context = bank_suggest.Context()
@@ -216,7 +209,7 @@ def _settled_bank(today):
                 continue
             seen_transfers.add(pair)
         payload = {'bank': bank.pk, 'action': found['action'], 'label': found['label']}
-        payload['plan'] = _plan_id(found, bank.net_remaining)
+        payload['plan'] = bank_suggest.plan_id(found, bank.net_remaining)
         if found['action'] == 'internal_transfer':
             payload['counterpart'] = found['target']
         rows.append(
@@ -261,7 +254,7 @@ def _settled_bills(today):
                     'bill': bill.pk,
                     'action': found['action'],
                     'label': found['label'],
-                    'plan': _plan_id(found, bill.net_remaining),
+                    'plan': bank_suggest.plan_id(found, bill.net_remaining),
                 },
             )
         )
@@ -288,7 +281,7 @@ def book(actor, key, payload):
         found
         and found['sure']
         and (found['action'], found['label']) == (payload['action'], payload['label'])
-        and payload.get('plan') == _plan_id(found, bank.net_remaining)
+        and payload.get('plan') == bank_suggest.plan_id(found, bank.net_remaining)
     ):
         raise ValidationError('这笔流水的对应关系有变化，请到银行流水核对。')
     matches = bank_suggest.apply(actor, key, bank, found, f'财务助手入账：{found["basis"]}'[:500])
@@ -314,7 +307,7 @@ def book_bill(actor, key, payload):
         found
         and found['sure']
         and (found['action'], found['label']) == (payload['action'], payload['label'])
-        and payload.get('plan') == _plan_id(found, bill.net_remaining)
+        and payload.get('plan') == bank_suggest.plan_id(found, bill.net_remaining)
     ):
         raise ValidationError('这张票据的对应关系有变化，请到承兑汇票核对。')
     matches = bill_suggest.apply(actor, key, bill, found, f'财务助手核销：{found["basis"]}'[:500])

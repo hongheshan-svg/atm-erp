@@ -912,9 +912,9 @@ def confirm(actor, token):
             cursor.execute('SELECT pg_advisory_xact_lock(%s)', [731960911])
         bank_identity.lock_accounts({record['data']['account'] for record in batch['records']})
         created = skipped = 0
-        from .bank_suggest import Context
+        from .bank_suggest import Context, tag_project
 
-        suggest_ctx = Context()
+        inserted = []
         for original in batch['records']:
             # Old, unfinished previews must use today's identity under the same import lock.
             # Keep batch itself unchanged so completed token receipts retain their payload hash.
@@ -940,11 +940,17 @@ def confirm(actor, token):
                         'source': record['source'],
                         'needs_review': record['needs_review'],
                     },
-                    suggest_ctx=suggest_ctx,
+                    defer_project=True,
                 )
             # Original evidence is stored by the insert; a second save would modify a locked historical record.
             audit(user, 'bank.import-evidence', bank)
+            inserted.append(bank)
             created += 1
+        # 同一批锁内先查齐历史分摊，再判断项目归属。避免每行额外查询一次原登记。
+        ctx = Context()
+        ctx.prepare_payments(inserted)
+        for bank in inserted:
+            tag_project(user, bank, ctx)
         return dict(count=created, skipped=skipped)
 
     result = perform(
