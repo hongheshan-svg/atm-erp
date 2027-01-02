@@ -620,6 +620,122 @@ class ClaimTests(RuleFixtures, RecognitionFixtures, TestCase):
         claim.refresh_from_db()
         return claim.status, self.record(key=f'claim:{claim.pk}').detail
 
+    def ledger_invoice(self, number=None, **changes):
+        from apps.business.models import Invoice
+
+        data = dict(
+            direction='input',
+            invoice_number=number or self.NUMBER,
+            invoice_date='2026-09-01',
+            partner=self.supplier,
+            amount=Decimal('39.50'),
+            note='办公用品',
+        )
+        return Invoice.objects.create(**{**data, **changes})
+
+    def test_claim_first_uses_existing_cost_and_reopens_on_unpay(self):
+        from apps.business.models import CompanyExpense
+        from apps.business.services import invoices
+
+        claim = self.claim(self.token())
+        self.post('hr_admin', f'expense-claims/{claim.pk}/approve/')
+        self.post('finance', f'expense-claims/{claim.pk}/pay/', {'pay_date': '2026-09-02'})
+        result = self.post(
+            'finance',
+            'invoices/',
+            {
+                'direction': 'input',
+                'invoice_number': self.NUMBER,
+                'invoice_date': '2026-09-01',
+                'partner': self.supplier.pk,
+                'amount': '39.50',
+                'note': '办公用品',
+            },
+            status=201,
+        )
+        self.assertIn('报销', result['link_hint'])
+        self.get('member', 'invoices/match/', status=403)
+        report = self.get('finance', 'invoices/match/')
+        self.assertEqual(report['claim_review'][0]['claim'], claim.code)
+        self.assertFalse(report['claim_review'][0]['conflict'])
+        self.assertFalse(report['unmatched'] or report['results'])
+        self.assertFalse(invoices.waiting_invoices().exists())
+        self.assertEqual(CompanyExpense.objects.count(), 1)
+        self.post('finance', f'expense-claims/{claim.pk}/unpay/', {'reason': '核对归属'})
+        review = self.get('finance', 'invoices/match/')
+        self.assertFalse(review['claim_review'])
+        self.assertEqual(review['unmatched'][0]['category'], '报销票号待核')
+        self.assertTrue(invoices.waiting_invoices().exists())
+        self.assertFalse(CompanyExpense.objects.filter(cancelled=False).exists())
+
+    def test_existing_company_expense_prevents_automatic_approval_and_payment(self):
+        from apps.business.models import CompanyExpense
+
+        self.rule('claim', 'finance')
+        invoice = self.ledger_invoice()
+        item = {'invoice': invoice.pk, 'action': 'company_expense', 'expense_category': 'office'}
+        self.post('finance', 'invoices/ai-apply/', {'items': [item]})
+        # 即使旧备注不含转换标识，仍可按不可修改的审计找到原费用。
+        type(invoice).objects.filter(pk=invoice.pk).update(note='')
+        claim = self.claim(self.token())
+        state, reason = self.outcome(claim)
+        self.assertEqual(state, 'submitted')
+        self.assertIn('已有入账依据', reason)
+        self.post('hr_admin', f'expense-claims/{claim.pk}/approve/')
+        self.post('finance', f'expense-claims/{claim.pk}/pay/', {'pay_date': '2026-09-02'}, status=409)
+        claim.refresh_from_db()
+        self.assertEqual(claim.status, 'approved')
+        self.assertEqual(CompanyExpense.objects.count(), 1)
+
+    def test_claim_after_preview_blocks_expense_and_cancellation_releases_it(self):
+        from apps.business.models import CompanyExpense
+
+        inv = self.ledger_invoice()
+        claim = self.claim(self.token())
+        item = {'invoice': inv.pk, 'action': 'company_expense', 'expense_category': 'office'}
+        with patch('apps.core.ai.ask') as model:
+            result = self.post('finance', 'invoices/ai-match/', {})
+            self.assertIn(claim.code, result['unmatched'][0]['reason'])
+            self.assertFalse(result['results'])
+            self.post('finance', 'invoices/ai-apply/', {'items': [item]}, status=409)
+            model.assert_not_called()
+        self.assertFalse(CompanyExpense.objects.exists())
+        self.post('member', f'expense-claims/{claim.pk}/cancel/')
+        self.post('finance', 'invoices/ai-apply/', {'items': [item]})
+        self.assertEqual(CompanyExpense.objects.count(), 1)
+
+    def test_project_claim_and_accounting_history_conflict_are_not_auto_corrected(self):
+        from apps.business.models import Payment
+        from apps.business.services.agents import finance
+
+        claim = self.claim(self.token())
+        ExpenseClaim.objects.filter(pk=claim.pk).update(project=self.project)
+        self.post('manager', f'expense-claims/{claim.pk}/approve/')
+        self.post('finance', f'expense-claims/{claim.pk}/pay/', {'pay_date': '2026-09-02'})
+        inv = self.ledger_invoice(note='[已转公司费用:历史]')
+        report = self.get('finance', 'invoices/match/')
+        self.assertTrue(report['claim_review'][0]['project_cost'])
+        self.assertTrue(report['claim_review'][0]['conflict'])
+        self.assertIn(
+            'invoice:paid-claims', {r.key for r in finance.collect(self.users['finance'], timezone.localdate())}
+        )
+        self.assertEqual(finance.collect(self.users['member'], timezone.localdate()), [])
+        self.assertEqual(Payment.objects.count(), 1)
+        type(inv).objects.filter(pk=inv.pk).update(amount=Decimal('45.00'))
+        self.assertFalse(self.get('finance', 'invoices/match/')['claim_review'])
+
+    def test_no_false_positive_from_suffix_output_or_unrelated_short_number(self):
+        from apps.business.services import invoice_claims
+
+        claim = self.claim(None)
+        ExpenseClaim.objects.filter(pk=claim.pk).update(detail=f'票号 {self.NUMBER}9，发票号码 12345678')
+        inv = self.ledger_invoice()
+        sale = self.ledger_invoice(direction='output', partner=self.customer)
+        short = self.ledger_invoice('12345678', amount=Decimal('12.00'))
+        self.assertEqual(invoice_claims.holds([inv, sale, short]), {})
+        ExpenseClaim.objects.filter(pk=claim.pk).update(detail=f'票号 {self.NUMBER}')
+        self.assertEqual(invoice_claims.holds([inv, sale, short]), {inv.pk: claim.code})
+
     def test_clean_invoice_is_approved_but_not_paid(self):
         self.rule('claim', 'finance')
         claim = self.claim(self.token())

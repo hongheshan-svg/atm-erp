@@ -123,7 +123,7 @@ def _key(value):
 
 def claim_numbers(stored, detail):
     """一张报销单用到的发票：识别时存下的，加上明细里写明的。"""
-    return set(stored or ()) | set(re.findall(r'(?:发票号码?|票号)\s*[:：]?\s*(\d{8,20})', detail or ''))
+    return set(stored or ()) | set(re.findall(r'(?:发票号码?|票号)\s*[:：]?\s*(\d{8,20})(?!\d)', detail or ''))
 
 
 def read_numbers(actor, tokens):

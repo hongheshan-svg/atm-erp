@@ -67,16 +67,32 @@ it('模型超时后只重试未完成项，已完成的建议不重复展示', a
   expect(wrapper.text()).toContain('已选 0 / 2 张')
 })
 
-it('切换财务账号时关闭历史发票预览并丢弃已返回的明细', async () => {
-  user.value = { id: 1, roles: ['finance'] }
-  vi.mocked(read).mockResolvedValue({ results, unmatched: [{ invoice: 7, invoice_number: 'PAST-7', amount: '100' }] })
+it('已核付原件只读复用，有历史冲突时展开提醒且不提供二次转费用', async () => {
+  vi.mocked(read).mockResolvedValue({ results: [], unmatched: [], claim_review: [
+    { invoice: 1, invoice_number: '00000000000000000004', claim: 'BX0002', project_cost: true, amount: '33.00', conflict: true },
+  ] })
   const wrapper = mount()
   await flushPromises()
+  expect(wrapper.get('details').attributes('open')).toBeDefined()
+  expect(wrapper.get('summary').text()).toContain('1 张还有其他入账依据')
+  expect(wrapper.text()).toContain('BX0002 · 项目费用')
+  expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
+  expect(wrapper.text()).not.toContain('AI 智能归属')
+  expect(write).not.toHaveBeenCalled()
+})
+
+it('切换财务账号时关闭历史发票预览并丢弃已返回的明细', async () => {
+  user.value = { id: 1, roles: ['finance'] }
+  vi.mocked(read).mockResolvedValue({ results, unmatched: [{ invoice: 7, invoice_number: 'PAST-7', amount: '100' }], claim_review: [{ invoice: 99, claim: 'BX-99', amount: '25' }] })
+  const wrapper = mount()
+  await flushPromises()
+  expect(wrapper.text()).toContain('BX-99')
   expect(wrapper.text()).toContain('PAST-7')
   user.value = { id: 2, roles: ['finance'] }
   await flushPromises()
   expect(wrapper.emitted('update:modelValue')).toContainEqual([false])
   expect(wrapper.text()).not.toContain('PAST-7')
+  expect(wrapper.text()).not.toContain('BX-99')
   wrapper.unmount()
 })
 

@@ -48,6 +48,8 @@ const aiRows = ref<Row[]>([])
 const aiChosen = ref<number[]>([])
 const aiBusy = ref(false)
 const review = ref<Row[]>([])
+const claimReview = ref<Row[]>([])
+const conflicts = computed(() => claimReview.value.filter(row => row.conflict).length)
 const progress = ref('')
 const finished = ref(false)
 const completed = new Set<number>()
@@ -62,7 +64,7 @@ const allChosen = computed(() => !!rows.value.length && chosen.value.length === 
 watch([() => user.value?.id, () => user.value?.roles?.join(',')], () => {
   generation++
   opened.value = false
-  rows.value = aiRows.value = unmatched.value = review.value = []
+  rows.value = aiRows.value = unmatched.value = review.value = claimReview.value = []
   chosen.value = aiChosen.value = []
   progress.value = error.value = ''
   completed.clear()
@@ -75,6 +77,7 @@ watch(opened, async value => {
   finished.value = false
   completed.clear()
   review.value = []
+  claimReview.value = []
   progress.value = ''
   rows.value = []
   unmatched.value = []
@@ -89,6 +92,7 @@ watch(opened, async value => {
     const data = await read('/business/invoices/match/')
     if (id !== generation) return
     review.value = data.expense_review || []
+    claimReview.value = data.claim_review || []
     rows.value = data.results || []
     unmatched.value = data.unmatched || []
     chosen.value = rows.value.map(row => row.invoice)
@@ -230,6 +234,16 @@ async function submit() {
         </el-table-column>
       </BusinessTable>
     </template>
+    <details v-if="claimReview.length" class="match-rest" :open="conflicts > 0">
+      <summary>已核付报销 · {{ claimReview.length }} 张（只读）<strong v-if="conflicts"> · {{ conflicts }} 张还有其他入账依据，请复核</strong></summary>
+      <p class="muted">完整票号、日期和金额与已核付的单张电子票一致，沿用已有费用，不再转费用或自动归入采购。撤销核付后按最新状态重新核对。</p>
+      <div class="review-list">
+        <article v-for="row in claimReview" :key="row.invoice">
+          <strong>{{ row.invoice_number }}</strong> · {{ row.partner_name }} · ¥ {{ money(row.amount) }}
+          <p>报销单 {{ row.claim }} · {{ row.project_cost ? '项目费用' : '公司费用' }}<b v-if="row.conflict"> · 另有采购或费用记录，请核对原始凭证</b></p>
+        </article>
+      </div>
+    </details>
     <details v-if="review.length" class="match-rest">
       <summary>历史转费用复核 · {{ review.length }} 张（只读，已从待匹配中排除）</summary>
       <p v-for="r in review" :key="r.invoice">{{ r.invoice_date }} · {{ r.invoice_number }} · {{ r.partner_name }} · ¥ {{ money(r.amount) }} · {{ r.expense ? '费用记录 #' + r.expense : '旧备注标记，核实原凭证' }} {{ r.void ? ' · 发票已作废' : '' }} {{ r.also_linked ? ' · 同时有关联单据，请复核' : '' }}</p>

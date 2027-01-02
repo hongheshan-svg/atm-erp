@@ -9,7 +9,7 @@ from apps.core.periods import mutation_lock
 from apps.core.permissions import BUSINESS_CLAIM_APPROVERS
 
 from ...models import AutoRecord, ExpenseClaim
-from .. import expenses, paper_reading
+from .. import expenses, invoice_claims, paper_reading
 from ..boss_approval import exceeded
 from ..common import ZERO
 from .base import Option, Rule, child_key, note, options_of, reason_of, sweep
@@ -37,6 +37,8 @@ def problem(setting, claim, options):
     used = paper_reading.used_tickets(paper_reading.claim_numbers(claim.ticket_numbers, claim.detail), exclude=claim.pk)
     if used:
         return f'发票在 {"、".join(sorted(set(used.values())))} 里报过'
+    if invoice_claims.posted(invoice_claims.numbers(claim)):
+        return '原票已有入账依据，请财务核对，避免重复记账'
     if not claim.documents.exists():
         return '没有上传发票附件'
     limit, monthly = Decimal(options['claim_limit']), Decimal(options['month_limit'])

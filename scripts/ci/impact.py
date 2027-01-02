@@ -246,6 +246,7 @@ MODULE_FILES = {
         'VoucherPanel',
         'invoices',
         'tax_invoices',
+        'invoice_claims',
         'invoice_funds',
         'invoice_matching',
         'inbox',
@@ -357,6 +358,7 @@ MODULE_FILES = {
         'CostSources',
     ),
     'hr': (
+        'invoice_claims',
         'hr',
         'hr_quota',
         'hr_attendance',

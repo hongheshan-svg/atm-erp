@@ -254,11 +254,14 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
         if cutoff and inv.invoice_date <= cutoff:
             unmatched.append({**base, 'state': 'review', 'reason': '发票日期已锁账，请核对所属期间。'})
             continue
+        hint = evidence_map.get(inv.pk, {})
+        if hold := invoice_funds.hold_reason(hint, None):
+            unmatched.append({**base, 'reason': hold, 'state': 'review'})
+            continue
         # 1. 现有确定性规则优先
         rule_hit = matcher.suggest(
             inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)
         )
-        hint = evidence_map.get(inv.pk, {})
         if hold := invoice_funds.hold_reason(hint, rule_hit):
             unmatched.append({**base, 'reason': hold, 'state': 'review'})
             continue
@@ -712,6 +715,8 @@ def apply(actor, key, data):
                 ):
                     raise Conflict('发票信息或处理方案已经变化，请重新分析。')
                 hint = evidence_map.get(pk, {})
+                if hint.get('claim'):
+                    raise Conflict('相同票号已有报销记录，请核对原件，避免重复记账。')
                 if hint.get('has_expense') or (
                     hint.get('payment')
                     and (request.get('target') != hint['target'] or request['action'] == 'company_expense')

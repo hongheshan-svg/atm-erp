@@ -138,6 +138,30 @@ class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, Transaction
         self.assertEqual(AuditLog.objects.filter(operation='invoice.link').count(), expected)
         self.assertFalse(Payment.objects.exists())
 
+    def test_concurrent_claims_on_the_same_full_invoice_pay_only_once_without_invoice_row(self):
+        from apps.business.models import CompanyExpense, ExpenseClaim
+
+        ids = []
+        for i in range(2):
+            pk = self.post(
+                'member',
+                'expense-claims/',
+                {
+                    'category': 'office',
+                    'expense_date': TODAY,
+                    'title': f'费用{i}',
+                    'amount': '39.50',
+                    'detail': '发票号码 26319000000000000001',
+                },
+                status=201,
+            )['id']
+            self.post('hr_admin', f'expense-claims/{pk}/approve/')
+            ids.append(pk)
+        responses = self.together([('finance', f'expense-claims/{pk}/pay/', {'pay_date': TODAY}) for pk in ids])
+        self.assertEqual(sorted(status for status, _ in responses), [200, 409], responses)
+        self.assertEqual(ExpenseClaim.objects.filter(status='paid').count(), 1)
+        self.assertEqual(CompanyExpense.objects.count(), 1)
+
     def test_invoice_desk_and_assistant_confirm_the_same_history_only_once(self):
         from apps.business.models import Invoice
         from apps.business.services import invoice_ai, invoices

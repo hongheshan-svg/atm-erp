@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from apps.core.permissions import FINANCE, require_role
 
 from ..models import BankMatch, BankRecord, Invoice, Payment
+from . import invoice_claims
 from .invoice_matching import mentions
 
 
@@ -64,9 +65,11 @@ def index(user, rows):
     from . import banking
 
     require_role(user, FINANCE)
+    claims = invoice_claims.holds(rows)
+    result = {pk: {'claim': code} for pk, code in claims.items()}
     keys = {i.pk: _key(i.direction, i.partner.name, i.amount) for i in rows if i.amount > 0 and i.partner.name.strip()}
     if not keys:
-        return {}
+        return result
     signed = {amount for _, amount in keys.values()}
     amounts = {abs(amount) for amount in signed}
     counts = Counter(
@@ -95,7 +98,6 @@ def index(user, rows):
         ).values_list('bank_id', flat=True)
     )
     payments = _payments(amounts)
-    result = {}
     for inv in rows:
         key = keys.get(inv.pk)
         if not key:
@@ -110,11 +112,13 @@ def index(user, rows):
             ):
                 hint.update(payment=payment.pk, payment_date=str(payment.date), target=target)
         if hint:
-            result[inv.pk] = hint
+            result.setdefault(inv.pk, {}).update(hint)
     return result
 
 
 def hold_reason(hint, rule_hit):
+    if hint.get('claim'):
+        return f'报销单 {hint["claim"]} 已有相同票号，请核对原件，勿重复转费用。'
     if hint.get('has_expense'):
         return '同额流水已关联费用，请核对原凭证，避免重复记账。'
     if rule_hit and hint.get('payment') and hint['target'] != rule_hit.get('target'):

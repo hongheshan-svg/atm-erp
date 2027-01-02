@@ -36,7 +36,7 @@ from ..models import (
     Reconciliation,
     SalesOrder,
 )
-from . import buy_kinds, invoice_funds, tabular, tax_invoices
+from . import buy_kinds, invoice_claims, invoice_funds, tabular, tax_invoices
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, text
 from .invoice_matching import Matcher
 
@@ -594,6 +594,10 @@ def create_invoice(actor, key, data):
             ),
             user,
         )
+        if direction == 'input' and invoice_claims.full(invoice_number):
+            invoice_claims.lock([invoice_number])
+            if not waiting and invoice_claims.holds([inv]):
+                raise Conflict('此票号已有报销记录，请先核对原件，避免重复归单。')
         for entry_id, allocated in plan.items():
             save(InvoiceAllocation(invoice=inv, entry_id=entry_id, amount=allocated), user)
         audit(
@@ -609,6 +613,12 @@ def create_invoice(actor, key, data):
         )
         if not waiting:
             return serialize_invoice(inv)
+        if invoice_claims.holds([inv]):
+            return {
+                **serialize_invoice(inv),
+                'auto_linked': '',
+                'link_hint': '票号已有报销记录，已保留原票，暂不关联采购。',
+            }
         matcher = Matcher()
         basis = _auto_link(user, inv, matcher)
         hint = '' if basis else matcher.why_not(partner, amount)
@@ -705,14 +715,16 @@ def expense_sources():
     }
 
 
-def waiting_invoices():
+def waiting_invoices(*, sources=None, paid=None):
+    sources = expense_sources() if sources is None else sources
+    paid = invoice_claims.paid_review(sources) if paid is None else paid
     return Invoice.objects.filter(
         void_reason='', sale=None, purchase=None, entry=None, allocations__isnull=True
-    ).exclude(Q(note__contains='[已转公司费用') | Q(pk__in=expense_sources()))
+    ).exclude(Q(note__contains='[已转公司费用') | Q(pk__in=sources) | Q(pk__in=paid))
 
 
-def waiting_rows():
-    return list(waiting_invoices().select_related('partner', 'created_by').order_by('invoice_date', 'pk'))
+def waiting_rows(**kwargs):
+    return list(waiting_invoices(**kwargs).select_related('partner', 'created_by').order_by('invoice_date', 'pk'))
 
 
 def invoice_evidence(inv, plan):
@@ -774,7 +786,10 @@ def diagnose_unmatched(rows, unmatched, cutoff):
     matcher = Matcher()
     matcher.prepare_inputs({inv.partner_id for inv in pending if inv.direction == 'input'})
     for inv in pending:
-        by_id[inv.pk].update(matcher.diagnose(inv, _kind(inv), cutoff))
+        row = by_id[inv.pk]
+        row.update(matcher.diagnose(inv, _kind(inv), cutoff))
+        if row.get('funds', {}).get('claim') and not (cutoff and inv.invoice_date <= cutoff):
+            row.update(category='报销票号待核', action_hint='核对报销状态和原始票据，勿重复归单。')
 
 
 def review_sheet(user, file_format):
@@ -835,7 +850,9 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
-    rows = waiting if waiting is not None else waiting_rows()
+    sources = expense_sources() if include_review else None
+    paid = invoice_claims.paid_review(sources) if include_review else None
+    rows = waiting if waiting is not None else waiting_rows(sources=sources, paid=paid)
     evidence = invoice_funds.index(user, rows)
     cutoff = locked_through()
     matcher.prepare_inputs({row.partner_id for row in rows if row.direction == 'input'}, checked)
@@ -852,8 +869,11 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
         if cutoff and inv.invoice_date <= cutoff:
             unmatched.append({**row, 'reason': '发票日期已锁账，请核对所属期间。'})
             continue
-        found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
         hint = evidence.get(inv.pk, {})
+        if hold := invoice_funds.hold_reason(hint, None):
+            unmatched.append({**row, 'reason': hold})
+            continue
+        found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
         if hold := invoice_funds.hold_reason(hint, found):
             unmatched.append({**row, 'reason': hold})
         elif found:
@@ -869,7 +889,6 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
     if not include_review:
         return {'results': results, 'unmatched': unmatched}
     diagnose_unmatched(rows, unmatched, cutoff)
-    sources = expense_sources()
     converted = Invoice.objects.filter(Q(pk__in=sources) | Q(note__contains='[已转公司费用')).select_related('partner')
     converted = converted.prefetch_related('allocations')
     review = [
@@ -885,7 +904,7 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
         }
         for inv in converted.order_by('-invoice_date', '-pk')
     ]
-    return {'results': results, 'unmatched': unmatched, 'expense_review': review}
+    return {'results': results, 'unmatched': unmatched, 'expense_review': review, 'claim_review': list(paid.values())}
 
 
 def _link(user, inv, row, **detail):
@@ -1007,7 +1026,8 @@ def link_waiting(user, supplier, month, purchases):
         return 0
     matcher = Matcher()
     matcher.prepare_inputs({supplier}, {supplier: approved})
-    return sum(bool(_auto_link(user, inv, matcher, limits=limits)) for inv in rows)
+    holds = invoice_claims.holds(rows)
+    return sum(bool(_auto_link(user, inv, matcher, limits=limits)) for inv in rows if inv.pk not in holds)
 
 
 def lock_invoice_sources(ids, links):
@@ -1043,6 +1063,8 @@ def link_invoices(actor, key, data, *, automatic=None):
 
     def execute(user):
         found = lock_invoice_sources(ids, links)
+        if invoice_claims.holds([inv for inv in found.values() if invoice_claims.full(inv.invoice_number)]):
+            raise Conflict('此票号已有报销记录，请先核对原件，避免重复归单。')
         if any('preview' in row for row in links):
             if not data.get('only_unlinked') or not all('preview' in row for row in links):
                 raise ValidationError('请按同一次预览选择未关联发票。')

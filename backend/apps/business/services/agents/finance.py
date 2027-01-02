@@ -589,9 +589,12 @@ def collect(user, today, desk=None):
     if not has_role(user, FINANCE):
         return []
     projects = projects_for(user, Project.objects.all(), FINANCE)
-    from .. import invoices
+    from .. import invoice_claims, invoices
 
-    waiting = invoices.waiting_rows()
+    sources = invoices.expense_sources()
+    paid = invoice_claims.paid_review(sources)
+    waiting = invoices.waiting_rows(sources=sources, paid=paid)
+    conflicts = [item for item in paid.values() if item['conflict']]
     facts = monthly.purchase_facts(f'{today:%Y-%m}')
     suppliers = {row['supplier'] for row in facts.values() if row['uninvoiced'] > ZERO}
     pending = {row.partner_id for row in waiting if row.direction == 'input'}
@@ -612,6 +615,21 @@ def collect(user, today, desk=None):
         *_unclaimed_bank(today, set(settled_ids) | combined_ids),
         *_missing_invoices(today, projects, facts_now=facts, approvals=approvals, pending=pending),
         *_unlinked(user, waiting, approvals),
+        *(
+            [
+                Suggestion(
+                    kind='invoice_review',
+                    key='invoice:paid-claims',
+                    title=f'{len(conflicts)} 张已核付报销票另有采购或费用记录',
+                    reason='请到发票台账的自动匹配中核实原始凭证，避免重复记账。系统没有冲销任何记录。',
+                    facts=tuple((r['invoice_number'], f'报销单 {r["claim"]} · ¥{r["amount"]}') for r in conflicts[:10]),
+                    link='/finance?section=invoices',
+                    members=tuple(str(r['invoice']) for r in conflicts),
+                )
+            ]
+            if conflicts
+            else []
+        ),
         *_differences(user, today, projects),
     ]
 

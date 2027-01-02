@@ -27,7 +27,7 @@ from apps.core.permissions import (
 )
 
 from ..models import CompanyExpense, Entry, ExpenseClaim, HRRequest, Payment, Project, Task, TimeEntry
-from . import approval_flows, paper_reading, tabular
+from . import approval_flows, invoice_claims, paper_reading, tabular
 from .boss_approval import approval_label, expense_created, target_closed
 from .common import ZERO, audit, day, fields, identity, lookup, number, rounded, save, state, text
 
@@ -889,6 +889,7 @@ def pay_claim(actor, key, claim_id, data):
         from .boss_approval import require_claim
 
         require_claim(user, claim)
+        invoice_claims.check_payment(claim)
         applicant_name = claim.applicant.display_name or claim.applicant.username
         cat_label = CLAIM_CATEGORY_LABELS.get(claim.category, claim.category)
         if project is not None:
