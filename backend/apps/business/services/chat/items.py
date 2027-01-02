@@ -286,7 +286,7 @@ def extract_fields(detail, *, max_fields=6):
             if match:
                 raw_key, val = match[1].strip(), match[2].strip()
                 key = FIELD_ALIASES.get(raw_key, raw_key)
-                max_val = 26 if key in _PROSE_KV_KEYS else 80
+                max_val = 26 if key in _PROSE_KV_KEYS else 30
                 if 1 <= len(key) <= 5 and 1 <= len(val) <= max_val:
                     parsed.append((key, val))
                     continue
@@ -351,6 +351,14 @@ def _paragraphs(raw):
                 yield from ('• ' + item for item in value.split('、') if item)
             else:
                 yield part
+
+
+def card_text(text):
+    return '\n'.join(_paragraphs(text))
+
+
+def needs_body(item):
+    return len(item.detail) > SHORT or len(card_text(item.detail)) > SHORT
 
 
 def format_wecom_markdown(text, *, title=''):
@@ -454,7 +462,7 @@ def link_url(path):
 
 
 def card(item):
-    detail = '\n'.join(_paragraphs(item.detail))
+    detail = card_text(item.detail)
     alerts, fields, body_lines = extract_fields(detail)
     body = {
         'card_type': 'button_interaction',

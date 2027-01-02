@@ -207,9 +207,10 @@ def quick(user, task=''):
 
 
 def _text_card(user, task, title, text, link='/workbench', *, back='quick'):
-    plain = text.replace('**', '')
+    plain = items.card_text(text.replace('**', ''))
     if len(plain) > items.SHORT:
-        plain = plain[:170].rpartition('\n')[0] + '\n更多详情请直接发送文字或点下方链接查看。'
+        summary = plain[:170].rpartition('\n')[0] or plain[:169] + '…'
+        plain = summary + '\n更多详情请直接发送文字或点下方链接查看。'
     return _card(user, task, title, plain, [button('岗位常用', back), button('返回首页', 'home')], link)
 
 
@@ -404,6 +405,24 @@ def inbox(user, task='', page=0, *, refresh=False, notice=''):
     )
 
 
+def _detail_pages(text):
+    # 先按完整单据分段，超长单据再按字段换页。避免在 PO 号、日期或金额中间翻页。
+    body = items.card_text(text).strip()
+    pages = []
+    while len(body) > items.SHORT:
+        window = body[: items.SHORT + 1]
+        boundary = window.rfind('\n\n')
+        if boundary <= 0:
+            boundary = window.rfind('\n')
+        if boundary <= 0:
+            boundary = max(window.rfind(' '), window.rfind('　'), body.rfind('，', 0, items.SHORT) + 1)
+        if boundary <= 0:
+            boundary = items.SHORT
+        pages.append(body[:boundary].rstrip())
+        body = body[boundary:].lstrip()
+    return [*pages, body] if body or not pages else pages
+
+
 def detail(user, task, pk, version, page, source):
     row = (
         ChatItem.objects.filter(user=user, status=items.OPEN, pk=pk, round=version).exclude(kind__in=items.INFO).first()
@@ -411,8 +430,9 @@ def detail(user, task, pk, version, page, source):
     if not row or not items.current(row):
         return inbox(user, task, source, notice='这项待办已更新或不再由你处理。')
     body = row.title[50:] + ('\n' if len(row.title) > 50 else '') + row.detail
-    last = max(0, (len(body) - 1) // items.SHORT)
-    page = min(page, last)
+    pages = _detail_pages(body)
+    last = len(pages) - 1
+    page = max(0, min(page, last))
     buttons = []
     if page == last:
         buttons = [button(text[:10], f'act_{pk}_{version}_{name}', style) for name, text, style in row.buttons[:6]]
@@ -425,12 +445,12 @@ def detail(user, task, pk, version, page, source):
     if len(buttons) == 3:
         buttons.append(button('返回首页', 'home'))
     title = row.title[:50] + (f' {page + 1}/{last + 1}' if last else '')
-    fields = items.extract_fields(row.detail)[1] if page == 0 else None
+    fields = items.extract_fields(pages[page])[1] if not last else None
     return _card(
         user,
         task,
         title,
-        body[page * items.SHORT : (page + 1) * items.SHORT] or '请核对后操作。',
+        pages[page] or '请核对后操作。',
         buttons,
         row.link,
         source=items.card_source(row.kind, row.title, row.detail),

@@ -1063,6 +1063,25 @@ class NodeTests(ChatFixtures, TestCase):
         ask.assert_called_once()
         self.assertIn('机械装配', reply)
 
+    def test_wecom_detail_keeps_each_invoice_together_before_showing_actions(self):
+        from apps.business.services.chat import desk
+
+        first = '1. 发票 12345678 · ¥1200.00\n' + '核对' * 76
+        second = '2. 发票 87654321 · ¥1234.56\n→ PO20261215000038 · A2614\n依据：按原单关联'
+        user = self.users['member']
+        task = self.task('装配')
+        row = items.offer(user, 'mytask', 'pages', task.title, first + '\n\n' + second, payload={'task': task.pk})
+        start, end = [desk.detail(user, '', row.pk, row.round, n, 0) for n in (0, 1)]
+        self.assertEqual((start['sub_title_text'], end['sub_title_text']), (first, second))
+        self.assertFalse(any(b['key'].startswith('act_') for b in start['button_list']))
+        self.assertTrue(any(b['key'].startswith('act_') for b in end['button_list']))
+        self.assertEqual(desk._detail_pages('长' * 201), ['长' * 200, '长'])
+        dense = '项目：A2614。' * 21
+        row.detail = dense
+        self.assertLessEqual(len(dense), items.SHORT)
+        self.assertTrue(items.needs_body(row))
+        self.assertTrue(all(len(page) <= items.SHORT for page in desk._detail_pages(dense)))
+
     def test_wecom_desk_cards_keep_two_buttons_per_row_to_prevent_label_truncation(self):
         from apps.business.services.chat import desk
 

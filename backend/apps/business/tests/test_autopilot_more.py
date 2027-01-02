@@ -447,6 +447,18 @@ class InvoiceTests(RuleFixtures, AgentFixtures, TestCase):
         self.assertEqual(invoice.purchase_id, other.pk)
         self.assertEqual(Invoice.objects.count(), 1)
 
+    def test_automatic_link_rechecks_the_original_even_when_target_is_unchanged(self):
+        from apps.business.services import invoices
+
+        inv = self.invoice(note=self.order_.code)
+        preview = invoices.match_suggestions(self.users['finance'])
+        Invoice.objects.filter(pk=inv.pk).update(note=f'{self.order_.code} 原票有误，请核实')
+        with patch.object(invoices, 'match_suggestions', return_value=preview):
+            self.run_rules()
+        inv.refresh_from_db()
+        self.assertIsNone(inv.purchase_id)
+        self.assertFalse(self.record(rule='invoice').done)
+
     def test_registered_invoice_is_linked_when_only_one_order_fits(self):
         invoice = self.invoice(note=self.order_.code)
         self.run_rules()

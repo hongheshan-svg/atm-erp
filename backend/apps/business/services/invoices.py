@@ -930,13 +930,10 @@ def link_waiting(user, supplier, month, purchases):
 
 def lock_invoice_sources(ids, links):
     # 工作台、台账与聊天共用锁序，交错选择多张票时也按主键排序。
-    from .monthly import lock_projects
-
-    suppliers = Invoice.objects.filter(pk__in=ids, direction=Invoice.Direction.INPUT).values_list(
-        'partner_id', flat=True
-    )
-    for supplier in sorted(set(suppliers)):
-        lock_projects(supplier)
+    # 一次可能核对多个供应商，而不同供应商可能共用项目，须按全批项目主键统一加锁。
+    suppliers = Invoice.objects.filter(pk__in=ids, direction=Invoice.Direction.INPUT).values('partner_id')
+    projects = PurchaseOrder.objects.filter(supplier_id__in=suppliers).values('project_id')
+    list(Project.objects.filter(pk__in=projects).select_for_update().order_by('pk'))
     sales = {identity(row['sale'], 'sale') for row in links if row.get('sale') not in (None, '')}
     list(SalesOrder.objects.select_for_update().filter(pk__in=sales).order_by('pk'))
     return {
@@ -981,6 +978,7 @@ def link_invoices(actor, key, data, *, automatic=None):
                 fresh = Matcher().suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
                 if (
                     not fresh
+                    or automatic.get('preview') != invoice_evidence(inv, fresh)
                     or any(
                         fresh.get(field) != automatic.get(field)
                         for field in ('target', 'entry', 'allocations', 'basis')
