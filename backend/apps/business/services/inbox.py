@@ -37,6 +37,7 @@ from django.db.models import (
     When,
 )
 from django.db.models.functions import Coalesce
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
@@ -115,6 +116,43 @@ class _Rejected(Exception):
 # ---- 目录 ----
 
 
+def default_folders():
+    """仅使用本版各导入流程准入的岗位。客户与供应商、两类采购草稿分别收原件。"""
+    from apps.core.permissions import CUSTOMER_WRITERS, KIND_PURCHASERS, SUPPLIER_WRITERS
+
+    for flow, spec in FLOWS.items():
+        roles = set(spec['roles'])
+        groups = [(flow.label, roles)]
+        if flow == Flow.PARTNERS:
+            groups = [('客户档案', roles & CUSTOMER_WRITERS), ('供应商档案', roles & SUPPLIER_WRITERS)]
+        elif flow == Flow.PURCHASES:
+            groups = [('采购单（草稿）', roles - KIND_PURCHASERS.keys())]
+            for role, kind in KIND_PURCHASERS.items():
+                title = '标准件采购单（草稿）' if kind == 'standard' else '非标件采购单（草稿）'
+                groups.append((title, roles & {role}))
+        for title, writers in groups:
+            if writers:
+                yield {'flow': flow, 'name': title, 'roles': sorted(writers), 'auto_post': False, 'is_active': True}
+
+
+def install_default_folders():
+    """仅由 init_system 在公司行锁内初始化。管理员已配置、停用或删除过的流程都保留原意。"""
+    configured = set(InboxFolder.all_objects.values_list('flow', flat=True))
+    taken = set(InboxFolder.objects.values_list('name', flat=True))
+    created = []
+    for item in default_folders():
+        if item['flow'] in configured:
+            continue
+        name = item['name']
+        suffix = 1
+        while item['name'] in taken:
+            item['name'] = f'{name}（默认{suffix}）'
+            suffix += 1
+        taken.add(item['name'])
+        created.append(InboxFolder.objects.create(**item))
+    return created
+
+
 def _allowed(user, folder):
     """管理员始终可以；其他人要在目录里被勾选，并且本来就有该流程的录入权限。"""
     return has_role(user, ADMIN | (set(folder.roles) & set(FLOWS[folder.flow]['roles'])))
@@ -187,8 +225,8 @@ def overview(user):
     from . import inbox_drop
 
     folders = folders_for(user)
-    waiting_rows = dict(_grouped(waiting(InboxEntry.objects.filter(file__folder__in=folders)), 'file__folder'))
     files = _visible(user)
+    waiting_rows = dict(_grouped(waiting(InboxEntry.objects.filter(file__in=files)), 'file__folder'))
     received = dict(_grouped(files, 'folder'))
     stuck = dict(_grouped(files.filter(status__in=[Status.PENDING, Status.REJECTED]), 'folder'))
     connected = dict(_grouped(files.filter(summary__balance=bank_balance.OK), 'folder'))
@@ -219,6 +257,7 @@ def overview(user):
                 'table': folder.flow in TABLES,
                 'paper': folder.flow in PAPERS,
                 'files': received.get(folder.pk, 0),
+                'revision': folder.updated_at.isoformat() if admin else None,
                 'waiting': waiting_rows.get(folder.pk, 0) + stuck.get(folder.pk, 0),
                 'balance_passed': connected.get(folder.pk, 0),
             }
@@ -234,6 +273,7 @@ def overview(user):
                 'roles': [{'value': r, 'label': names[r]} for r in rule['roles']],
             }
             for flow, rule in FLOWS.items()
+            if admin or has_role(user, set(rule['roles']))
         ],
         'trial': trial() if admin else None,
         'ai': ai.status(),
@@ -267,7 +307,9 @@ def save_folder(actor, key, data, folder_id=None):
 
     def execute(user):
         fields(data, {'name', 'flow', 'roles', 'account', 'auto_post', 'is_active', 'drop_user', 'mail_from'})
-        folder = InboxFolder.objects.select_for_update().get(pk=folder_id) if folder_id else InboxFolder()
+        folder = (
+            get_object_or_404(InboxFolder.objects.select_for_update(), pk=folder_id) if folder_id else InboxFolder()
+        )
         before = _settings(folder) if folder_id else None
         name = text(data, 'name', maximum=50)
         if InboxFolder.objects.filter(name=name).exclude(pk=folder.pk).exists():
@@ -304,6 +346,31 @@ def save_folder(actor, key, data, folder_id=None):
         actor=actor,
         key=key,
         operation='inbox.folder',
+        payload={'folder': folder_id, 'data': data},
+        authorize=lambda user: require_role(user, ADMIN),
+        execute=execute,
+    )
+
+
+def delete_folder(actor, key, folder_id, data):
+    # 和上传、管理员改设置锁同一行。任何一次收件都需要保留原件、审批、去重与重试依据。
+    def execute(user):
+        fields(data, {'revision'})
+        folder = get_object_or_404(InboxFolder.objects.select_for_update(), pk=folder_id)
+        if text(data, 'revision', maximum=64) != folder.updated_at.isoformat():
+            raise Conflict('目录设置已变化，请刷新后重新确认。')
+        if InboxFile.all_objects.filter(folder_id=folder.pk).exists():
+            raise Conflict('该目录已有收件记录，请在设置里停用，原件与办理记录将保留。')
+        if folder.drop_user_id or folder.mail_from:
+            raise Conflict('请先在设置中解除共享文件夹和邮件投递，核对未收文件后再删除。')
+        before = _settings(folder)
+        folder.soft_delete(user)
+        return audit(user, 'inbox.folder_delete', folder, before=before)
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation='inbox.folder_delete',
         payload={'folder': folder_id, 'data': data},
         authorize=lambda user: require_role(user, ADMIN),
         execute=execute,
@@ -418,7 +485,7 @@ def upload(
 
     def execute(user):
         # 锁住目录：和停用、改岗位互斥，同一份文件同时传两次时后一次能查到前一次。
-        current = InboxFolder.objects.select_for_update().get(pk=folder.pk)
+        current = get_object_or_404(InboxFolder.objects.select_for_update(), pk=folder.pk)
         _require(user, current)
         if designated:
             _check_drop(user, current, mailed_from)
@@ -484,7 +551,16 @@ def _reopen(file):
 
 
 # 只有放文件的本人和这些岗位能看：票据是个人的，合同按销售经理各管各的单。
-PRIVATE = {Flow.TICKET: ADMIN, Flow.CONTRACT: GENERAL_MANAGERS}
+# 原始表格可能同时含多个项目、客户或采购类别。不能因为同岗能上传，就开放他人的整份原件。
+PRIVATE = {
+    Flow.TICKET: ADMIN,
+    Flow.CONTRACT: GENERAL_MANAGERS,
+    Flow.SALES: GENERAL_MANAGERS,
+    Flow.PROJECTS: GENERAL_MANAGERS,
+    Flow.TASKS: GENERAL_MANAGERS,
+    Flow.PURCHASES: GENERAL_MANAGERS | {'purchase_manager'},
+    Flow.PARTNERS: ADMIN,
+}
 
 
 def _visible(user):
@@ -1211,7 +1287,7 @@ def files_view(user, params):
 
 def entries_view(user, params):
     """逐行清单。默认只列还要人处理的；view=all 列出全部，用来核对一份文件每一行的去向。"""
-    queryset = _annotated(InboxEntry.objects.filter(file__folder__in=folders_for(user)))
+    queryset = _annotated(InboxEntry.objects.filter(file__in=_visible(user)))
     for name, path in (('folder', 'file__folder'), ('file', 'file')):
         if params.get(name):
             queryset = queryset.filter(**{path: identity(params[name], name)})

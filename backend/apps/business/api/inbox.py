@@ -35,6 +35,9 @@ class InboxFolderDetailView(InboxView):
     def patch(self, request, pk):
         return Response(inbox.save_folder(request.user, key(request), request.data, pk))
 
+    def delete(self, request, pk):
+        return Response(inbox.delete_folder(request.user, key(request), pk, request.data))
+
 
 class InboxUploadView(InboxView):
     parser_classes = [MultiPartParser]

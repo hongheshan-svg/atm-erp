@@ -78,7 +78,7 @@ def choices(user):
         kinds.append(signed.KIND)
     if has_role(user, SALES):
         kinds.append(NEEDS)
-    folders = {folder.flow for folder in inbox.folders_for(user) if inbox.can_drop(user, folder)}
+    folders = {folder.flow for folder in inbox.folders_for(user) if folder.is_active and inbox.can_drop(user, folder)}
     kinds += [flow for flow in NAMES if flow in folders and flow not in kinds]
     kinds += tables.kinds(user)
     if has_role(user, OPERATION_ROLES):
@@ -221,7 +221,11 @@ def handle(user, message_id, kind):
 
 
 def _folder(user, message, flow):
-    folders = [folder for folder in inbox.folders_for(user) if folder.flow == flow and inbox.can_drop(user, folder)]
+    folders = [
+        folder
+        for folder in inbox.folders_for(user)
+        if folder.is_active and folder.flow == flow and inbox.can_drop(user, folder)
+    ]
     label = Flow(flow).label
     if len(folders) != 1:
         return f'{"有几个" if folders else "没有启用"}“{label}”收件目录，请到“收件目录”里上传。'

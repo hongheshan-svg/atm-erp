@@ -14,6 +14,8 @@ class Command(BaseCommand):
     help = '初始化公司、编码和首位管理员；重复运行不会覆盖密码或已有资料。'
 
     def handle(self, **options):
+        from apps.business.services.inbox import install_default_folders
+
         check_schema()
         with transaction.atomic():
             Company.objects.get_or_create(pk=1, defaults={'setup_required': True})
@@ -44,4 +46,5 @@ class Command(BaseCommand):
                 user.set_password(password)
                 user.save()
                 AuditLog.objects.create(actor=user, operation='system.initialize', resource='company:1')
-        self.stdout.write('初始化完成，已有用户及密码保持不变。')
+            created = install_default_folders()
+        self.stdout.write(f'初始化完成，补齐 {len(created)} 个收件目录，已有用户及密码保持不变。')

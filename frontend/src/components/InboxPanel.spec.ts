@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { read, write } from '../api'
@@ -123,4 +123,35 @@ it('单据给出去处理的入口，标为已处理前先确认', async () => {
   await flushPromises()
   expect(vi.mocked(write).mock.calls[0]!.slice(0, 2)).toEqual(['/business/inbox/files/8/process/', { post: true }])
   wrapper.unmount()
+})
+
+it('普通岗位只能上传，不能看到目录删除操作', async () => {
+  const wrapper = await render()
+  expect(wrapper.find('[aria-label^="删除目录"]').exists()).toBe(false)
+  expect(wrapper.find('[aria-label="放入工行流水"]').exists()).toBe(true)
+  wrapper.unmount()
+})
+
+it('管理员搜索并确认删除空目录，取消或已有文件时不删除', async () => {
+  const rows = ['银行流水', '送货单', '采购单', '项目任务', '报销票据'].map((name, i) => ({
+    ...folder, name, id: i + 1, files: i === 0 ? 1 : 0, waiting: 0, revision: 'version1', flow_label: name
+  }))
+  vi.mocked(read).mockImplementation(async path => path.endsWith('folders/')
+    ? { editable: true, folders: rows, flows: [], trial: { days: 90, accepted: 0, undone: 0 }, ai: { ready: true } }
+    : { count: 0, results: [] })
+  const dialog = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as never)
+  const wrapper = await render()
+  try {
+    expect(wrapper.get('[aria-label="删除目录银行流水"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('input[aria-label="搜索收件目录"]').setValue('送货')
+    expect(wrapper.findAll('.inbox-folder')).toHaveLength(1)
+    const button = wrapper.get('[aria-label="删除目录送货单"]')
+    await button.trigger('click')
+    await flushPromises()
+    expect(write).not.toHaveBeenCalled()
+    vi.mocked(write).mockResolvedValue({ id: 2 })
+    await button.trigger('click')
+    await flushPromises()
+    expect(write).toHaveBeenCalledWith('/business/inbox/folders/2/', { revision: 'version1' }, expect.any(String), 'delete')
+  } finally { dialog.mockRestore(); wrapper.unmount() }
 })

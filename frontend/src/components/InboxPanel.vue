@@ -60,7 +60,31 @@ const sampleLimit = 100
 const sampleRows = computed<Row[]>(() => focused.value?.sample?.rows || [])
 const visibleRows = computed(() => sampleRows.value.slice((samplePage.value - 1) * sampleLimit, samplePage.value * sampleLimit))
 watch([focus, () => focused.value?.review_id, () => sampleRows.value.length], () => { samplePage.value = 1 })
+const search = ref('')
 const folders = computed<Row[]>(() => (data.value?.folders || []).filter((row: Row) => row.is_active || data.value?.editable))
+
+const displayed = computed(() => {
+  const query = search.value.trim().toLowerCase()
+  return folders.value.filter(row => !query || [row.name, row.flow_label, ...(row.role_labels || [])].join(' ').toLowerCase().includes(query))
+})
+function blocked(row: Row) {
+  if (row.files) return '已有收件记录，请在设置中停用'
+  if (row.drop_user || row.mail_from?.length) return '请先在设置中解除共享和邮件投递'
+  return ''
+}
+async function deleteFolder(row: Row) {
+  if (!data.value?.editable || busy.value || blocked(row) || !row.revision) return
+  try {
+    await ElMessageBox.confirm('确认删除空目录「' + row.name + '」？删除后将无法向此目录上传，升级也不会自动重建。', '删除收件目录', {
+      type: 'warning', confirmButtonText: '删除空目录', cancelButtonText: '取消', distinguishCancelAndClose: true
+    })
+  } catch { return }
+  if (stopped) return
+  if (await run('正在删除空目录…', () => write('/business/inbox/folders/' + row.id + '/', { revision: row.revision }, requestKey(), 'delete'))) {
+    search.value = ''
+    ElMessage.success('空目录已删除')
+  }
+}
 
 async function load() {
   const current = ++sequence
@@ -183,11 +207,11 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
 
 <template>
   <section class="inbox" aria-label="收件目录">
-    <header class="inbox-head"><p class="muted">把文件拖进对应的目录，系统会读取、核对并登记；重复的自动跳过，拿不准的列在下面等人处理。合同、报价单、送货单和票据读出后点“去处理”，核对后保存。</p><el-button v-if="data?.editable" @click="edit(null)">新建目录</el-button></header>
+    <header class="inbox-head"><p class="muted">按当前岗位显示目录。点击“选择文件”或拖入文件，按目录提示核对后办理。合同、报价单、送货单和票据读出后点“去处理”。</p><el-button v-if="data?.editable" @click="edit(null)">新建目录</el-button></header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <p v-if="busy" class="inbox-busy" role="status">{{ busy }}</p>
     <p v-if="data && !data.ai.ready" class="muted">AI 识别没有启用：目前只认已支持的网银原表、税务系统清单和确认过的格式。<router-link v-if="can(['admin'])" to="/settings?section=ai">去启用</router-link><span v-else>需要识别其他格式时，请联系管理员在设置里启用。</span></p>
-    <p v-if="data && !folders.length">还没有收件目录。{{ data.editable ? '先新建一个，例如“工行基本户流水”。' : '请联系管理员新建。' }}</p>
+    <p v-if="data && !folders.length">暂无可用的收件目录。{{ data.editable ? '先新建一个，例如“工行基本户流水”。' : '请联系管理员核对目录和岗位权限。' }}</p>
     <div v-if="trial" class="panel" role="status">
       <strong>试识别 · {{ trial.name }} · {{ trial.source }}</strong>
       <p>未创建收件文件，未入账。<template v-if="trial.rows != null">共 {{ trial.rows }} 行，重复或待核 {{ trial.known }} 行。以下最多展示 10 行。</template></p>
@@ -200,8 +224,13 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
       <p>以下流程还没有启用的目录。请选择要接收的单据，再设置岗位和来源。邮件中的发票、承兑汇票和银行流水须由财务确认。</p>
       <div class="toolbar"><el-button v-for="flow in missing" :key="flow.value" size="small" @click="edit(null, flow.value)">新建{{ flow.label }}目录</el-button></div>
     </div>
+    <div v-if="folders.length > 4 || search" class="toolbar">
+      <el-input v-model="search" clearable aria-label="搜索收件目录" placeholder="搜索目录、流程或岗位" style="max-width: 340px" />
+      <span class="muted">显示 {{ displayed.length }} / {{ folders.length }} 个目录</span>
+    </div>
+    <p v-if="folders.length && !displayed.length">没有匹配的目录。<el-button link @click="search = ''">清除搜索</el-button></p>
     <div class="inbox-folders">
-      <article v-for="item in folders" :key="item.id" class="panel inbox-folder" :class="{ dragging: dragging === item.id, off: !item.is_active }" @dragover.prevent="dragging = item.id" @dragleave="dragging = 0" @drop.prevent="drop(item, $event)">
+      <article v-for="item in displayed" :key="item.id" class="panel inbox-folder" :class="{ dragging: dragging === item.id, off: !item.is_active }" @dragover.prevent="dragging = item.id" @dragleave="dragging = 0" @drop.prevent="drop(item, $event)">
         <h3>{{ item.name }}<small>{{ item.flow_label }}{{ item.is_active ? '' : ' · 已停用' }}</small></h3>
         <p class="muted">{{ item.hint }}</p>
         <p>{{ item.flow === 'bills' ? (item.auto_post ? '已签收的网银原表自动登记，邮件和聊天文件先核对' : '财务核对后导入台账') : item.flow === 'statement' ? '按 PO 分批比对，自动登记取决于办理规则' : item.paper ? '读出后由人核对保存' : item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
@@ -212,7 +241,10 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
           <small class="muted"> 不入账。需要时调用已配置的 AI 服务。</small>
         </div>
         <p v-if="item.waiting"><strong>{{ item.waiting }} 项要处理</strong></p>
-        <div class="toolbar"><label v-if="item.is_active" class="file-button">选择文件或拖到这里<input type="file" multiple :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="`放入${item.name}`" @change="pick(item, $event)" /></label><el-button v-if="data?.editable" text :disabled="!!busy" @click="edit(item)">设置</el-button></div>
+        <div class="toolbar"><label v-if="item.is_active" class="file-button">选择文件或拖到这里<input type="file" multiple :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="`放入${item.name}`" @change="pick(item, $event)" /></label><el-button v-if="data?.editable" text :disabled="!!busy" @click="edit(item)">设置</el-button>
+          <el-button v-if="data?.editable && item.revision" text type="danger" :aria-label="'删除目录' + item.name" :disabled="!!busy || !!blocked(item)" @click="deleteFolder(item)">删除</el-button>
+        </div>
+        <small v-if="data?.editable && blocked(item)" class="muted">{{ blocked(item) }}</small>
       </article>
     </div>
 

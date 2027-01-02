@@ -121,6 +121,107 @@ class InboxFixtures(BusinessFixtures):
 
 
 class InboxFolderTests(InboxFixtures, TestCase):
+    def test_system_defaults_follow_role_union_without_external_intake_and_preserve_custom_choices(self):
+        configured = self.folder(name='承兑汇票', roles=[], is_active=False)
+        rows = inbox.install_default_folders()
+        self.assertEqual(len(rows), 17)
+        self.assertEqual(inbox.install_default_folders(), [])
+        self.assertFalse(InboxFolder.objects.get(pk=configured).is_active)
+        self.assertFalse(any(row.auto_post or row.drop_user_id or row.mail_from or row.account for row in rows))
+        for role, user in self.users.items():
+            actual = {f.flow for f in inbox.folders_for(user) if f.is_active}
+            expected = {
+                flow
+                for flow, rule in inbox.FLOWS.items()
+                if flow != 'bank' and (role == 'admin' or role in rule['roles'])
+            }
+            self.assertEqual(actual, expected, role)
+        self.assertEqual({f.flow for f in inbox.folders_for(self.users['member'])}, {'ticket'})
+        self.assertNotEqual(
+            *[
+                next(f.pk for f in inbox.folders_for(self.users[r]) if f.flow == 'purchases')
+                for r in ('standard_purchaser', 'custom_purchaser')
+            ]
+        )
+        self.assertTrue(InboxFolder.objects.get(flow='bills').name.startswith('承兑汇票（默认'))
+        account = self.users['warehouse']
+        account.additional_roles = ['finance']
+        account.save()
+        self.assertEqual(
+            {f.flow for f in inbox.folders_for(account)},
+            {'delivery', 'ticket', 'partners', 'bills', 'entries', 'invoice'},
+        )
+        account.additional_roles = []
+        account.save()
+        self.put(
+            InboxFolder.objects.get(flow='bills').pk,
+            bank_file([('2026-09-01', '5', '客户')]),
+            role='warehouse',
+            status=403,
+        )
+        self.assertFalse(InboxFile.objects.exists())
+
+    def test_shared_partner_upload_does_not_grant_access_to_other_peoples_originals(self):
+        inbox.install_default_folders()
+        folder = InboxFolder.objects.get(name='供应商档案')
+        file = InboxFile.objects.create(
+            folder=folder,
+            created_by=self.users['finance'],
+            file='example.xlsx',
+            original_name='example.xlsx',
+            sha256='a' * 64,
+            size=1,
+        )
+        InboxEntry.objects.create(file=file, row=1)
+        self.assertIn(folder, inbox.folders_for(self.users['hr_admin']))
+        self.assertEqual(self.entries('hr_admin', file=file.pk, view='all'), [])
+        view = self.get('hr_admin', 'inbox/folders/')
+        shown = next(row for row in view['folders'] if row['id'] == folder.pk)
+        self.assertEqual((shown['waiting'], shown['files']), (0, 0))
+        self.assertFalse(inbox._visible(self.users['hr_admin']).filter(pk=file.pk).exists())
+        self.assertTrue(inbox._visible(self.users['admin']).filter(pk=file.pk).exists())
+        self.assertTrue(inbox._visible(self.users['finance']).filter(pk=file.pk).exists())
+        self.assertEqual(
+            self.clients['hr_admin'].get(f'/api/business/inbox/files/{file.pk}/download/').status_code, 403
+        )
+
+    def test_delete_empty_folder_is_admin_only_audited_and_not_recreated_on_upgrade(self):
+        inbox.install_default_folders()
+        folder = InboxFolder.objects.get(flow='bank')
+        path = f'/api/business/inbox/folders/{folder.pk}/'
+        data = {'revision': folder.updated_at.isoformat()}
+
+        def remove(role, key):
+            return self.clients[role].delete(path, data, format='json', HTTP_IDEMPOTENCY_KEY=key)
+
+        self.assertEqual(remove('finance', 'deny').status_code, 403)
+        self.patch_folder(folder.pk, name='新名称')
+        self.assertEqual(remove('admin', 'changed').status_code, 409)
+        folder.refresh_from_db()
+        data['revision'] = folder.updated_at.isoformat()
+        self.assertEqual(remove('admin', 'confirmed').status_code, 200)
+        self.assertEqual(remove('admin', 'confirmed').status_code, 200)
+        self.assertFalse(InboxFolder.objects.filter(pk=folder.pk).exists())
+        self.assertTrue(InboxFolder.all_objects.get(pk=folder.pk).is_deleted)
+        self.assertEqual(inbox.install_default_folders(), [])
+        self.assertEqual(AuditLog.objects.filter(operation='inbox.folder_delete').count(), 1)
+        self.assertEqual(remove('admin', 'again').status_code, 404)
+        self.assertNotEqual(self.folder(name='新名称'), folder.pk)
+
+    def test_delete_refuses_upload_after_dialog_opened_and_external_intake(self):
+        for external in (True, False):
+            folder = self.folder(drop_user=self.users['finance'].pk if external else None)
+            data = {'revision': InboxFolder.objects.get(pk=folder).updated_at.isoformat()}
+            if not external:
+                self.put(folder, bank_file([('2026-09-01', '5', '客户')]))
+            response = self.clients['admin'].delete(
+                f'/api/business/inbox/folders/{folder}/', data, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())
+            )
+            self.assertEqual(response.status_code, 409, response.data)
+            self.assertTrue(InboxFolder.objects.filter(pk=folder).exists())
+        self.assertEqual(InboxFile.objects.count(), 1)
+        self.assertFalse(AuditLog.objects.filter(operation='inbox.folder_delete').exists())
+
     def test_only_admin_changes_folders_and_roles_come_from_the_flow(self):
         folder = self.folder(name='工行流水')
         self.assertFalse(InboxFolder.objects.get().auto_post)
