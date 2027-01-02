@@ -29,6 +29,56 @@ from .test_commercial_chain import TODAY, BusinessFixtures, ConcurrencyHelpers, 
 
 
 class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, TransactionTestCase):
+    def test_parallel_daily_reviews_only_send_one_batch_without_booking(self):
+        from threading import Barrier
+
+        from apps.business.models import AutoRule, BankMatch, BankRecord
+        from apps.business.services import smart_reconcile
+        from apps.business.services.autopilot import fund_review
+        from apps.core import ai
+        from apps.core.models import AuditLog
+
+        setting = AutoRule.objects.create(
+            name='fund_review', actor=self.users['finance'], enabled=True, options={'history': True}
+        )
+        BankRecord.objects.create(
+            date=TODAY,
+            account='622200010001',
+            reference='TEST-AI-DAY',
+            counterparty='测试单位',
+            amount=Decimal('37.13'),
+            reason='测试流水',
+        )
+        gate = Barrier(2)
+        original = smart_reconcile._build_ai_candidates
+
+        def together(*args, **kwargs):
+            candidates = original(*args, **kwargs)
+            gate.wait(timeout=15)
+            return candidates
+
+        def run():
+            close_old_connections()
+            try:
+                rule = AutoRule.objects.select_related('actor').get(pk=setting.pk)
+                fund_review.run(rule)
+            finally:
+                connections.close_all()
+
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(smart_reconcile, '_build_ai_candidates', side_effect=together),
+            patch.object(ai, 'ask', return_value=[{'results': []}]) as model,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            jobs = [pool.submit(run) for _ in range(2)]
+            for job in jobs:
+                job.result(timeout=30)
+            model.assert_called_once()
+        self.assertEqual(AuditLog.objects.filter(operation=fund_review.SCAN).count(), 1)
+        self.assertEqual(AuditLog.objects.filter(operation=fund_review.RESULT).count(), 1)
+        self.assertFalse(BankMatch.objects.exists())
+
     def test_parallel_filing_scans_commit_one_original_invoice_link(self):
         from threading import Barrier
 

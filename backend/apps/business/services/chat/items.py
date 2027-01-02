@@ -94,6 +94,13 @@ def open_for(user):
         if version:
             scheduled = scheduled.exclude(payload__filing=version)
         rows = rows.exclude(pk__in=scheduled.values('pk'))
+    if rows.filter(kind='ai_reconcile', payload__has_key='fund_review').exists():
+        from ..autopilot.fund_review import card_version as review_version
+
+        scheduled = rows.filter(kind='ai_reconcile', payload__has_key='fund_review')
+        if version := review_version(user):
+            scheduled = scheduled.exclude(payload__fund_review=version)
+        rows = rows.exclude(pk__in=scheduled.values('pk'))
     return rows
 
 

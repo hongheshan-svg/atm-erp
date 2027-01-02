@@ -126,3 +126,22 @@ it('仅试算历史发票不启用规则，外发和历史范围须分开选择'
   expect(write).toHaveBeenCalledWith('/business/auto-rules/invoice_filing/', { enabled: true, actor: 7, options: { history: true, assist: true } }, expect.any(String))
   wrapper.unmount()
 })
+
+it('每日资金分析写明候选范围，主动选择历史后才能包含存量流水', async () => {
+  const config = { ...rule, name: 'fund_review', label: '每日 AI 资金对账', suggested: null,
+    options: [{ name: 'history', label: '包含历史', kind: 'bool', value: false }],
+    last_analysis: { time: '2027-01-02 16:00', requested: 15, received: 4, offered: 2, failed: false } }
+  vi.mocked(read).mockResolvedValue({ rules: [config] })
+  const wrapper = mount(AutoRules, { global })
+  await flushPromises()
+  await wrapper.get('[aria-label="启用每日 AI 资金对账"]').setValue(true)
+  expect(wrapper.text()).toContain('候选可含历史业务单据')
+  expect(wrapper.text()).toContain('通过校验 4 笔，列入核对卡 2 笔')
+  expect(wrapper.text()).not.toContain('发送范围包含历史未匹配流水和承兑')
+  await wrapper.get('form select').setValue('7')
+  await wrapper.get('form input[type="checkbox"]').setValue(true)
+  expect(wrapper.text()).toContain('发送范围包含历史未匹配流水和承兑')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/auto-rules/fund_review/', { enabled: true, actor: 7, options: { history: true } }, expect.any(String))
+})

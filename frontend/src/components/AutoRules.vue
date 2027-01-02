@@ -75,8 +75,12 @@ async function save(rule: Row, enabled = true) {
   error.value = ''
   try {
     await write(`/business/auto-rules/${rule.name}/`, { enabled: form.enabled, actor: form.actor || null, options: form.options }, requestKey())
-    const history = rule.name === 'invoice_filing' && form.options.history
-    ElMessage.success(history && enabled ? '已启用发票自动归单，包含历史未关联票。' : form.enabled ? `${rule.label}已启用，从现在起新来的才自动办。` : `${rule.label}已停用。`)
+    if (rule.name === 'fund_review' && enabled) {
+      ElMessage.success(form.options.history ? '已启用每日 AI 资金对账，包含历史未匹配记录。' : '已启用每日 AI 资金对账，仅分析启用后新增的资金记录。')
+    } else {
+      const history = rule.name === 'invoice_filing' && form.options.history
+      ElMessage.success(history && enabled ? '已启用发票自动归单，包含历史未关联票。' : form.enabled ? `${rule.label}已启用，从现在起新来的才自动办。` : `${rule.label}已停用。`)
+    }
     opened.value = ''
     await load()
   } catch (e) { error.value = message(e) } finally { saving.value = '' }
@@ -107,6 +111,9 @@ function state(rule: Row) {
   if (!rule.enabled) return rule.brief
   const who = rule.candidates.find((person: Row) => person.id === rule.actor)?.name
   const limits = rule.options.filter((option: Row) => option.kind !== 'bool').map((option: Row) => `${option.label.replace('（元）', '')} ${option.value}${option.label.includes('（元）') ? ' 元' : ''}`)
+  if (rule.name === 'fund_review') {
+    limits.push(rule.options.find((option: Row) => option.name === 'history')?.value ? '含历史未匹配记录' : '仅新增记录', '确认后才入账')
+  }
   if (rule.name === 'invoice_filing') {
     limits.push(rule.options.find((option: Row) => option.name === 'history')?.value ? '含历史未关联票' : '仅启用后新票')
     if (rule.options.find((option: Row) => option.name === 'assist')?.value) limits.push('AI 建议需确认')
@@ -157,6 +164,12 @@ onMounted(load)
             <p>按已保存设置试算，共 {{ chase.length }} 家。本次不发信，不记账。</p>
             <p v-for="row in chase" :key="row.name">{{ row.name }} · {{ row.email || '缺邮箱' }} · ¥ {{ row.amount }} · {{ row.orders.join('、') }} · {{ row.reason }}</p>
           </div>
+        </div>
+        <div v-if="rule.name === 'fund_review'">
+          <p>每天最多分析 15 笔。将对方户名、日期、金额、摘要、票据相关方、项目和候选单据发送给已配置的模型，可能产生费用。候选可含历史业务单据。财务确认后才入账。</p>
+          <p>同一资金记录 90 天内不重复自动发送。有待处理的智能对账卡时暂停。</p>
+          <p v-if="forms[rule.name]!.options.history">发送范围包含历史未匹配流水和承兑。</p>
+          <p v-if="rule.last_analysis">最近一次主动分析 · {{ rule.last_analysis.time }} · 送审 {{ rule.last_analysis.requested }} 笔，通过校验 {{ rule.last_analysis.received }} 笔，列入核对卡 {{ rule.last_analysis.offered }} 笔。{{ rule.last_analysis.failed ? '本批调用失败，请查看模型调用记录。' : '列入卡片不代表已经入账。' }}</p>
         </div>
         <div v-if="rule.name === 'invoice_filing'">
           <p>只补原票关联，不发信、付款或转费用。启用后接管催票规则中的自动关联，原有催票邮件设置不变。</p>

@@ -288,19 +288,23 @@ def _visible_ai_rows(rows):
 
 def ai_request(user, words, *, cursor='', scope=None):
     """财务用 AI 智能对账：分析未匹配流水与承兑汇票，出带风险提醒的确认卡片，确认后按本人权限入账。"""
-    from .talk import _once
-
     if not has_role(user, FINANCE):
         return 'AI 智能对账由财务或管理员办理，请找财务处理。'
     scope = scope or _scope(words)
-    link = '/finance?section=bills' if scope == 'bills' else '/finance?section=bank'
     result = smart_reconcile.ai_analyze(
         user, {'scope': scope, 'limit': AI_CARD_LIMIT, **({'cursor': cursor} if cursor else {})}
     )
+    return offer_analysis(user, scope, result)
+
+
+def offer_analysis(user, scope, result, *, scheduled=None, analyzed_at=None):
+    from .talk import _once
+
+    link = '/finance?section=bills' if scope == 'bills' else '/finance?section=bank'
     if not result['ai_ready']:
         return f'{result["message"]} 确定规则匹配的流水与票据仍可直接说「自动匹配银行流水」处理。'
 
-    more = result.get('next_cursor')
+    more = None if scheduled else result.get('next_cursor')
     held = result.get('registered_review', 0)
     review = f'另有 {held} 笔已登记收付款需核对原记录，未送模型。' if held else ''
     suggestions = result['suggestions']
@@ -367,6 +371,9 @@ def ai_request(user, words, *, cursor='', scope=None):
         buttons.append(['next', '暂缓看下一批', 2])
         lines.append('点「暂缓看下一批」将跳过本批，保留原记录，不入账。')
     payload = {'scope': scope, 'items': packed, **({'cursor': more} if more else {})}
+    if scheduled:
+        payload['fund_review'] = scheduled
+        payload['analyzed_at'] = analyzed_at
     offer(
         user,
         'ai_reconcile',
@@ -381,22 +388,43 @@ def ai_request(user, words, *, cursor='', scope=None):
     return 'AI 已完成分析并通过服务端余额与对账单校验，请仔细核对下方建议与风险提醒，点击确认后才入账。'
 
 
+def _ai_visible(user, item):
+    if not user.is_active or not has_role(user, FINANCE):
+        return False
+    if version := item.payload.get('fund_review'):
+        from ..autopilot.fund_review import card_version
+
+        return version == card_version(user)
+    return True
+
+
 def _ai_same(user, item):
     if not has_role(user, FINANCE):
         return False
     rows = item.payload.get('items') or []
     if not rows:
         return bool(item.payload.get('cursor'))
+    started = None
+    if item.payload.get('fund_review'):
+        from datetime import datetime
+
+        from ..autopilot.fund_review import still_pending
+
+        started = datetime.fromisoformat(item.payload['analyzed_at'])
+        if not _ai_visible(user, item) or not still_pending(rows, started):
+            return False
     for row in rows:
         expected = Decimal(str(row['remaining']))
         if row['source_kind'] == 'bank':
-            bank = BankRecord.objects.filter(pk=row['source_id'], void_reason='', needs_review=False).first()
-            if bank is None or banking.remaining(bank) != expected:
-                return False
+            source = BankRecord.objects.filter(pk=row['source_id'], void_reason='', needs_review=False).first()
+            remaining = banking.remaining
         else:
-            bill = AcceptanceBill.objects.filter(pk=row['source_id'], void_reason='').first()
-            if bill is None or bills.remaining(bill) != expected:
-                return False
+            source = AcceptanceBill.objects.filter(pk=row['source_id'], void_reason='').first()
+            remaining = bills.remaining
+        if source is None or remaining(source) != expected:
+            return False
+        if started and (source.updated_at > started or smart_reconcile._registered_or_held(source, row['source_kind'])):
+            return False
     return True
 
 
@@ -425,7 +453,7 @@ def _after_analysis(user, item, button):
     return ''
 
 
-@register('ai_reconcile', waiting=_ai_same, visible=lambda user, item: has_role(user, FINANCE), after=_after_analysis)
+@register('ai_reconcile', waiting=_ai_same, visible=_ai_visible, after=_after_analysis)
 def _ai_reconcile(user, item, button, words, key):
     if button == 'next':
         return '本批已暂缓，没有入账。' if item.payload.get('items') else '继续分析下一批。'

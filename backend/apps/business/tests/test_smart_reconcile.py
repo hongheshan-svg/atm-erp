@@ -31,6 +31,146 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         self.setup_business()
         self.project = self.active_project()
 
+    def _review_setting(self, role='finance', *, history=False, enabled=True, status=200):
+        self.post(
+            'admin',
+            'auto-rules/fund_review/',
+            {
+                'enabled': enabled,
+                'actor': self.users[role].pk,
+                'options': {'history': history},
+            },
+            status=status,
+        )
+
+    def test_daily_review_scope_no_duplicate_model_or_booking_and_actor_only(self):
+        from apps.business.models import ChatItem
+        from apps.business.services.autopilot import runner
+        from apps.business.services.chat import items
+
+        user = self.users['finance']
+        self._review_setting('member', status=400)
+        old = self._bank(counterparty='旧单位')
+        self._review_setting()
+        bank = self._bank(
+            counterparty='测试单位', amount=Decimal('37.13'), source={'counterparty_account': '622299991234'}
+        )
+        bill = self._bill(counterparty='第三方')
+        self._bank(counterparty='待查单位', needs_review=True)
+        with patch.object(ai, 'status', return_value={'ready': False}), patch.object(ai, 'ask') as model:
+            runner.run()
+            model.assert_not_called()
+        answer = {'item_key': f'bank:{bank.pk}', 'kind': 'non_operating', 'non_operating_kind': 'interest'}
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(
+                ai, 'ask', return_value=[{'results': [answer, {**answer, 'item_key': f'bank:{old.pk}'}]}]
+            ) as model,
+        ):
+            runner.run()
+            runner.run()
+            model.assert_called_once()
+            prompt = model.call_args.args[1][0]
+            self.assertNotIn('622299991234', prompt)
+            self.assertEqual(
+                [r['item_key'] for r in json.loads(prompt)['待对账资金记录']], [f'bank:{bank.pk}', f'bill:{bill.pk}']
+            )
+        self.assertFalse(BankMatch.objects.exists())
+        card = ChatItem.objects.get(user=user, kind='ai_reconcile')
+        self.assertEqual(len(card.payload['items']), 1)
+        settings = next(row for row in self.get('admin', 'auto-rules/')['rules'] if row['name'] == 'fund_review')
+        self.assertIsNone(settings['suggested'])
+        self.assertEqual(settings['last_analysis']['requested'], 2)
+        self.assertEqual(settings['last_analysis']['offered'], 1)
+        self.assertIsNone(items.press(self.users['admin'], card.pk, 'ok')[0])
+        self.assertTrue(items.press(user, card.pk, 'ok')[2])
+        self.assertIsNone(items.press(user, card.pk, 'ok')[0])
+        self.assertEqual(BankMatch.objects.get(bank=bank).amount, Decimal('37.13'))
+        self.assertFalse(Payment.objects.exists())
+        with (
+            freeze_today('2028-01-01'),
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', return_value=[{'results': []}]) as model,
+        ):
+            self._review_setting(history=True)
+            runner.run()
+            model.assert_called_once()
+            self.assertEqual(
+                [r['item_key'] for r in json.loads(model.call_args.args[1][0])['待对账资金记录']], [f'bank:{old.pk}']
+            )
+
+    def test_daily_review_blocks_outdated_card_and_does_not_bypass_history_setting(self):
+        from apps.business.models import ChatItem
+        from apps.business.services.autopilot import runner
+        from apps.business.services.chat import items
+
+        bank = self._bank(counterparty='测试单位', amount=Decimal('37.13'))
+        self._review_setting(history=True)
+        answer = {'item_key': f'bank:{bank.pk}', 'kind': 'non_operating', 'non_operating_kind': 'interest'}
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', return_value=[{'results': [answer]}]) as model,
+        ):
+            runner.run()
+            self._bank(counterparty='新增单位')
+            with freeze_today('2028-02-01'):
+                runner.run()
+            model.assert_called_once()
+        user = self.users['finance']
+        card = ChatItem.objects.get(user=user, kind='ai_reconcile')
+        self.assertTrue(items.open_for(user).filter(pk=card.pk).exists())
+        self._review_setting(history=False)
+        self.assertFalse(items.open_for(user).filter(pk=card.pk).exists())
+        self.assertIn('权限', items.press(user, card.pk, 'ok')[1])
+        self.assertFalse(BankMatch.objects.exists())
+
+    def test_daily_review_stops_if_source_changes_during_analysis(self):
+        from apps.business.models import ChatItem
+        from apps.business.services.autopilot import runner
+
+        self._review_setting()
+        bank = self._bank(counterparty='测试单位', amount=Decimal('37.13'))
+
+        def changed(*args, **kwargs):
+            bank.needs_review = True
+            bank.save()
+            return [
+                {
+                    'results': [
+                        {'item_key': f'bank:{bank.pk}', 'kind': 'non_operating', 'non_operating_kind': 'interest'}
+                    ]
+                }
+            ]
+
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', side_effect=changed) as model,
+        ):
+            runner.run()
+            model.assert_called_once()
+        self.assertFalse(ChatItem.objects.filter(kind='ai_reconcile', status=ChatItem.Status.OPEN).exists())
+        self.assertFalse(BankMatch.objects.exists())
+
+    def test_daily_review_failure_no_charge_retry_and_no_card(self):
+        from apps.business.models import ChatItem
+        from apps.business.services.autopilot import runner
+
+        self._review_setting()
+        for _ in range(17):
+            self._bank(counterparty='新单位')
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', return_value=[{}]) as model,
+        ):
+            runner.run()
+            runner.run()
+            model.assert_called_once()
+            self.assertEqual(len(json.loads(model.call_args.args[1][0])['待对账资金记录']), 15)
+        self.assertFalse(ChatItem.objects.filter(kind='ai_reconcile').exists())
+        settings = next(row for row in self.get('admin', 'auto-rules/')['rules'] if row['name'] == 'fund_review')
+        self.assertTrue(settings['last_analysis']['failed'])
+        self.assertEqual(settings['last_analysis']['offered'], 0)
+
     def test_ai_non_operating_preserves_amount_and_checks_direction_on_confirm(self):
         bank = self._bank(counterparty='测试单位', amount=Decimal('37.13'))
         response = {'item_key': f'bank:{bank.pk}', 'kind': 'non_operating', 'non_operating_kind': 'interest'}

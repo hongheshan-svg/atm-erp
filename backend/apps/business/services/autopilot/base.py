@@ -96,3 +96,35 @@ def bool_option(value, name):
     if not isinstance(value, bool):
         raise ValidationError({name: '必须为布尔值。'})
     return value
+
+
+def active_rule(setting, rule):
+    from ...models import AutoRule
+
+    # 在锁内核对规则版本，停用、换人、撤销历史范围或关闭外发后不能沿用上次许可。
+    return (
+        AutoRule.objects.select_for_update()
+        .filter(
+            pk=setting.pk,
+            name=rule.name,
+            enabled=True,
+            actor_id=setting.actor_id,
+            since=setting.since,
+            updated_at=setting.updated_at,
+            options=setting.options,
+        )
+        .exists()
+    )
+
+
+def last_analysis(setting, operation):
+    from django.utils import timezone
+
+    from apps.core.models import AuditLog
+
+    if not setting:
+        return None
+    record = AuditLog.objects.filter(operation=operation, resource=f'autorule:{setting.pk}').order_by('-pk').first()
+    if not record:
+        return None
+    return {'time': timezone.localtime(record.created_at).strftime('%Y-%m-%d %H:%M'), **record.detail}

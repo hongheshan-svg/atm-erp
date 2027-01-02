@@ -21,8 +21,22 @@ from ...serializers import ambiguous_people, person_name
 from .. import inbox
 from ..common import audit, fields, identity, integer, save
 from ..procurement_rules import decimal_value
-from . import attendance, claims, filing, hours, invoices, letters, plans, purchases, quotes, statements, stock, weekly
-from .base import bool_option, options_of
+from . import (
+    attendance,
+    claims,
+    filing,
+    fund_review,
+    hours,
+    invoices,
+    letters,
+    plans,
+    purchases,
+    quotes,
+    statements,
+    stock,
+    weekly,
+)
+from .base import bool_option, last_analysis, options_of
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +50,7 @@ RULES = {
         letters.FILES,
         quotes.RULE,
         filing.RULE,
+        fund_review.RULE,
         invoices.RULE,
         statements.RULE,
         claims.RULE,
@@ -163,7 +178,7 @@ def records(user):
 
 def _suggested(rule, users):
     """除管理员外只有一个人符合岗位时推荐他；几个人都行的由管理员定。"""
-    if rule.name == filing.RULE.name:
+    if rule.name in (filing.RULE.name, fund_review.RULE.name):
         return None  # 历史范围和外发模型须单独设置，不能随“一次启用”打开。
     people = [user for user in users if has_role(user, rule.roles) and not has_role(user, ADMIN)]
     return people[0].pk if len(people) == 1 else None
@@ -207,7 +222,12 @@ def _row(rule, setting, users, ambiguous):
         'name': rule.name,
         'label': rule.label,
         'brief': rule.brief,
-        **({'last_analysis': filing.last_analysis(setting)} if rule.name == filing.RULE.name else {}),
+        **(
+            {'last_analysis': last_analysis(setting, 'autorule.invoice_result')}
+            if rule.name == filing.RULE.name
+            else {}
+        ),
+        **({'last_analysis': last_analysis(setting, fund_review.RESULT)} if rule.name == fund_review.RULE.name else {}),
         'about': rule.about,
         'actor_label': rule.actor_label,
         'enabled': bool(setting and setting.enabled),

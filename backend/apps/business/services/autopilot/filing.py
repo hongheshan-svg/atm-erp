@@ -19,7 +19,7 @@ from .. import invoice_ai, invoices
 from ..ask_data import current_reader
 from ..common import audit
 from ..invoice_matching import Matcher
-from .base import Option, Rule, child_key, note, options_of, reason_of, sweep
+from .base import Option, Rule, active_rule, child_key, note, options_of, reason_of, sweep
 
 LIMIT = 30
 LEDGER = '/finance?section=invoices'
@@ -118,29 +118,12 @@ def preview(user):
     }
 
 
-def _active(setting):
-    # 在锁内核对规则版本，停用、换人、撤销历史范围或关闭外发后不能沿用上次许可。
-    return (
-        AutoRule.objects.select_for_update()
-        .filter(
-            pk=setting.pk,
-            name=RULE.name,
-            enabled=True,
-            actor_id=setting.actor_id,
-            since=setting.since,
-            updated_at=setting.updated_at,
-            options=setting.options,
-        )
-        .exists()
-    )
-
-
 def _file(setting, row, since):
     key = f'link:{row["invoice"]}'
     title = f'{row["partner_name"]} · {row["direction_label"]} {row["invoice_number"]}'
     with transaction.atomic():
         mutation_lock()
-        if not _active(setting):
+        if not active_rule(setting, RULE):
             return False
         actor = current_reader(setting.actor)
         require_role(actor, FINANCE)
@@ -185,19 +168,6 @@ def card_version(user):
     return version.isoformat() if version else None
 
 
-def last_analysis(setting):
-    if not setting:
-        return None
-    record = (
-        AuditLog.objects.filter(operation='autorule.invoice_result', resource=f'autorule:{setting.pk}')
-        .order_by('-pk')
-        .first()
-    )
-    if not record:
-        return None
-    return {'time': timezone.localtime(record.created_at).strftime('%Y-%m-%d %H:%M'), **record.detail}
-
-
 def _assist(setting, scope):
     from ..chat import items, reconcile
 
@@ -224,7 +194,7 @@ def _assist(setting, scope):
 
     def reserve(ids):
         with transaction.atomic():
-            if not _active(setting) or busy():
+            if not active_rule(setting, RULE) or busy():
                 return False
             actor = current_reader(setting.actor)
             require_role(actor, FINANCE)
@@ -237,7 +207,7 @@ def _assist(setting, scope):
     if not requested:
         return
     with transaction.atomic():
-        if not _active(setting):
+        if not active_rule(setting, RULE):
             return
         actor = current_reader(setting.actor)
         require_role(actor, FINANCE)
@@ -278,7 +248,7 @@ def run(setting):
             if len(ready) > LIMIT:
                 return
         with transaction.atomic():
-            if not _active(setting):
+            if not active_rule(setting, RULE):
                 return
             current_reader(setting.actor)
             pending = [row for row in rows if not row['ready']]

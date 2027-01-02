@@ -1012,7 +1012,7 @@ def _validate_ai_row(row, source_map, candidates):
     return None
 
 
-def _pending_page(actor, scope, project_id, limit, token):
+def _pending_page(actor, scope, project_id, limit, token, *, since=None, skipped=None):
     """两类来源分别按主键向前推进。续查只记录位置，每页仍从本人可办的有效记录重算。"""
     identity_scope = [actor.pk, scope, project_id]
     positions = {kind: None for kind in ('bank', 'bill') if scope == 'both' or scope.startswith(kind)}
@@ -1039,6 +1039,10 @@ def _pending_page(actor, scope, project_id, limit, token):
             )
         else:
             query = bills.with_remaining(AcceptanceBill.objects.filter(void_reason='')).exclude(bill_suggest.by_hand())
+        if since:
+            query = query.filter(created_at__gte=since)
+        if skipped:
+            query = query.exclude(pk__in=skipped.get(kind, ()))
         if before:
             query = query.filter(pk__lt=before)
         if project_id:
@@ -1101,7 +1105,7 @@ def _pending_page(actor, scope, project_id, limit, token):
     return items, token, held
 
 
-def ai_analyze(actor, data=None):
+def ai_analyze(actor, data=None, *, since=None, skipped=None, before_send=None):
     """对规则层未命中的银行流水和承兑汇票调用 AI 进行辅助对账，并对输出做全量安全校验。"""
     from .ask_data import current_reader
 
@@ -1129,7 +1133,9 @@ def ai_analyze(actor, data=None):
             'unmatched_after_ai': 0,
         }
 
-    items, next_cursor, held = _pending_page(actor, scope, project_id, raw_limit, payload.get('cursor'))
+    items, next_cursor, held = _pending_page(
+        actor, scope, project_id, raw_limit, payload.get('cursor'), since=since, skipped=skipped
+    )
     progress = {'next_cursor': next_cursor, 'registered_review': held}
     if not items:
         return {
@@ -1156,7 +1162,7 @@ def ai_analyze(actor, data=None):
                 '对方户名': it['counterparty'],
                 '摘要备注': it['memo'][:200],
                 '已指定项目ID': it['project_id'],
-                **{k: v for k, v in it['extra'].items() if v},
+                **{k: v for k, v in it['extra'].items() if v and not (before_send and k == '对方账号')},
             }
             for it in items
         ],
@@ -1226,6 +1232,8 @@ def ai_analyze(actor, data=None):
     content = json.dumps(prompt_payload, ensure_ascii=False)
     try:
         actor = current_reader(actor)
+        if before_send and not before_send(items):
+            return None
         answers = ai.ask(AI_RULES, [content], AI_SCHEMA, actor=actor, purpose='reconcile-match')
         current_reader(actor)
         if not answers or not isinstance(answers[0], dict) or not isinstance(answers[0].get('results'), list):
