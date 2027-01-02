@@ -372,16 +372,14 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
             <small class="inbox-sub">{{ item.number }} · {{ item.file }}</small>
           </p>
         </div>
-        <el-form label-position="top" :disabled="!!busy">
-          <el-form-item label="报销事由"><el-input v-model="claimPreview.title" maxlength="150" /></el-form-item>
-          <el-form-item label="费用归属">
-            <el-select v-model="claimPreview.project" placeholder="请选择项目或公司日常费用" filterable>
+        <label class="claim-field">报销事由<el-input v-model="claimPreview.title" :disabled="!!busy" maxlength="150" /></label>
+        <label class="claim-field">费用归属
+            <el-select v-model="claimPreview.project" :disabled="!!busy" placeholder="请选择项目或公司日常费用" filterable>
               <el-option label="公司日常费用" :value="0" />
               <el-option v-for="p in claimPreview.projects" :key="p.id" :value="p.id" :label="p.label" />
             </el-select>
             <small class="inbox-sub">{{ claimPreview.basis && claimPreview.suggested === claimPreview.project ? claimPreview.basis : '请核对归属，不同项目请分开报销。' }}</small>
-          </el-form-item>
-        </el-form>
+        </label>
         <el-alert v-if="claimError" type="error" :title="claimError" :closable="false" />
       </template>
       <template #footer v-if="claimPreview">
@@ -401,6 +399,7 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
 <style scoped>
 .inbox { display: grid; gap: 12px; }
 .inbox > * { min-width: 0; margin-block: 0; }
+.claim-field { display: grid; gap: 4px; margin: 12px 0; }
 .inbox-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .inbox-head p, .inbox-head h3 { margin: 0; }
 .inbox-busy { padding: 8px 12px; border-radius: 8px; background: var(--brand-wash-2); }
