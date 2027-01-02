@@ -311,6 +311,34 @@ def offer_analysis(user, scope, result, *, scheduled=None, analyzed_at=None):
     executable = [row for row in suggestions if row.get('executable')]
     advisory = [row for row in suggestions if not row.get('executable')]
     if not executable:
+        if scheduled and advisory:
+            hints = []
+            pending = []
+            for row in advisory:
+                hint = f'• {row["date"]} {row["counterparty"]} ¥{row["remaining"]}\n{row["label"]}'
+                if len('\n\n'.join([*hints, hint])) > DETAIL_LIMIT - 100:
+                    break
+                hints.append(hint)
+                pending.append({k: row[k] for k in ('source_kind', 'source_id', 'remaining')})
+            if hints:
+                payload = {
+                    'scope': scope,
+                    'fund_review': scheduled,
+                    'analyzed_at': analyzed_at,
+                    'items': [],
+                    'review': pending,
+                }
+                offer(
+                    user,
+                    'ai_reconcile',
+                    _once(user, 'ai_reconcile', payload),
+                    f'{len(pending)} 笔资金需核对原单',
+                    '\n\n'.join(hints) + '\n\n仅提示，不入账。',
+                    buttons=[['no', '知道了', 1]],
+                    payload=payload,
+                    link=link,
+                )
+            return '本批只提示核对原单，没有入账。'
         if more:
             payload = {'scope': scope, 'cursor': more, 'items': []}
             offer(
@@ -337,7 +365,7 @@ def offer_analysis(user, scope, result, *, scheduled=None, analyzed_at=None):
         if advisory:
             hints = [f'• {row["counterparty"]} {row["remaining"]} 元：{row["label"]}' for row in advisory[:5]]
             return (
-                f'AI 分析了 {result["analyzed_count"]} 条未匹配记录，暂没有可直接入账的建议，以下应付需先完成付款对账单确认：\n'
+                f'AI 分析了 {result["analyzed_count"]} 条未匹配记录，暂没有可直接入账的建议，请先复核原单余额或付款对账单：\n'
                 + '\n'.join(hints)
                 + f'\n请到[收付款页面]({link})处理。'
             )
@@ -350,7 +378,7 @@ def offer_analysis(user, scope, result, *, scheduled=None, analyzed_at=None):
     if len(visible) < len(executable):
         lines.append(f'另有 {len(executable) - len(visible)} 笔明细较长，未包含在本次确认中，请到收付款页面核对。')
     if advisory:
-        lines.append(f'另有 {len(advisory)} 笔应付需先确认对账单。')
+        lines.append(f'另有 {len(advisory)} 笔需核对原单余额或付款对账单。')
     lines.append('请逐笔核对金额与去向。确认后才入账。')
 
     packed = [_pack_ai_item(row) for row in visible]
@@ -401,9 +429,13 @@ def _ai_visible(user, item):
 def _ai_same(user, item):
     if not has_role(user, FINANCE):
         return False
-    rows = item.payload.get('items') or []
+    rows = item.payload.get('items') or item.payload.get('review') or []
     if not rows:
-        return bool(item.payload.get('cursor'))
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        return bool(item.payload.get('cursor')) and item.updated_at > timezone.now() - timedelta(hours=1)
     started = None
     if item.payload.get('fund_review'):
         from datetime import datetime

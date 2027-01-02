@@ -171,6 +171,123 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         self.assertTrue(settings['last_analysis']['failed'])
         self.assertEqual(settings['last_analysis']['offered'], 0)
 
+    def test_same_receivable_conflict_is_advisory_only_on_web_and_daily_card(self):
+        from django.utils import timezone
+
+        from apps.business.models import ChatItem
+        from apps.business.services.autopilot import runner
+        from apps.business.services.chat import items
+
+        self._review_setting(history=True)
+        user = self.users['finance']
+        expired = items.offer(user, 'ai_reconcile', 'expired', '上次续查', payload={'cursor': 'old', 'items': []})
+        ChatItem.objects.filter(pk=expired.pk).update(updated_at=timezone.now() - timedelta(hours=2))
+        entry = self._receivable(self.project, '末期应收', 1100)
+        bank = self._bank(counterparty='样例代付单位', amount=Decimal('700.00'))
+        bill = self._bill(counterparty='背书第三方', amount=Decimal('650.00'))
+        answers = [
+            {
+                'item_key': f'{kind}:{row.pk}',
+                'kind': 'allocate',
+                'confidence': 'high',
+                'allocations': [{'target_id': entry.pk, 'amount': str(row.amount)}],
+            }
+            for kind, row in [('bank', bank), ('bill', bill)]
+        ]
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', return_value=[{'results': answers}]) as model,
+        ):
+            result = self.post('finance', 'smart-reconcile/ai-analyze/', {})
+            self.assertEqual(len(result['suggestions']), 2)
+            for suggestion in result['suggestions']:
+                self.assertFalse(suggestion['executable'])
+                self.assertFalse(suggestion['default_checked'])
+                self.assertIn('1350.00', suggestion['warnings'][-1])
+            runner.run()
+            self.assertEqual(model.call_count, 2)
+        card = items.open_for(user).get(kind='ai_reconcile')
+        self.assertIn('共用额度不足', card.detail)
+        self.assertEqual([b[0] for b in card.buttons], ['no'])
+        self.assertEqual(len(card.payload['review']), 2)
+        self.assertTrue(items.press(user, card.pk, 'no')[2])
+        self.assertFalse(Payment.objects.exists())
+
+    def test_shared_payment_and_expense_limits_are_separate_and_exact_total_is_allowed(self):
+        def suggestion(action, amount):
+            return {
+                'action': action,
+                'target': 42,
+                'amount_to_apply': amount,
+                'items': [{'reconciliation': 42, 'amount': amount}] if action == 'batch' else [],
+                'warnings': [],
+                'label': '测试',
+                'executable': True,
+                'default_checked': True,
+            }
+
+        rows = [
+            suggestion('batch', '30.01'),
+            suggestion('company_expense', '45.01'),
+            suggestion('batch', '70.00'),
+            suggestion('company_expense', '54.99'),
+        ]
+        candidates = {name: {42: (None, Decimal('100'))} for name in ('reconciliations', 'expenses')}
+        smart_reconcile._check_shared_balances(rows, candidates)
+        self.assertEqual([row['executable'] for row in rows], [False, True, False, True])
+        rows[-1]['amount_to_apply'] = '55.00'
+        smart_reconcile._check_shared_balances(rows[1::2], candidates)
+        self.assertFalse(rows[1]['default_checked'])
+        self.assertFalse(rows[3]['executable'])
+
+    def test_cross_batch_overdraw_rolls_back_connected_rows_but_keeps_independent_success(self):
+        one = self._receivable(self.project, '首期测试', 100)
+        two = self._receivable(self.project, '二期测试', 150)
+        a = self._bank(counterparty='虚构甲', amount=Decimal('70.00'))
+        b = self._bank(counterparty='虚构乙', amount=Decimal('100.00'))
+        c = self._bill(counterparty='虚构丙', amount=Decimal('100.00'))
+        d = self._bank(counterparty='虚构丁', amount=Decimal('37.13'))
+
+        def receive(source, *parts):
+            return {
+                'source_id': source.pk,
+                'source_kind': 'bill' if isinstance(source, AcceptanceBill) else 'bank',
+                'remaining': str(source.amount),
+                'action': 'allocate',
+                'items': [{'entry': e.pk, 'amount': str(amt)} for e, amt in parts],
+            }
+
+        payload = {
+            'items': [
+                receive(a, (one, 70)),
+                receive(c, (two, 100)),
+                receive(b, (one, 30), (two, 70)),
+                {
+                    'source_id': d.pk,
+                    'source_kind': 'bank',
+                    'remaining': '37.13',
+                    'action': 'non_operating',
+                    'amount_to_apply': '37.13',
+                    'kind': 'interest',
+                },
+            ]
+        }
+        path = 'smart-reconcile/apply-ai/'
+        result = self.post('finance', path, payload)
+        self.assertEqual(result['count'], 1, result)
+        self.assertEqual(len(result['failed']), 3)
+        self.assertTrue(all('共用' in r['reason'] for r in result['failed']))
+        self.assertEqual(BankMatch.objects.get().bank_id, d.pk)
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(BillMatch.objects.exists())
+        payload['items'][1] = receive(c, (two, 80))
+        payload['items'].pop()
+        applied = self.post('finance', path, payload, key='group-ok')
+        self.assertEqual(applied['count'], 3, applied)
+        self.assertEqual(self.post('finance', path, payload, key='group-ok'), applied)
+        self.assertEqual(bills.remaining(c), Decimal('20.00'))
+        self.assertEqual(sum(row.amount for row in Payment.objects.filter(entry=two)), Decimal('150.00'))
+
     def test_ai_non_operating_preserves_amount_and_checks_direction_on_confirm(self):
         bank = self._bank(counterparty='测试单位', amount=Decimal('37.13'))
         response = {'item_key': f'bank:{bank.pk}', 'kind': 'non_operating', 'non_operating_kind': 'interest'}

@@ -1012,6 +1012,38 @@ def _validate_ai_row(row, source_map, candidates):
     return None
 
 
+def _claims(row):
+    """同一额度的稳定键。确认请求的金额与余额仍由原交易服务在锁内校验。"""
+    action = row.get('action')
+    if action == 'company_expense':
+        yield ('expenses', identity(row.get('target'), 'target')), row.get('amount_to_apply')
+    elif action in ('allocate', 'batch'):
+        group, field = ('receivables', 'entry') if action == 'allocate' else ('reconciliations', 'reconciliation')
+        if not isinstance(row.get('items'), list):
+            raise ValidationError('核销明细格式无效。')
+        for part in row['items']:
+            if not isinstance(part, dict):
+                raise ValidationError('核销明细格式无效。')
+            yield (group, identity(part.get(field), field)), part.get('amount')
+
+
+def _check_shared_balances(rows, candidates):
+    totals = defaultdict(Decimal)
+    for row in rows:
+        for target, amount in _claims(row):
+            totals[target] += Decimal(amount)
+    for row in rows:
+        for target, _ in _claims(row):
+            group, pk = target
+            available = candidates[group][pk][1]
+            if totals[target] <= available:
+                continue
+            row.update(executable=False, default_checked=False, confidence='low')
+            row['label'] = '本批共用额度不足，请核对原单。' + row['label']
+            row['warnings'].append(f'多笔资金合计使用 ¥{totals[target]:.2f}，同一目标仅余 ¥{available:.2f}。')
+            break
+
+
 def _pending_page(actor, scope, project_id, limit, token, *, since=None, skipped=None):
     """两类来源分别按主键向前推进。续查只记录位置，每页仍从本人可办的有效记录重算。"""
     identity_scope = [actor.pk, scope, project_id]
@@ -1258,6 +1290,7 @@ def ai_analyze(actor, data=None, *, since=None, skipped=None, before_send=None):
         if validated:
             suggestions.append(validated)
 
+    _check_shared_balances(suggestions, candidates)
     order = {'high': 0, 'medium': 1, 'low': 2}
     suggestions.sort(key=lambda s: (0 if s['executable'] else 1, order.get(s['confidence'], 9), s['date']))
     return {
@@ -1426,8 +1459,21 @@ def _book_source(actor, item, source_kind, source_id, sub_hash, base_reason):
             raise ValidationError('该建议不支持直接核销，请按提示先完成前置业务。')
 
 
+def _confirm_one(actor, key, base_reason, source, item):
+    kind, pk = source
+    digest = hashlib.sha256(f'{key}:{kind}:{pk}'.encode()).hexdigest()
+    return perform(
+        actor=actor,
+        key=f'ai-confirm:{digest}',
+        operation='ai.reconcile.confirm',
+        payload={'item': item, 'reason': base_reason},
+        authorize=lambda user: require_role(user, FINANCE),
+        execute=lambda user: _apply_source(user, item, kind, pk, digest, base_reason),
+    )
+
+
 def apply_ai(actor, key, data):
-    """财务勾选确认 AI 对账建议：逐条走原有 banking / bills 事务校验写入，互不影响且支持随时撤销。"""
+    """财务勾选确认 AI 对账建议：共用同一目标的资金成组提交，独立目标互不影响。"""
     require_role(actor, FINANCE)
     if not isinstance(data, dict) or set(data) - {'items', 'reason'}:
         raise ValidationError('请提交要确认的 AI 对账建议。')
@@ -1436,41 +1482,41 @@ def apply_ai(actor, key, data):
         raise ValidationError({'items': f'请选择 1 至 {AI_APPLY_MAX} 条 AI 建议。'})
     base_reason = text(data, 'reason', default='') or 'AI 智能对账确认'
 
-    done, failed = [], []
-    seen_sources = set()
+    rows, failed, groups = {}, [], []
     for idx, item in enumerate(raw_items):
-        if not isinstance(item, dict):
-            failed.append({'index': idx, 'reason': '建议格式不正确。'})
-            continue
-        source_kind = item.get('source_kind')
-        if source_kind not in {'bank', 'bill'}:
-            failed.append({'index': idx, 'reason': '未知的资金记录类型。'})
-            continue
         try:
-            source_id = identity(item.get('source_id'), 'source_id')
+            if not isinstance(item, dict):
+                raise ValidationError('建议格式不正确。')
+            kind = item.get('source_kind')
+            if kind not in ('bank', 'bill'):
+                raise ValidationError('未知的资金记录类型。')
+            source = (kind, identity(item.get('source_id'), 'source_id'))
+            targets = {target for target, _ in _claims(item)}
         except ValidationError as exc:
             failed.append({'index': idx, 'reason': message(exc.detail)})
             continue
-        if (source_kind, source_id) in seen_sources:
-            failed.append({'source_kind': source_kind, 'source_id': source_id, 'reason': '重复提交同一条记录。'})
+        if source in rows:
+            failed.append({'source_kind': kind, 'source_id': source[1], 'reason': '重复提交同一条记录。'})
             continue
-        seen_sources.add((source_kind, source_id))
+        rows[source] = item
+        # 一笔可能分摊到多张单，连接起来的所有资金必须一起成功或回滚。
+        sources = {source}
+        for old_targets, old_sources in groups.copy():
+            if targets & old_targets:
+                targets.update(old_targets)
+                sources.update(old_sources)
+                groups.remove((old_targets, old_sources))
+        groups.append((targets, sources))
 
-        sub_hash = hashlib.sha256(f'{key}:{source_kind}:{source_id}'.encode()).hexdigest()
+    done = {}
+    for _, sources in groups:
         try:
-            done.append(
-                perform(
-                    actor=actor,
-                    key=f'ai-confirm:{sub_hash}',
-                    operation='ai.reconcile.confirm',
-                    payload={'item': item, 'reason': base_reason},
-                    authorize=lambda user: require_role(user, FINANCE),
-                    execute=lambda user, item=item, kind=source_kind, pk=source_id, digest=sub_hash: _apply_source(
-                        user, item, kind, pk, digest, base_reason
-                    ),
-                )
-            )
+            with transaction.atomic():
+                booked = {src: _confirm_one(actor, key, base_reason, src, rows[src]) for src in sorted(sources)}
         except APIException as exc:
-            failed.append({'source_kind': source_kind, 'source_id': source_id, 'reason': message(exc.detail)})
-
-    return {'count': len(done), 'done': done, 'failed': failed}
+            prefix = '共用同一额度，本组未新增核销。' if len(sources) > 1 else ''
+            for kind, pk in sorted(sources):
+                failed.append({'source_kind': kind, 'source_id': pk, 'reason': prefix + message(exc.detail)})
+        else:
+            done.update(booked)
+    return {'count': len(done), 'done': [done[src] for src in rows if src in done], 'failed': failed}

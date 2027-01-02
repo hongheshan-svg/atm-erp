@@ -33,10 +33,10 @@ def still_pending(rows, created):
         return False
     # 除了原服务的实时余额与审批校验，目标单据改过也须重新分析。
     for row in rows:
-        if row['action'] == 'company_expense':
+        if row.get('action') == 'company_expense':
             if not CompanyExpense.objects.filter(pk=row['target'], updated_at__lte=created).exists():
                 return False
-        elif row['action'] in ('allocate', 'batch'):
+        elif row.get('action') in ('allocate', 'batch'):
             model, field = (Entry, 'entry') if row['action'] == 'allocate' else (Reconciliation, 'reconciliation')
             ids = {part[field] for part in row['items']}
             if model.objects.filter(pk__in=ids, updated_at__lte=created).count() != len(ids):
@@ -59,6 +59,12 @@ def run(setting):
     def busy():
         return scans.filter(detail__day=day).exists() or items.open_for(actor).filter(kind='ai_reconcile').exists()
 
+    # 即使本人没有打开网页、也未接通企微，过期续查卡也不能永久挡住后续批次。
+    if scans.filter(detail__day=day).exists():
+        return
+    for card in items.open_for(actor).filter(kind='ai_reconcile').select_related('user'):
+        if items.current(card):
+            return
     if busy():
         return
     skipped = {'bank': set(), 'bill': set()}
@@ -123,7 +129,7 @@ def run(setting):
             reconcile.offer_analysis(fresh, 'both', result, scheduled=version, analyzed_at=started.isoformat())
             card = items.open_for(fresh).filter(kind='ai_reconcile', payload__fund_review=version).first()
             if card and items.current(card):
-                offered = len(card.payload['items'])
+                offered = len(card.payload['items'] or card.payload.get('review', []))
         audit(
             fresh,
             RESULT,
