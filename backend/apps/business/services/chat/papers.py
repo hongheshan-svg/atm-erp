@@ -11,15 +11,15 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core import ai
-from apps.core.permissions import BOM_WRITERS, OPERATION_ROLES, SALES, WAREHOUSE, has_role
+from apps.core.permissions import BOM_WRITERS, FINANCE, OPERATION_ROLES, SALES, WAREHOUSE, has_role
 
 from ...models import ChatMessage, ExpenseClaim, InboxFolder
-from .. import ai_documents, documents, expenses, inbox, paper_reading, sheets
+from .. import ai_documents, bills_import, documents, expenses, inbox, paper_reading, sheets
 from ..autopilot.base import child_key, reason_of
 from ..autopilot.letters import WORDS
 from ..paper_reading import _object
 from . import boms, quotes, receiving, signed, stocktakes, tables, which
-from .items import offer
+from .items import DETAIL_LIMIT, offer, register
 
 Flow = InboxFolder.Flow
 TICKET, DELIVERY, NOTE, DRAWING = 'ticket', 'delivery', 'note', 'drawing'
@@ -38,6 +38,7 @@ NAMES = {
     Flow.INVOICE: '进项发票',
     Flow.CONTRACT: '客户合同',
     Flow.BANK: '银行流水',
+    Flow.BILLS: '承兑汇票',
     **tables.LABELS,
 }
 ABOUT = {
@@ -54,6 +55,7 @@ ABOUT = {
     Flow.INVOICE: '供应商开给公司的货款发票',
     Flow.CONTRACT: '客户签的销售合同',
     Flow.BANK: '银行流水明细',
+    Flow.BILLS: '网银电子票据清单，含票据包号码、收付方向、签收结果和交易金额',
     **tables.ABOUT,
 }
 # 一定是照片或整页文件的，不会是表格；反过来，只有表格能按行导入。
@@ -89,6 +91,7 @@ def _by_words(text, kinds):
         **WORDS,
         TICKET: r'报销|车票|打车|餐费|住宿|机票|行程单',
         Flow.BANK: r'流水|交易明细',
+        Flow.BILLS: r'承兑|电票|银承|商承',
         BOM: r'(?<![a-z])bom(?![a-z])|物料清单|材料清单|零件明细',
         NEEDS: r'技术要求|技术协议|技术规格|需求(?!量)|(?<![a-z])urs(?![a-z])',
         DRAWING: r'图纸|零件图|加工图|钣金图|工程图',
@@ -100,6 +103,8 @@ def _by_words(text, kinds):
     # “报销这张发票”说的是报销，不是进项发票。
     if TICKET in found:
         return TICKET
+    if Flow.BILLS in found and set(found) <= {Flow.BILLS, Flow.BANK, signed.KIND}:
+        return Flow.BILLS
     # “送货单签收回单”是客户签过字的，不是仓库收货。
     if signed.KIND in found:
         return signed.KIND
@@ -116,6 +121,8 @@ def upload_of(message):
 def _look(user, message, kinds):
     """看内容是哪种单据：模板表格看表头，其余给 AI 看开头；看不出时返回 None，由本人点。"""
     source = sheets.read(upload_of(message))
+    if Flow.BILLS in kinds and any(bills_import.is_bill_sheet(rows) for rows in source.sheets.values()):
+        return Flow.BILLS
     if source.sheets and (found := tables.by_headings(source, kinds)):
         return found
     # 普通表格只看表头和前几行，和按列识别时发的一样；照片、PDF、Word 要管理员允许才发。
@@ -218,8 +225,76 @@ def _folder(user, message, flow):
     label = Flow(flow).label
     if len(folders) != 1:
         return f'{"有几个" if folders else "没有启用"}“{label}”收件目录，请到“收件目录”里上传。'
-    result = inbox.upload(user, child_key('chat-file', message.pk, flow), folders[0].pk, upload_of(message))
+    result = inbox.upload(
+        user, child_key('chat-file', message.pk, flow), folders[0].pk, upload_of(message), from_chat=True
+    )
+    if flow == Flow.BILLS:
+        return _bill_card(user, result)
     return f'已放进“{folders[0].name}”。{result.get("message") or ""}'
+
+
+def _bill_card(user, result):
+    link = f'/inbox?file={result["id"]}'
+    jump = f'[打开收件目录核对原件]({link})'
+    if not result['ready'] or result['review'] or result['rows'] > 10:
+        return f'承兑汇票清单已收下。\n{jump}'
+    file = inbox.pending_bill_files(user).filter(pk=result['id']).first()
+    if not file or file.summary.get('review_id') != result['review_id']:
+        return jump
+    sample = file.summary['sample']
+    lines = []
+    for row in sample['rows']:
+        fields = dict(zip(sample['columns'], row['values'], strict=True))
+        lines.append(
+            '\n'.join(
+                [
+                    f'第 {row["row"]} 行 · {row["status"]}',
+                    ' · '.join(fields.get(key, '') for key in ('交易日期', '票据种类', '收付方向', '交易金额')) + ' 元',
+                    '票号：'
+                    + fields.get('票据包号码', '')
+                    + (' · ' + fields['子票区间'] if fields.get('子票区间') else ''),
+                    '对手：' + fields.get('交易对手', ''),
+                    '本方账号：' + fields.get('本方账号', ''),
+                ]
+            )
+        )
+    detail = '\n\n'.join([*lines, '只登记已发生的收付票，不发起付款。启用财务自动办理后，确定项可在巡检时核销。'])
+    if (
+        len(detail) > DETAIL_LIMIT
+        or len(sample['rows']) != result['rows']
+        or any(len(v) >= 100 for row in sample['rows'] for v in row['values'])
+    ):
+        return jump
+    offer(
+        user,
+        'bill_import',
+        f'bill_import:{file.pk}',
+        f'承兑汇票待登记 · {result["ready"]} 笔',
+        detail,
+        buttons=[['ok', '确认登记', 1], ['no', '暂不登记', 2]],
+        payload={'file': file.pk, 'review_id': result['review_id']},
+        link=link,
+    )
+    return '请核对票号、方向和金额，确认后登记承兑汇票。'
+
+
+def _bill_visible(user, item):
+    return (
+        has_role(user, FINANCE)
+        and inbox.pending_bill_files(user)
+        .filter(pk=item.payload['file'], summary__review_id=item.payload['review_id'])
+        .exists()
+    )
+
+
+@register('bill_import', visible=_bill_visible)
+def _confirm_bills(user, item, button, words, key):
+    if button == 'no':
+        return '已暂缓，原件保留在收件目录。'
+    result = inbox.process(user, item.payload['file'], {'post': True, 'review_id': item.payload['review_id']})
+    if result['status'] != 'done':
+        return '没有办成，请到收件目录核对原件。'
+    return f'已登记 {result["posted"]} 笔承兑汇票，跳过 {result["known"] + result["invalid"]} 笔。未发起付款。'
 
 
 # ---- 图纸标题栏建料 ----

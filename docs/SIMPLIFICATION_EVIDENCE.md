@@ -1,5 +1,9 @@
 # 精简实施与验收证据
 
+## 承兑汇票收件与核销
+
+收件目录、网页和企业微信复用承兑汇票导入、原件留存和财务助手核销。验收用例覆盖共享目录收取到核销、已有收付款复用、识别列确认、试识别、邮箱复核、重叠子票和权限撤回，见 test_inbox、test_inbox_drop、test_chat_web、test_layouts 与 InboxPanel.spec.ts。
+
 ## 历史发票核对
 
 财务巡检、网页助手和企业微信共用发票台账的候选、额度和关联事务。既有发票按原主键补关联，原有收付款、费用和作废记录保持不变。验收覆盖原票变更、同批竞争额度、权限撤回、异常模型输出和重复确认，见 test_ai_suite、test_agent_auto、test_chat_solving 和 InvoiceMatchDialog.spec.ts。

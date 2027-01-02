@@ -138,8 +138,9 @@ async function passGap(row: Row) {
 const again = (row: Row, body: Row = {}) => run('正在处理…', () => act(row.id, 'process', body))
 async function post(row: Row) {
   const word = row.table ? '导入' : '入账'
-  try { await ElMessageBox.confirm(`将${word} ${row.ready} 行。${row.review ? '这份文件有看不清或核对不上的地方，请确认已和原件比对。' : ''}${row.table ? '导入后要更正，请到对应模块里逐条修改。' : '入账后仍可整份撤销。'}`, `确认${word}`, { confirmButtonText: word, cancelButtonText: '再看看' }) } catch { return }
-  await run(`正在${word}…`, () => act(row.id, 'process', { post: true }))
+  const effect = row.flow === 'bills' ? '这会登记已收付的承兑汇票。已启用财务自动办理时，确定项可在巡检时核销。' : ''
+  try { await ElMessageBox.confirm(`将${word} ${row.ready} 行。${effect}${row.review ? '这份文件有看不清或核对不上的地方，请确认已和原件比对。' : ''}${row.table ? '导入后要更正，请到对应模块里逐条修改。' : '入账后仍可整份撤销。'}`, `确认${word}`, { confirmButtonText: word, cancelButtonText: '再看看' }) } catch { return }
+  await run(`正在${word}…`, () => act(row.id, 'process', { post: true, ...(row.flow === 'bills' ? { review_id: row.review_id } : {}) }))
 }
 async function finish(row: Row) {
   try { await ElMessageBox.confirm(`“${row.name}”不再提醒。系统里不会因此登记任何内容，请确认已经另外办好或不用办。`, '标为已处理', { confirmButtonText: '标为已处理', cancelButtonText: '取消' }) } catch { return }
@@ -167,10 +168,10 @@ function record(row: Row) {
   if (row.invoice || row.flow === 'invoice') return { path: '/finance', query: { section: 'invoices' } }
   return null
 }
-const summary = (row: Row) => [`共 ${row.rows} 行`, row.known ? `${row.known} 行以前已导入` : '', `${row.table ? '已导入' : '已入账'} ${row.posted}`, row.ready ? `等确认 ${row.ready}` : '', row.waiting ? `要人处理 ${row.waiting}` : ''].filter(Boolean).join(' · ')
+const summary = (row: Row) => [`共 ${row.rows} 行`, row.known ? `${row.known} 行以前已导入` : '', row.invalid ? `${row.invalid} 行未生效或无需登记` : '', `${row.table ? '已导入' : '已入账'} ${row.posted}`, row.ready ? `等确认 ${row.ready}` : '', row.waiting ? `要人处理 ${row.waiting}` : ''].filter(Boolean).join(' · ')
 const initialFlow = ref('')
 const missing = computed<Row[]>(() => (data.value?.flows || []).filter((flow: Row) =>
-  ['bank', 'invoice', 'statement', 'quote', 'delivery', 'contract'].includes(flow.value)
+  ['bank', 'invoice', 'bills', 'statement', 'quote', 'delivery', 'contract'].includes(flow.value)
   && !folders.value.some(item => item.is_active && item.flow === flow.value)))
 function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.value = row; editing.value = true }
 </script>
@@ -191,17 +192,17 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
     </div>
     <div v-if="data?.editable && missing.length" class="panel">
       <strong>自动收件检查</strong>
-      <p>以下流程还没有启用的目录。请选择要接收的单据，再设置岗位和来源。邮件中的发票和银行流水须由财务确认。</p>
+      <p>以下流程还没有启用的目录。请选择要接收的单据，再设置岗位和来源。邮件中的发票、承兑汇票和银行流水须由财务确认。</p>
       <div class="toolbar"><el-button v-for="flow in missing" :key="flow.value" size="small" @click="edit(null, flow.value)">新建{{ flow.label }}目录</el-button></div>
     </div>
     <div class="inbox-folders">
       <article v-for="item in folders" :key="item.id" class="panel inbox-folder" :class="{ dragging: dragging === item.id, off: !item.is_active }" @dragover.prevent="dragging = item.id" @dragleave="dragging = 0" @drop.prevent="drop(item, $event)">
         <h3>{{ item.name }}<small>{{ item.flow_label }}{{ item.is_active ? '' : ' · 已停用' }}</small></h3>
         <p class="muted">{{ item.hint }}</p>
-        <p>{{ item.flow === 'statement' ? '按 PO 分批比对，自动登记取决于办理规则' : item.paper ? '读出后由人核对保存' : item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
+        <p>{{ item.flow === 'bills' ? (item.auto_post ? '已签收的网银原表自动登记，邮件和聊天文件先核对' : '财务核对后导入台账') : item.flow === 'statement' ? '按 PO 分批比对，自动登记取决于办理规则' : item.paper ? '读出后由人核对保存' : item.table ? (item.auto_post ? '核对无误的自动导入' : '读出后由人点“导入”') : item.auto_post ? '能确定的自动入账' : '只给建议，由财务点入账' }} · 可放文件：{{ ['管理员', ...item.role_labels].join('、') }}</p>
         <p v-if="data?.editable && item.intake" class="muted">{{ item.intake }}</p>
         <p v-if="item.drop_user && data?.drop && !data.drop.problem" class="muted">服务器文件夹：{{ item.drop_place }}</p>
-        <div v-if="item.is_active && ['bank', 'invoice', 'statement'].includes(item.flow)">
+        <div v-if="item.is_active && ['bank', 'invoice', 'bills', 'statement'].includes(item.flow)">
           <label class="file-button">试识别<input type="file" :accept="item.suffixes.join(',')" :disabled="!!busy" :aria-label="'试识别' + item.name" @change="tryFile(item, $event)" /></label>
           <small class="muted"> 不入账。需要时调用已配置的 AI 服务。</small>
         </div>
@@ -220,7 +221,8 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
           <tbody><tr v-for="line in focused.sample.rows" :key="line.row"><td>{{ line.row }}<small v-if="line.status" class="inbox-sub">{{ line.status }}</small></td><td v-for="(value, index) in line.values" :key="index">{{ value || '—' }}</td></tr></tbody></table>
       </div>
       <p v-if="focused.sample && focused.rows > focused.sample.rows.length" class="muted">只列出前 {{ focused.sample.rows.length }} 行，共 {{ focused.rows }} 行。</p>
-      <p v-if="focused.review" class="inbox-warn">这份文件里有看不清或核对不上的地方，不会自动入账。请和原件比对后再确认。</p>
+      <p v-if="focused.flow === 'bills' && focused.review" class="inbox-warn">请核实原件、交易对手、签收状态和子票区间。只登记已生效的票据。</p>
+      <p v-else-if="focused.review" class="inbox-warn">这份文件里有看不清或核对不上的地方，不会自动入账。请和原件比对后再确认。</p>
     </section>
 
     <h3>{{ focus ? '文件' : '收到的文件' }}</h3>
@@ -230,12 +232,13 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
       <el-table-column label="操作" min-width="230"><template #default="{ row }"><div class="inbox-actions">
         <el-button v-if="row.ready && row.table && !focus" type="primary" size="small" @click="open(row.id)">查看并导入</el-button>
         <el-button v-else-if="row.ready" type="primary" size="small" :disabled="!!busy" @click="post(row)">{{ row.table ? '导入' : '入账' }} {{ row.ready }} 行</el-button>
+        <router-link v-if="row.flow === 'bills'" class="el-button el-button--small" to="/finance?section=bills">承兑汇票台账</router-link>
         <router-link v-if="row.link" class="el-button el-button--primary el-button--small" :to="row.link">去处理</router-link>
         <el-button v-if="row.link" size="small" :disabled="!!busy" @click="finish(row)">标为已处理</el-button>
         <el-button v-if="row.account_required" type="primary" size="small" :disabled="!!busy" @click="fill(row)">补填账号</el-button>
         <el-button v-else-if="row.gap" size="small" :disabled="!!busy" @click="passGap(row)">核对后仍要导入</el-button>
         <el-button v-else-if="row.recognized && row.status === 'rejected'" type="primary" size="small" @click="open(row.id)">核对列</el-button>
-        <el-button v-if="!row.finished || row.status === 'rejected' || row.status === 'reverted' || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
+        <el-button v-if="!row.finished || row.status === 'rejected' || row.status === 'reverted' || (row.flow === 'bills' && row.status === 'pending') || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
         <el-button size="small" text :disabled="!!busy" @click="original(row)">下载原件</el-button>
         <el-button v-if="row.status === 'done' && row.posted && !row.table" size="small" text type="danger" :disabled="!!busy" @click="undoing = row; undo = { reason: '', void_records: false }">整份撤销</el-button>
         <el-button v-if="['pending', 'rejected'].includes(row.status)" size="small" text type="danger" :disabled="!!busy" @click="remove(row)">移除</el-button>

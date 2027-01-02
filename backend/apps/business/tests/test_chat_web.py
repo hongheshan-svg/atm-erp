@@ -817,6 +817,52 @@ class ImportTests(ChatFixtures, TestCase):
         lines = [[label for label, _ in columns], *([row.get(key, '') for _, key in columns] for row in rows)]
         return SimpleUploadedFile(name, '\n'.join(','.join(line) for line in lines).encode('utf-8-sig'))
 
+    def test_bill_headings_offer_only_to_finance_and_never_auto_post_chat_files(self):
+        from apps.business.models import AcceptanceBill, InboxFolder, Payment
+        from apps.business.services.chat import web
+
+        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload
+
+        Company.objects.update(ai_settings={})
+        folder = self.folder('bills', auto=True)
+        file = _csv_upload(BANK_RAW_HEADERS, [_bank_raw_row(trade_date='2026-09-12')], '明细.csv')
+        result = self.talk('finance', file=file)
+        [card] = [row for row in result['cards'] if '承兑汇票待登记' in row['title']]
+        self.assertIn('92000.00', card['detail'])
+        self.assertIn('49500001-58700000', card['detail'])
+        self.assertFalse(AcceptanceBill.objects.exists())
+        self.assertIn('不是发给你的', self.click('member', card)['reply'])
+        InboxFolder.objects.filter(pk=folder).update(roles=[])
+        self.assertNotIn('承兑汇票待登记', str(web._state(self.users['finance'])['cards']))
+        self.assertIn('权限', self.click('finance', card)['reply'])
+        self.assertFalse(AcceptanceBill.objects.exists())
+        InboxFolder.objects.filter(pk=folder).update(roles=['finance'])
+        self.assertIn('已登记 1 笔', self.click('finance', card)['reply'])
+        self.click('finance', card)
+        self.assertEqual(AcceptanceBill.objects.count(), 1)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_wecom_bill_confirm_and_oversize_preview(self):
+        from apps.business.models import AcceptanceBill
+
+        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload
+
+        self.folder('bills', auto=True)
+        first = _bank_raw_row(trade_date='2026-09-12')
+        reply = self.photo(
+            'finance', name='银行电票交易明细.csv', content=_csv_upload(BANK_RAW_HEADERS, [first]).read()
+        )
+        self.assertIn('票号', reply)
+        self.assertFalse(AcceptanceBill.objects.exists())
+        item = self.pending('finance', kind='bill_import')
+        self.press('finance', item)
+        self.assertEqual(AcceptanceBill.objects.count(), 1)
+        rows = [_bank_raw_row(bill_no=str(10**29 + i), trade_date='2026-09-13') for i in range(11)]
+        more = self.photo('finance', name='电票.csv', content=_csv_upload(BANK_RAW_HEADERS, rows).read())
+        self.assertIn('收件目录', more)
+        self.assertFalse(ChatItem.objects.filter(kind='bill_import', status='open').exists())
+        self.assertEqual(AcceptanceBill.objects.count(), 1)
+
     def test_template_is_recognised_by_its_headings_and_saved_only_after_the_press(self):
         Company.objects.update(ai_settings={})
         file = self.sheet(

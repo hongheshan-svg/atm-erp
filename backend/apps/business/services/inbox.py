@@ -56,6 +56,7 @@ from . import (
     bank_import,
     bank_suggest,
     banking,
+    bills_import,
     buy_kinds,
     change_approval,
     finance,
@@ -68,11 +69,15 @@ from .common import audit, fields, identity, lookup, save, text
 from .invoice_matching import Matcher
 
 Flow = InboxFolder.Flow
-BANK, INVOICE = Flow.BANK, Flow.INVOICE
+BANK, INVOICE, BILLS = Flow.BANK, Flow.INVOICE, Flow.BILLS
 Status, State = InboxFile.Status, InboxEntry.State
 # 每种流程：本来就有录入权限的岗位（目录只能从中选），以及收哪些文件。
 FLOWS = {
     BANK: {'roles': ('finance',), 'hint': '银行流水：网银导出的原始文件；启用 AI 识别后，其他格式的对账单也可以'},
+    BILLS: {
+        'roles': ('finance',),
+        'hint': '承兑汇票：网银电票明细或 ERP 模板；其他清单可识别表头。登记后由财务助手核销',
+    },
     INVOICE: {
         'roles': ('finance',),
         'hint': '发票：税务系统导出的清单；启用 AI 识别后，其他清单、发票 PDF、OFD 和照片也可以',
@@ -87,10 +92,11 @@ FLOWS |= {
     }
     for flow in TABLES
 }
+TABLES += (BILLS,)
 FLOWS |= inbox_papers.PAPERS
 PAPERS = inbox_papers.PAPERS
 # 这些流程可以指定发件邮箱自动收；供应商和客户的单据走「来信附件自动进目录」规则。
-MAILED = (BANK, INVOICE)
+MAILED = (BANK, INVOICE, BILLS)
 ROLES = ADMIN | {role for flow in FLOWS.values() for role in flow['roles']}
 LOCK = 731960912
 # 一次请求最多连续入账多少秒；没做完返回 more，由页面接着调。
@@ -311,7 +317,7 @@ def _senders(folder, value):
     if not isinstance(value, list) or len(value) > 10 or not all(isinstance(item, str) for item in value):
         raise ValidationError({'mail_from': '请填写发件邮箱，最多 10 个。'})
     if folder.flow not in MAILED:
-        raise ValidationError({'mail_from': '只有银行流水和发票目录可以指定发件邮箱。'})
+        raise ValidationError({'mail_from': '只有银行流水、承兑汇票和发票目录可以指定发件邮箱。'})
     if folder.drop_user is None:
         raise ValidationError({'drop_user': '填写发件邮箱时，请选择以谁的名义收下。'})
     senders = sorted({item.strip().lower() for item in value if item.strip()})
@@ -340,8 +346,8 @@ def trial_file(actor, folder_id, file):
     """沿用正式识别器，只返回脱离确认凭据的样例，不创建收件文件或进入自动办理队列。"""
     folder = lookup(InboxFolder, folder_id, 'folder')
     _require(actor, folder)
-    if not folder.is_active or folder.flow not in {BANK, INVOICE, Flow.STATEMENT}:
-        raise ValidationError('仅在用的银行、发票和供应商对账单目录可试识别。')
+    if not folder.is_active or folder.flow not in {BANK, INVOICE, BILLS, Flow.STATEMENT}:
+        raise ValidationError('仅在用的银行、承兑汇票、发票和供应商对账单目录可试识别。')
     name, content = _content(folder, file)
     sample = ContentFile(content, name=name)
     if folder.flow == Flow.STATEMENT:
@@ -357,6 +363,17 @@ def trial_file(actor, folder_id, file):
             for row in rows[:10]
         ]
         notes.extend(row['message'] for row in data['notices'][:5])
+    elif folder.flow == BILLS:
+        data = bills_import.preview(actor, sample, intake=True)
+        rows = data['rows']
+        known = data['summary']['skipped_existing']
+        notes.append(data['summary']['check'])
+        examples = [
+            ' · '.join(str(row['data'][key]) for key in ('trade_date', 'direction', 'bill_no', 'sub_range', 'amount'))
+            + ' · '
+            + row['status']
+            for row in rows[:10]
+        ]
     else:
         data = transfers.preview(actor, 'invoices', sample)
         rows = data['rows']
@@ -386,7 +403,9 @@ def _check_drop(user, folder, sender):
         raise Conflict('发件邮箱已不属于该目录。')
 
 
-def upload(actor, key, folder_id, file, account='', *, unattended=False, mailed_from='', designated=False):
+def upload(
+    actor, key, folder_id, file, account='', *, unattended=False, mailed_from='', designated=False, from_chat=False
+):
     """收下一份文件并马上处理。同一份内容在一个目录里只收一次。unattended：不是本人在页面上放的。"""
     folder = lookup(InboxFolder, folder_id, 'folder')
     _require(actor, folder)
@@ -413,6 +432,8 @@ def upload(actor, key, folder_id, file, account='', *, unattended=False, mailed_
             )
         record = InboxFile(folder=current, original_name=name, sha256=digest, size=len(content), account=account)
         record.mailed_from = mailed_from
+        if from_chat and current.flow == BILLS:
+            record.summary = {'from_chat': True}
         record.file.save(uuid4().hex, ContentFile(content), save=False)
         written.append(record.file)
         save(record, user)
@@ -497,7 +518,7 @@ def require_current(actor, file):
     if (
         current.status != file.status
         or (
-            current.folder.flow in {Flow.STATEMENT, Flow.QUOTE}
+            current.folder.flow in {Flow.STATEMENT, Flow.QUOTE, BILLS}
             and (current.summary != file.summary or current.mailed_from != file.mailed_from)
         )
         or _settings(current.folder) != _settings(file.folder)
@@ -556,7 +577,7 @@ def process(actor, file_id, data, *, unattended=False, initial=False, designated
     post：目录没开自动入账时，由财务点「入账」传入；account：文件里没有本方账号时补填；
     gap_reason：余额接不上、人工核对后仍要导入时写明的依据；mapping：第一次见到的格式，由人核对过的列对应关系。
     """
-    fields(data, {'post', 'since', 'account', 'gap_reason', 'mapping'})
+    fields(data, {'post', 'since', 'account', 'gap_reason', 'mapping', 'review_id'})
     if not isinstance(data.get('post', False), bool):
         raise ValidationError({'post': '请选择是否入账。'})
     gap_reason = text(data, 'gap_reason', default='')
@@ -583,6 +604,10 @@ def process(actor, file_id, data, *, unattended=False, initial=False, designated
         try:
             if folder.flow == INVOICE:
                 _read_invoices(actor, file, post, asked, mapping)
+            elif folder.flow == BILLS:
+                _read_bills(
+                    actor, file, post and not file.summary.get('from_chat'), asked, mapping, data.get('review_id')
+                )
             elif folder.flow in TABLES:
                 _read_table(actor, file, post, asked, mapping)
             elif folder.flow in PAPERS:
@@ -852,6 +877,71 @@ def _read_invoices(actor, file, post, asked, mapping):
         raise _Rejected(_reason(exc)) from exc
 
 
+def pending_bill_files(user):
+    return _visible(user).filter(
+        folder__flow=BILLS, folder__is_active=True, status=Status.PENDING, summary__has_key='review_id'
+    )
+
+
+def _read_bills(actor, file, post, asked, mapping, review_id):
+    if file.status == Status.DONE:
+        raise Conflict('该文件已处理，请在承兑汇票台账核对。')
+    if not file.folder.is_active:
+        raise Conflict('目录已停用，请联系管理员。')
+    if asked and (
+        not isinstance(review_id, str)
+        or not review_id
+        or review_id != file.summary.get('review_id')
+        or mapping is not None
+    ):
+        raise Conflict('请先核对这份文件最新的票号、方向和金额。')
+    mapping = mapping or file.summary.get('mapping')
+    try:
+        data = bills_import.preview(actor, _reopen(file), mapping=mapping, intake=True)
+    except ValidationError as exc:
+        raise _Rejected(_reason(exc)) from exc
+    require_current(actor, file)
+    review, notices = _recognised(data, mapping)
+    if data['errors']:
+        raise _Rejected(_errors(data['errors']), **review)
+    info = data['summary']
+    current_id = hashlib.sha256(f'{file.pk}:{info["review_id"]}'.encode()).hexdigest()
+    if asked and review_id != current_id:
+        raise Conflict('原票或台账已变化，请重新处理后核对。')
+    ready = info['income_count'] + info['expense_count']
+    summary = {
+        'rows': data['count'],
+        'known': info['skipped_existing'],
+        'invalid': info['skipped_invalid'],
+        'recognition': '银行原始电票' if info['mode'] == 'bank_raw' else '标准表头',
+        **review,
+    }
+    message = f'{info["check"]} 收票 {info["income"]} 元，付票 {info["expense"]} 元。'
+    # 邮件、聊天、非银行原件和缺少成功凭据的清单，始终先核对。旧的待确认批次不能通过重试转成自动办理。
+    if ready and not asked and not (post and info['automatic'] and not file.processed_at and not file.mailed_from):
+        summary.update(
+            ready=ready,
+            review_id=current_id,
+            sample=_sample(BILLS, data),
+            review=bool(review.get('review') or not info['automatic'] or file.mailed_from),
+        )
+        if mapping:
+            summary['mapping'] = mapping
+        _conclude(actor, file, Status.PENDING, '；'.join([message + '请核对原件后导入台账。', *notices]), summary)
+        return
+    with transaction.atomic():
+        if ready:
+            InboxFolder.objects.select_for_update().get(pk=file.folder_id)
+            require_current(actor, file)
+            try:
+                result = bills_import.confirm(actor, data['token'])
+            except (Conflict, ValidationError) as exc:
+                raise _Rejected(_reason(exc)) from exc
+            summary['imported'] = result['count']
+            message += '已登记承兑汇票，未发起付款。请在承兑汇票台账查看核销。'
+        _conclude(actor, file, Status.DONE, message, summary, imported=summary.get('imported', 0))
+
+
 def _read_table(actor, file, post, asked, mapping):
     """物料、采购单等表格：先试跑，全部通过才导入，一行不对整份不导。没开自动处理时停在待处理，等人点「导入」。"""
     if file.status == Status.DONE:
@@ -913,9 +1003,8 @@ def _read_paper(actor, file, asked):
 def _sample(resource, preview):
     """读出的内容，供人导入前核对；整列都空的不列，导入后不再保留。"""
     rows = [(row['row'], row['data'], row.get('status', '')) for row in preview['rows'][:200]]
-    columns = [
-        (label, key) for label, key in transfers.SCHEMAS[resource][1] if any(data.get(key) for _, data, _ in rows)
-    ]
+    choices = bills_import.STANDARD_COLUMNS if resource == BILLS else transfers.SCHEMAS[resource][1]
+    columns = [(label, key) for label, key in choices if any(data.get(key) for _, data, _ in rows)]
     return {
         'columns': [label for label, _ in columns],
         'rows': [
@@ -1067,6 +1156,11 @@ def file_views(files, *, sample=False):
                 'message': file.message,
                 'finished': file.processed_at is not None,
                 'rows': summary.get('rows', 0),
+                **(
+                    {'review_id': summary.get('review_id', ''), 'invalid': summary.get('invalid', 0)}
+                    if file.folder.flow == BILLS
+                    else {}
+                ),
                 'known': summary.get('known', 0),
                 'balance': summary.get('balance', ''),
                 'account_required': summary.get('account_required', False),
@@ -1313,7 +1407,7 @@ def _notify(actor, file, unattended):
     view = file_views([file])[0]
     if file.status == Status.REJECTED:
         problem = f'整份没有处理：{file.message}'
-    elif view['link']:
+    elif view['link'] or (file.folder.flow == BILLS and view['ready']):
         problem = file.message
     elif view['waiting'] or view['ready']:
         parts = [f'已入账 {view["posted"]} 笔']

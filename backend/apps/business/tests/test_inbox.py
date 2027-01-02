@@ -16,8 +16,10 @@ from django.utils import timezone
 from openpyxl import Workbook
 
 from apps.business.models import (
+    AcceptanceBill,
     BankMatch,
     BankRecord,
+    BillMatch,
     InboxEntry,
     InboxFile,
     InboxFolder,
@@ -498,6 +500,102 @@ class InboxBankTests(InboxFixtures, TestCase):
         self.assertEqual(self.clients['purchaser'].get(url).status_code, 403)
         InboxFolder.objects.update(roles=[])
         self.assertEqual(self.clients['finance'].get(url).status_code, 403)
+
+
+class InboxBillTests(InboxFixtures, TestCase):
+    number = '531065300001720250425001576422'
+
+    def raw(self, *rows):
+        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload
+
+        return _csv_upload(
+            BANK_RAW_HEADERS,
+            [_bank_raw_row(**{'trade_date': '2026-09-12', 'counterparty': self.customer.name, **row}) for row in rows],
+            '电票清单.csv',
+        )
+
+    def test_trial_manual_and_receipt_do_not_record_a_second_payment(self):
+        self.folder('bills', roles=['warehouse'], status=400)
+        folder = self.folder('bills')
+        self.put(folder, self.raw({}), role='warehouse', status=403)
+        trial = self.put(folder, self.raw({}), trial='1', status=200)
+        self.assertIn(self.number, trial['sample'][0])
+        self.assertFalse(InboxFile.objects.exists())
+        self.assertFalse(AcceptanceBill.objects.exists())
+        entry = self.project.entries.get(kind='receivable')
+        self.post(
+            'finance',
+            f'entries/{entry.pk}/pay/',
+            {
+                'amount': '500',
+                'date': '2026-09-12',
+                'method': 'bank_acceptance',
+                'reference': self.number,
+            },
+        )
+        preview = self.put(folder, self.raw({'amount': '500', 'sub_range': ''}))
+        self.assertEqual((preview['status'], preview['ready']), ('pending', 1))
+        pk = preview['id']
+        self.assertFalse(AcceptanceBill.objects.exists())
+        self.act(pk, data={'post': True, 'review_id': 'stale'}, status=409)
+        body = {'post': True, 'review_id': preview['review_id']}
+        self.act(pk, data=body, role='warehouse', status=403)
+        self.assertEqual(self.act(pk, data=body)['posted'], 1)
+        self.act(pk, data=body, status=409)
+        self.act(pk, 'revert', {'reason': '不能整份撤销'}, status=409)
+        bill = AcceptanceBill.objects.get()
+        self.assertEqual(bill.source['file_sha256'], InboxFile.objects.get().sha256)
+        for n in (1, 0):
+            self.assertEqual(self.post('finance', 'acceptance-bills/auto-apply/', {'ids': [bill.pk]})['count'], n)
+        self.assertEqual(BillMatch.objects.get().payment, Payment.objects.get())
+
+    def test_bank_only_successful_rows_are_automatic_and_history_is_preserved(self):
+        folder = self.folder('bills', auto=True)
+        rows = [{}, {'result': '票交所处理未成功'}, {'result': '票交所处理成功，对方拒绝签收'}, {'result': '处理中'}]
+        data = self.put(folder, self.raw(*rows))
+        self.assertEqual((data['status'], data['posted'], data['invalid']), ('done', 1, 3))
+        self.put(folder, self.raw(*rows), status=409)
+        other = self.put(folder, self.raw({'note': '再导出'}, {'sub_range': '1-3000', 'amount': '30'}))
+        self.assertEqual((other['known'], other['posted']), (1, 1))
+        for changed in (
+            {'trade_date': '2026-09-13'},
+            {'counterparty': '不同单位'},
+            {'sub_range': '1-8000'},
+            {'sub_range': ''},
+        ):
+            result = self.put(folder, self.raw({'bill_no': 'OTHER-123'}, changed))
+            self.assertEqual(result['status'], 'rejected', result)
+        self.assertEqual(AcceptanceBill.objects.count(), 2)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_void_or_sibling_registration_invalidates_old_batch(self):
+        folder = self.folder('bills')
+        pending = self.put(folder, self.raw({}))
+        other = self.folder('bills', auto=True)
+        self.put(other, self.raw({}))
+        self.act(pending['id'], data={'post': True, 'review_id': pending['review_id']}, status=409)
+        bill = AcceptanceBill.objects.get()
+        self.post('finance', f'acceptance-bills/{bill.pk}/void/', {'reason': '重复上传'})
+        result = self.act(pending['id'])
+        self.assertEqual(result['status'], 'rejected')
+        self.assertIn('作废', result['message'])
+        self.assertEqual(AcceptanceBill.objects.count(), 1)
+
+    def test_missing_receipt_evidence_and_mail_require_review(self):
+        from apps.business.services import inbox_drop
+
+        pk = self.folder('bills', auto=True, drop_user=self.users['finance'].pk, mail_from=['bank@example.com'])
+        folder = InboxFolder.objects.get(pk=pk)
+        inbox_drop.receive(folder, '银行清单.csv', self.raw({}).read(), mailed_from='bank@example.com')
+        file = InboxFile.objects.get()
+        self.assertEqual(file.status, 'pending')
+        self.assertEqual(self.act(file.pk)['ready'], 1)
+        for row in ({'op_type': '申请'}, {'result': ''}):
+            data = self.put(pk, self.raw(row))
+            self.assertTrue(data['review'])
+            self.assertEqual(data['status'], 'pending')
+        self.assertFalse(AcceptanceBill.objects.exists())
+        self.assertFalse(Payment.objects.exists())
 
 
 class InboxInvoiceTests(InboxFixtures, TestCase):

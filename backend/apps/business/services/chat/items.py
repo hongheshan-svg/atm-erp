@@ -80,7 +80,12 @@ def open_for(user):
     # 网页会在巡检缓存期内重复返回待办。撤销财务岗后立即隐藏对账和发票卡片。
     rows = ChatItem.objects.filter(user=user, status=OPEN)
     if not has_role(user, FINANCE):
-        rows = rows.exclude(kind__in=('reconcile', 'ai_reconcile', 'invoice_link'))
+        rows = rows.exclude(kind__in=('reconcile', 'ai_reconcile', 'invoice_link', 'bill_import'))
+    elif rows.filter(kind='bill_import').exists():
+        from .. import inbox
+
+        allowed = inbox.pending_bill_files(user).values('summary__review_id')
+        rows = rows.exclude(kind='bill_import') | rows.filter(kind='bill_import', payload__review_id__in=allowed)
     return rows
 
 
@@ -146,6 +151,7 @@ KIND_SOURCE = {
     'reconcile': ('自动对账', 3),
     'ai_reconcile': ('智能对账', 3),
     'invoice_link': ('发票归属', 3),
+    'bill_import': ('承兑汇票', 3),
     'costs': ('费用审批', 3),
     'posting': ('账务确认', 3),
     'accept': ('交付验收', 3),
@@ -519,6 +525,7 @@ def press(user, item_id, button, *, words='', round=None):
             return None, '这张卡片已不在你的权限范围内。', True
         if item.kind in {
             'monthly',
+            'bill_import',
             'project_risk',
             'cash_risk',
             'agent_priority',

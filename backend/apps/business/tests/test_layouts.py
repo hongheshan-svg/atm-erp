@@ -407,6 +407,32 @@ class BillRecognitionTests(RecognitionFixtures, TestCase):
     good = ['1' * 30, '银行承兑汇票', '收票', 50000, '2026-09-01', '甲公司', '背书已签收']
     mapping = dict(bill_no=0, bill_type=1, direction=2, amount=3, trade_date=4, counterparty=5)
 
+    def test_bill_inbox_ai_columns_must_be_checked_and_do_not_trigger_automatic_booking(self):
+        folder = self.folder('bills', auto=True)
+        self.answer = columns('明细', 1, **self.mapping, process_result=6)
+        file = book([self.header, self.good])
+        result = self.put(folder, file)
+        self.assertEqual(result['status'], 'rejected')
+        self.assertEqual(result['recognized']['by'], 'ai')
+        self.assertFalse(AcceptanceBill.objects.exists())
+        mapping = {
+            'sheet': '明细',
+            'header_row': 1,
+            'columns': {k: [v] for k, v in {**self.mapping, 'process_result': 6}.items()},
+            'defaults': {},
+        }
+        waiting = self.act(result['id'], data={'mapping': mapping})
+        self.assertEqual(waiting['ready'], 1)
+        self.assertFalse(AcceptanceBill.objects.exists())
+        done = self.act(result['id'], data={'post': True, 'review_id': waiting['review_id']})
+        self.assertEqual(done['posted'], 1)
+        self.assertEqual(AcceptanceBill.objects.get().bill_no, self.good[0])
+        self.assertTrue(ImportLayout.objects.get(target='bills').confirmed)
+        next_file = book([self.header, ['5' * 30, *self.good[1:]]])
+        more = self.put(folder, next_file)
+        self.assertEqual((more['status'], more['ready']), ('pending', 1))
+        self.assertEqual(AcceptanceBill.objects.count(), 1)
+
     def test_only_signed_bills_are_registered(self):
         self.answer = columns('明细', 1, **self.mapping, process_result=6)
         file = book(

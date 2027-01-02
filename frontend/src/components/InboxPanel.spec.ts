@@ -82,6 +82,22 @@ it('业务表格先看读出的内容再导入，不提供整份撤销', async (
   detail.unmount()
 })
 
+it('承兑汇票逐行核对后只提交本次预览，支持回台账核销', async () => {
+  files = [{ ...file, flow: 'bills', table: true, status: 'pending', review_id: 'verified-file', ready: 1, invalid: 2, posted: 0, review: true, sample: { columns: ['票据包号码'], rows: [{ row: 2, status: '可导入', values: ['BILL1001'] }] } }]
+  vi.mocked(write).mockResolvedValue(files[0]!)
+  const wrapper = await render('&file=7')
+  expect(wrapper.text()).toContain('2 行未生效')
+  expect(wrapper.text()).toContain('BILL1001')
+  expect(wrapper.get('.inbox-actions a').attributes('href')).toBe('/finance?section=bills')
+  await wrapper.findAll('button').find(button => button.text() === '导入 1 行')!.trigger('click')
+  await flushPromises()
+  expect(write).not.toHaveBeenCalled()
+  Array.from(document.querySelectorAll<HTMLButtonElement>('.el-message-box .el-button--primary')).at(-1)!.click()
+  await flushPromises()
+  expect(vi.mocked(write).mock.calls[0]!.slice(0, 2)).toEqual(['/business/inbox/files/7/process/', { post: true, review_id: 'verified-file' }])
+  wrapper.unmount()
+})
+
 it('单据给出去处理的入口，标为已处理前先确认', async () => {
   files = [{ ...file, id: 8, name: '合同.pdf', flow: 'contract', status: 'pending', status_label: '待处理', message: '对应销售单 S1', paper: true, link: '/sales?section=orders&inbox=8', posted: 0, ready: 0 }]
   vi.mocked(write).mockResolvedValue(files[0]!)
@@ -91,7 +107,7 @@ it('单据给出去处理的入口，标为已处理前先确认', async () => {
   await wrapper.findAll('button').find(button => button.text() === '标为已处理')!.trigger('click')
   await flushPromises()
   expect(write).not.toHaveBeenCalled()
-  document.querySelector<HTMLButtonElement>('.el-message-box .el-button--primary')!.click()
+  Array.from(document.querySelectorAll<HTMLButtonElement>('.el-message-box .el-button--primary')).at(-1)!.click()
   await flushPromises()
   expect(vi.mocked(write).mock.calls[0]!.slice(0, 2)).toEqual(['/business/inbox/files/8/process/', { post: true }])
   wrapper.unmount()

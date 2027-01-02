@@ -36,6 +36,33 @@ class InboxDropTests(InboxFixtures, TestCase):
         self.assertIn('未指定', self.get('admin', 'inbox/folders/')['folders'][0]['intake'])
         self.assertFalse(self.get('finance', 'inbox/folders/')['folders'][0]['intake'])
 
+    def test_bank_bill_shared_folder_feeds_automatic_reconciliation_only_once(self):
+        from apps.business.models import AcceptanceBill, AgentSetting, BillMatch, Payment
+
+        from .test_bills import BANK_RAW_HEADERS, _bank_raw_row, _csv_upload
+
+        _, place = self.shared(flow='bills', auto=True)
+        row = _bank_raw_row(
+            counterparty=self.customer.name, trade_date='2026-09-12', amount='10000.00', sub_range='1-1000000'
+        )
+        content = _csv_upload(BANK_RAW_HEADERS, [row]).read()
+        (place / '电票清单.csv').write_bytes(content)
+        self.assertEqual(inbox_drop.scan(), 1)
+        bill = AcceptanceBill.objects.get()
+        self.assertEqual(bill.created_by, self.users['finance'])
+        self.assertFalse(Payment.objects.exists())
+        self.post('admin', 'agents/settings/finance/', {'enabled': True, 'auto': True})
+        AgentSetting.objects.filter(name='finance').update(owner=self.users['finance'])
+        for _ in range(2):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.post('finance', 'agents/check/', {})
+        self.assertEqual(BillMatch.objects.get(bill=bill).payment, Payment.objects.get())
+        self.assertEqual(Payment.objects.get().entry.project, self.project)
+        (place / '重复清单.csv').write_bytes(content)
+        inbox_drop.scan()
+        self.assertEqual(AcceptanceBill.objects.count(), 1)
+        self.assertEqual(Payment.objects.count(), 1)
+
     def test_file_is_taken_in_the_chosen_persons_name_and_only_once(self):
         folder, place = self.shared()
         self.assertTrue(place.is_dir())

@@ -297,13 +297,11 @@ def _bank_row_skip_reason(biz_type, process_result, op_action):
     """银行电票查询导出包含失败、拒绝签收及非收付票交易；这些行自动跳过并在预览注明原因。"""
     if biz_type in NON_SETTLEMENT_BIZ:
         return f'非收付票交易（{biz_type}，跳过）'
-    if '失败' in process_result:
+    if '失败' in process_result or re.search(r'未成功|不成功|未签收|待签收|未生效|待确认|处理中', process_result):
         return f'交易未生效（{process_result}，跳过）'
-    if '拒绝' in process_result or op_action == '拒绝签收':
-        return '交易未生效（对方拒绝签收，跳过）'
-    if any(k in process_result for k in ('撤回', '撤销', '退回')) or op_action in {'撤回', '撤销'}:
+    if re.search(r'拒绝|撤销|拒签|撤回|退回|作废', op_action + process_result):
         return f'交易未生效（{process_result or op_action}，跳过）'
-    if process_result and '成功' not in process_result:
+    if process_result and '成功' not in process_result and process_result not in SIGNED | {'对方已签收'}:
         return f'交易未生效（{process_result}，跳过）'
     return ''
 
@@ -685,13 +683,92 @@ def template(actor, file_format):
     return template_document('acceptance-bills-template', layout(actor), file_format)
 
 
-def preview(actor, upload, *, mapping=None):
+def is_bill_sheet(rows):
+    return bool(rows and (_trim_header(rows[0]) == STANDARD_HEADERS or _detect_bank_raw(rows)[0] is not None))
+
+
+def _range(value):
+    if value and (found := re.fullmatch(r'(\d+)\s*[-~至]\s*(\d+)', value)):
+        low, high = map(int, found.groups())
+        if 0 < low <= high:
+            return low, high
+    return None
+
+
+def _check_intake(records, *, lock=False):
+    # 收件目录只接续无争议的新票。作废后重开、同号不同日或无法区分的子票留给台账人工核实。
+    from . import bill_identity
+
+    active = [item for item in records if item['payload']]
+    numbers = {item['payload']['bill_no'] for item in active}
+    existing = AcceptanceBill.objects.filter(bill_no__in=numbers).order_by('pk')
+    if lock:
+        for number in sorted(numbers):
+            bill_identity.lock(number)
+        existing = existing.select_for_update()
+    seen = defaultdict(list)
+    for bill in existing:
+        seen[bill.bill_no, bill.direction].append((bill.sub_range, bill))
+    for item in active:
+        data = item['payload']
+        label = f'第 {item["row"]} 行'
+        family = seen[data['bill_no'], data['direction']]
+        span = _range(data['sub_range'])
+        duplicate = False
+        for prior_range, prior in family:
+            other = _range(prior_range)
+            if span and other and (span[1] < other[0] or other[1] < span[0]):
+                continue
+            if (
+                prior
+                and not prior.void_reason
+                and prior_range == data['sub_range']
+                and str(prior.trade_date) == data['trade_date']
+                and prior.amount == Decimal(data['amount'])
+                and prior.bill_type == data['bill_type']
+                and prior.counterparty == data['counterparty']
+                and (not prior.account or not data['account'] or prior.account == data['account'])
+                and (not data.get('project') or data['project'] == prior.project_id)
+            ):
+                duplicate = True
+                continue
+            raise ValidationError(f'{label}：同方向票号存在已作废、子票重叠或原记录不一致，请到承兑汇票台账核对。')
+        if duplicate != (item['skip'] == 'existing'):
+            raise ValidationError(f'{label}：台账状态已变化，请重新处理。')
+        if not duplicate:
+            family.append((data['sub_range'], None))
+
+
+def _bank_final(item):
+    source, data = item['source'], item['payload']
+    if source.get('mode') != 'bank_raw' or data['business_type'] not in ('背书转让', '提示收票', '出票'):
+        return False
+    if not data['account'] or (data['sub_range'] and not _range(data['sub_range'])):
+        return False
+    result = source['process_result'].replace(',', '，')
+    if data['direction'] == 'out':
+        return result in ('票交所处理成功，对方同意签收', '对方已签收')
+    return result in ('签收成功', '票交所处理成功', '票交所处理成功，对方同意签收') and source['operation_action'] in (
+        '同意签收',
+        '签收',
+    )
+
+
+def preview(actor, upload, *, mapping=None, intake=False):
     require_role(actor, FINANCE)
     records, errors, summary, adapted = _parse(actor, upload, mapping)
+    if intake and not errors:
+        _check_intake(records)
+        new = [item for item in records if not item['skip']]
+        summary['automatic'] = bool(new) and all(_bank_final(item) for item in new)
+        summary['review_id'] = hashlib.sha256(
+            json.dumps([(r['row'], r['payload'], r['skip'], r['source']) for r in records], sort_keys=True).encode()
+        ).hexdigest()
     token = (
         signing.dumps(
             {
                 'actor': actor.pk,
+                'intake': intake,
                 'records': [
                     {
                         'row': r['row'],
@@ -754,6 +831,8 @@ def confirm(actor, token, *, key=None):
     def execute(user):
         with transaction.get_connection().cursor() as cursor:
             cursor.execute('SELECT pg_advisory_xact_lock(%s)', [731960919])
+        if batch.get('intake'):
+            _check_intake(batch['records'], lock=True)
         created = skipped_existing = skipped_invalid = 0
         from .bill_suggest import prepare_payments, tag_project
 
@@ -776,6 +855,8 @@ def confirm(actor, token, *, key=None):
                     )
                 skipped_existing += 1
                 continue
+            if item['skip'] == 'existing':
+                raise ValidationError('预览时已登记的票据发生变化，请重新预览。')
             bill = bills.insert_bill(
                 user,
                 payload,

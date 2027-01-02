@@ -152,7 +152,7 @@ SKILLS = (
     Skill('撤回批错的总经理审批', '总经理批错了、撤回批准、批早了、手滑批了', ('总经理审批',), BOSS, does='do', link='/finance?section=approvals'),
     Skill('撤回已发放的工资表更正', '工资算错、工资表发放后要改、撤回工资表', ('销售合同、人事申请、报销审批后发现填错（退回修改）',), BOSS, link='/hr?section=payroll'),
     Skill('撤销流水匹配', '撤销退回关联、撤销内部互转、撤销银行匹配、作废误录银行记录、查看银行明细、匹配错了', ('银行流水、承兑汇票自动对到合同、采购单和项目', '重要改动'), MONEY, does='do', link='/finance?section=bank'),
-    Skill('处理承兑汇票', '承兑、票据、查看票据明细、撤销票据核销、作废误录票据、票据到期、关联到期兑付、登记背书、关联已有背书', ('处理承兑汇票', '银行流水、承兑汇票自动对到合同、采购单和项目'), MONEY, does='do', link='/finance?section=bills'),
+    Skill('处理承兑汇票', '承兑、网银电票、承兑清单、票据、查看票据明细、撤销票据核销、作废误录票据、票据到期、关联到期兑付、登记背书、关联已有背书', ('处理承兑汇票', '收件目录：把文件放进去，系统自己登记', '银行流水、承兑汇票自动对到合同、采购单和项目'), MONEY, does='do', link='/finance?section=bills'),
     Skill('改物料资料', '编辑物料、版本记录、图纸附件、新增物料、改规格、改品牌', ('物料分类规则', '工程资料与协作'), ENGINEER + BUY + STORE, say='新增物料 SMC 气缸 CDQ2B32', does='do', link='/masterdata?section=items'),
     Skill('改客户和供应商资料', '编辑往来单位、改电话、改地址、改邮箱、停用供应商、改账期', ('往来单位的可见范围', '日常操作'), BUY + ('sales_manager', 'finance'), say='把某某精机的联系人改成王工', does='do', link='/masterdata?section=partners'),
     Skill('管理员工账号', '新增用户、编辑岗位、解除登录锁定、忘记密码、员工离职停用', ('兼岗与总经理', '自动化设备 ERP 岗位职责'), ('admin',), say='新来的仓管小刘，开个账号', does='do', link='/settings?section=users'),

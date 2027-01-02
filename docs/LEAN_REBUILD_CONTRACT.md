@@ -402,7 +402,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 - Partner、PurchaseOrder 增加 payment_term（manual/cash/month30/month60/month90/month120/custom）及 payment_days；custom 为0～365自然日。供应商只提供新单默认值，采购创建时保存条款；草稿可改，提交后沿用原审批和退回流程，供应商改默认值不追改已有订单。
 - 既有供应商缺项走 partners/supplement-template、supplement-preview、supplement-confirm。下载与预览按维护范围筛选，签名预览限本人 30 分钟，确认锁内核对原编码、名称、版本、空值和税号冲突。禁止建档、覆盖非空值或写金额流水。
 - invoices/ai-match 按 completed 排除本次已分析发票，返回待送、重试与来源。批量确认按有效余额重验。已转费用以历史审计和备注双重排除。智能对账确认要求每笔 remaining，银行和承兑原服务写入后在同事务核对余额差并留下逐笔回执。
-- 自动规则设置仅管理员读取。auto-rules/?preview=invoice 复用本周催票条件，只读返回拟催名单和拦截原因。收件目录确认不授予其他文件人工确认。银行、发票、供应商对账单可向 inbox/folders/{id}/upload/ 提交 file 和 trial=1 试识别。按目录岗位检查，只返回样例和提示，保留必要的模型调用及认列记录，不返回确认凭据，不自动入账。
+- 自动规则设置仅管理员读取。auto-rules/?preview=invoice 复用本周催票条件，只读返回拟催名单和拦截原因。收件目录确认不授予其他文件人工确认。银行、承兑汇票、发票、供应商对账单可向 inbox/folders/{id}/upload/ 提交 file 和 trial=1 试识别。按目录岗位检查，只返回样例和提示，保留必要的模型调用及认列记录，不返回确认凭据，不自动入账。
 - 供应商和双用途单位新增、编辑、重新启用时，合并现有数据后校验电话、邮箱、税号非空。允许单独停用历史缺项档案。纯客户三项选填。往来单位导入模板末尾增加税号列，旧表头仍可识别，供应商缺项按行提示。导出含电话、邮箱、税号。
 - 往来单位新增/编辑表单按当前 kind 联动：仅 supplier/both 显示供应商默认采购账期及自定义月结天数，customer 或未选择类型时隐藏且不校验其残留输入。保存纯客户时使用 manual/0，避免从供应商切回客户后沿用不适用的条款；未保存前切回供应商仍保留输入，不追改已有采购单。
 - 月结＝每批实际合格收货日期的当月月底＋天数，不按下单日期、不按整单最后收货日，也不自动顺延工作日。cash＝合格收货日；隔离品合格入库才起算。receive/quality-accept 接受 received_date（缺省今天，不得晚于今天），存入不可变 StockMove；历史缺省日期仅在投影中回退为流水本地创建日。
@@ -538,8 +538,8 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET/POST /api/business/inbox/folders/`，`PATCH …/{id}/` | 目录与待处理数量；新建、修改仅管理员。`mail_from`：银行流水和发票目录自动收附件的发件邮箱，须同时填 `drop_user`；收下的文件带 `mailed_from`，不受 `auto_post` 影响，须人点入账 |
-| `POST /api/business/inbox/folders/{id}/upload/` | 一次一份文件，返回处理结果；`more` 为真时带 `since` 继续调用 `process` |
+| `GET/POST /api/business/inbox/folders/`，`PATCH …/{id}/` | 目录与待处理数量；新建、修改仅管理员。`mail_from`：银行流水、承兑汇票和发票目录自动收附件的发件邮箱，须同时填 `drop_user`；收下的文件带 `mailed_from`，不受 `auto_post` 影响，须人点入账 |
+| `POST /api/business/inbox/folders/{id}/upload/` | 一次一份文件，返回处理结果。承兑目录 `flow=bills` 沿用财务与管理员权限，自动登记仅适用于有明确签收证据的银行原表，邮件与聊天须确认。待导入文件带 `review_id`，process 提交 `post=true` 和对应 `review_id` 后重验原件及台账，拒绝作废或重叠子票，后续核销复用财务助手；`more` 为真时带 `since` 继续调用 `process` |
 | `GET /api/business/inbox/files/`、`entries/` | 文件及逐行去向；`entries` 默认只列要人处理的，`view=all` 列全部 |
 | `POST /api/business/inbox/files/{id}/process\|revert\|remove/` | `process` 可带 `post`、`account`、`gap_reason`、`mapping`；`revert` 必填 `reason` |
 | `POST /api/business/inbox/entries/dismiss/` | `{ids, reason}` 标为不用处理，`undo` 恢复 |

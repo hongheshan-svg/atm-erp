@@ -15,6 +15,7 @@ class InboxFolder(BaseModel):
     class Flow(models.TextChoices):
         BANK = 'bank', '银行流水'
         INVOICE = 'invoice', '发票'
+        BILLS = 'bills', '承兑汇票'
         # 以下取值与表格导入的资源名一致：读出明细后走各自原有的导入。
         ITEMS = 'items', '物料档案'
         PARTNERS = 'partners', '客户与供应商'

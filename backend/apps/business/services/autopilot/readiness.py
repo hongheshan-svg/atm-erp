@@ -129,6 +129,7 @@ def gaps():
         lack('没有启用收件目录', '银行流水、发票和对账单要人逐份导入', '/inbox')
     for flow, label in (
         (inbox.BANK, '银行流水'),
+        (inbox.BILLS, '承兑汇票'),
         (inbox.INVOICE, '发票'),
         (InboxFolder.Flow.STATEMENT, '供应商对账单'),
     ):
@@ -147,6 +148,12 @@ def gaps():
                 lack(f'{folder.name} 投递人无权办理', '请检查账号和目录岗位', '/inbox')
             elif inbox_drop.problem() and not folder.mail_from:
                 lack(f'{folder.name} 没有可用的投递来源', '请配置服务器目录或指定来信邮箱', '/inbox')
-            if not folder.auto_post:
+            if not folder.auto_post and flow == inbox.BILLS:
+                lack(
+                    f'{folder.name} 需人工确认导入',
+                    '仅明确签收成功的网银电票原表可自动登记，核销另看财务助手设置',
+                    '/inbox',
+                )
+            elif not folder.auto_post:
                 lack(f'{folder.name} 需人工确认入账', '可先上传样本核对识别结果，未启用自动入账', '/inbox')
     return found
