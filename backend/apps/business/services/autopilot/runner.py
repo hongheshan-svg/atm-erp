@@ -203,9 +203,9 @@ def _warning(setting, rule):
     return '。'.join(problems)
 
 
-def filing_preview(user, *, grouped=False):
+def filing_preview(user, *, grouped=False, settled=False):
     require_role(user, ADMIN)
-    return filing.preview(user, grouped=grouped)
+    return filing.preview(user, grouped=grouped, settled=settled)
 
 
 def chase_preview(user):

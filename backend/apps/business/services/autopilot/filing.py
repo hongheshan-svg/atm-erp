@@ -15,7 +15,7 @@ from apps.core.periods import mutation_lock
 from apps.core.permissions import FINANCE, require_role
 
 from ...models import AutoRecord, AutoRule
-from .. import invoice_ai, invoices
+from .. import invoice_ai, invoice_funds, invoices
 from ..ask_data import current_reader
 from ..common import audit
 from ..invoice_matching import Matcher
@@ -78,7 +78,7 @@ def _group_reason(group, refs, count, found, cutoff):
     return ''
 
 
-def plan(actor, *, since=None, partner=None, grouped=False):
+def plan(actor, *, since=None, partner=None, grouped=False, settled=False):
     """试算始终在未扣除本批额度的原账上独立复核，避免依靠另一张尚未保存的发票。"""
     require_role(actor, FINANCE)
     waiting = invoices.waiting_invoices()
@@ -88,13 +88,20 @@ def plan(actor, *, since=None, partner=None, grouped=False):
     selected = [inv for inv in all_rows if not since or inv.created_at >= since]
     if not selected:
         return []
-    report = invoices.match_suggestions(actor, waiting=selected, include_review=False)
+    report = invoices.match_suggestions(actor, waiting=selected, include_review=False, settled=settled)
     found = {row['invoice']: row for row in report['results']}
     missed = {row['invoice']: row for row in report['unmatched']}
     check = Matcher()
     check.prepare_inputs({inv.partner_id for inv in all_rows if inv.direction == 'input'})
     refs = {inv.pk: check.references(inv) for inv in all_rows}
     count = Counter((inv.direction, pk) for inv in all_rows for pk in refs[inv.pk][0])
+    if settled:
+        # 历史范围外的待办也可能占用同一单据，不能靠只挑新票消除冲突。
+        evidence = invoice_funds.index(actor, all_rows)
+        for inv in all_rows:
+            hint = evidence.get(inv.pk, {})
+            if hint.get('settled') and not refs[inv.pk][0]:
+                count[inv.direction, hint['target']] += 1
     rows = []
     cutoff = Company.objects.filter(pk=1).values_list('locked_through', flat=True).first()
     groups = defaultdict(list)
@@ -123,6 +130,8 @@ def plan(actor, *, since=None, partner=None, grouped=False):
                 row['basis'] = (
                     f'同单 {len(batch)} 张合计 {refs[inv.pk][0][row["target"]]["remaining"]:.2f} 元，整组关联'
                 )
+        elif row.get('settlement_check'):
+            reason = '' if count[inv.direction, row['target']] == 1 else '同一单据还有其他待关联票，请财务一起核对'
         elif inv.pk in found:
             reason = _check(inv, *refs[inv.pk], count, row)
         else:
@@ -141,13 +150,15 @@ def plan(actor, *, since=None, partner=None, grouped=False):
     return rows
 
 
-def preview(user, *, grouped=False):
-    rows = plan(user, grouped=grouped)
+def preview(user, *, grouped=False, settled=False):
+    rows = plan(user, grouped=grouped, settled=settled)
     ready = sum(row['ready'] for row in rows)
     return {
         'count': len(rows),
         'ready': ready,
         'grouped': grouped,
+        'settled': settled,
+        'verified': sum(bool(r.get('settlement_check')) and r['ready'] for r in rows),
         'batches': sum(bool(r.get('batch')) and r['invoice'] == r['batch'][0][0] for r in rows),
         'results': [
             {
@@ -178,13 +189,18 @@ def _file(setting, row, since):
             return False
         actor = current_reader(setting.actor)
         require_role(actor, FINANCE)
+        options = options_of(setting, RULE)
         # 分组时只有一个目标。先锁全组发票和相关项目或合同，重新计算所属范围、完整组员和原票摘要。
         locked = invoices.lock_invoice_sources(ids, [invoices.suggested_link(row)])
         if len(locked) != len(ids):
             return True
+        if row.get('settlement_check'):
+            invoice_funds.lock_origins([row['funds']])
         current = {
             r['invoice']: r
-            for r in plan(actor, since=since, partner=row['partner_id'], grouped=options_of(setting, RULE)['grouped'])
+            for r in plan(
+                actor, since=since, partner=row['partner_id'], grouped=options['grouped'], settled=options['settled']
+            )
             if r['ready']
         }
         for pk, preview in batch:
@@ -199,6 +215,7 @@ def _file(setting, row, since):
                     actor,
                     child_key(RULE.name, *(part for pair in batch for part in pair)),
                     {'links': links, 'only_unlinked': True},
+                    settled=options['settled'],
                 )
         except Exception as exc:
             error = '未关联，请财务核对原票。' + reason_of(exc)
@@ -213,7 +230,13 @@ def _file(setting, row, since):
                 error or f'已关联 {dest}，含税 {fresh["amount"]} 元。{fresh["basis"]}。未新增收付款或费用。',
                 done=not error,
                 link=LEDGER,
-                data={'invoices': ids} if len(ids) > 1 else None,
+                data=(
+                    {k: fresh['funds'][k] for k in ('bank', 'payment', 'settled')}
+                    if fresh.get('settlement_check')
+                    else {'invoices': ids}
+                    if len(ids) > 1
+                    else None
+                ),
             )
     return True
 
@@ -297,7 +320,7 @@ def run(setting):
     if not options['history'] and not since:
         return
     try:
-        rows = plan(current_reader(setting.actor), since=since, grouped=options['grouped'])
+        rows = plan(current_reader(setting.actor), since=since, grouped=options['grouped'], settled=options['settled'])
         ready = [row for row in rows if row['ready']]
         # 先处理本轮已有明确去向的原票。其余发票另轮按最新余额判断。
         if ready:
@@ -323,8 +346,6 @@ def run(setting):
             pending = [row for row in rows if not row['ready']]
             keys = [f'link:{row["invoice"]}' for row in ready]
             if pending:
-                from .. import invoice_funds
-
                 keys.append('review')
                 note(
                     setting,
@@ -352,14 +373,15 @@ def run(setting):
 RULE = Rule(
     name='invoice_filing',
     label='发票自动归单',
-    brief='按原票明确单号和余额关联进项、销项发票，不催票，不付款',
-    about='只关联未处理的原票。合同、采购单、分摊金额和可开收票额度必须吻合。可单独开启同单多票整组关联，每轮至多 30 张。启用后接管催票规则的自动关联，催票邮件仍按原设置。可另选历史票和 AI 复核，AI 只建议，须财务确认。',
+    brief='按原票单号或已核销凭证关联进项、销项发票，不催票，不付款',
+    about='只关联未处理的原票。合同、采购单、分摊金额和可开收票额度必须吻合。可单独开启同单多票整组关联，或按已核销流水的完整数电票号追溯空备注发票。每轮至多 30 张。启用后接管催票规则的自动关联，催票邮件仍按原设置。可另选历史票和 AI 复核，AI 只建议，须财务确认。',
     actor_label='以谁的名义归单',
     roles=frozenset(FINANCE),
     run=run,
     options={
         'history': Option('包含启用前已登记的未关联发票', 'bool', False),
         'grouped': Option('同一单号分多张开票，合计与余额一致时整组关联', 'bool', False),
+        'settled': Option('按已核销收付款及流水中的完整数电票号补关联', 'bool', False),
         'assist': Option('每日用 AI 分析疑难票并生成核对卡', 'bool', False),
     },
 )

@@ -727,6 +727,119 @@ class FilingTests(RuleFixtures, AgentFixtures, TestCase):
             note=self.sale.code if note is None else note,
         )
 
+    def settled_source(self, inv, entry, reason=None):
+        from apps.business.models import BankMatch, BankRecord, Payment
+
+        bank = BankRecord.objects.create(
+            date=inv.invoice_date,
+            account='验收专户',
+            reference=f'TEST-{inv.pk}',
+            counterparty=inv.partner.name,
+            amount=inv.amount if inv.direction == 'output' else -inv.amount,
+            reason=reason or f'发票号码：{inv.invoice_number}',
+        )
+        payment = Payment.objects.create(entry=entry, date=bank.date, amount=inv.amount, reason='历史收付款')
+        return BankMatch.objects.create(payment=payment, bank=bank, amount=payment.amount, reason='原有核销')
+
+    def test_settled_preview_is_independent_and_links_only_proven_entry_among_equal_contracts(self):
+        from apps.business.models import BankMatch, CompanyExpense, Payment
+        from apps.core import ai
+
+        self.active_project()
+        inv = self.output('00123456789012345678', note='')
+        entry = self.project.entries.get(kind='receivable')
+        link = self.settled_source(inv, entry)
+        params = {'preview': 'invoice_filing', 'settled': '1'}
+        self.get('finance', 'auto-rules/', params, status=403)
+        with patch.object(ai, 'ask') as model, FakeMail() as box:
+            self.assertEqual(self.get('admin', 'auto-rules/', {'preview': 'invoice_filing'})['ready'], 0)
+            preview = self.get('admin', 'auto-rules/', params)
+            self.assertEqual((preview['verified'], preview['ready']), (1, 1), preview)
+            self.assertIn('完整数电票号', preview['results'][0]['basis'])
+            self.rule('invoice_filing', 'finance', history=True)
+            self.run_rules()
+            self.rule('invoice_filing', 'finance', settled=True)
+            self.run_rules()
+            inv.refresh_from_db()
+            self.assertIsNone(inv.sale_id)
+            self.rule('invoice_filing', 'finance', history=True, settled=True)
+            self.run_rules()
+            self.run_rules()
+            self.assertFalse(box.sent)
+            model.assert_not_called()
+        inv.refresh_from_db()
+        self.assertEqual((inv.sale_id, inv.entry_id, inv.project_id), (self.sale.pk, entry.pk, self.project.pk))
+        record = self.record(rule='invoice_filing', done=True)
+        self.assertEqual(record.data['settled']['match'], link.pk)
+        self.assertEqual(
+            (Payment.objects.count(), BankMatch.objects.count(), CompanyExpense.objects.count()), (1, 1, 0)
+        )
+
+    def test_settled_purchase_requires_original_not_a_similar_open_po(self):
+        from apps.business.models import Payment
+
+        po = self.purchase(self.project, '5', '100')
+        self.purchase(self.active_project(), '5', '100')
+        inv = Invoice.objects.create(
+            partner=self.supplier,
+            direction='input',
+            invoice_number='00881234567890123456',
+            invoice_date=date.today(),
+            amount=Decimal('500'),
+        )
+        self.settled_source(inv, po.entry)
+        self.rule('invoice_filing', 'finance', settled=True, history=True)
+        self.run_rules()
+        inv.refresh_from_db()
+        self.assertEqual((inv.purchase_id, inv.entry_id, inv.project_id), (po.pk, po.entry.pk, po.project_id))
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_settled_verification_holds_conflicts_partial_references_and_reversed_match(self):
+        from apps.business.models import BankMatch, BankRecord
+        from apps.business.services.autopilot import filing
+
+        inv = self.output('00000000000000002345', note='')
+        link = self.settled_source(inv, self.project.entries.get(kind='receivable'))
+        self.rule('invoice_filing', 'finance', settled=True, history=True)
+        setting = AutoRule.objects.select_related('actor').get(name='invoice_filing')
+
+        def ready():
+            return [row for row in filing.plan(setting.actor, settled=True) if row['ready']]
+
+        before = ready()[0]
+        bank = BankRecord.objects.filter(pk=link.bank_id)
+        for reason in (
+            '历史货款',
+            '发票号：00002345',
+            '发票号：' + inv.invoice_number + '0',
+            '作废发票号：' + inv.invoice_number,
+        ):
+            bank.update(reason=reason)
+            self.assertFalse(ready(), reason)
+        bank.update(reason=link.bank.reason, project_id=self.active_project().pk)
+        self.assertFalse(ready())
+        bank.update(project=None, date=inv.invoice_date - timedelta(days=91))
+        self.assertFalse(ready())
+        bank.update(date=inv.invoice_date, needs_review=True)
+        self.assertFalse(ready())
+        bank.update(needs_review=False)
+        Invoice.objects.filter(pk=inv.pk).update(note='有疑问')
+        self.assertFalse(ready())
+        Invoice.objects.filter(pk=inv.pk).update(note='')
+        other = self.output('OTHER', amount='10')
+        self.assertFalse(ready())
+        Invoice.objects.filter(pk=other.pk).update(void_reason='作废')
+        self.assertEqual(len(ready()), 1)
+        BankMatch.objects.create(
+            bank_id=link.bank_id, payment_id=link.payment_id, amount=-inv.amount, reversal_of=link, reason='撤销核销'
+        )
+        self.assertTrue(filing._file(setting, before, None))
+        self.assertFalse(ready())
+        self.run_rules()
+        inv.refresh_from_db()
+        self.assertIsNone(inv.sale_id)
+        self.assertFalse(AutoRecord.objects.filter(rule='invoice_filing', done=True).exists())
+
     def test_preview_and_independent_history_switch_link_only_original_invoices(self):
         from apps.business.models import CompanyExpense, Payment
         from apps.core import ai

@@ -221,6 +221,40 @@ class Matcher:
                     rest = re.sub(rf'(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9-])', ' ', rest, flags=re.I)
         return targets, rest
 
+    def from_ledger(self, inv, kind, hint):
+        """空备注数电票可沿已核销的完整票号定位，不在同金额单据中猜测。"""
+        proof = hint.get('settled')
+        if not proof or inv.note.strip():
+            return self.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, kind)
+        self.blocked = '原收付款对应的单据、项目、节点或可开收票额度有变化，请财务核对原件。'
+        target = hint['target']
+        orders = self._candidates(inv.direction, inv.partner)
+        order = next((row for row in orders if row['id'] == target), None)
+        if not order or order['project'] != proof['project'] or order.get('unconfirmed_suffix'):
+            return None
+        available = self.balances(inv.direction, inv.partner, inv.project_id, kind)
+        if available.get(target, ZERO) < inv.amount:
+            return None
+        node = None
+        if inv.direction == 'output':
+            node = next((n for n in order['nodes'] if n['id'] == proof['entry'] and n['amount'] == inv.amount), None)
+            if not node:
+                return None
+            order['nodes'].remove(node)
+        elif available[target] != inv.amount:
+            return None
+        self.reserve(inv.direction, inv.partner, {target: inv.amount})
+        self.blocked = ''
+        return {
+            'target': target,
+            'target_code': order['code'],
+            'target_name': order['name'],
+            'entry': node['id'] if node else None,
+            'entry_title': node['title'] if node else '',
+            'basis': f'完整数电票号、单位和金额与流水 #{hint["bank"]} 及已核销收付款 #{hint["payment"]} 一致',
+            'settlement_check': proof['digest'],
+        }
+
     def diagnose(self, inv, kind, cutoff):
         """以当前原账独立试算一张票的上限。不把其他预览当成已经占用的余额。"""
         incoming = inv.direction == 'input'

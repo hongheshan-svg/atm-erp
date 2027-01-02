@@ -1,12 +1,16 @@
 """按财务可读原账交叉核对。相同户名和金额不代表同一笔业务。"""
 
+import re
 from collections import Counter, defaultdict
+
+from django.db.models import Count
 
 from apps.core.permissions import FINANCE, require_role
 
 from ..models import BankMatch, BankRecord, Invoice, Payment
 from . import invoice_claims
 from .invoice_matching import mentions
+from .purchase_contract import fingerprint
 
 
 def _key(direction, name, amount):
@@ -29,6 +33,68 @@ def _payments(amounts):
         elif entry.kind == 'receivable' and (sale := getattr(entry.project, 'sale', None)):
             groups['output', sale.customer_id, item.amount].append((item, sale.pk))
     return groups
+
+
+def _proof(inv, payment, bank, link, target, hint):
+    """一张数电票、一笔全额核销和原单。回单流水号本身不是发票号。"""
+    entry = payment.entry
+    number = inv.invoice_number
+    if (
+        not invoice_claims.full(number)
+        or hint.get('days', 91) > 90
+        or abs((payment.date - inv.invoice_date).days) > 90
+        or hint.get('has_expense')
+        or bank.net_remaining != 0
+        or link.payment_id != payment.pk
+        or link.amount != inv.amount
+        or (bank.project_id and bank.project_id != entry.project_id)
+        or (inv.project_id and inv.project_id != entry.project_id)
+        or entry.amount - entry.credit_amount != inv.amount
+    ):
+        return {}
+    texts = (bank.reason, payment.reference, payment.reason)
+    marked = rf'\s*(?:数电票|发票)(?:号(?:码)?)?\s*[:：#]?\s*{number}\s*'
+    if not any(re.fullmatch(marked, text) for text in texts):
+        return {}
+    # 多票、冲红和更正等带有其他指示的原始凭证要人工看。
+    for text in texts:
+        if re.search('作废|撤销|退[款票]|红冲|冲红|更正|重开|冲销|错票|无效', text):
+            return {}
+        if any(value != number for value in re.findall(r'[0-9]{20,}', text)):
+            return {}
+    return {
+        'entry': entry.pk,
+        'project': entry.project_id,
+        'match': link.pk,
+        'digest': fingerprint(
+            [
+                inv.pk,
+                target,
+                entry.pk,
+                entry.project_id,
+                bank.pk,
+                link.pk,
+                payment.pk,
+                bank.date,
+                payment.date,
+                bank.account,
+                bank.reference,
+                texts,
+                inv.amount,
+            ]
+        ),
+    }
+
+
+def lock_origins(hints):
+    """按业务服务相同顺序批量锁住原收付款、流水，随后必须重读凭证。"""
+    settled = [hint for hint in hints if hint.get('settled')]
+    if not settled:
+        return False
+    for model, field in ((Payment, 'payment'), (BankRecord, 'bank')):
+        ids = [hint[field] for hint in settled]
+        list(model.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+    return True
 
 
 def _bank_hint(inv, banks, count, expenses):
@@ -62,9 +128,13 @@ def _bank_hint(inv, banks, count, expenses):
 
 def index(user, rows):
     """双向查重包含已归单发票、已用完流水及本次筛选范围以外的记录。"""
+    require_role(user, FINANCE)
+    return _index(rows)
+
+
+def _index(rows):
     from . import banking
 
-    require_role(user, FINANCE)
     claims = invoice_claims.holds(rows)
     result = {pk: {'claim': code} for pk, code in claims.items()}
     keys = {i.pk: _key(i.direction, i.partner.name, i.amount) for i in rows if i.amount > 0 and i.partner.name.strip()}
@@ -82,7 +152,7 @@ def index(user, rows):
     wanted = set(keys.values())
     for bank in banking.with_remaining(
         BankRecord.objects.filter(void_reason='', needs_review=False, amount__in=signed).only(
-            'date', 'counterparty', 'amount', 'project_id'
+            'date', 'counterparty', 'amount', 'project_id', 'reason', 'account', 'reference'
         )
     ):
         key = (bank.counterparty.strip(), bank.amount)
@@ -98,11 +168,43 @@ def index(user, rows):
         ).values_list('bank_id', flat=True)
     )
     payments = _payments(amounts)
+    singles = [banks[0].pk for banks in grouped.values() if len(banks) == 1 and not banks[0].net_remaining]
+    live = BankMatch.objects.filter(
+        bank_id__in=singles, payment__isnull=False, reversal=None, reversal_of=None, amount__gt=0
+    )
+    links = defaultdict(list)
+    for link in live:
+        links[link.bank_id].append(link)
+
+    def multiple(query, field):
+        return set(query.order_by().values(field).annotate(n=Count('pk')).filter(n__gt=1).values_list(field, flat=True))
+
+    payment_ids = [link.payment_id for values in links.values() for link in values]
+    split = multiple(
+        BankMatch.objects.filter(payment_id__in=payment_ids, reversal=None, reversal_of=None), 'payment_id'
+    )
+    shared = multiple(
+        Payment.objects.filter(
+            entry_id__in=Payment.objects.filter(pk__in=payment_ids).values('entry_id'), reversal=None, reversal_of=None
+        ),
+        'entry_id',
+    )
+    repeated = multiple(
+        Invoice.objects.filter(
+            void_reason='',
+            invoice_number__in=[
+                inv.invoice_number for inv in rows if payment_ids and invoice_claims.full(inv.invoice_number)
+            ],
+        ),
+        'invoice_number',
+    )
     for inv in rows:
         key = keys.get(inv.pk)
         if not key:
             continue
         hint = _bank_hint(inv, grouped[key], counts[key], expenses) if grouped[key] else {}
+        if any(bank.pk in expenses for bank in grouped[key]):
+            hint['has_expense'] = True
         matches = payments[inv.direction, inv.partner_id, inv.amount]
         number = inv.invoice_number.strip()
         if len(number) >= 8 and counts[key] == 1 and len(matches) == 1:
@@ -111,9 +213,27 @@ def index(user, rows):
                 mentions(payment.reference, number) or mentions(payment.reason, number)
             ):
                 hint.update(payment=payment.pk, payment_date=str(payment.date), target=target)
+            related = links.get(hint.get('bank'), [])
+            if (
+                len(related) == 1
+                and number not in repeated
+                and payment.pk not in split
+                and payment.entry_id not in shared
+                and (proof := _proof(inv, payment, grouped[key][0], related[0], target, hint))
+            ):
+                hint.update(payment=payment.pk, payment_date=str(payment.date), target=target, settled=proof)
+                hint['label'] += '，完整数电票号与原收付款核销记录一致'
         if hint:
             result.setdefault(inv.pk, {}).update(hint)
     return result
+
+
+def link_guards(rows):
+    # 采购复核触发归单时只向业务服务提供拦截标志和原单约束，不能回传财务明细。
+    return {
+        pk: {key: item[key] for key in ('claim', 'has_expense', 'payment', 'target') if key in item}
+        for pk, item in _index(rows).items()
+    }
 
 
 def hold_reason(hint, rule_hit):

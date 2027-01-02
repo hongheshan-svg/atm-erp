@@ -259,9 +259,7 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
             unmatched.append({**base, 'reason': hold, 'state': 'review'})
             continue
         # 1. 现有确定性规则优先
-        rule_hit = matcher.suggest(
-            inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)
-        )
+        rule_hit = matcher.from_ledger(inv, invoices._kind(inv), hint)
         if hold := invoice_funds.hold_reason(hint, rule_hit):
             unmatched.append({**base, 'reason': hold, 'state': 'review'})
             continue
@@ -282,9 +280,9 @@ def analyze(actor, data=None, *, scope=None, before_send=None):
                     'allocations': allocs or [],
                     'expense_category': '',
                     'confidence': 'high',
-                    'source': 'rule',
+                    'source': 'payment' if rule_hit.get('settlement_check') else 'rule',
                     'basis': rule_hit['basis'],
-                    'default_checked': True,
+                    'default_checked': not rule_hit.get('settlement_check'),
                 }
             )
             continue
@@ -707,6 +705,8 @@ def apply(actor, key, data):
                 else None
             )
             evidence_map = invoice_funds.index(user, locked)
+            if invoice_funds.lock_origins(evidence_map.values()):
+                evidence_map = invoice_funds.index(user, locked)
             chosen = {row['invoice']: row for row in link_rows}
             for pk, request in selected.items():
                 inv = by_id[pk]
@@ -722,9 +722,7 @@ def apply(actor, key, data):
                     and (request.get('target') != hint['target'] or request['action'] == 'company_expense')
                 ):
                     raise Conflict('已有收付款或费用记录，请核实原凭证，避免重复入账。')
-                hit = matcher.suggest(
-                    inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, invoices._kind(inv)
-                )
+                hit = matcher.from_ledger(inv, invoices._kind(inv), hint)
                 if matcher.blocked:
                     raise Conflict(matcher.blocked)
                 if 'rule_check' in request and (

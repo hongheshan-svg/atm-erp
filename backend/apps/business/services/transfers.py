@@ -857,7 +857,7 @@ def execute_row(actor, resource, raw, key, people=None, *, line_rows=None, expli
                 if found is None:
                     raise ValidationError({field: UNREACHABLE})
                 data[field] = found
-        return invoices.create_invoice(actor, key, data)
+        return invoices.create_invoice(actor, key, data, imported=True)
     simple = {
         'sales': sales.create,
         'projects': projects.create_project,

@@ -171,3 +171,33 @@ it('同单多票单独选择后可试算，关闭后清掉旧结果，不会启�
   expect(write).toHaveBeenCalledWith('/business/auto-rules/invoice_filing/', { enabled: true, actor: 7, options: { grouped: true } }, expect.any(String))
   wrapper.unmount()
 })
+
+it('已核销凭证追溯独立试算，调整开关后清除过期预览，不连带启用历史和模型', async () => {
+  const config = { ...rule, name: 'invoice_filing', label: '发票自动归单', suggested: null, options: [
+    { name: 'settled', label: '凭证追溯', kind: 'bool', value: false },
+    { name: 'history', label: '包含历史', kind: 'bool', value: false },
+    { name: 'assist', label: '模型建议', kind: 'bool', value: false },
+  ] }
+  vi.mocked(read).mockResolvedValue({ rules: [config] })
+  const wrapper = mount(AutoRules, { global })
+  await flushPromises()
+  await wrapper.get('[aria-label="启用发票自动归单"]').setValue(true)
+  await wrapper.get('form input').setValue(true)
+  expect(wrapper.text()).toContain('20 位发票号')
+  vi.mocked(read).mockResolvedValueOnce({ count: 3, ready: 2, settled: true, verified: 1, results: [] })
+  await wrapper.findAll('button').find(b => b.text() === '试算全部未关联票')!.trigger('click')
+  await flushPromises()
+  expect(read).toHaveBeenCalledWith('/business/auto-rules/', { preview: 'invoice_filing', settled: '1' })
+  expect(wrapper.text()).toContain('1 张可按已核销凭证追溯原单')
+  expect(write).not.toHaveBeenCalled()
+  await wrapper.get('form input').setValue(false)
+  expect(wrapper.find('.filing-sample').exists()).toBe(false)
+  await wrapper.get('form input').setValue(true)
+  await wrapper.get('select').setValue('7')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/auto-rules/invoice_filing/', {
+    enabled: true, actor: 7, options: { settled: true, history: false, assist: false },
+  }, expect.any(String))
+  wrapper.unmount()
+})

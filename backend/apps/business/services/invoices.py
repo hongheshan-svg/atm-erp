@@ -504,7 +504,7 @@ def purchase_options(user, invoice_id):
     return {'results': rows}
 
 
-def create_invoice(actor, key, data):
+def create_invoice(actor, key, data, *, imported=False):
     """登记销项开票或进项收票（仅财务/管理员）。"""
     fields(
         data,
@@ -598,6 +598,11 @@ def create_invoice(actor, key, data):
             invoice_claims.lock([invoice_number])
             if not waiting and invoice_claims.holds([inv]):
                 raise Conflict('此票号已有报销记录，请先核对原件，避免重复归单。')
+        if imported and (purchase or sale):
+            # 税务文件可能在预览时已按金额填入单号。正式导入时仍须检查原始凭证。
+            hint = invoice_funds.index(user, [inv]).get(inv.pk, {})
+            if hold := invoice_funds.hold_reason(hint, {'target': (purchase or sale).pk}):
+                raise Conflict(hold)
         for entry_id, allocated in plan.items():
             save(InvoiceAllocation(invoice=inv, entry_id=entry_id, amount=allocated), user)
         audit(
@@ -846,7 +851,7 @@ def review_sheet(user, file_format):
     )
 
 
-def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
+def match_suggestions(user, *, waiting=None, checked=None, include_review=True, settled=False):
     """未关联单据的有效发票及自动匹配结果；只读，由财务核对后提交关联。"""
     require_role(user, FINANCE)
     matcher, results, unmatched = Matcher(), [], []
@@ -874,7 +879,7 @@ def match_suggestions(user, *, waiting=None, checked=None, include_review=True):
         if hold := invoice_funds.hold_reason(hint, None):
             unmatched.append({**row, 'reason': hold})
             continue
-        found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
+        found = matcher.from_ledger(inv, _kind(inv), hint if settled else {})
         if hold := invoice_funds.hold_reason(hint, found):
             unmatched.append({**row, 'reason': hold})
         elif found:
@@ -989,10 +994,16 @@ def _unlinked_input():
     return waiting_invoices().filter(direction=Invoice.Direction.INPUT).select_related('partner', 'project', 'document')
 
 
-def _auto_link(user, inv, matcher, *, limits=None):
+def _auto_link(user, inv, matcher, *, limits=None, guards=None):
     """对得上就关联采购单，返回依据；对不上或不合规则的留给人，不影响登记和对账本身。"""
     found = matcher.suggest(inv.direction, inv.partner, inv.note, inv.amount, inv.project_id, _kind(inv))
     if not found:
+        return ''
+    if guards is None:
+        guards = invoice_funds.link_guards([inv])
+    if invoice_funds.hold_reason(guards.get(inv.pk, {}), found):
+        matcher.cache.clear()
+        matcher.blocked = '原票已有其他关联依据，请财务核对原件。'
         return ''
     parts = found.get('allocations')
     row = {'allocations': parts} if parts else {'purchase': found['target']}
@@ -1033,8 +1044,8 @@ def link_waiting(user, supplier, month, purchases):
         return 0
     matcher = Matcher()
     matcher.prepare_inputs({supplier}, {supplier: approved})
-    holds = invoice_claims.holds(rows)
-    return sum(bool(_auto_link(user, inv, matcher, limits=limits)) for inv in rows if inv.pk not in holds)
+    guards = invoice_funds.link_guards(rows)
+    return sum(bool(_auto_link(user, inv, matcher, limits=limits, guards=guards)) for inv in rows)
 
 
 def lock_invoice_sources(ids, links):
@@ -1054,7 +1065,7 @@ def lock_invoice_sources(ids, links):
     }
 
 
-def link_invoices(actor, key, data, *, automatic=None):
+def link_invoices(actor, key, data, *, automatic=None, settled=False):
     """给已登记的发票补关联或更换销售单 / 采购单，任一张不合规则整批不保存。"""
     fields(data, {'links', 'only_unlinked'})
     links = data.get('links')
@@ -1077,7 +1088,7 @@ def link_invoices(actor, key, data, *, automatic=None):
                 raise ValidationError('请按同一次预览选择未关联发票。')
             # 锁定销售单后按原预览顺序逐张重算，不能依赖已取消勾选的前一张票来占用额度。
             selected = [found[pk] for pk in ids if pk in found]
-            fresh_rows = match_suggestions(user, waiting=selected, include_review=False)['results']
+            fresh_rows = match_suggestions(user, waiting=selected, include_review=False, settled=settled)['results']
             if links != [suggested_link(row) for row in fresh_rows]:
                 raise Conflict('发票、合同或分摊依据已变化，请刷新后重新核对。')
         automatic_evidence = invoice_funds.index(user, found.values()) if automatic is not None else {}
