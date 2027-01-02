@@ -21,6 +21,7 @@ export function useInboxFile(flow: string, ready: () => unknown, start: (file: F
     try {
       const row = (await read('/business/inbox/files/', { file: id })).results[0]
       if (!row || row.flow !== flow) return
+      if (row.ticket_readonly) { inboxError.value = '个人报销票据只能由上传人办理。'; return }
       if (row.status !== 'pending') { inboxError.value = `收件目录里的“${row.name}”已经处理过，或需要重新处理。`; return }
       const blob = await readBlob(`/business/inbox/files/${id}/download/`)
       inboxId.value = id

@@ -23,11 +23,11 @@ def numbers(claim):
 
 
 def lock(numbers):
-    # 核付两张不同报销单时可能尚无对应进项票可锁。按一致顺序串行核对完整票号。
+    # 跨目录合报时短票号也要互斥。核付和进项票归属仍只按完整票号自动判断。
     keys = {
         int.from_bytes(hashlib.sha256(f'lean-expense-ticket:{n}'.encode()).digest()[:8], signed=True)
         for n in numbers
-        if full(n)
+        if re.fullmatch('[0-9]{8,20}', n or '')
     }
     with connection.cursor() as cursor:
         for key in sorted(keys):

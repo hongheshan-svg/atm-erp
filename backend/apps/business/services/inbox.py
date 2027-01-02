@@ -228,7 +228,7 @@ def overview(user):
     files = _visible(user)
     waiting_rows = dict(_grouped(waiting(InboxEntry.objects.filter(file__in=files)), 'file__folder'))
     received = dict(_grouped(files, 'folder'))
-    stuck = dict(_grouped(files.filter(status__in=[Status.PENDING, Status.REJECTED]), 'folder'))
+    stuck = dict(_grouped(_actionable(files, user).filter(status__in=[Status.PENDING, Status.REJECTED]), 'folder'))
     connected = dict(_grouped(files.filter(summary__balance=bank_balance.OK), 'folder'))
     names = dict(User.Role.choices)
     admin = has_role(user, ADMIN)
@@ -592,6 +592,11 @@ def _visible(user):
     return files
 
 
+def _actionable(files, user):
+    # 管理员可以查阅个人票据，但不代办、不计入管理员待办。
+    return files.exclude(~Q(created_by=user), folder__flow=Flow.TICKET)
+
+
 def _file(user, file_id):
     file = lookup(InboxFile, file_id, 'file')
     _require(user, file.folder)
@@ -625,6 +630,8 @@ def original(user, file_id):
 def remove(actor, key, file_id):
     """移除一份没有处理成的文件（放错目录、传错内容）；已经登记过内容的只能撤销，不能移除。"""
     file = _file(actor, file_id)
+    if file.folder.flow == Flow.TICKET and file.created_by_id != actor.pk:
+        raise PermissionDenied('个人报销票据只能由上传人移除。')
 
     def execute(user):
         current = InboxFile.objects.select_for_update().get(pk=file.pk)
@@ -688,7 +695,7 @@ def process(actor, file_id, data, *, unattended=False, initial=False, designated
             raise Conflict('目录已停用，自动处理已停止。')
         if (initial or unattended) and (file.processed_at or file.status == Status.REVERTED):
             # 同一请求重放只返回当前状态。整份撤销后，只有人主动重新处理才能恢复。
-            return {**file_views([file])[0], 'more': False, 'since': None}
+            return {**file_views([file], viewer=actor)[0], 'more': False, 'since': None}
         post, mapping = asked or (folder.is_active and folder.auto_post and not file.mailed_from), data.get('mapping')
         if data.get('account'):
             file.account = bank_import.own_account(text(data, 'account', maximum=40))
@@ -1077,6 +1084,8 @@ def _read_table(actor, file, post, asked, mapping):
 
 def _read_paper(actor, file, asked):
     """合同、报价单、对账单、送货单、票据：读出内容并找到对应的单据，由人在原来的页面核对后保存。"""
+    if file.folder.flow == Flow.TICKET and file.created_by_id != actor.pk:
+        raise PermissionDenied('个人报销票据只能由上传人办理。')
     if file.status == Status.DONE:
         raise Conflict('这份文件已经处理过。')
     if asked:
@@ -1208,7 +1217,7 @@ def waiting(queryset):
 
 def pending_files(user):
     """还有事要做的文件：没处理成的，或有行要人处理的。"""
-    files = _visible(user)
+    files = _actionable(_visible(user), user)
     rows = waiting(InboxEntry.objects.filter(file__in=files)).order_by().values('file')
     return files.filter(Q(status__in=[Status.PENDING, Status.REJECTED]) | Q(pk__in=rows))
 
@@ -1216,7 +1225,10 @@ def pending_files(user):
 def waiting_files(user):
     """工作台卡片：还要人处理的收件文件。"""
     files = pending_files(user).filter(folder__is_active=True).select_related('folder', 'created_by').order_by('pk')
-    return [{**view, 'title': f'{view["folder_name"]} · {view["name"]}'} for view in file_views(list(files[:200]))]
+    return [
+        {**view, 'title': f'{view["folder_name"]} · {view["name"]}'}
+        for view in file_views(list(files[:200]), viewer=user)
+    ]
 
 
 def file_views(files, *, sample=False, viewer=None):
@@ -1234,6 +1246,7 @@ def file_views(files, *, sample=False, viewer=None):
     result = []
     for file in files:
         count, summary = counts.get(file.pk, {}), file.summary
+        ticket_readonly = file.folder.flow == Flow.TICKET and (not viewer or file.created_by_id != viewer.pk)
         result.append(
             {
                 'id': file.pk,
@@ -1272,7 +1285,8 @@ def file_views(files, *, sample=False, viewer=None):
                     and summary.get('claim_token')
                     and file.created_by_id == viewer.pk == summary.get('claim_owner')
                 ),
-                'link': summary.get('link', '') if file.status == Status.PENDING else '',
+                'ticket_readonly': ticket_readonly,
+                'link': summary.get('link', '') if file.status == Status.PENDING and not ticket_readonly else '',
                 **({'sample': summary.get('sample')} if sample else {}),
                 'waiting': count.get('waiting', 0),
                 'ready': count.get('ready', 0) or (summary.get('ready', 0) if file.status == Status.PENDING else 0),
@@ -1508,7 +1522,7 @@ def _undo(actor, entry, reason, void_records):
 
 def _notify(actor, file, unattended):
     """第一次处理完还有事要人做时，提醒能处理这个目录的其他人；放文件的人在页面上已经看到结果，自动收的才提醒他。"""
-    view = file_views([file])[0]
+    view = file_views([file], viewer=actor)[0]
     if file.status == Status.REJECTED:
         problem = f'整份没有处理：{file.message}'
     elif view['link'] or (file.folder.flow == BILLS and view['ready']):

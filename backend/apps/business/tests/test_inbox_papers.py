@@ -146,7 +146,16 @@ class InboxClaimTests(RecognitionFixtures, TestCase):
     def test_folder_owner_and_buyer_are_checked_again(self):
         ids = [self.receipt('1')]
         body = self.review(ids)
-        self.assertFalse(self.get('admin', 'inbox/files/')['results'][0]['claim_ready'])
+        from apps.business.services import inbox
+
+        row = self.get('admin', 'inbox/files/')['results'][0]
+        self.assertFalse(row['claim_ready'] or row['link'])
+        self.assertTrue(row['ticket_readonly'])
+        self.assertFalse(inbox.pending_files(self.users['admin']).exists())
+        self.assertTrue(inbox.pending_files(self.users['member']).exists())
+        self.act(ids[0], role='admin', status=403)
+        self.act(ids[0], name='remove', role='admin', status=403)
+        self.act(ids[0], role='admin', data={'post': True}, status=403)
         for role in ('admin', 'purchaser'):
             self.post(role, self.url, {'files': ids}, status=403)
             self.post(role, self.url, body, status=403)

@@ -61,7 +61,7 @@ const claimPreview = ref<Row | null>(null)
 const claimError = ref('')
 const claimFolder = computed(() => files.value.results.find((row: Row) => claimFiles.value.includes(row.id))?.folder)
 const hasTickets = computed(() => files.value.results.some((row: Row) => row.claim_ready))
-const account = computed(() => [user.value?.id, ...(user.value?.roles || [])].join('/'))
+const account = computed(() => [user.value?.id, user.value?.role, ...(user.value?.roles || [])].join('/'))
 watch(account, () => {
   claimPreview.value = null
   files.value = { count: 0, results: [] }
@@ -79,7 +79,7 @@ async function reviewClaim(ids: number[]) {
   try {
     const result = await write('/business/inbox/claims/', { files: ids }, requestKey())
     if (current !== sequence) return
-    claimPreview.value = { ...result, files: ids, owner: account.value, project: result.project ?? '', key: requestKey() }
+    claimPreview.value = { ...result, suggested: result.project, files: ids, owner: account.value, project: result.project ?? '', key: requestKey() }
   } catch (e) { if (current === sequence) error.value = message(e) }
   finally { busy.value = '' }
 }
@@ -338,10 +338,11 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
         <el-button v-if="row.account_required" type="primary" size="small" :disabled="!!busy" @click="fill(row)">补填账号</el-button>
         <el-button v-else-if="row.gap" size="small" :disabled="!!busy" @click="passGap(row)">核对后仍要导入</el-button>
         <el-button v-else-if="row.recognized && row.status === 'rejected'" type="primary" size="small" @click="open(row.id)">核对列</el-button>
-        <el-button v-if="(row.flow === 'ticket' && row.status === 'pending') || !row.finished || row.status === 'rejected' || row.status === 'reverted' || (row.flow === 'bills' && row.status === 'pending') || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
+        <span v-if="row.ticket_readonly" class="inbox-sub">仅上传人可办理报销</span>
+        <el-button v-else-if="(row.flow === 'ticket' && row.status === 'pending') || !row.finished || row.status === 'rejected' || row.status === 'reverted' || (row.flow === 'bills' && row.status === 'pending') || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
         <el-button size="small" text :disabled="!!busy" @click="original(row)">下载原件</el-button>
         <el-button v-if="row.status === 'done' && row.posted && !row.table" size="small" text type="danger" :disabled="!!busy" @click="undoing = row; undo = { reason: '', void_records: false }">整份撤销</el-button>
-        <el-button v-if="['pending', 'rejected'].includes(row.status)" size="small" text type="danger" :disabled="!!busy" @click="remove(row)">移除</el-button>
+        <el-button v-if="!row.ticket_readonly && ['pending', 'rejected'].includes(row.status)" size="small" text type="danger" :disabled="!!busy" @click="remove(row)">移除</el-button>
       </div></template></el-table-column>
     </BusinessTable>
     <ListPagination :page="filePage" :total="files.count" @change="filePage = $event" />
@@ -378,7 +379,7 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
               <el-option label="公司日常费用" :value="0" />
               <el-option v-for="p in claimPreview.projects" :key="p.id" :value="p.id" :label="p.label" />
             </el-select>
-            <small class="inbox-sub">{{ claimPreview.basis || '请核对归属，不同项目请分开报销。' }}</small>
+            <small class="inbox-sub">{{ claimPreview.basis && claimPreview.suggested === claimPreview.project ? claimPreview.basis : '请核对归属，不同项目请分开报销。' }}</small>
           </el-form-item>
         </el-form>
         <el-alert v-if="claimError" type="error" :title="claimError" :closable="false" />

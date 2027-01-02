@@ -53,3 +53,11 @@ it('改选了别的文件后，保存不再影响收件目录里的那份', asyn
   await api.finish()
   expect(write).not.toHaveBeenCalled()
 })
+
+it('管理员打开他人票据的旧链接时不取原件代办', async () => {
+  vi.mocked(read).mockResolvedValue({ results: [{ ...row, ticket_readonly: true }] })
+  const { api } = await render()
+  expect(api.inboxError.value).toContain('只能由上传人办理')
+  expect(readBlob).not.toHaveBeenCalled()
+  expect(started).not.toHaveBeenCalled()
+})

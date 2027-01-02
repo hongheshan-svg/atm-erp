@@ -26,6 +26,37 @@ from apps.business.models import (
 from apps.business.services import amendments, corrections, documents, finance, sales, supply
 
 from .test_commercial_chain import TODAY, BusinessFixtures, ConcurrencyHelpers, freeze_today
+from .test_layouts import RecognitionFixtures
+
+
+class InboxClaimConcurrencyTests(ConcurrencyHelpers, RecognitionFixtures, TransactionTestCase):
+    def test_same_short_ticket_in_two_folders_creates_just_one_claim(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from apps.business.models import ExpenseClaim, InboxFile
+        from apps.core.models import Company
+
+        from .test_layouts import pdf
+        from .test_paper_reading import ticket
+
+        tax = '91310000TEST00001X'
+        Company.objects.filter(pk=1).update(tax_id=tax)
+        self.answer = {'tickets': [ticket(number='12345678', buyer_tax_id=tax)]}
+        jobs = []
+        for i in range(2):
+            folder = self.folder('ticket', roles=['member'])
+            content = pdf(['Invoice 12345678', 'Total 39.50 yuan', f'Buyer {tax}', f'Copy {i}'])
+            file = self.put(folder, SimpleUploadedFile('receipt.pdf', content), role='member')
+            data = {'files': [file['id']]}
+            preview = self.post('member', 'inbox/claims/', data)
+            jobs.append(
+                ('member', 'inbox/claims/', dict(data, review_id=preview['review_id'], project=None, title='出差'))
+            )
+        results = self.together(jobs)
+        self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
+        self.assertEqual(ExpenseClaim.objects.count(), 1)
+        self.assertEqual(Document.objects.count(), 1)
+        self.assertEqual(InboxFile.objects.filter(status='done').count(), 1)
 
 
 class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, TransactionTestCase):
