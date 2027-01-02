@@ -269,7 +269,12 @@ def _table(source, columns, title, actor, *, supplement=False, layout=None):
         head['order'] = _labelled(lines, '采购单号|采购订单号|原PO号|PO号')
         head['date'] = _labelled(lines, '送货日期|发货日期|出库日期')
         head['order_column'] = 'order' in where
-    layout = {'sheet': sheet, 'index': index, 'mapping': mapping} if by == 'columns' else {}
+    # 月度对账复验只读原件，程序认出的列也需留档，避免下一次意外触发模型。
+    layout = (
+        {'sheet': sheet, 'index': index, 'mapping': mapping}
+        if by == 'columns' or (supplement and 'amount' in columns)
+        else {}
+    )
     return Read(rows, head, by, provider=ai.status()['name'] if by == 'columns' else '', skipped=skipped, layout=layout)
 
 
@@ -303,6 +308,8 @@ def read(
 ):
     """columns: {字段: {label, names, hint}}，用于表格；head_fields/line_fields: {字段: 说明}，用于 PDF 和照片。"""
     source = sheets.read(upload)
+    if layout and source.kind != sheets.TABLE:
+        raise ValidationError({'file': '原件格式不符合已记录的表头，请人工核对。'})
     if source.kind == sheets.TABLE:
         result = _table(source, columns, title, actor, supplement=supplement, layout=layout)
     else:

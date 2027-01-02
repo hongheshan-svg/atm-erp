@@ -327,7 +327,7 @@ def _compare_pair(row, other, money):
     return [_difference(kinds[0], row, other, details) | {'kinds': kinds}] if kinds else []
 
 
-def read_file(actor, upload, *, supplement=False):
+def read_file(actor, upload, *, supplement=False, layout=None):
     return documents.read(
         upload,
         columns=COLUMNS,
@@ -339,6 +339,21 @@ def read_file(actor, upload, *, supplement=False):
         actor=actor,
         limit=MAX_LINES,
         supplement=supplement,
+        layout=layout,
+    )
+
+
+def source_digest(read):
+    return fingerprint([read.head, read.rows, read.skipped, read.layout])
+
+
+def exact(result):
+    return bool(
+        result['matched']
+        and not result['differences']
+        and result['complete']
+        and result['difference'] == '0.00'
+        and not result['notices']
     )
 
 

@@ -67,6 +67,100 @@ class StatementTests(RuleFixtures, RecognitionFixtures, TestCase):
     def next_month(self):
         self.enterContext(freeze_today('2026-10-08'))
 
+    def test_after_receipts_catch_up_rechecks_original_without_resending_or_calling_ai(self):
+        self.answer = columns('表头', 1, order=0)
+        header = [*self.header[:2], '贵司订购凭据', *self.header[3:]]
+        rows = [['2026-09-30', 'SH', self.order_.code, '伺服电机', '台', q, 100, q * 100] for q in (4, 6)]
+        raw = book([[f'供应商：{self.supplier.name}'], header, *rows])
+        file = self.put(self.folder_, raw, role='purchaser')
+        self.assertEqual(file['status'], 'pending')
+        self.assertEqual(len(self.ai.requests), 1)
+        with FakeMail() as box:
+            self.run_rules()
+            self.assertEqual(len(box.sent), 1)
+            self.receive(6)
+            self.next_month()
+            self.run_rules()
+            self.run_rules()
+        self.assertEqual(len(box.sent), 1)
+        self.assertEqual(len(self.ai.requests), 1)
+        self.assertEqual(SupplierStatement.objects.get().received, 1000)
+        self.assertEqual(AutoRecord.objects.filter(rule='statement', done=True).count(), 2)
+        fresh = InboxFile.objects.get()
+        self.assertEqual(fresh.status, 'done')
+        self.assertTrue(fresh.summary['matched'])
+        self.assertIn('重新核对', fresh.message)
+        self.assertNotIn('differences', fresh.summary)
+
+    def test_stale_file_rechecks_only_when_original_unchanged_and_no_newer_revision(self):
+        self.statement([4, 100, 400], [6, 100, 600])
+        self.receive(6)
+        self.batch((self.order_.code, 4), ('PO-NOT-FOUND', 6))
+        self.next_month()
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertFalse(SupplierStatement.objects.exists())
+        self.assertFalse(box.sent)
+        self.assertIn('更新的来件', self.record(rule='statement').detail)
+
+    def test_changed_original_blocks_registration_and_stale_difference_email(self):
+        from pathlib import Path
+
+        file = self.statement([4, 100, 400])
+        other = self.other_order()
+        diff = self.batch((other.code, 5))
+        for pk in (file['id'], diff['id']):
+            Path(InboxFile.objects.get(pk=pk).file.path).write_bytes(b'changed')
+        self.next_month()
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertFalse(box.sent)
+        self.assertFalse(SupplierStatement.objects.exists())
+        self.assertEqual(AutoRecord.objects.filter(rule='statement', done=False, detail__contains='原件').count(), 2)
+
+    def test_recheck_cannot_absorb_a_new_split_of_the_same_original_po(self):
+        self.statement([4, 100, 400], [3, 100, 300])
+        other = self.other_order()
+        other.source_po = self.order_.code
+        other.save()
+        self.next_month()
+        with FakeMail() as box:
+            self.run_rules()
+        self.assertFalse(box.sent)
+        self.assertFalse(SupplierStatement.objects.exists())
+        self.assertIn('分单', self.record(rule='statement').detail)
+
+    def test_inbox_preview_uses_original_batch_and_latest_receipts_not_whole_month(self):
+        second = self.other_order()
+        self.other_order(2)
+        file = self.batch((self.order_.code, 4), (self.order_.code, 6), (second.code, 3))
+        url = f'inbox/files/{file["id"]}/statement/'
+        user = self.users['purchaser']
+
+        def params():
+            report = monthly.summary(user, self.supplier.pk, '2026-09', self.order_.kind)
+            return {
+                'supplier': self.supplier.pk,
+                'month': '2026-09',
+                'kind': self.order_.kind,
+                'snapshot': report['snapshot_hash'],
+            }
+
+        query = params()
+        preview = self.get('purchaser', url, query)
+        self.assertEqual(set(preview['purchases']), {self.order_.pk, second.pk})
+        self.assertEqual(preview['comparison']['ours_total'], '700.00')
+        self.assertEqual(preview['pending_file'], file['id'])
+        self.get('purchaser', url, dict(query, month='2026-08'), status=409)
+        self.receive(6)
+        self.get('purchaser', url, query, status=409)
+        fresh = self.get('purchaser', url, params())
+        self.assertEqual(fresh['comparison']['matched'], 3)
+        self.assertEqual(fresh['comparison']['ours_total'], '1300.00')
+        self.assertFalse(SupplierStatement.objects.exists())
+        InboxFolder.objects.filter(pk=self.folder_).update(roles=[])
+        self.get('purchaser', url, params(), status=403)
+
     def test_trial_statement_creates_no_file_and_cannot_trigger_automatic_check(self):
         row = ['2026-09-30', 'SH', self.order_.code, '伺服电机', '台', 4, 100, 400]
         file = book([[f'供应商：{self.supplier.name}'], self.header, row])

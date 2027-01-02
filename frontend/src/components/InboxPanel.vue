@@ -333,6 +333,7 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
         <el-button v-else-if="row.ready" type="primary" size="small" :disabled="!!busy" @click="post(row)">{{ row.table ? '导入' : '入账' }} {{ row.ready }} 行</el-button>
         <router-link v-if="row.flow === 'bills'" class="el-button el-button--small" to="/finance?section=bills">承兑汇票台账</router-link>
         <el-button v-if="row.claim_ready" type="primary" size="small" :disabled="!!busy" @click="reviewClaim([row.id])">发起报销</el-button>
+        <router-link v-if="row.statement_review" class="el-button el-button--small" :to="row.statement_review">复查本批对账</router-link>
         <router-link v-if="row.link" class="el-button el-button--small" :class="{ 'el-button--primary': !row.claim_ready }" :to="row.link">去处理</router-link>
         <el-button v-if="row.link" size="small" :disabled="!!busy" @click="finish(row)">标为已处理</el-button>
         <el-button v-if="row.account_required" type="primary" size="small" :disabled="!!busy" @click="fill(row)">补填账号</el-button>

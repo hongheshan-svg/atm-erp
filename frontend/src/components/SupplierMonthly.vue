@@ -20,7 +20,17 @@ import { sum, yuan } from '../utils/monthly-payment'
 // 往来单位统一走 RemoteSelect（见 modules/shared）：按输入分页搜索非客户单位，不再每次打开都整表下载。
 // 不限在用：已停用的供应商仍可能有待月结的收货和付款。
 const notCustomer = (partner: Row) => partner.kind !== 'customer'
-const query = useRoute()?.query || {}
+const route = useRoute()
+const query = route?.query || {}
+const incoming = ref<Row | null>(null)
+const inboxFile = computed(() => /^\d+$/.test(String(route?.query.inbox || '')) ? String(route?.query.inbox) : '')
+watch(inboxFile, id => {
+  if (!id) return
+  supplier.value = Number(route.query.supplier) || undefined
+  month.value = /^\d{4}-\d\d$/.test(String(route.query.month)) ? String(route.query.month) : today().slice(0, 7)
+  kind.value = ['standard', 'custom'].includes(String(route.query.kind)) ? String(route.query.kind) : ''
+  void load()
+})
 // 从收件目录过来时带着认出的供应商和月份。
 const supplier = ref<string | number | undefined>(Number(query.supplier) || undefined), month = ref(/^\d{4}-\d\d$/.test(String(query.month)) ? String(query.month) : today().slice(0, 7))
 // 报告抬头用的供应商名称：报告本身只带 ID，查询时一并读取所选供应商资料（读不到只显示编号，不影响报告）。
@@ -146,6 +156,7 @@ function uncheck(row: Row, name: string) {
 const detailRow = computed<Row>(() => ({ ...data.value?.statement, ...data.value?.totals, supplier: data.value?.supplier, kind: data.value?.kind, kind_label: data.value?.kind_label }))
 async function load(retain?: number[]) {
   selected.value = []
+  incoming.value = null
   command.value = null
   const current = ++generation
   busy.value = true; error.value = ''; data.value = null; overview.value = null
@@ -159,7 +170,29 @@ async function load(retain?: number[]) {
       read('/business/reconciliations/supplier-monthly/', { supplier: supplier.value, month: month.value, ...(kind.value ? { kind: kind.value } : {}) }),
       read(`/business/partners/${encodeURIComponent(String(supplier.value))}/`).catch(() => null),
     ])
+    if (current !== generation) return
+    let source: Row | null = null
+    if (inboxFile.value) {
+      const q = route.query
+      if (retain || (q.supplier && String(q.supplier) !== String(report.supplier)) || (q.month && q.month !== report.month)) {
+        source = { detached: true }
+      } else {
+        const preview = await read('/business/inbox/files/' + inboxFile.value + '/statement/', {
+          supplier: report.supplier, month: report.month, kind: report.kind, snapshot: report.snapshot_hash,
+        })
+        if (current !== generation) return
+        if (!preview.manual) {
+          const ids = preview.purchases as number[]
+          if (!ids?.length || !ids.every(id => report.rows.some((r: Row) => r.purchase === id))) {
+            throw new Error('来件中的采购单范围有变化，请返回收件目录重新核对。')
+          }
+          source = preview
+          selected.value = ids
+        }
+      }
+    }
     if (current === generation) {
+      incoming.value = source
       data.value = report
       supplierName.value = String(partner?.name || '')
       if (Array.isArray(retain)) selectRows(rows.value.filter(row => retain.includes(row.purchase)))
@@ -311,6 +344,7 @@ function saved(result: Row) {
       <el-alert v-else-if="canConfirm() && data.rows.length && data.statement && data.statement.status !== 'confirmed'" :title="data.statement.status === 'partial' || data.statement.checked_purchases?.length ? '请勾选已对账复核的采购单确认付款。尚未对账或有变动的单据请先由采购核对并经采购经理复核。' : data.statement.status === 'changed' ? '采购对账后收退货或付款有变动，请采购重新对账并经采购经理复核后再确认付款。' : '采购尚未完成本月对账与采购经理复核，完成后才能确认付款。'" type="warning" :closable="false" />
       <p class="muted">按该供应商跨项目汇总，不受外层项目筛选影响；仅具项目经理身份时查看负责或参与项目。以合格收货及退货供应商贷项计账，隔离品、未收货合同额不计入；负余额表示预付净额。流程：采购发起对账 → 采购经理复核通过 → 财务「确认月度对账」生成付款依据。</p>
       <div class="toolbar">
+        <span v-if="incoming?.name && incoming.purchases.length === chosen.length && chosen.every(row => incoming?.purchases.includes(row.purchase))" class="muted">已按来件「{{ incoming.name }}」选中本批采购单</span>
         <strong>{{ chosen.length ? `仅打印、导出和比对所选 ${chosen.length} 单` : '打印、导出和比对整月' }}</strong>
         <router-link class="el-button" :to="{ path: '/purchases/statement-print', query: { kind: 'supplier', supplier: String(data.supplier), month: String(data.month), buy: data.kind, ...outputScope } }">打印对账函</router-link>
         <el-button :loading="exporting" @click="exportReport('xlsx')">导出 Excel</el-button>
@@ -337,7 +371,7 @@ function saved(result: Row) {
         <small v-if="chosen.length">跨项目同一原 PO 请按需勾选各项目行。</small>
       </div>
       <SupplierPayment v-if="canFinance()" :key="`pay:${data.supplier}:${data.kind}:${data.month}`" :purchases="selected" :supplier="data.supplier" :kind="data.kind" :month="data.month" :name="supplierName || `供应商 #${data.supplier}`" @saved="paid" />
-      <SupplierStatementCompare :purchases="outputScope.purchases" :key="`${data.supplier}:${data.kind}:${data.month}`" :supplier="data.supplier" :kind="data.kind" :month="data.month" />
+      <SupplierStatementCompare :incoming="incoming" :purchases="outputScope.purchases" :key="`${data.supplier}:${data.kind}:${data.month}`" :supplier="data.supplier" :kind="data.kind" :month="data.month" />
       <section v-if="data.po_totals?.length" aria-label="跨项目 PO 汇总">
         <h3>跨项目 PO 汇总</h3>
         <ul class="monthly-cards">

@@ -1286,6 +1286,12 @@ def file_views(files, *, sample=False, viewer=None):
                     and file.created_by_id == viewer.pk == summary.get('claim_owner')
                 ),
                 'ticket_readonly': ticket_readonly,
+                'statement_review': f'{summary["statement_link"]}&inbox={file.pk}'
+                if file.folder.flow == Flow.STATEMENT
+                and file.folder.is_active
+                and file.status == Status.DONE
+                and summary.get('statement_link')
+                else '',
                 'link': summary.get('link', '') if file.status == Status.PENDING and not ticket_readonly else '',
                 **({'sample': summary.get('sample')} if sample else {}),
                 'waiting': count.get('waiting', 0),

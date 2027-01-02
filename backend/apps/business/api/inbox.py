@@ -92,6 +92,13 @@ class InboxClaimView(InboxView):
         return Response(inbox_claims.claim(request.user, key(request), request.data))
 
 
+class InboxStatementView(InboxView):
+    def get(self, request, pk):
+        from ..services import inbox_papers
+
+        return Response(inbox_papers.statement_preview(request.user, pk, request.query_params))
+
+
 class InboxFileView(InboxView):
     def get(self, request):
         return Response(inbox.files_view(request.user, request.query_params))

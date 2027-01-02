@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from rest_framework.exceptions import ValidationError
 
 from apps.core import ai
+from apps.core.api import Conflict
 from apps.core.permissions import ADMIN, ALL_ROLES, PURCHASERS, SALES, WAREHOUSE
 
 from ..models import InboxFolder, Partner
@@ -120,13 +121,14 @@ def _statement(actor, upload):
         'buy_kind': kind,
         'read_by': read.by,
     }
-    if (
-        found['matched']
-        and not found['differences']
-        and found['complete']
-        and found['difference'] == '0.00'
-        and not found['notices']
-    ):
+    if read.layout:
+        data.update(statement_layout=read.layout, statement_digest=statement_reading.source_digest(read))
+        if evidence:
+            data['statement_link'] = link
+    if not evidence:
+        # 即使新版文件中有一行暂时未收货，也不能继续按同一 PO 的旧版本办理。
+        data['declared_po'] = sorted({statement_reading._po_key(row.get('order')) for row in read.rows})
+    if statement_reading.exact(found):
         return Found(
             f'{label}和系统完全一致：{found["matched"]} 笔，合计 {found["ours_total"]} 元',
             link,
@@ -139,6 +141,68 @@ def _statement(actor, upload):
     problems = [f'{len(found["differences"])} 处不一致'] if found['differences'] else []
     problems += found['notices'][:2]
     return Found(f'{label}：对上 {found["matched"]} 笔，{"；".join(problems) or "请人工核对"}', link, data=data)
+
+
+def review_statement(actor, file):
+    """仅从原表和初次认出的列复核，原采购范围有增减时不能悄悄换批。"""
+    from . import inbox
+
+    data = file.summary
+    layout = data.get('statement_layout')
+    if not (layout and data.get('statement_digest') and data.get('batches')):
+        raise Conflict('缺少原件列对应或分单依据，请在月度对账中人工核对。')
+    upload = inbox._reopen(file)
+    read = statement_reading.read_file(actor, upload, supplement=True, layout=layout)
+    if data['statement_digest'] != statement_reading.source_digest(read):
+        raise Conflict('对账单原件的识别结果发生变化，请对照原件核对。')
+    supplier = _supplier(read.head.get('supplier', ''))
+    if not supplier or supplier.pk != data['supplier'] or statement_reading.month_of(read) != data['month']:
+        raise Conflict('原件的供应商或月份已无法唯一核实，请人工核对。')
+    kind, result, current = statement_reading.incoming(actor, supplier.pk, data['month'], upload, read)
+    if kind != data.get('kind') or any(current.get(k) != data.get(k) for k in ('batches', 'po_keys')):
+        raise Conflict('原 PO 所含分单或当前可见范围有变动，请重新核对。')
+    result['by'] = data['read_by']
+    if result['by'] == 'program':
+        result['provider'] = ''
+    inbox.require_current(actor, file)
+    return result, current, read
+
+
+def statement_preview(actor, file_id, params):
+    """从收件目录进入对账页。只回传本人本次月报能看到的 PO，绝不静默退回整月。"""
+    from . import inbox, monthly
+
+    file = inbox._file(actor, file_id)
+    data = file.summary
+    if file.folder.flow != Flow.STATEMENT or not file.folder.is_active:
+        raise Conflict('这份文件不在可用的供应商对账单目录。')
+    if (data.get('supplier') and str(data['supplier']) != str(params.get('supplier'))) or (
+        data.get('month') and data['month'] != params.get('month')
+    ):
+        raise Conflict('供应商或月份与原件不一致，请返回收件目录核对。')
+    if not data.get('statement_digest') or not data.get('batches'):
+        return {'manual': True}
+    kind = str(params.get('kind', ''))
+    if kind not in data['batches']:
+        raise Conflict('这份对账单不含当前采购类别。')
+    comparison, current, read = review_statement(actor, file)
+    ids = current['batches'][kind]
+    mixed = len(current['batches']) > 1
+    if mixed:
+        comparison = statement_reading.compare(
+            actor, {'supplier': data['supplier'], 'month': data['month'], 'kind': kind, 'purchases': ids}, None, read
+        )
+        comparison['notices'].insert(0, '此文件包含多个采购类别，仅展示当前类别，请分别核对。')
+    report = monthly.summary(actor, data['supplier'], data['month'], kind)
+    if report['snapshot_hash'] != params.get('snapshot') or not set(ids) <= {row['purchase'] for row in report['rows']}:
+        raise Conflict('月报范围或收退货已变化，请刷新后重新比对。')
+    inbox.require_current(actor, file)
+    return {
+        'name': file.original_name,
+        'purchases': ids,
+        'comparison': comparison,
+        'pending_file': file.pk if file.status == inbox.Status.PENDING and not mixed else None,
+    }
 
 
 def _delivery(actor, upload):

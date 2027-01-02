@@ -84,6 +84,7 @@ from .api.inbox import (
     InboxFolderDetailView,
     InboxFolderView,
     InboxSortView,
+    InboxStatementView,
     InboxUploadView,
 )
 from .api.inventory import (
@@ -277,6 +278,7 @@ urlpatterns = [
     path('inbox/folders/<int:pk>/upload/', InboxUploadView.as_view()),
     path('inbox/claims/', InboxClaimView.as_view()),
     path('inbox/files/', InboxFileView.as_view()),
+    path('inbox/files/<int:pk>/statement/', InboxStatementView.as_view()),
     path('inbox/files/<int:pk>/download/', InboxDownloadView.as_view()),
     path('inbox/files/<int:pk>/<str:name>/', InboxFileActionView.as_view()),
     path('inbox/entries/', InboxEntryView.as_view()),

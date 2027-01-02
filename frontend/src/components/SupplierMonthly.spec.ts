@@ -341,3 +341,38 @@ it('确认供应商月度对账时自动按上期结余带出期末余额，整�
   })
   wrapper.unmount()
 })
+
+it('从收件目录按复验范围勾选多张 PO 并沿用原件比对，调整勾选后不沿用旧结论', async () => {
+  user.value = { role: 'purchaser' }
+  const report = { supplier: 1, kind: 'standard', kind_label: '标准件', month: '2026-12', through: '2026-12-31',
+    totals: amounts, statement: overview.rows[0], snapshot_hash: 'v1',
+    rows: [40, 41, 42].map(purchase => ({ ...amounts, purchase, entry: purchase, project_name: '项目', code: 'PO-' + purchase })) }
+  const preview = { purchases: [40, 42], pending_file: 9, name: '甲供应商.xlsx', comparison: {
+    matched: 2, differences: [], notices: [], skipped: [], our_rows: 2, their_rows: 2,
+    ours_total: '1000.00', theirs_total: '1000.00', difference: '0.00',
+  } }
+  vi.mocked(read).mockImplementation(async path => path === PATH ? report
+    : path.endsWith('/statement/') ? preview : { name: '甲供应商' })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<i/>' } }] })
+  await router.push('/?supplier=1&month=2026-12&kind=standard&inbox=9')
+  const w = mount(SupplierMonthly, { global: { plugins: [ElementPlus, router], stubs: { RemoteSelect: true, ActionDialog: true } } })
+  await flushPromises()
+  expect(read).toHaveBeenCalledWith('/business/inbox/files/9/statement/', {
+    supplier: 1, month: '2026-12', kind: 'standard', snapshot: 'v1',
+  })
+  expect(w.text()).toContain('已按来件「甲供应商.xlsx」选中本批采购单')
+  expect(w.text()).toContain('已选 2 / 3 单')
+  expect(w.text()).toContain('对上 2 笔，差异 0 处')
+  expect(w.text()).toContain('把收件目录里的这份标为已处理')
+  expect((w.get('[aria-label="选择 PO-41"]').element as HTMLInputElement).checked).toBe(false)
+  expect(read).not.toHaveBeenCalledWith('/business/inbox/files/', expect.anything())
+  await w.get('[aria-label="选择 PO-41"]').setValue(true)
+  expect(w.text()).not.toContain('对上 2 笔')
+  expect(w.text()).not.toContain('已按来件')
+  preview.purchases = [40, 99]
+  await router.replace('/?supplier=1&month=2026-12&kind=standard&inbox=10')
+  await flushPromises()
+  expect(w.text()).toContain('采购单范围有变化')
+  expect(w.text()).not.toContain('整月对账')
+  w.unmount()
+})

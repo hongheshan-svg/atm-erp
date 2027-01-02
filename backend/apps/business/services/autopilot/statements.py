@@ -10,16 +10,18 @@ from apps.core.api import Conflict
 from apps.core.permissions import PURCHASE_ROLES
 
 from ...models import AutoRecord, AutoRule, InboxFile, InboxFolder, Partner, SupplierStatement
-from .. import inbox, mailroom, monthly, statement_reading
-from .base import Rule, child_key, note, reason_of, recorded, sweep
+from .. import inbox, inbox_papers, mailroom, monthly, statement_reading
+from .base import Rule, active_rule, child_key, note, reason_of, recorded, sweep
 from .post import letter, working_hours
 
 LISTED = 20
 
 
-def _verify(setting, file, supplier, month):
+def _verify(setting, file, supplier, month, *, register=False):
     inbox.require_current(setting.actor, file)
-    if not AutoRule.objects.filter(pk=setting.pk, actor=setting.actor, enabled=True, since=setting.since).exists():
+    if not AutoRule.objects.filter(
+        pk=setting.pk, actor=setting.actor, enabled=True, since=setting.since, updated_at=setting.updated_at
+    ).exists():
         raise Conflict('自动办理人或启用时间已变化，请重新核对')
     if file.mailed_from:
         partners = mailroom._partners(file.mailed_from)
@@ -28,9 +30,42 @@ def _verify(setting, file, supplier, month):
     data = file.summary
     if not data.get('batches'):
         raise Conflict('旧文件没有分单比对依据，请在月度对账中人工核对')
-    _, current = statement_reading.batch_rows(setting.actor, supplier.pk, month, data['po_keys'])
-    if not current or any(data.get(key) != value for key, value in current.items()):
-        raise Conflict('比对以后分单或收退货有变动，请到收件目录重新核对')
+    if data.get('statement_digest'):
+        found, current, _ = inbox_papers.review_statement(setting.actor, file)
+        if register:
+            if not statement_reading.exact(found):
+                raise Conflict('比对以后收退货有变动，原表与最新流水尚未逐笔一致，请核对差异')
+        elif (
+            current['receipts'] != data['receipts']
+            or found['notices']
+            or not found['complete']
+            or [inbox_papers._difference_text(r) for r in found['differences']] != data['differences']
+        ):
+            raise Conflict('原件、差异或收退货有变动，暂停发送旧差异，请重新核对')
+    else:
+        # 升级前只存了分单和流水的指纹。不能凭旧差异重算新批次。
+        inbox._reopen(file)
+        _, current = statement_reading.batch_rows(setting.actor, supplier.pk, month, data['po_keys'])
+        if (
+            not current
+            or any(data.get(key) != value for key, value in current.items())
+            or (register and not data.get('matched'))
+        ):
+            raise Conflict('比对以后分单或收退货有变动，请在月度对账中核对原件')
+    inbox.require_current(setting.actor, file)
+    if (
+        inbox._visible(setting.actor)
+        .filter(
+            pk__gt=file.pk,
+            folder__is_active=True,
+            folder__flow=InboxFolder.Flow.STATEMENT,
+            summary__supplier=supplier.pk,
+            summary__month=month,
+        )
+        .filter(summary__declared_po__has_any_keys=[*data['po_keys'], ''])
+        .exists()
+    ):
+        raise Conflict('本批有更新的来件未核清采购单，请核对原件')
     for kind, purchases in data['batches'].items():
         selected = set(map(str, purchases))
         previous = SupplierStatement.objects.filter(supplier=supplier, month=month, kind__in=[kind, ''])
@@ -41,14 +76,19 @@ def _verify(setting, file, supplier, month):
                 raise Conflict('本批包含已提交、已退回或已撤销的采购单，请核对历史批次')
             if not old.void_reason and old.review_status == SupplierStatement.ReviewStatus.PENDING_REVIEW:
                 raise Conflict('上一批待采购经理复核，通过后系统会继续核对')
+    return current
 
 
 @transaction.atomic
-def _check(setting, file, supplier, month):
+def _check(setting, file, supplier, month, key, title, link):
     if month >= f'{timezone.localdate():%Y-%m}':
         raise Conflict('这个月还没结束，月底后再登记')
+    if not active_rule(setting, RULE):
+        raise Conflict('自动登记设置已变化')
+    InboxFolder.objects.select_for_update().get(pk=file.folder_id)
+    InboxFile.objects.select_for_update().get(pk=file.pk)
     monthly.lock_projects(supplier.pk)
-    _verify(setting, file, supplier, month)
+    current = _verify(setting, file, supplier, month, register=True)
     pending = False
     for kind, purchases in sorted(file.summary['batches'].items()):
         report = monthly.summary(setting.actor, supplier.pk, month, kind)
@@ -65,7 +105,22 @@ def _check(setting, file, supplier, month):
             },
         )
         pending |= result['needs_pm_review']
-    return '已提交采购经理复核' if pending else '已完成采购经理复核，等待财务确认'
+    action = '已提交采购经理复核' if pending else '已完成采购经理复核，等待财务确认'
+    changed = not file.summary.get('matched') or current['receipts'] != file.summary.get('receipts')
+    detail = ('收退货更新后重新核对，' if changed else '') + f'对账单与系统逐笔一致，{action}。'
+    if changed:
+        refreshed = {**file.summary, **current, 'matched': True}
+        refreshed.pop('differences', None)
+        refreshed.pop('link', None)
+        inbox._conclude(
+            setting.actor,
+            file,
+            InboxFile.Status.DONE,
+            detail,
+            refreshed,
+            previous_receipts=file.summary.get('receipts'),
+        )
+    note(setting, key, title, detail, done=True, link=link)
 
 
 def _ask(setting, file, supplier, month, link):
@@ -104,7 +159,7 @@ def run(setting):
         .order_by('-id')
     )
     # 同一 PO 有更晚的来件，不能拿旧版登记或把过时的差异发出去。
-    keys, seen = [], {}
+    keys, seen, unresolved = [], {}, {}
     work = []
     completed = set(AutoRecord.objects.filter(rule=setting.name, done=True).values_list('key', flat=True))
     for file in files:
@@ -112,13 +167,18 @@ def run(setting):
         group = (data['supplier'], data['month'])
         selected = {pk for ids in data.get('batches', {}).values() for pk in ids}
         covered = seen.setdefault(group, set())
-        overlap = bool(covered & selected)
+        conflict = unresolved.setdefault(group, set())
+        overlap = bool(covered & selected) or '' in conflict or bool(conflict.intersection(data.get('po_keys', [])))
         fully_covered = selected <= covered
         covered.update(selected)
+        if not selected:
+            conflict.update(data.get('declared_po', []))
         if data.get('matched') or data.get('differences'):
             key = f'batch:{file.pk}' if data.get('matched') else f'diff:{file.pk}'
             legacy = f'statement:{group[0]}:{group[1]}' + (':custom' if data.get('kind') == 'custom' else '')
-            if key in completed or (not selected and legacy in completed):
+            if f'batch:{file.pk}' in completed or (not selected and legacy in completed):
+                continue
+            if key in completed and (not data.get('statement_digest') or group[1] >= f'{timezone.localdate():%Y-%m}'):
                 continue
             if overlap and fully_covered:
                 continue
@@ -134,24 +194,46 @@ def run(setting):
         link = f'/purchases?section=monthly&supplier={supplier.pk}&month={month}'
         if data.get('kind'):
             link += f'&kind={data["kind"]}'
-        keys.append(key)
+        if data.get('statement_link'):
+            link += f'&inbox={file.pk}'
+        # 已发差异邮件只代表外发完成，不能将其当成已登记。外发结果不确定时仍需人工确认。
+        if before and 'sending' in before.data:
+            keys.append(key)
+            continue
         count = sum(map(len, data.get('batches', {}).values()))
         title = f'{supplier.name} {month} 对账 · {count} 张采购单' if count else f'{supplier.name} {month} 旧对账单'
         try:
+            if (
+                not matched
+                and data.get('statement_digest')
+                and month < f'{timezone.localdate():%Y-%m}'
+                and data.get('batches')
+            ):
+                _, current = statement_reading.batch_rows(setting.actor, supplier.pk, month, data['po_keys'])
+                if current.get('receipts') != data.get('receipts'):
+                    matched, key = True, f'batch:{file.pk}'
+            if key in completed:
+                continue
+            keys.append(key)
             if overlap:
                 raise Conflict('部分采购单有更新的来件，请核对未覆盖的分单')
-            if matched:
-                result = _check(setting, file, supplier, month)
-            else:
-                if working_hours():
+            if not matched and not working_hours():
+                continue
+            with inbox._exclusive(file.folder):
+                latest = recorded(setting.name, key)
+                if latest and (latest.done or 'sending' in latest.data):
+                    continue
+                if matched:
+                    _check(setting, file, supplier, month, key, title, link)
+                else:
                     _verify(setting, file, supplier, month)
                     _ask(setting, file, supplier, month, link)
-                continue
         except Exception as exc:
-            if not (before and 'sending' in before.data):
+            latest = recorded(setting.name, key)
+            if not latest or (not latest.done and 'sending' not in latest.data):
+                if key not in keys:
+                    keys.append(key)
                 note(setting, key, title, f'未自动办理：{reason_of(exc)}。', done=False, link=link)
-        else:
-            note(setting, key, title, f'对账单与系统逐笔一致，{result}。', done=True, link=link)
     sweep(setting, keys)
 
 
@@ -159,7 +241,7 @@ RULE = Rule(
     name='statement',
     label='供应商对账自动登记',
     brief='按原 PO 和分单号自动分批核对，提交采购复核',
-    about='同月可以分多批来件。原 PO 包含关联项目的分单，逐笔一致后在次月提交采购复核，前一批复核前不覆盖。只向供应商发送本批已核实的差异。照片、扫描件和没写含税的留给人。只核对当月收退货，不核对对方写的期末欠款；财务确认和付款仍由人办。',
+    about='同月可以分多批来件。原 PO 包含关联项目的分单，逐笔一致后在次月提交采购复核，前一批复核前不覆盖。补收货后复用原表重新核对，同批逐笔一致时继续提交，不重发旧差异。只向供应商发送本批已核实的差异。照片、扫描件和没写含税的留给人。只核对当月收退货，不核对对方写的期末欠款；财务确认和付款仍由人办。',
     actor_label='以谁的名义对账',
     roles=frozenset(PURCHASE_ROLES),
     run=run,

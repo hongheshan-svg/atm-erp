@@ -8,10 +8,10 @@ import { money } from '../utils/money'
 import type { Row } from '../types'
 
 // 上传供应商发来的对账单，和系统里这个月的收货退货逐行比对。只列差异，不改任何记录。
-const props = defineProps<{ supplier: number | string; month: string; kind?: string; purchases?: string }>()
+const props = defineProps<{ supplier: number | string; month: string; kind?: string; purchases?: string; incoming?: Row | null }>()
 const busy = ref(false)
 const error = ref('')
-const result = ref<Row | null>(null)
+const result = ref<Row | null>(props.incoming?.comparison ?? null)
 const aiReady = ref(true)
 let generation = 0
 onBeforeUnmount(() => { generation++ })
@@ -23,7 +23,8 @@ const kinds: Record<string, string> = {
 const title = (row: Row) => (row.kinds || [row.kind]).map((kind: string) => kinds[kind]).join('、')
 const facts = (side: Row) => `${side.date || '无日期'} ${side.order || side.number || ''} ${side.label} · 数量 ${side.quantity ?? '?'} · 单价 ${side.unit_price ?? '?'} · 金额 ${side.amount ?? '?'}`
 
-const { inboxId, inboxError, release, finish } = useInboxFile('statement', () => props.supplier, file => recognise(file))
+const { inboxId, inboxError, release, finish } = useInboxFile('statement', () => !props.incoming && props.supplier, file => recognise(file))
+if (props.incoming?.pending_file) inboxId.value = String(props.incoming.pending_file)
 watch(() => props.purchases, () => {
   generation++
   busy.value = false
