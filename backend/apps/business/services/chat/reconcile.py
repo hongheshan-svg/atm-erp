@@ -245,22 +245,50 @@ def _pack_ai_item(row):
     }
 
 
-def ai_request(user, words):
+def ai_request(user, words, *, cursor='', scope=None):
     """财务用 AI 智能对账：分析未匹配流水与承兑汇票，出带风险提醒的确认卡片，确认后按本人权限入账。"""
     from .talk import _once
 
     if not has_role(user, FINANCE):
         return 'AI 智能对账由财务或管理员办理，请找财务处理。'
-    scope = _scope(words)
+    scope = scope or _scope(words)
     link = '/finance?section=bills' if scope == 'bills' else '/finance?section=bank'
-    result = smart_reconcile.ai_analyze(user, {'scope': scope, 'limit': AI_CARD_LIMIT})
+    result = smart_reconcile.ai_analyze(
+        user, {'scope': scope, 'limit': AI_CARD_LIMIT, **({'cursor': cursor} if cursor else {})}
+    )
     if not result['ai_ready']:
         return f'{result["message"]} 确定规则匹配的流水与票据仍可直接说「自动匹配银行流水」处理。'
 
+    more = result.get('next_cursor')
+    held = result.get('registered_review', 0)
+    review = f'另有 {held} 笔已登记收付款需核对原记录，未送模型。' if held else ''
     suggestions = result['suggestions']
     executable = [row for row in suggestions if row.get('executable')]
     advisory = [row for row in suggestions if not row.get('executable')]
     if not executable:
+        if more:
+            payload = {'scope': scope, 'cursor': more, 'items': []}
+            offer(
+                user,
+                'ai_reconcile',
+                _once(user, 'ai_reconcile', payload),
+                '本批没有可直接核销的建议',
+                '\n'.join(
+                    filter(
+                        None,
+                        [
+                            result['message'],
+                            review,
+                            *[f'• {row["counterparty"]} {row["label"]}' for row in advisory[:4]],
+                        ],
+                    )
+                ),
+                buttons=[['next', '分析下一批', 1], ['no', '结束', 2]],
+                payload=payload,
+                link=link,
+                again=True,
+            )
+            return '本批没有入账，可点卡片继续分析。'
         if advisory:
             hints = [f'• {row["counterparty"]} {row["remaining"]} 元：{row["label"]}' for row in advisory[:5]]
             return (
@@ -268,7 +296,7 @@ def ai_request(user, words):
                 + '\n'.join(hints)
                 + f'\n请到[收付款页面]({link})处理。'
             )
-        return f'{result["message"]} 请到[收付款页面]({link})人工核对。'
+        return f'{result["message"]}{review} 请到[收付款页面]({link})人工核对。'
 
     conf_label = {'high': '高置信', 'medium': '中置信', 'low': '低置信'}
     lines = []
@@ -298,7 +326,12 @@ def ai_request(user, words):
     else:
         buttons = [['ok', f'确认入账这 {total} 笔 AI 建议', 1], ['no', '先不入账', 2]]
 
-    payload = {'scope': scope, 'items': packed}
+    if review:
+        lines.append(review)
+    if more:
+        buttons.append(['next', '暂缓看下一批', 2])
+        lines.append('点「暂缓看下一批」将跳过本批，保留原记录，不入账。')
+    payload = {'scope': scope, 'items': packed, **({'cursor': more} if more else {})}
     offer(
         user,
         'ai_reconcile',
@@ -318,7 +351,7 @@ def _ai_same(user, item):
         return False
     rows = item.payload.get('items') or []
     if not rows:
-        return False
+        return bool(item.payload.get('cursor'))
     for row in rows:
         expected = Decimal(str(row['remaining']))
         if row['source_kind'] == 'bank':
@@ -332,8 +365,37 @@ def _ai_same(user, item):
     return True
 
 
-@register('ai_reconcile', waiting=_ai_same)
+def _after_analysis(user, item, button):
+    from .talk import _once
+
+    cursor = item.payload.get('cursor')
+    if not cursor or not has_role(user, FINANCE):
+        return ''
+    scope = item.payload['scope']
+    if button == 'next':
+        return ai_request(user, '', cursor=cursor, scope=scope)
+    if button in {'ok', 'ok_clean'}:
+        payload = {'scope': scope, 'cursor': cursor, 'items': []}
+        offer(
+            user,
+            'ai_reconcile',
+            _once(user, 'ai_reconcile', payload),
+            '还有下一批待核对记录',
+            '可继续分析剩余流水或票据。未确认的建议不会自动入账。',
+            buttons=[['next', '分析下一批', 1], ['no', '结束', 2]],
+            payload=payload,
+            link='/finance?section=bills' if scope == 'bills' else '/finance?section=bank',
+            again=True,
+        )
+    return ''
+
+
+@register('ai_reconcile', waiting=_ai_same, visible=lambda user, item: has_role(user, FINANCE), after=_after_analysis)
 def _ai_reconcile(user, item, button, words, key):
+    if button == 'next':
+        return '本批已暂缓，没有入账。' if item.payload.get('items') else '继续分析下一批。'
+    if not item.payload.get('items'):
+        return '已结束本次分析。'
     if button == 'no':
         return '好的，AI 建议一笔都没有入账。'
     if not has_role(user, FINANCE):

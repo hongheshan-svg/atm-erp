@@ -14,8 +14,9 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from itertools import combinations
 
+from django.core import signing
 from django.db import transaction
-from django.db.models import DecimalField, F, Sum, Value
+from django.db.models import Case, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 from rest_framework.exceptions import APIException, ValidationError
 
@@ -638,6 +639,22 @@ def _build_ai_candidates(items, project_id=None):
     expenses = {}
     partner_ids = set()
 
+    def priority(incoming, party_field, project_field, amount_field):
+        sources = [item for item in items if item['incoming'] == incoming]
+        names = {item['counterparty'] for item in sources if item['counterparty']}
+        projects = {item['project_id'] for item in sources if item['project_id']}
+        amounts = {item['remaining'] for item in sources}
+        direct = Q(**{party_field + '__in': names})
+        project = Q(**{project_field + '__in': projects})
+        amount = Q(**{amount_field + '__in': amounts})
+        return Case(
+            When((direct | project) & amount, then=0),
+            When(project, then=1),
+            When(direct, then=2),
+            When(amount, then=3),
+            default=4,
+        )
+
     if need_in:
         qs = (
             Entry.objects.filter(kind='receivable', cancelled=False, project__status__in=OPEN_PROJECTS)
@@ -652,6 +669,11 @@ def _build_ai_candidates(items, project_id=None):
         )
         if project_id:
             qs = qs.filter(project_id=project_id)
+        qs = (
+            qs.annotate(available=F('amount') - F('credit_amount') - F('net_paid'))
+            .filter(available__gt=0)
+            .order_by(priority(True, 'project__customer__name', 'project_id', 'available'), 'due_date', 'pk')
+        )
         for entry in qs[:AI_MAX_CANDIDATES]:
             bal = entry.amount - entry.credit_amount - entry.net_paid
             if bal <= ZERO:
@@ -674,6 +696,15 @@ def _build_ai_candidates(items, project_id=None):
         )
         if project_id:
             rec_qs = rec_qs.filter(entry__project_id=project_id)
+        # 先排除已经核完的账单。冲销不能恢复旧的付款授权，沿用 used 的原始付款口径。
+        rec_qs = (
+            rec_qs.annotate(
+                available=F('approved_amount')
+                - Coalesce(Sum('payments__amount', filter=Q(payments__reversal_of__isnull=True)), ZERO)
+            )
+            .filter(available__gt=0)
+            .order_by(priority(False, 'entry__purchase__supplier__name', 'entry__project_id', 'available'), 'pk')
+        )
         open_rows = [(st, st.approved_amount - _used(st)) for st in rec_qs[:AI_MAX_CANDIDATES]]
         issues = reconciliation.settlement_issues(st for st, avail in open_rows if avail > ZERO)
         for st, avail in open_rows:
@@ -699,6 +730,12 @@ def _build_ai_candidates(items, project_id=None):
         if project_id:
             pay_qs = pay_qs.filter(project_id=project_id)
         reconciled_entry_ids = {st.entry_id for st, _ in reconciliations.values()}
+        pay_qs = (
+            pay_qs.exclude(pk__in=reconciled_entry_ids)
+            .annotate(available=F('amount') - F('credit_amount') - F('net_paid'))
+            .filter(available__gt=0)
+            .order_by(priority(False, 'purchase__supplier__name', 'project_id', 'available'), 'due_date', 'pk')
+        )
         for entry in pay_qs[:AI_MAX_CANDIDATES]:
             bal = entry.amount - entry.credit_amount - entry.net_paid
             if bal <= ZERO or entry.pk in reconciled_entry_ids:
@@ -716,6 +753,11 @@ def _build_ai_candidates(items, project_id=None):
                 )
             )
             .order_by('-date', '-pk')
+        )
+        exp_qs = exp_qs.filter(amount__gt=F('matched')).order_by(
+            Case(When(payee__in={it['counterparty'] for it in items if not it['incoming']}, then=0), default=1),
+            '-date',
+            '-pk',
         )
         for exp in exp_qs[:40]:
             unmatched = exp.amount - exp.matched
@@ -742,6 +784,12 @@ def _validate_ai_row(row, source_map, candidates):
         return None
     kind = row.get('kind') or 'none'
     if kind == 'none':
+        return None
+    allocations = row.get('allocations', [])
+    if not isinstance(allocations, list) or any(
+        not isinstance(item, dict) or type(item.get('target_id')) is not int or item['target_id'] <= 0
+        for item in allocations
+    ):
         return None
 
     incoming = src['incoming']
@@ -822,7 +870,7 @@ def _validate_ai_row(row, source_map, candidates):
         matched = []
         for a in allocs:
             pair = candidates['open_payables'].get(a.get('target_id'))
-            if pair:
+            if pair and (not src['project_id'] or pair[0].project_id == src['project_id']):
                 matched.append(pair[0])
         if not matched:
             return None
@@ -962,14 +1010,105 @@ def _validate_ai_row(row, source_map, candidates):
     return None
 
 
+def _pending_page(actor, scope, project_id, limit, token):
+    """两类来源分别按主键向前推进。续查只记录位置，每页仍从本人可办的有效记录重算。"""
+    identity_scope = [actor.pk, scope, project_id]
+    positions = {kind: None for kind in ('bank', 'bill') if scope == 'both' or scope.startswith(kind)}
+    turn = 'bank'
+    salt = 'erp.reconcile.page.v1'
+    if token:
+        try:
+            if not isinstance(token, str) or len(token) > 1024:
+                raise signing.BadSignature()
+            owner, positions, turn = signing.loads(token, salt=salt, max_age=3600)
+            if owner != identity_scope:
+                raise signing.BadSignature()
+        except signing.BadSignature as exc:
+            raise ValidationError('续查范围已变化或已过期，请重新开始智能对账。') from exc
+
+    ctx = Context()
+    combos = combo_candidates(project_id=project_id)
+    excluded = {(src['kind'], src['id']) for combo in combos['ready'] for src in combo['sources']}
+    pages = {}
+    for kind, before in positions.items():
+        if kind == 'bank':
+            query = banking.with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False)).exclude(
+                bank_suggest.by_hand()
+            )
+        else:
+            query = bills.with_remaining(AcceptanceBill.objects.filter(void_reason='')).exclude(bill_suggest.by_hand())
+        if before:
+            query = query.filter(pk__lt=before)
+        if project_id:
+            query = query.filter(project_id=project_id)
+        pages[kind] = list(query.filter(net_remaining__gt=0).order_by('-pk')[: AUTO_LIMIT + 1])
+    ctx.prepare_payments(pages.get('bank', []))
+    prepared = bill_suggest.prepare_payments(pages.get('bill', []))
+    items, held = [], 0
+    counts = {kind: 0 for kind in pages}
+    while pages and len(items) < limit:
+        kind = turn if turn in pages else next(iter(pages))
+        turn = 'bill' if kind == 'bank' else 'bank'
+        rows, index = pages[kind], counts[kind]
+        if index == len(rows) or index == AUTO_LIMIT:
+            del pages[kind]
+            if index == len(rows):
+                del positions[kind]
+            continue
+        source = rows[index]
+        counts[kind] += 1
+        positions[kind] = source.pk
+        if index + 1 == len(rows):
+            del positions[kind]
+            del pages[kind]
+        if (kind, source.pk) in excluded:
+            continue
+        bank = kind == 'bank'
+        found = bank_suggest.suggest(source, ctx) if bank else bill_suggest.suggest(source, ctx, prepared=prepared)
+        if found and found.get('action') and found.get('sure'):
+            continue
+        if ctx.registered(source) if bank else prepared[source.pk]:
+            held += 1
+            continue
+        incoming = source.amount > ZERO if bank else source.direction == AcceptanceBill.Direction.IN
+        items.append(
+            {
+                'key': f'{kind}:{source.pk}',
+                'kind': kind,
+                'id': source.pk,
+                'obj': source,
+                'incoming': incoming,
+                'date': (source.date if bank else source.trade_date).isoformat(),
+                'signed_amount': abs(source.amount) if incoming else -abs(source.amount),
+                'remaining': source.net_remaining,
+                'counterparty': source.counterparty,
+                'project_id': source.project_id,
+                'memo': _memo(source) if bank else f'{source.business_type} {source.note}'.strip(),
+                'extra': {'对方账号': (source.source or {}).get('counterparty_account', '')}
+                if bank
+                else {
+                    '票据种类': source.get_bill_type_display(),
+                    '出票人': source.drawer,
+                    '承兑人': source.acceptor,
+                    '收款人': source.payee,
+                },
+            }
+        )
+    token = signing.dumps([identity_scope, positions, turn], salt=salt) if positions else ''
+    return items, token, held
+
+
 def ai_analyze(actor, data=None):
     """对规则层未命中的银行流水和承兑汇票调用 AI 进行辅助对账，并对输出做全量安全校验。"""
+    from .ask_data import current_reader
+
+    actor = current_reader(actor)
     require_role(actor, FINANCE)
     payload = data or {}
-    if not isinstance(payload, dict) or set(payload) - {'project', 'scope', 'limit'}:
+    if not isinstance(payload, dict) or set(payload) - {'project', 'scope', 'limit', 'cursor'}:
         raise ValidationError('请提交有效的 AI 对账分析参数。')
     scope = payload.get('scope') or 'both'
-    if scope not in {'both', 'bank', 'bills'}:
+    if not isinstance(scope, str) or scope not in {'both', 'bank', 'bills'}:
         raise ValidationError({'scope': 'scope 仅支持 both、bank 或 bills。'})
     project_id = identity(payload['project'], 'project') if payload.get('project') else None
     raw_limit = payload.get('limit', AI_DEFAULT_LIMIT)
@@ -987,87 +1126,16 @@ def ai_analyze(actor, data=None):
             'unmatched_after_ai': 0,
         }
 
-    ctx = Context()
-    combos = combo_candidates(project_id=project_id)
-    combo_bank_ids = {s['id'] for c in combos['ready'] for s in c['sources'] if s['kind'] == 'bank'}
-    combo_bill_ids = {s['id'] for c in combos['ready'] for s in c['sources'] if s['kind'] == 'bill'}
-
-    items = []
-    if scope in {'both', 'bank'}:
-        bank_qs = (
-            banking.with_remaining(BankRecord.objects.filter(void_reason='', needs_review=False))
-            .filter(net_remaining__gt=0)
-            .exclude(bank_suggest.by_hand())
-            .exclude(pk__in=combo_bank_ids)
-        )
-        if project_id:
-            bank_qs = bank_qs.filter(project_id=project_id)
-        for bank in bank_qs.order_by('-date', '-pk')[:AUTO_LIMIT]:
-            found = bank_suggest.suggest(bank, ctx)
-            if found and found.get('action') and found.get('sure'):
-                continue
-            items.append(
-                {
-                    'key': f'bank:{bank.pk}',
-                    'kind': 'bank',
-                    'id': bank.pk,
-                    'obj': bank,
-                    'incoming': bank.amount > ZERO,
-                    'date': bank.date.isoformat(),
-                    'signed_amount': bank.amount,
-                    'remaining': bank.net_remaining,
-                    'counterparty': bank.counterparty,
-                    'memo': _memo(bank),
-                    'project_id': bank.project_id,
-                    'extra': {'对方账号': (bank.source or {}).get('counterparty_account', '')},
-                }
-            )
-            if len(items) >= raw_limit:
-                break
-
-    if scope in {'both', 'bills'} and len(items) < raw_limit:
-        bill_qs = (
-            bills.with_remaining(AcceptanceBill.objects.filter(void_reason=''))
-            .filter(net_remaining__gt=0)
-            .exclude(bill_suggest.by_hand())
-            .exclude(pk__in=combo_bill_ids)
-        )
-        if project_id:
-            bill_qs = bill_qs.filter(project_id=project_id)
-        for bill in bill_qs.order_by('-trade_date', '-pk')[:AUTO_LIMIT]:
-            found = bill_suggest.suggest(bill, ctx)
-            if found and found.get('action') and found.get('sure'):
-                continue
-            incoming = bill.direction == AcceptanceBill.Direction.IN
-            items.append(
-                {
-                    'key': f'bill:{bill.pk}',
-                    'kind': 'bill',
-                    'id': bill.pk,
-                    'obj': bill,
-                    'incoming': incoming,
-                    'date': bill.trade_date.isoformat(),
-                    'signed_amount': bill.amount if incoming else -bill.amount,
-                    'remaining': bill.net_remaining,
-                    'counterparty': bill.counterparty,
-                    'memo': f'{bill.business_type} {bill.note}'.strip(),
-                    'project_id': bill.project_id,
-                    'extra': {
-                        '票据种类': bill.get_bill_type_display(),
-                        '出票人': bill.drawer,
-                        '承兑人': bill.acceptor,
-                        '收款人': bill.payee,
-                    },
-                }
-            )
-            if len(items) >= raw_limit:
-                break
-
+    items, next_cursor, held = _pending_page(actor, scope, project_id, raw_limit, payload.get('cursor'))
+    progress = {'next_cursor': next_cursor, 'registered_review': held}
     if not items:
         return {
             'ai_ready': True,
             'provider_name': status['name'],
-            'message': '当前没有需要 AI 辅助分析的未匹配流水或承兑汇票。',
+            **progress,
+            'message': '本批没有可送模型的记录。'
+            if next_cursor or held
+            else '当前没有需要 AI 辅助分析的未匹配流水或承兑汇票。',
             'analyzed_count': 0,
             'suggestions': [],
             'unmatched_after_ai': 0,
@@ -1154,24 +1222,37 @@ def ai_analyze(actor, data=None):
 
     content = json.dumps(prompt_payload, ensure_ascii=False)
     try:
-        answer = ai.ask(AI_RULES, [content], AI_SCHEMA, actor=actor, purpose='reconcile-match')[0]
+        actor = current_reader(actor)
+        answers = ai.ask(AI_RULES, [content], AI_SCHEMA, actor=actor, purpose='reconcile-match')
+        current_reader(actor)
+        if not answers or not isinstance(answers[0], dict) or not isinstance(answers[0].get('results'), list):
+            raise ValidationError('模型没有返回对账结果，可重试本批。')
+        answer = answers[0]
     except ai.AIError as exc:
         raise ValidationError(exc.message) from exc
 
     source_map = {it['key']: it for it in items}
-    suggestions, seen_keys = [], set()
-    for row in answer.get('results') or []:
-        validated = _validate_ai_row(row, source_map, candidates)
-        if not validated or validated['key'] in seen_keys:
+    proposed = defaultdict(list)
+    for row in answer['results']:
+        if isinstance(row, dict) and isinstance(row.get('item_key'), str) and row['item_key'] in source_map:
+            proposed[row['item_key']].append(row)
+    suggestions = []
+    for rows in proposed.values():
+        if len(rows) != 1:
             continue
-        seen_keys.add(validated['key'])
-        suggestions.append(validated)
+        try:
+            validated = _validate_ai_row(rows[0], source_map, candidates)
+        except (AttributeError, TypeError, ValueError, ArithmeticError):
+            continue
+        if validated:
+            suggestions.append(validated)
 
     order = {'high': 0, 'medium': 1, 'low': 2}
     suggestions.sort(key=lambda s: (0 if s['executable'] else 1, order.get(s['confidence'], 9), s['date']))
     return {
         'ai_ready': True,
         'provider_name': status['name'],
+        **progress,
         'message': f'AI 已分析 {len(items)} 条未匹配记录，生成 {len(suggestions)} 条校验通过的对账建议。'
         if suggestions
         else f'AI 已分析 {len(items)} 条未匹配记录，暂未发现把握足够高的对账建议，建议人工核对。',
@@ -1181,6 +1262,18 @@ def ai_analyze(actor, data=None):
     }
 
 
+def _registered_or_held(source, kind):
+    if kind == 'bank':
+        return (
+            bool(Context().registered(source))
+            or BankRecord.objects.filter(pk=source.pk).filter(bank_suggest.by_hand()).exists()
+        )
+    return (
+        bool(bill_suggest.prepare_payments([source])[source.pk])
+        or AcceptanceBill.objects.filter(pk=source.pk).filter(bill_suggest.by_hand()).exists()
+    )
+
+
 def _apply_source(actor, item, source_kind, source_id, sub_hash, base_reason):
     expected = _dec(item.get('remaining'))
     action = item.get('action')
@@ -1188,6 +1281,8 @@ def _apply_source(actor, item, source_kind, source_id, sub_hash, base_reason):
     remaining = banking.remaining if source_kind == 'bank' else bills.remaining
     if not expected or not source or remaining(source) != expected:
         raise ValidationError('待核销余额已变化或缺少分析快照，请重新分析。')
+    if _registered_or_held(source, source_kind):
+        raise ValidationError('已有同号收付款或已转人工，请先核对原记录，不能再次入账。')
     if action in ('allocate', 'batch'):
         parts = item.get('items')
         if not isinstance(parts, list) or not parts or not all(isinstance(r, dict) for r in parts):
@@ -1207,7 +1302,7 @@ def _apply_source(actor, item, source_kind, source_id, sub_hash, base_reason):
     result = _book_source(actor, item, source_kind, source_id, sub_hash, base_reason)
     # 复用各业务服务的项目、账户、流水锁顺序，锁释放前复核余额变化。
     source.refresh_from_db()
-    if remaining(source) != expected - applied:
+    if remaining(source) != expected - applied or _registered_or_held(source, source_kind):
         raise ValidationError('核销期间余额已变化，本笔已回滚，请重新分析。')
     return result
 

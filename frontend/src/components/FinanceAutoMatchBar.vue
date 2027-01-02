@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { read, write } from '../api'
-import { can } from '../session'
+import { can, user } from '../session'
 import type { Row } from '../types'
 import { money } from '../utils/money'
 import { message, requestKey } from '../utils/request'
@@ -26,6 +26,7 @@ interface AutoPreview {
   combo_ready_count: number
   combo_doubt_count: number
   unmatched_count: number
+  has_more?: boolean
   ai: AIStatus
   ready: Row[]
   doubt: Row[]
@@ -86,6 +87,11 @@ const resultNote = ref('')
 const aiMessage = ref('')
 const aiSuggestions = ref<AISuggestion[]>([])
 const aiSelected = ref<string[]>([])
+const nextBatch = ref('')
+const aiAnalyzed = ref(0)
+const heldForReview = ref(0)
+const stopAfterBatch = ref(false)
+let analysisSeq = 0
 const triageOpen = ref(false)
 const triageBusy = ref(false)
 const triageApplyBusy = ref(false)
@@ -112,6 +118,7 @@ const hasRuleDetails = computed(() => (
 const visible = computed(() => allowed.value && (
   hasRuleDetails.value
   || preview.value.unmatched_count > 0
+  || preview.value.has_more
   || aiSuggestions.value.length > 0
   || Boolean(aiMessage.value)
   || Boolean(resultNote.value)
@@ -154,6 +161,7 @@ async function loadPreview() {
         combo_ready_count: Number(data.combo_ready_count || 0),
         combo_doubt_count: Number(data.combo_doubt_count || 0),
         unmatched_count: Number(data.unmatched_count || 0),
+        has_more: Boolean(data.has_more),
         ai: {
           ready: Boolean(data.ai?.ready),
           name: String(data.ai?.name || ''),
@@ -172,7 +180,19 @@ async function loadPreview() {
   }
 }
 
-watch([() => props.resource, () => props.projectId, () => props.revision, allowed], () => {
+watch([() => props.resource, () => props.projectId, () => user.value?.id, allowed], () => {
+  analysisSeq++
+  requestSeq++
+  aiBusy.value = false
+  aiMessage.value = nextBatch.value = resultNote.value = error.value = ''
+  aiSuggestions.value = []
+  aiSelected.value = []
+  triageData.value = null
+  triageSelected.value = []
+  preview.value = emptyPreview()
+})
+
+watch([() => props.resource, () => props.projectId, () => props.revision, () => user.value?.id, allowed], () => {
   void loadPreview()
 }, { immediate: true })
 
@@ -225,28 +245,46 @@ async function runComboMatch() {
   }
 }
 
-async function runAiAnalyze() {
-  if (aiBusy.value) return
+async function runAiAnalyze(resume = false, batches = 1) {
+  if (aiBusy.value || aiApplyBusy.value || !allowed.value || (resume && !nextBatch.value)) return
+  const seq = ++analysisSeq
   aiBusy.value = true
+  stopAfterBatch.value = false
   error.value = ''
-  aiMessage.value = ''
   try {
-    const data = await write(
-      '/business/smart-reconcile/ai-analyze/',
-      {
-        scope: aiScope.value,
-        ...(props.projectId ? { project: props.projectId } : {}),
-      },
-      requestKey(),
-    )
-    aiMessage.value = String(data.message || '')
-    const list = Array.isArray(data.suggestions) ? (data.suggestions as AISuggestion[]) : []
-    aiSuggestions.value = list
-    aiSelected.value = list.filter(item => item.executable && item.default_checked).map(item => item.key)
+    for (let index = 0; index < batches; index++) {
+      const cursor = resume || index ? nextBatch.value : ''
+      const data = await write(
+        '/business/smart-reconcile/ai-analyze/',
+        {
+          scope: aiScope.value,
+          ...(props.projectId ? { project: props.projectId } : {}),
+          ...(cursor ? { cursor } : {}),
+        },
+        requestKey(),
+      )
+      if (seq !== analysisSeq || !allowed.value) return
+      if (!cursor) {
+        aiSuggestions.value = []
+        aiSelected.value = []
+        aiAnalyzed.value = heldForReview.value = 0
+      }
+      const seen = new Set(aiSuggestions.value.map(item => item.key))
+      const list = Array.isArray(data.suggestions) ? (data.suggestions as AISuggestion[]).filter(item => !seen.has(item.key)) : []
+      aiSuggestions.value.push(...list)
+      aiSelected.value.push(...list.filter(item => item.executable && item.default_checked).map(item => item.key))
+      nextBatch.value = String(data.next_cursor || '')
+      aiAnalyzed.value += Number(data.analyzed_count || 0)
+      heldForReview.value += Number(data.registered_review || 0)
+      aiMessage.value = cursor && data.ai_ready !== false
+        ? `已分析 ${aiAnalyzed.value} 条，当前有 ${aiSuggestions.value.length} 条建议。`
+        : String(data.message || '')
+      if (!nextBatch.value || stopAfterBatch.value) break
+    }
   } catch (e) {
-    error.value = message(e)
+    if (seq === analysisSeq) error.value = message(e)
   } finally {
-    aiBusy.value = false
+    if (seq === analysisSeq) aiBusy.value = false
   }
 }
 
@@ -267,7 +305,8 @@ function clearAiSelection() {
 }
 
 async function applySelectedAi() {
-  if (aiApplyBusy.value || !selectedAiItems.value.length) return
+  if (aiApplyBusy.value || aiBusy.value || !allowed.value || !selectedAiItems.value.length || selectedAiItems.value.length > 50) return
+  const seq = analysisSeq
   aiApplyBusy.value = true
   error.value = ''
   resultNote.value = ''
@@ -286,6 +325,7 @@ async function applySelectedAi() {
       })),
     }
     const data = await write('/business/smart-reconcile/apply-ai/', payload, requestKey())
+    if (seq !== analysisSeq || !allowed.value) return
     const doneIds = new Set(
       ((data.done || []) as Row[]).map(row => `${row.source_kind}:${row.source_id}`),
     )
@@ -301,7 +341,7 @@ async function applySelectedAi() {
     emit('changed')
     await loadPreview()
   } catch (e) {
-    error.value = message(e)
+    if (seq === analysisSeq) error.value = message(e)
   } finally {
     aiApplyBusy.value = false
   }
@@ -434,14 +474,15 @@ async function applyTriage() {
           一键核销联合结算（{{ preview.combo_ready_count }}）
         </el-button>
         <el-button
-          v-if="preview.unmatched_count > 0 && preview.ai.ready"
+          v-if="(preview.unmatched_count > 0 || preview.has_more) && preview.ai.ready"
           size="small"
           type="warning"
           plain
           :loading="aiBusy"
-          @click="runAiAnalyze"
+          :disabled="aiApplyBusy"
+          @click="runAiAnalyze()"
         >
-          AI 智能对账（{{ preview.unmatched_count }}）
+          {{ nextBatch ? '从头重新分析' : 'AI 智能对账' }}{{ preview.has_more ? '（分批）' : '（' + preview.unmatched_count + '）' }}
         </el-button>
         <el-button
           v-if="props.resource === 'bank-records' && !props.projectId && preview.unmatched_count > 0"
@@ -529,6 +570,12 @@ async function applyTriage() {
         <div class="ai-panel-title">
           <el-tag type="warning" size="small">AI 辅助对账{{ preview.ai.name ? ` · ${preview.ai.name}` : '' }}</el-tag>
           <span>{{ aiMessage }}</span>
+          <span v-if="heldForReview">另有 {{ heldForReview }} 笔已登记，需核对原收付款，未送模型。</span>
+          <template v-if="nextBatch">
+            <el-button v-if="!aiBusy" size="small" :disabled="aiApplyBusy" @click="runAiAnalyze(true)">继续下一批</el-button>
+            <el-button v-if="!aiBusy" size="small" :disabled="aiApplyBusy" @click="runAiAnalyze(true, 5)">连续分析至多 5 批</el-button>
+            <el-button v-else size="small" :disabled="stopAfterBatch" @click="stopAfterBatch = true">本批后停止</el-button>
+          </template>
         </div>
         <div v-if="executableAiSuggestions.length" class="ai-panel-actions">
           <el-button size="small" text @click="selectAllAi">全选可执行项</el-button>
@@ -536,7 +583,7 @@ async function applyTriage() {
           <el-button
             size="small"
             type="primary"
-            :disabled="!selectedAiItems.length"
+            :disabled="aiBusy || !selectedAiItems.length || selectedAiItems.length > 50"
             :loading="aiApplyBusy"
             @click="applySelectedAi"
           >
@@ -544,6 +591,8 @@ async function applyTriage() {
           </el-button>
         </div>
       </div>
+      <p v-if="nextBatch" class="muted">继续分析保留已有建议和勾选。每批最多 15 条，可能产生模型费用，不会自动入账。</p>
+      <p v-if="selectedAiItems.length > 50" role="alert">一次最多确认 50 笔，请分批勾选。</p>
       <p class="muted ai-safety-note">
         所有 AI 建议均已经过服务端余额、方向、项目范围与对账单状态校验；仅勾选确认后才会入账，高置信且无风险提醒项默认勾选。
       </p>

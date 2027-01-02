@@ -186,6 +186,26 @@ class AutoTests(AgentFixtures, TestCase):
         self.assertFalse(self.act(row, 'confirm', 'finance')['done'])
         self.assertFalse(Payment.objects.exists())
 
+    def test_agent_links_one_bank_to_two_existing_payments_once(self):
+        bank = self.received()
+        for amount in ('120', '180'):
+            entry = self.owed(self.active_project(), amount)
+            Payment.objects.create(
+                entry=entry,
+                amount=amount,
+                date=bank.date,
+                reason='已登记',
+                method='bank',
+                account=bank.account,
+                reference=bank.reference,
+                created_by=self.users['finance'],
+            )
+        self.run_auto('finance', 'finance')
+        self.run_auto('finance', 'finance', enable=False)
+        self.assertEqual(bank.matches.count(), 2)
+        self.assertEqual(Payment.objects.count(), 2)
+        self.assertEqual(len(self.rows('bank_history')), 1)
+
     def test_money_already_received_is_booked_once_and_only_when_certain(self):
         project = self.active_project()
         entry = self.owed(project)

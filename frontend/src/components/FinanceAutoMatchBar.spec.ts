@@ -329,3 +329,49 @@ it('支持打开银行流水聚类批量清淤弹窗并执行勾选归类', asyn
   expect(wrapper.text()).toContain('已完成批量清淤入账 4 笔银行流水')
   wrapper.unmount()
 })
+
+it('连续分析保留已查记录，按游标接力并在切换项目时清空', async () => {
+  vi.mocked(read).mockResolvedValue({ unmatched_count: 31, ai: { ready: true } })
+  vi.mocked(write)
+    .mockResolvedValueOnce({ message: '第一批', analyzed_count: 15, suggestions: [], next_cursor: 'p2' })
+    .mockResolvedValueOnce({ analyzed_count: 15, registered_review: 1, suggestions: [], next_cursor: 'p3' })
+    .mockResolvedValueOnce({ analyzed_count: 1, suggestions: [] })
+  const wrapper = shallowMount(FinanceAutoMatchBar, {
+    props: { resource: 'bank-records', revision: 1, projectId: 7 }, global: { stubs },
+  })
+  await flushPromises()
+  const click = async (label: string) => {
+    await wrapper.findAll('button').find(b => b.text().startsWith(label))!.trigger('click')
+    await flushPromises()
+  }
+  await click('AI 智能对账')
+  expect(wrapper.text()).toContain('继续下一批')
+  await click('连续分析至多 5 批')
+  expect(vi.mocked(write).mock.calls.map(call => call[1])).toEqual([
+    { project: 7, scope: 'bank' }, { project: 7, scope: 'bank', cursor: 'p2' }, { project: 7, scope: 'bank', cursor: 'p3' },
+  ])
+  expect(wrapper.text()).toContain('已分析 31 条')
+  expect(wrapper.text()).toContain('1 笔已登记')
+  expect(wrapper.text()).not.toContain('继续下一批')
+  await wrapper.setProps({ projectId: 99 })
+  expect(wrapper.text()).not.toContain('已分析 31 条')
+  wrapper.unmount()
+})
+
+it('更换财务账号后丢弃旧账号迟到的结果和续查入口', async () => {
+  vi.mocked(read).mockResolvedValue({ unmatched_count: 2, ai: { ready: true } })
+  let finish!: (result: Record<string, unknown>) => void
+  vi.mocked(write).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const wrapper = shallowMount(FinanceAutoMatchBar, {
+    props: { resource: 'acceptance-bills', revision: 1 }, global: { stubs },
+  })
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text().startsWith('AI 智能对账'))!.trigger('click')
+  user.value = { id: 2, roles: ['finance'] }
+  await flushPromises()
+  finish({ message: '原账号记录', next_cursor: 'p2' })
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('原账号记录')
+  expect(wrapper.text()).not.toContain('继续下一批')
+  wrapper.unmount()
+})

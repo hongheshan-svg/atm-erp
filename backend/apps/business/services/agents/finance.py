@@ -293,8 +293,13 @@ def book(actor, key, payload):
         raise ValidationError('这笔流水的对应关系有变化，请到银行流水核对。')
     matches = bank_suggest.apply(actor, key, bank, found, f'财务助手入账：{found["basis"]}'[:500])
     undo_hint = '撤销内部互转' if found['action'] == 'internal_transfer' else '解除匹配'
+    result = (
+        f'已核对 {len(matches)} 笔原收付款，没有新增收付款'
+        if found['action'] == 'match_registered'
+        else f'已入账：{found["label"]}'
+    )
     return {
-        'detail': f'已入账：{found["label"]}。有误可在银行流水里{undo_hint}，助手不会再动这一笔。',
+        'detail': f'{result}。有误可在银行流水里{undo_hint}，助手不会再动这一笔。',
         'matches': matches,
     }
 

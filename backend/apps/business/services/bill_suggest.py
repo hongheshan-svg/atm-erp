@@ -11,7 +11,7 @@ from django.db.models import Q
 from rest_framework.exceptions import APIException, ValidationError
 
 from ..models import AcceptanceBill, BankMatch, BillMatch, Payment, Project
-from . import banking, bills
+from . import bank_suggest, banking, bill_identity, bills
 from .bank_suggest import AUTO_LIMIT, OPEN_PROJECTS, Context, _label, by_partner, message
 from .common import audit, identity, text
 
@@ -28,7 +28,7 @@ def _payments(filters):
         Payment.objects.filter(**filters, **live)
         .exclude(pk__in=BillMatch.objects.filter(**live).values('payment'))
         .exclude(pk__in=BankMatch.objects.filter(payment__isnull=False, **live).values('payment'))
-        .select_related('entry__project')
+        .select_related('entry__project', 'entry__purchase', 'reconciliation')
     )
 
 
@@ -36,11 +36,11 @@ def prepare_payments(rows):
     index = defaultdict(list)
     for bill in rows:
         for ref in {bill.bill_no, bill.reference_code}:
-            index[bill.bill_type, ref].append(bill)
+            index[ref].append(bill)
     found = {bill.pk: [] for bill in rows}
-    for payment in _payments({'method__in': {k[0] for k in index}, 'reference__in': {k[1] for k in index}}):
-        for bill in index.get((payment.method, payment.reference), ()):
-            if not bill.account or payment.account in ('', bill.account):
+    for payment in _payments({'method__in': bill_identity.METHODS, 'reference__in': index.keys()}):
+        for bill in index.get(payment.reference, ()):
+            if (banking.cash_amount(payment) > 0) == (bill.direction == AcceptanceBill.Direction.IN):
                 found[bill.pk].append(payment)
     return found
 
@@ -61,10 +61,23 @@ def suggest(bill, ctx=None, *, registered=True, prepared=None):
         return None
     ctx = ctx or Context()
     incoming = bill.direction == AcceptanceBill.Direction.IN
-    payments = None
-    if registered:
-        payments = (prepared if prepared is not None else prepare_payments([bill]))[bill.pk]
-    found = _registered(bill, left, payments) if registered else []
+    payments = (prepared if prepared is not None else prepare_payments([bill]))[bill.pk]
+    if payments:
+        # 同一号码可能有多个子区间或不同流转日期，裸票号不能随意选其中一张。
+        siblings = AcceptanceBill.objects.filter(
+            bill_no=bill.bill_no, direction=bill.direction, void_reason=''
+        ).exclude(pk=bill.pk)
+        if any(p.reference in {other.bill_no, other.reference_code} for other in siblings for p in payments):
+            return None
+        if len(payments) > 1:
+            return bank_suggest.registered_group(bill, payments, left, ctx)
+        if (
+            not registered
+            or payments[0].method != bill.bill_type
+            or (bill.account and payments[0].account not in ('', bill.account))
+        ):
+            return None
+    found = _registered(bill, left, payments)
     if len(found) == 1:
         payment = found[0]
         return {
@@ -114,6 +127,8 @@ def apply(actor, key, bill, found, reason):
     """按一条建议核销票据，走 bills 原有认领、匹配、批量核销写入。"""
     left = str(bills.remaining(bill))
     action = found['action']
+    if action == 'match_registered':
+        return bank_suggest.match_registered(actor, key, bill, found, reason)
     if action == 'match':
         result = bills.match(actor, key, bill.pk, {'payment': found['target'], 'reason': reason})
         return [result['id']]
@@ -165,12 +180,14 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
         base = base.filter(project_id=project_id)
     excluded = by_hand()
     manual_count = base.filter(excluded).count()
-    candidates = list(base.exclude(excluded).order_by('trade_date', 'pk')[:limit])
+    window = list(base.exclude(excluded).order_by('trade_date', 'pk')[: limit + 1])
+    candidates = window[:limit]
     ctx = Context()
     ready, doubt, pending_rec = [], [], []
     ready_ids = set()
+    prepared = prepare_payments(candidates)
     for bill in candidates:
-        found = suggest(bill, ctx)
+        found = suggest(bill, ctx, prepared=prepared)
         if not found:
             continue
         if not found['action']:
@@ -219,6 +236,7 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
         'manual_count': manual_count,
         'pending_reconciliation_count': len(pending_rec),
         'unmatched_count': unmatched_count,
+        'has_more': len(window) > limit,
         'ready': ready[:50],
         'doubt': doubt[:20],
         'pending_reconciliation': pending_rec[:20],

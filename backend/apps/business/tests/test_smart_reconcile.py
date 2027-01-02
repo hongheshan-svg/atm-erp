@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
@@ -16,8 +17,9 @@ from apps.business.models import (
     Payment,
     Project,
 )
-from apps.business.services import bank_suggest, banking, bills
+from apps.business.services import bank_suggest, banking, bill_suggest, bills, smart_reconcile
 from apps.core import ai
+from apps.core.api import Conflict
 
 from .test_commercial_chain import TODAY, BusinessFixtures, freeze_today
 
@@ -109,6 +111,214 @@ class SmartReconcileTests(BusinessFixtures, TestCase):
         )
         self.post('finance', f'reconciliations/{rec["id"]}/confirm/', {'reason': '确认'})
         return po, rec['id']
+
+    def _registered_parts(self, source, values=('300', '700')):
+        bank = isinstance(source, BankRecord)
+        rows = []
+        for project, value in zip([self.project, self.active_project()], values, strict=True):
+            entry = self._receivable(project, '分项目收款', value)
+            result = self.post(
+                'finance',
+                f'entries/{entry.pk}/pay/',
+                {
+                    'amount': value,
+                    'date': TODAY,
+                    'reason': '财务先登记',
+                    'method': 'bank' if bank else source.bill_type,
+                    'account': source.account,
+                    'reference': source.reference if bank else source.reference_code,
+                },
+            )
+            rows.append(result['id'])
+        return rows
+
+    def test_one_transfer_matches_all_registered_projects_without_new_payments(self):
+        bank = self._bank()
+        ids = self._registered_parts(bank)
+        found = bank_suggest.suggest(bank)
+        self.assertEqual(found['action'], 'match_registered')
+        self.assertIsNone(found['project'])
+        self.assertEqual([row['payment'] for row in found['items']], ids)
+        path = 'bank-records/confirm-suggestions/'
+        self.post('purchaser', path, {'ids': [bank.pk]}, status=403)
+        result = self.post('finance', path, {'ids': [bank.pk]})
+        self.assertEqual(result['count'], 1, result)
+        self.assertEqual(set(bank.matches.values_list('payment_id', flat=True)), set(ids))
+        self.assertEqual(banking.remaining(bank), 0)
+        self.assertFalse(self.post('finance', path, {'ids': [bank.pk]})['count'])
+        self.assertEqual(Payment.objects.count(), 2)
+
+    def test_bill_group_keeps_original_payments_and_rejects_ambiguous_subranges(self):
+        bill = self._bill()
+        ids = self._registered_parts(bill)
+        self.assertEqual(bill_suggest.suggest(bill)['action'], 'match_registered')
+        self._bill(bill_no=bill.bill_no, sub_range='1-2')
+        self.assertIsNone(bill_suggest.suggest(bill))
+        self.assertFalse(BillMatch.objects.exists())
+        other = self._bill(sub_range='1-2')
+        more = self._registered_parts(other)
+        result = self.post('finance', 'acceptance-bills/confirm-suggestions/', {'ids': [other.pk]})
+        self.assertEqual(result['count'], 1, result)
+        self.assertEqual(set(other.matches.values_list('payment_id', flat=True)), set(more))
+        self.assertEqual(bills.remaining(other), 0)
+        self.assertEqual(set(Payment.objects.values_list('pk', flat=True)), set(ids + more))
+
+    def test_group_rechecks_all_references_and_rolls_back_on_second_error(self):
+        bank = self._bank()
+        self._registered_parts(bank)
+        found = bank_suggest.suggest(bank)
+        original = banking.match
+        calls = []
+
+        def fail_second(*args, **kwargs):
+            calls.append(args[1])
+            if len(calls) == 2:
+                raise Conflict('第二笔冲突')
+            return original(*args, **kwargs)
+
+        with patch.object(banking, 'match', side_effect=fail_second), self.assertRaises(Conflict):
+            bank_suggest.apply(self.users['finance'], 'rolled-back', bank, found, '测试')
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(BankMatch.objects.exists())
+        self.assertEqual(Payment.objects.count(), 2)
+        BankRecord.objects.filter(pk=bank.pk).update(project=self.project)
+        with self.assertRaises(Conflict):
+            bank_suggest.apply(self.users['finance'], 'stale', bank, found, '测试')
+        self.assertFalse(BankMatch.objects.exists())
+
+    def test_settled_supplier_payments_are_matched_without_paying_again(self):
+        bank = self._bank(amount=Decimal('-1000'), counterparty=self.supplier.name)
+        for project in [self.project, self.active_project()]:
+            order, rec_id = self._confirmed_payable(project)
+            self.post(
+                'finance',
+                f'entries/{order.entry.pk}/pay/',
+                {
+                    'date': TODAY,
+                    'amount': '500',
+                    'method': 'bank',
+                    'account': bank.account,
+                    'reference': bank.reference,
+                    'reason': '已付款',
+                    'reconciliation': rec_id,
+                },
+            )
+        found = bank_suggest.suggest(bank)
+        self.assertTrue(found['sure'])
+        self.assertEqual(found['action'], 'match_registered')
+        uncertain = self._bank(amount=Decimal('-200'), counterparty='其他')
+        self.assertIsNone(bank_suggest.suggest(uncertain))
+        bank_suggest.apply(self.users['finance'], 'registered-out', bank, found, '核对')
+        self.assertEqual(Payment.objects.count(), 2)
+        self.assertEqual(banking.remaining(bank), 0)
+
+    def test_registered_mismatch_cannot_fall_through_to_ai_or_expenses(self):
+        bank = self._bank()
+        self._registered_parts(bank, ('300', '600'))
+        self.assertIsNone(bank_suggest.suggest(bank))
+        with patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}), patch.object(ai, 'ask') as model:
+            report = self.post('finance', 'smart-reconcile/ai-analyze/', {'scope': 'bank'})
+            model.assert_not_called()
+        self.assertEqual(report['registered_review'], 1)
+        result = self.post(
+            'finance',
+            'smart-reconcile/apply-ai/',
+            {
+                'items': [
+                    {
+                        'source_kind': 'bank',
+                        'source_id': bank.pk,
+                        'remaining': '1000',
+                        'action': 'non_operating',
+                        'amount_to_apply': '1000',
+                        'kind': 'interest',
+                    }
+                ]
+            },
+        )
+        self.assertEqual(result['count'], 0)
+        self.assertFalse(BankMatch.objects.exists())
+
+    def test_ai_prefers_matching_amount_before_limiting_the_candidate_pool(self):
+        self._receivable(self.project, '旧款', '500')
+        target = self._receivable(self.project, '本次回款', '750')
+        source = {
+            'incoming': True,
+            'kind': 'bank',
+            'project_id': None,
+            'remaining': Decimal('750'),
+            'counterparty': self.customer.name,
+        }
+        with patch.object(smart_reconcile, 'AI_MAX_CANDIDATES', 1):
+            candidates = smart_reconcile._build_ai_candidates([source])
+        self.assertEqual(list(candidates['receivables']), [target.pk])
+
+    def test_chat_can_continue_without_creating_a_payment(self):
+        from apps.business.models import ChatItem
+        from apps.business.services.chat import inbound, items, reconcile
+
+        user = self.users['finance']
+        first = {'ai_ready': True, 'suggestions': [], 'message': '第一批', 'analyzed_count': 1, 'next_cursor': 'resume'}
+        second = {**first, 'message': '第二批', 'next_cursor': ''}
+        with patch.object(smart_reconcile, 'ai_analyze', side_effect=[first, second]) as analyze:
+            reconcile.ai_request(user, '用AI对账银行流水')
+            card = ChatItem.objects.get(user=user, kind='ai_reconcile')
+            self.assertIsNone(items.press(self.users['purchaser'], card.pk, 'next')[0])
+            item, _, done = items.press(user, card.pk, 'next')
+            self.assertTrue(done)
+            self.assertIn('第二批', inbound._after(user, item, 'next'))
+            self.assertEqual(analyze.call_args.args[1]['cursor'], 'resume')
+            self.assertEqual(analyze.call_args.args[1]['scope'], 'bank')
+            self.assertIsNone(items.press(user, card.pk, 'next')[0])
+            self.assertEqual(analyze.call_count, 2)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_ai_pages_cover_bank_and_bills_with_scope_and_without_duplicates(self):
+        banks = [self._bank(counterparty='代付公司') for _ in range(4)]
+        bill = self._bill(counterparty='第三方')
+        seen = []
+
+        def answer(_, content, *args, **kwargs):
+            page = json.loads(content[0])['待对账资金记录']
+            seen.extend(r['item_key'] for r in page)
+            return [{'results': []}]
+
+        path = 'smart-reconcile/ai-analyze/'
+        with (
+            patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}),
+            patch.object(ai, 'ask', side_effect=answer),
+            patch.object(smart_reconcile, 'AUTO_LIMIT', 2),
+        ):
+            page = self.post('finance', path, {'limit': 2})
+            self.assertEqual(seen, [f'bank:{banks[-1].pk}', f'bill:{bill.pk}'])
+            for payload in [{'scope': 'bank'}, {'project': self.project.pk}]:
+                self.post('finance', path, {**payload, 'cursor': page['next_cursor']}, status=400)
+            self.post('purchaser', path, {'cursor': page['next_cursor']}, status=403)
+            self.post('finance', path, {'cursor': page['next_cursor'] + 'X'}, status=400)
+            for _ in range(4):
+                if not page['next_cursor']:
+                    break
+                page = self.post('finance', path, {'limit': 2, 'cursor': page['next_cursor']})
+        self.assertFalse(page['next_cursor'])
+        self.assertEqual(len(seen), 5)
+        self.assertSetEqual(set(seen), {f'bank:{row.pk}' for row in banks} | {f'bill:{bill.pk}'})
+
+    def test_ai_duplicate_answers_and_permission_revocation_do_not_offer_a_match(self):
+        bank = self._bank(counterparty='外部单位')
+        answer = {'item_key': f'bank:{bank.pk}', 'kind': 'non_operating', 'non_operating_kind': 'interest'}
+        path = 'smart-reconcile/ai-analyze/'
+
+        def revoke(*args, **kwargs):
+            user = self.users['finance']
+            type(user).objects.filter(pk=user.pk).update(is_active=False)
+            return [{'results': [answer]}]
+
+        with patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}):
+            with patch.object(ai, 'ask', return_value=[{'results': [answer, answer]}]):
+                self.assertFalse(self.post('finance', path, {})['suggestions'])
+            with patch.object(ai, 'ask', side_effect=revoke):
+                self.post('finance', path, {}, status=403)
+        self.assertFalse(BankMatch.objects.exists())
 
     def test_layer1_cross_project_receivable_and_pending_reconciliation_guidance(self):
         # 1) 同一客户跨两个项目的未结应收合计精确匹配（allocate_multi）

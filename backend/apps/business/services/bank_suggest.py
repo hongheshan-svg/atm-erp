@@ -29,7 +29,10 @@ from django.db.models import DecimalField, F, Q, Sum, Value
 from django.db.models.functions import Coalesce
 from rest_framework.exceptions import APIException, ValidationError
 
+from apps.core.actions import perform
+from apps.core.api import Conflict
 from apps.core.models import Company
+from apps.core.permissions import FINANCE, require_role
 
 from ..models import (
     BankAccount,
@@ -144,7 +147,9 @@ class Context:
             reversal_of__isnull=True,
             reversal__isnull=True,
         )
-        for payment in bank_identity.unmatched(payments).select_related('entry__project', 'entry__purchase__supplier'):
+        for payment in bank_identity.unmatched(payments).select_related(
+            'entry__project', 'entry__purchase__supplier', 'reconciliation'
+        ):
             for bank in index.get((payment.account, payment.reference, cash_amount(payment) > 0), ()):
                 if bank_identity.reference_matches(bank, payment.reference, payment.date):
                     self._registered[bank.pk].append(payment)
@@ -154,7 +159,7 @@ class Context:
             return self._registered[bank.pk]
         return list(
             bank_identity.unmatched(bank_identity.bank_payments(bank)).select_related(
-                'entry__project', 'entry__purchase__supplier'
+                'entry__project', 'entry__purchase__supplier', 'reconciliation'
             )
         )
 
@@ -410,8 +415,119 @@ def _named(entries, memo):
     return entries, ''
 
 
+def registered_group(source, payments, left, ctx):
+    """同一笔资金已分项目登记。只匹配完整原记录组，不凑子集、不补差额。"""
+    from . import banking
+
+    bank = isinstance(source, BankRecord)
+    incoming = source.amount > 0 if bank else source.direction == 'in'
+    when = source.date if bank else source.trade_date
+    method = 'bank' if bank else source.bill_type
+    if not 2 <= len(payments) <= 100 or sum(abs(p.amount) for p in payments) != left:
+        return None
+    if len({p.entry_id for p in payments}) != len(payments):
+        return None
+    partner, _ = ctx.partner(source) if bank else ctx.partner_for(source.counterparty, incoming)
+    if not partner or not partner.is_active or normalize(partner.name) != normalize(source.counterparty):
+        return None
+    if len(ctx.names().get(normalize(source.counterparty), [])) != 1:
+        return None
+    projects = {}
+    items = []
+    for payment in sorted(payments, key=lambda row: row.pk):
+        entry = payment.entry
+        if (
+            payment.method != method
+            or payment.date != when
+            or payment.amount <= 0
+            or (banking.cash_amount(payment) > 0) != incoming
+            or (source.project_id and entry.project_id != source.project_id)
+            or payment.account != source.account
+            or entry.cancelled
+            or entry.is_deleted
+            or entry.project.is_deleted
+            or entry.project.status == 'cancelled'
+        ):
+            return None
+        if incoming:
+            if entry.kind != 'receivable' or entry.project.customer_id != partner.pk:
+                return None
+        elif (
+            entry.kind != 'payable'
+            or not entry.purchase_id
+            or entry.purchase.supplier_id != partner.pk
+            or entry.purchase.is_deleted
+            or entry.purchase.status == 'cancelled'
+            or not payment.reconciliation_id
+            or payment.reconciliation.entry_id != entry.pk
+            or payment.reconciliation.status != 'confirmed'
+        ):
+            return None
+        projects[entry.project_id] = entry.project
+        items.append(
+            {'payment': payment.pk, 'entry': entry.pk, 'project': entry.project_id, 'amount': f'{payment.amount:.2f}'}
+        )
+    sole = len(projects) == 1
+    project = next(iter(projects.values())) if sole else None
+    found = {
+        'action': 'match_registered',
+        'project': project.pk if sole else None,
+        'project_label': _label(project) if sole else f'{len(projects)} 个项目',
+        'items': items,
+        'label': f'匹配已登记的 {len(items)} 笔收付款 · {left:.2f} 元',
+        'basis': f'{partner.name}，同日、同账号、同{"流水号" if bank else "票号"}，全部未核销记录合计一致。只关联原记录，不新增收付款',
+        'sure': True,
+        'exact': True,
+        'sole_project': sole,
+    }
+    return _checked_account(source, None if incoming else partner, found) if bank else found
+
+
+def match_registered(actor, key, source, found, reason):
+    """先统一锁定全部项目与款项，再锁资金来源，重查整组后复用原业务核销服务。"""
+    from . import banking, bill_identity, bill_suggest, bills
+
+    bank = isinstance(source, BankRecord)
+    service = banking if bank else bills
+    kind = 'bank' if bank else 'bill'
+    items = found['items']
+
+    def execute(user):
+        projects = {item['project'] for item in items}
+        entries = {item['entry'] for item in items}
+        list(Project.objects.filter(pk__in=projects).order_by('pk').select_for_update())
+        list(Entry.objects.filter(pk__in=entries).order_by('pk').select_for_update())
+        if bank:
+            bank_identity.lock_accounts([source.account])
+        else:
+            bill_identity.lock(source.bill_no)
+        current = type(source).objects.select_for_update().get(pk=source.pk)
+        if current.account != source.account or (not bank and current.bill_no != source.bill_no):
+            raise Conflict('资金来源已变，请重新核对。')
+        fresh = suggest(current) if bank else bill_suggest.suggest(current)
+        if not fresh or fresh.get('action') != 'match_registered' or fresh['items'] != items or not fresh['sure']:
+            raise Conflict('原收付款或资金余额已变化，整组未核销，请重新核对。')
+        matches = []
+        for row in items:
+            child = hashlib.sha256(f'{kind}:{source.pk}:{key}:{row["payment"]}'.encode()).hexdigest()
+            linked = service.match(user, child, current.pk, {'payment': row['payment'], 'reason': reason})
+            matches.append(linked['id'])
+        if service.remaining(current):
+            raise Conflict('整组未能对平，已回滚，请重新核对。')
+        return {'matches': matches}
+
+    return perform(
+        actor=actor,
+        key=key,
+        operation=f'{kind}.match_registered',
+        payload={kind: source.pk, 'items': items, 'reason': reason},
+        authorize=lambda user: require_role(user, FINANCE),
+        execute=execute,
+    )['matches']
+
+
 def suggest(bank, ctx=None, *, registered=True):
-    """返回一条流水的建议；没有把握时返回 None。registered=False 时不查同笔已登记收付款（只标项目用）。"""
+    """返回一条流水的建议；没有把握时返回 None。只标项目时也要排除已有分笔登记，避免把跨项目流水误标为单项目。"""
     if bank.void_reason or bank.needs_review:
         return None
     left = remaining(bank)
@@ -421,7 +537,11 @@ def suggest(bank, ctx=None, *, registered=True):
     incoming = bank.amount > 0
     memo = _memo(bank)
 
-    unmatched_payments = ctx.registered(bank) if registered else []
+    unmatched_payments = ctx.registered(bank)
+    if len(unmatched_payments) > 1:
+        return registered_group(bank, unmatched_payments, left, ctx)
+    if unmatched_payments and (not registered or unmatched_payments[0].method != 'bank'):
+        return None
     has_unmatched_payment = bool(unmatched_payments)
     registered_rows = [payment for payment in unmatched_payments if abs(payment.amount) == left]
     if len(registered_rows) == 1 and (not bank.project_id or registered_rows[0].entry.project_id == bank.project_id):
@@ -1039,6 +1159,8 @@ def apply(actor, key, bank, found, reason):
 
     left = str(remaining(bank))
     action = found['action']
+    if action == 'match_registered':
+        return match_registered(actor, key, bank, found, reason)
     if action == 'match':
         result = banking.match(actor, key, bank.pk, {'payment': found['target'], 'reason': reason})
         return [result['id']]
@@ -1115,10 +1237,12 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
         base = base.filter(project_id=project_id)
     excluded = by_hand()
     manual_count = base.filter(excluded).count()
-    candidates = list(base.exclude(excluded).order_by('date', 'pk')[:limit])
+    window = list(base.exclude(excluded).order_by('date', 'pk')[: limit + 1])
+    candidates = window[:limit]
     ctx = Context()
     ready, doubt, pending_rec, seen_transfers = [], [], [], set()
     ready_ids = set()
+    ctx.prepare_payments(candidates)
     for bank in candidates:
         found = suggest(bank, ctx)
         if not found:
@@ -1176,6 +1300,7 @@ def auto_preview(project_id=None, limit=AUTO_LIMIT, *, include_extras=True):
         'manual_count': manual_count,
         'pending_reconciliation_count': len(pending_rec),
         'unmatched_count': unmatched_count,
+        'has_more': len(window) > limit,
         'ready': ready[:50],
         'doubt': doubt[:20],
         'pending_reconciliation': pending_rec[:20],
