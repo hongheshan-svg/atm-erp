@@ -1,10 +1,15 @@
 """收件目录里的单据：读出内容、找到对应单据、交给人核对；不自动写业务记录。数据均为虚构。"""
 
+from pathlib import Path
+
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 
 from apps.business.models import (
+    Document,
     ExpenseClaim,
     InboxFile,
+    InboxFolder,
     Inquiry,
     InquiryQuote,
     Item,
@@ -15,7 +20,7 @@ from apps.business.models import (
 from apps.core.models import Company
 
 from .test_contract_reading import payment
-from .test_layouts import RecognitionFixtures, book
+from .test_layouts import RecognitionFixtures, book, pdf
 from .test_paper_reading import photo, row, ticket
 
 
@@ -87,6 +92,93 @@ class PaperTests(RecognitionFixtures, TestCase):
         self.folder('contract', roles=['purchaser'], status=400)
         self.folder('delivery', roles=['finance'], status=400)
         self.folder('quote', roles=['warehouse'], status=400)
+
+
+class InboxClaimTests(RecognitionFixtures, TestCase):
+    url = 'inbox/claims/'
+    tax = '91310000TEST00001X'
+
+    def setUp(self):
+        super().setUp()
+        Company.objects.filter(pk=1).update(tax_id=self.tax)
+        self.directory = self.folder('ticket', roles=['member', 'purchaser'])
+
+    def receipt(self, suffix, note=''):
+        number = '2631900000000000000' + suffix
+        self.answer = {'tickets': [ticket(number=number, buyer_tax_id=self.tax, seller='铁路')]}
+        raw = pdf([f'Invoice {number}', 'Total 39.50 yuan', f'Buyer {self.tax}', f'Ref {note}'])
+        row = self.put(self.directory, SimpleUploadedFile(f'{suffix}.pdf', raw), role='member')
+        self.assertTrue(row['claim_ready'], row)
+        self.assertNotIn('claim_token', str(row))
+        return row['id']
+
+    def review(self, ids):
+        preview = self.post('member', self.url, {'files': ids})
+        self.assertEqual(preview['amount'], f'{39.5 * len(ids):.2f}')
+        self.assertNotIn('claim_token', str(preview))
+        self.assertFalse(ExpenseClaim.objects.exists())
+        return {'files': ids, 'review_id': preview['review_id'], 'title': '出差', 'project': None}
+
+    def test_merge_reuses_reading_attaches_each_original_and_replays_only_once(self):
+        ids = [self.receipt('1'), self.receipt('2')]
+        calls = len(self.ai.requests)
+        body = self.review(ids)
+        self.post('member', self.url, {**body, 'amount': '12'}, status=400)
+        self.post('member', self.url, {**body, 'review_id': 'other'}, status=409)
+        result = self.post('member', self.url, body, key='one')
+        self.assertEqual(result, self.post('member', self.url, body, key='one'))
+        self.post('member', self.url, body, status=409)
+        claim = ExpenseClaim.objects.get()
+        self.assertEqual(
+            (claim.applicant, claim.status, str(claim.amount)), (self.users['member'], 'submitted', '79.00')
+        )
+        self.assertEqual(len(claim.ticket_items), 2)
+        self.assertTrue(claim.ticket_clean)
+        self.assertEqual(
+            set(Document.objects.filter(expense_claim=claim, category='receipt').values_list('sha256', flat=True)),
+            set(InboxFile.objects.filter(pk__in=ids, status='done').values_list('sha256', flat=True)),
+        )
+        self.assertEqual(Document.objects.count(), 2)
+        self.assertEqual(len(self.ai.requests), calls)
+        InboxFolder.objects.filter(pk=self.directory).update(roles=['purchaser'])
+        self.post('member', self.url, body, key='one', status=403)
+
+    def test_folder_owner_and_buyer_are_checked_again(self):
+        ids = [self.receipt('1')]
+        body = self.review(ids)
+        self.assertFalse(self.get('admin', 'inbox/files/')['results'][0]['claim_ready'])
+        for role in ('admin', 'purchaser'):
+            self.post(role, self.url, {'files': ids}, status=403)
+            self.post(role, self.url, body, status=403)
+        Company.objects.filter(pk=1).update(tax_id='')
+        self.post('member', self.url, body, status=400)
+        InboxFolder.objects.filter(pk=self.directory).update(is_active=False)
+        self.post('member', self.url, body, status=409)
+        self.assertFalse(ExpenseClaim.objects.exists())
+
+    def test_duplicate_in_batch_or_after_preview_is_not_submitted(self):
+        ids = [self.receipt('1'), self.receipt('1', 'copy')]
+        self.post('member', self.url, {'files': ids}, status=409)
+        first, second = [self.review([pk]) for pk in ids]
+        self.post('member', self.url, first)
+        self.post('member', self.url, second, status=409)
+        self.assertEqual(ExpenseClaim.objects.count(), 1)
+        self.assertEqual(InboxFile.objects.get(pk=ids[1]).status, 'pending')
+
+    def test_changed_second_original_rolls_back_both_and_cleans_attachment_copy(self):
+        ids = [self.receipt('1'), self.receipt('2')]
+        body = self.review(ids)
+
+        def originals():
+            return {p for p in Path(self.media).rglob('*') if p.is_file()}
+
+        before = originals()
+        Path(InboxFile.objects.get(pk=ids[1]).file.path).write_bytes(b'changed')
+        self.post('member', self.url, body, status=409)
+        self.assertFalse(ExpenseClaim.objects.exists())
+        self.assertFalse(Document.objects.exists())
+        self.assertEqual(InboxFile.objects.filter(status='pending').count(), 2)
+        self.assertEqual(originals(), before)
 
 
 class QuotePaperTests(RecognitionFixtures, TestCase):

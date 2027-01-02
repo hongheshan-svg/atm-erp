@@ -56,6 +56,49 @@ onBeforeUnmount(() => { stopped = true; sequence++ })
 
 const focus = computed(() => String(route.query.file || ''))
 const focused = computed<Row | null>(() => focus.value ? files.value.results.find((row: Row) => String(row.id) === focus.value) || null : null)
+const claimFiles = ref<number[]>([])
+const claimPreview = ref<Row | null>(null)
+const claimError = ref('')
+const claimFolder = computed(() => files.value.results.find((row: Row) => claimFiles.value.includes(row.id))?.folder)
+const hasTickets = computed(() => files.value.results.some((row: Row) => row.claim_ready))
+const account = computed(() => [user.value?.id, ...(user.value?.roles || [])].join('/'))
+watch(account, () => {
+  claimPreview.value = null
+  files.value = { count: 0, results: [] }
+  entries.value = { count: 0, results: [] }
+  data.value = trial.value = null
+  error.value = ''
+  void load()
+}, { flush: 'sync' })
+watch(files, () => { claimFiles.value = []; claimPreview.value = null })
+async function reviewClaim(ids: number[]) {
+  if (busy.value) return
+  const current = sequence
+  busy.value = '正在核对票号和费用归属…'
+  error.value = claimError.value = ''
+  try {
+    const result = await write('/business/inbox/claims/', { files: ids }, requestKey())
+    if (current !== sequence) return
+    claimPreview.value = { ...result, files: ids, owner: account.value, project: result.project ?? '', key: requestKey() }
+  } catch (e) { if (current === sequence) error.value = message(e) }
+  finally { busy.value = '' }
+}
+async function submitClaim() {
+  const draft = claimPreview.value
+  if (!draft || busy.value || draft.owner !== account.value || draft.project === '' || !draft.title.trim()) return
+  busy.value = '正在提交报销并附上原件…'
+  claimError.value = ''
+  try {
+    const { files, review_id, project, title } = draft
+    const result = await write('/business/inbox/claims/', { files, review_id, project: project || null, title }, draft.key)
+    if (stopped || draft.owner !== account.value) return
+    claimPreview.value = null
+    ElMessage.success('已提交报销 ' + result.code + '，原件已附上。')
+    emit('changed')
+    await load()
+  } catch (e) { if (draft === claimPreview.value) claimError.value = message(e) }
+  finally { busy.value = '' }
+}
 const samplePage = ref(1)
 const sampleLimit = 100
 const sampleRows = computed<Row[]>(() => focused.value?.sample?.rows || [])
@@ -215,7 +258,7 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
 
 <template>
   <section class="inbox" aria-label="收件目录">
-    <header class="inbox-head"><p class="muted">按当前岗位显示目录。点击“选择文件”或拖入文件，按目录提示核对后办理。合同、报价单、送货单和票据读出后点“去处理”。</p><el-button v-if="data?.editable" @click="edit(null)">新建目录</el-button></header>
+    <header class="inbox-head"><p class="muted">按当前岗位显示目录。点击“选择文件”或拖入文件，按目录提示核对后办理。合同、报价单和送货单读出后点“去处理”。已核对的本人票据可合并报销。</p><el-button v-if="data?.editable" @click="edit(null)">新建目录</el-button></header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
     <p v-if="busy" class="inbox-busy" role="status">{{ busy }}</p>
     <p v-if="data && !data.ai.ready" class="muted">AI 识别没有启用：目前只认已支持的网银原表、税务系统清单和确认过的格式。<router-link v-if="can(['admin'])" to="/settings?section=ai">去启用</router-link><span v-else>需要识别其他格式时，请联系管理员在设置里启用。</span></p>
@@ -274,19 +317,28 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
     </section>
 
     <h3>{{ focus ? '文件' : '收到的文件' }}</h3>
+    <div v-if="hasTickets" class="inbox-head">
+      <span>勾选同一目录的本人票据，一次最多 20 份原件。</span>
+      <el-button type="primary" :disabled="!!busy || !claimFiles.length" @click="reviewClaim(claimFiles)">合并报销（{{ claimFiles.length }}）</el-button>
+    </div>
     <BusinessTable label="收到的文件" :data="files.results" empty-text="还没有收到文件">
+      <el-table-column v-if="hasTickets" label="选票" width="60"><template #default="{ row }">
+        <input v-if="row.claim_ready" v-model="claimFiles" type="checkbox" :value="row.id" :aria-label="'选择报销 ' + row.name"
+          :disabled="!!busy || (claimFolder && claimFolder !== row.folder) || (claimFiles.length >= 20 && !claimFiles.includes(row.id))" />
+      </template></el-table-column>
       <el-table-column label="文件" min-width="220"><template #default="{ row }"><router-link class="inbox-name" :to="{ query: { ...route.query, file: String(row.id) } }">{{ row.name }}</router-link><small class="inbox-sub">{{ row.folder_name }} · <template v-if="row.recognition">{{ row.recognition }} · </template> {{ row.mailed_from ? `邮件 ${row.mailed_from}` : row.uploaded_by }} · {{ dateTimeText(row.uploaded_at) }}</small></template></el-table-column>
       <el-table-column label="结果" min-width="280"><template #default="{ row }"><strong :class="{ 'inbox-warn': row.status === 'rejected' }">{{ row.finished || row.status !== 'done' ? row.status_label : '没有处理完' }}</strong><small v-if="row.status !== 'rejected' && !row.paper" class="inbox-sub">{{ summary(row) }}</small><small v-if="row.message" class="inbox-sub">{{ row.message }}</small></template></el-table-column>
       <el-table-column label="操作" min-width="230"><template #default="{ row }"><div class="inbox-actions">
         <el-button v-if="row.ready && row.table && !focus" type="primary" size="small" @click="open(row.id)">查看并导入</el-button>
         <el-button v-else-if="row.ready" type="primary" size="small" :disabled="!!busy" @click="post(row)">{{ row.table ? '导入' : '入账' }} {{ row.ready }} 行</el-button>
         <router-link v-if="row.flow === 'bills'" class="el-button el-button--small" to="/finance?section=bills">承兑汇票台账</router-link>
-        <router-link v-if="row.link" class="el-button el-button--primary el-button--small" :to="row.link">去处理</router-link>
+        <el-button v-if="row.claim_ready" type="primary" size="small" :disabled="!!busy" @click="reviewClaim([row.id])">发起报销</el-button>
+        <router-link v-if="row.link" class="el-button el-button--small" :class="{ 'el-button--primary': !row.claim_ready }" :to="row.link">去处理</router-link>
         <el-button v-if="row.link" size="small" :disabled="!!busy" @click="finish(row)">标为已处理</el-button>
         <el-button v-if="row.account_required" type="primary" size="small" :disabled="!!busy" @click="fill(row)">补填账号</el-button>
         <el-button v-else-if="row.gap" size="small" :disabled="!!busy" @click="passGap(row)">核对后仍要导入</el-button>
         <el-button v-else-if="row.recognized && row.status === 'rejected'" type="primary" size="small" @click="open(row.id)">核对列</el-button>
-        <el-button v-if="!row.finished || row.status === 'rejected' || row.status === 'reverted' || (row.flow === 'bills' && row.status === 'pending') || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
+        <el-button v-if="(row.flow === 'ticket' && row.status === 'pending') || !row.finished || row.status === 'rejected' || row.status === 'reverted' || (row.flow === 'bills' && row.status === 'pending') || row.waiting" size="small" :disabled="!!busy" @click="again(row)">重新处理</el-button>
         <el-button size="small" text :disabled="!!busy" @click="original(row)">下载原件</el-button>
         <el-button v-if="row.status === 'done' && row.posted && !row.table" size="small" text type="danger" :disabled="!!busy" @click="undoing = row; undo = { reason: '', void_records: false }">整份撤销</el-button>
         <el-button v-if="['pending', 'rejected'].includes(row.status)" size="small" text type="danger" :disabled="!!busy" @click="remove(row)">移除</el-button>
@@ -308,6 +360,34 @@ function edit(row: Row | null, flow = '') { initialFlow.value = flow; folder.val
     </template>
 
     <InboxFolderDialog v-if="data" v-model="editing" :folder="folder" :initial-flow="initialFlow" :flows="data.flows" :trial="data.trial" :drop="data.drop" @saved="load" />
+    <el-dialog :model-value="!!claimPreview" title="核对报销" width="min(640px, 94vw)" :close-on-click-modal="false"
+      :show-close="!busy" :close-on-press-escape="!busy" @update:model-value="claimPreview = null">
+      <template v-if="claimPreview">
+        <strong>{{ claimPreview.files.length }} 份原件 · {{ claimPreview.items.length }} 张票据 · 合计 ¥{{ money(claimPreview.amount) }}</strong>
+        <p>{{ claimPreview.category_label }} · 费用日期 {{ claimPreview.expense_date }}，按最晚票据日期填写。</p>
+        <div style="max-height: 30vh; overflow: auto; overflow-wrap: anywhere">
+          <p v-for="item in claimPreview.items" :key="item.number">
+            <b>¥{{ money(item.amount) }}</b> · {{ item.date }} · {{ item.seller || item.file }}
+            <small class="inbox-sub">{{ item.number }} · {{ item.file }}</small>
+          </p>
+        </div>
+        <el-form label-position="top" :disabled="!!busy">
+          <el-form-item label="报销事由"><el-input v-model="claimPreview.title" maxlength="150" /></el-form-item>
+          <el-form-item label="费用归属">
+            <el-select v-model="claimPreview.project" placeholder="请选择项目或公司日常费用" filterable>
+              <el-option label="公司日常费用" :value="0" />
+              <el-option v-for="p in claimPreview.projects" :key="p.id" :value="p.id" :label="p.label" />
+            </el-select>
+            <small class="inbox-sub">{{ claimPreview.basis || '请核对归属，不同项目请分开报销。' }}</small>
+          </el-form-item>
+        </el-form>
+        <el-alert v-if="claimError" type="error" :title="claimError" :closable="false" />
+      </template>
+      <template #footer v-if="claimPreview">
+        <el-button :disabled="!!busy" @click="claimPreview = null">取消</el-button>
+        <el-button type="primary" :loading="!!busy" :disabled="claimPreview.project === '' || !claimPreview.title.trim()" @click="submitClaim">提交报销并附原件</el-button>
+      </template>
+    </el-dialog>
     <el-dialog :model-value="!!undoing" title="整份撤销入账" width="min(520px, 94vw)" @update:model-value="undoing = null">
       <p>撤销“{{ undoing?.name }}”入账产生的匹配、收付款和发票登记；人工另外做的不受影响。</p>
       <label class="field">原因<input v-model="undo.reason" maxlength="300" aria-label="撤销原因" /></label>

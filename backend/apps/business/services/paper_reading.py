@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from django.core import signing
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 from rest_framework.exceptions import ValidationError
 
 from apps.core.models import Company
@@ -127,12 +128,14 @@ def claim_numbers(stored, detail):
     return set(stored or ()) | set(re.findall(r'(?:发票号码?|票号)\s*[:：]?\s*(\d{8,20})(?!\d)', detail or ''))
 
 
-def read_numbers(actor, tokens):
+def read_numbers(actor, tokens, *, verify_buyer=False):
     """取回识别时签过名的发票号码、票面合计和是否无疑点；报销人只能原样交回，不能改。"""
     if tokens in (None, '', []):
         return {}
     if not isinstance(tokens, list) or len(tokens) > 50:
         raise ValidationError({'ticket_tokens': '票据识别结果无效，请重新识别。'})
+    if verify_buyer:
+        buyer = _key(Company.objects.values_list('tax_id', flat=True).filter(pk=1).first())
     numbers, total, clean = set(), Decimal(0), True
     items = []
     for token in tokens:
@@ -140,6 +143,8 @@ def read_numbers(actor, tokens):
             signed = signing.loads(str(token), salt='expense-ticket', max_age=2 * 86400)
         except signing.BadSignature as exc:
             raise ValidationError({'ticket_tokens': '票据识别结果已过期，请重新识别。'}) from exc
+        if verify_buyer and (not buyer or signed.get('buyer') != salted_hmac('ticket-buyer', buyer).hexdigest()):
+            raise ValidationError({'ticket_tokens': '公司税号有变化，请重新识别。'})
         if signed['user'] != actor.pk:
             raise ValidationError({'ticket_tokens': '这份票据不是你识别的，请重新识别。'})
         # 同一张票交两次不能把票面合计算成两倍。
@@ -264,7 +269,13 @@ def read_tickets(actor, upload):
     items = [
         {**{k: ticket[k] for k in ('number', 'amount', 'date', 'seller')}, 'sha256': digest} for ticket in included
     ]
-    signed = {'user': actor.pk, 'numbers': numbers, 'items': items, 'clean': clean}
+    signed = {
+        'user': actor.pk,
+        'numbers': numbers,
+        'items': items,
+        'clean': clean,
+        'buyer': salted_hmac('ticket-buyer', own).hexdigest() if clean else '',
+    }
     token = signing.dumps(signed, salt='expense-ticket', compress=True) if numbers else ''
     return {'tickets': tickets, 'token': token}
 

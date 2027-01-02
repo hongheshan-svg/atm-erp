@@ -85,6 +85,13 @@ class InboxUploadView(InboxView):
         )
 
 
+class InboxClaimView(InboxView):
+    def post(self, request):
+        from ..services import inbox_claims
+
+        return Response(inbox_claims.claim(request.user, key(request), request.data))
+
+
 class InboxFileView(InboxView):
     def get(self, request):
         return Response(inbox.files_view(request.user, request.query_params))

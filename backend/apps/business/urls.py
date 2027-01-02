@@ -75,6 +75,7 @@ from .api.hr_settlement import (
     HRQuotaView,
 )
 from .api.inbox import (
+    InboxClaimView,
     InboxDismissView,
     InboxDownloadView,
     InboxEntryView,
@@ -274,6 +275,7 @@ urlpatterns = [
     path('inbox/folders/', InboxFolderView.as_view()),
     path('inbox/folders/<int:pk>/', InboxFolderDetailView.as_view()),
     path('inbox/folders/<int:pk>/upload/', InboxUploadView.as_view()),
+    path('inbox/claims/', InboxClaimView.as_view()),
     path('inbox/files/', InboxFileView.as_view()),
     path('inbox/files/<int:pk>/download/', InboxDownloadView.as_view()),
     path('inbox/files/<int:pk>/<str:name>/', InboxFileActionView.as_view()),

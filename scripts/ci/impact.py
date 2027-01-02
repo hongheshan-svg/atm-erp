@@ -247,6 +247,7 @@ MODULE_FILES = {
         'invoices',
         'tax_invoices',
         'invoice_claims',
+        'inbox_claims',
         'invoice_funds',
         'invoice_matching',
         'inbox',
@@ -359,6 +360,7 @@ MODULE_FILES = {
     ),
     'hr': (
         'invoice_claims',
+        'inbox_claims',
         'hr',
         'hr_quota',
         'hr_attendance',

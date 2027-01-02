@@ -205,3 +205,43 @@ it('目录版本不符时不得照旧投递，模型开关默认关闭', async (
   expect(wrapper.text()).toContain('确认投递 0 份')
   wrapper.unmount()
 })
+
+it('本人勾选同目录多份原件，核对后仅提交预览标识、事由和项目，不回传金额', async () => {
+  const receipt = { ...file, name: '车票.pdf', ready: 0, flow: 'ticket', claim_ready: true, status: 'pending' }
+  files = [receipt, { ...receipt, id: 8, name: '住宿.pdf' }, { ...receipt, id: 9, folder: 2, name: '其他.pdf' }, file]
+  vi.mocked(write).mockResolvedValueOnce({
+    review_id: 'proof', amount: '79.00', title: '出差', project: 5, projects: [{ id: 5, label: 'A2601' }],
+    items: [{ number: '12345678', amount: '39.50' }, { number: '12345679', amount: '39.50' }],
+  }).mockResolvedValueOnce({ code: 'BX01' })
+  const wrapper = await render()
+  const boxes = wrapper.findAll('input[aria-label^="选择报销"]')
+  expect(boxes).toHaveLength(3)
+  await boxes[0]!.setValue(true)
+  expect(boxes[2]!.attributes('disabled')).toBeDefined()
+  await boxes[1]!.setValue(true)
+  await wrapper.findAll('button').find(b => b.text() === '合并报销（2）')!.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenCalledWith('/business/inbox/claims/', { files: [7, 8] }, expect.any(String))
+  expect(wrapper.text()).toContain('合计 ¥79.00')
+  await wrapper.findAll('button').find(b => b.text() === '提交报销并附原件')!.trigger('click')
+  await flushPromises()
+  expect(write).toHaveBeenLastCalledWith('/business/inbox/claims/', {
+    files: [7, 8], review_id: 'proof', project: 5, title: '出差',
+  }, expect.any(String))
+  expect(wrapper.emitted('changed')).toHaveLength(1)
+  wrapper.unmount()
+})
+
+it('切换账号后丢弃之前的核对结果', async () => {
+  files = [{ ...file, ready: 0, flow: 'ticket', claim_ready: true, status: 'pending' }]
+  let reply!: (value: object) => void
+  vi.mocked(write).mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+  const wrapper = await render()
+  await wrapper.findAll('button').find(b => b.text() === '发起报销')!.trigger('click')
+  user.value = { id: 7, roles: ['member'] }
+  reply({ title: '之前的报销', amount: '89.00', items: [] })
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('提交报销并附原件')
+  expect(write).toHaveBeenCalledTimes(1)
+  wrapper.unmount()
+})

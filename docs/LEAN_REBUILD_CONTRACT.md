@@ -545,6 +545,7 @@ APP_ENVIRONMENT=production（默认）时，登录保持每IP 10次/分钟，另
 | `POST /api/business/inbox/sort/` | 每次只分拣一份 file。仅在 use_ai=1 且本地无结论、模型设置允许时调用模型。返回当前账号可投递的目录及版本、依据、摘要或可见重复文件编号，不收件、不入账。网页正式投递携带 revision，在锁内重验目录版本和权限。 |
 | `GET/POST /api/business/inbox/folders/`，`PATCH …/{id}/` | 目录与待处理数量；新建、修改仅管理员。`mail_from`：银行流水、承兑汇票和发票目录自动收附件的发件邮箱，须同时填 `drop_user`；收下的文件带 `mailed_from`，不受 `auto_post` 影响，须人点入账 |
 | `POST /api/business/inbox/folders/{id}/upload/` | 一次一份文件，返回处理结果。承兑目录 `flow=bills` 沿用财务与管理员权限，自动登记仅适用于本方账号已启用、所填机构名称一致且有明确签收证据的银行原表，邮件与聊天须确认。待导入文件带 `review_id`，process 提交 `post=true` 和对应 `review_id` 后重验原件及台账，拒绝作废或重叠子票，后续核销复用财务助手；`more` 为真时带 `since` 继续调用 `process` |
+| `POST /api/business/inbox/claims/` | files 指定同目录本人待处理票据。只传 files 返回核对预览，再传 review_id、title、project（公司费用传 null）和幂等键提交。锁内重验目录、票号、税号及原件，复用报销申请和附件接口，失败整批回滚。 |
 | `GET /api/business/inbox/files/`、`entries/` | 文件及逐行去向；`entries` 默认只列要人处理的，`view=all` 列全部 |
 | `POST /api/business/inbox/files/{id}/process\|revert\|remove/` | `process` 可带 `post`、`account`、`gap_reason`、`mapping`；`revert` 必填 `reason` |
 | `POST /api/business/inbox/entries/dismiss/` | `{ids, reason}` 标为不用处理，`undo` 恢复 |

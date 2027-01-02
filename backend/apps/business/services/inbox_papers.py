@@ -31,7 +31,7 @@ PAPERS = {
         PURCHASERS, '供应商月度对账单：按原 PO 或分单号逐笔核对收退货。启用自动登记后，月末过后按批提交复核'
     ),
     Flow.DELIVERY: _rule(WAREHOUSE, '送货单表格、照片或 PDF：按 PO 找到待收货的采购单，清点后入库'),
-    Flow.TICKET: _rule(ALL_ROLES, '自己的发票、车票：填好报销单，核对后提交；只有本人能看到'),
+    Flow.TICKET: _rule(ALL_ROLES, '自己的发票、车票：填好报销单，核对后提交；仅本人和管理员可见，只有本人能提交报销'),
 }
 
 
@@ -149,11 +149,20 @@ def _delivery(actor, upload):
 
 
 def _ticket(actor, upload):
-    tickets = paper_reading.read_tickets(actor, upload)['tickets']
+    result = paper_reading.read_tickets(actor, upload)
+    tickets = result['tickets']
     total = sum((Decimal(ticket['amount'] or 0) for ticket in tickets if not ticket.get('duplicate')), Decimal(0))
     repeated = [ticket['number'] for ticket in tickets if ticket.get('duplicate')]
     warning = f'；{"、".join(repeated)} 以前报过，未重复计入' if repeated else ''
-    return Found(f'{len(tickets)} 张票据，合计 {total:.2f} 元{warning}', _link('/hr', section='claims'))
+    data = {}
+    if result['token'] and paper_reading.read_numbers(actor, [result['token']])['ticket_clean']:
+        data = {
+            'claim_token': result['token'],
+            'claim_owner': actor.pk,
+            'categories': sorted({t['category'] for t in tickets}),
+            'title': '、'.join(dict.fromkeys(t['content'] for t in tickets if t['content']))[:150],
+        }
+    return Found(f'{len(tickets)} 张票据，合计 {total:.2f} 元{warning}', _link('/hr', section='claims'), data=data)
 
 
 READERS = {

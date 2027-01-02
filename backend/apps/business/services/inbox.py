@@ -719,7 +719,7 @@ def process(actor, file_id, data, *, unattended=False, initial=False, designated
             file.processed_at = timezone.now()
             file.save(update_fields=['processed_at', 'updated_at'])
             _notify(actor, file, unattended)
-    return {**file_views([file])[0], 'more': more, 'since': since.isoformat() if since else None}
+    return {**file_views([file], viewer=actor)[0], 'more': more, 'since': since.isoformat() if since else None}
 
 
 def _since(data):
@@ -1219,7 +1219,7 @@ def waiting_files(user):
     return [{**view, 'title': f'{view["folder_name"]} · {view["name"]}'} for view in file_views(list(files[:200]))]
 
 
-def file_views(files, *, sample=False):
+def file_views(files, *, sample=False, viewer=None):
     counts = {
         row['file']: row
         for row in _annotated(InboxEntry.objects.filter(file__in=files))
@@ -1264,6 +1264,14 @@ def file_views(files, *, sample=False):
                 'review': summary.get('review', False),
                 'table': file.folder.flow in TABLES,
                 'paper': file.folder.flow in PAPERS,
+                'claim_ready': bool(
+                    viewer
+                    and file.folder.flow == Flow.TICKET
+                    and file.folder.is_active
+                    and file.status == Status.PENDING
+                    and summary.get('claim_token')
+                    and file.created_by_id == viewer.pk == summary.get('claim_owner')
+                ),
                 'link': summary.get('link', '') if file.status == Status.PENDING else '',
                 **({'sample': summary.get('sample')} if sample else {}),
                 'waiting': count.get('waiting', 0),
@@ -1294,7 +1302,9 @@ def files_view(user, params):
     return {
         'count': queryset.count(),
         'page_size': size,
-        'results': file_views(list(queryset[(page - 1) * size : page * size]), sample=bool(params.get('file'))),
+        'results': file_views(
+            list(queryset[(page - 1) * size : page * size]), sample=bool(params.get('file')), viewer=user
+        ),
     }
 
 
