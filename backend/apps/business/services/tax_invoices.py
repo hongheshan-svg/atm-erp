@@ -471,7 +471,7 @@ def convert(upload, keys, tables=None):
         # 已登记的发票稍后会跳过，不能占用节点和余额。
         order = None
         if partner and not _registered(direction, number):
-            order = orders.suggest(direction, partner, note, total)
+            order = orders.suggest(direction, partner, note, total, tax_preview=True)
         # 分到几张采购单的不填单号，登记时按同样的规则自动分配。
         code = order['target_code'] if order and order['target'] else ''
         data = {

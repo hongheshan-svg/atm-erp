@@ -281,6 +281,34 @@ class AISuiteTests(BusinessFixtures, TestCase):
         self.assertFalse(Invoice.objects.filter(sale__isnull=False).exists())
         self.assertFalse(CompanyExpense.objects.exists())
 
+    def test_rule_card_continuation_never_enables_the_model_or_processes_the_skipped_batch(self):
+        from apps.business.services.chat import inbound, items, reconcile
+
+        user = self.users['finance']
+        for n in range(11):
+            self._unlinked_output(f'RULE-{n}', '100.00')
+        Invoice.objects.create(
+            partner=self.supplier,
+            direction='input',
+            invoice_number='UNKNOWN',
+            invoice_date=TODAY,
+            amount=Decimal('88.00'),
+        )
+        with patch.object(ai, 'status', return_value={'ready': True, 'name': '测试'}), patch.object(ai, 'ask') as model:
+            reconcile.spoken_invoices(user, '匹配历史发票')
+            first = ChatItem.objects.get(user=user, kind='invoice_link')
+            self.assertEqual(len(first.payload['items']), 10)
+            item, _, done = items.press(user, first.pk, 'next')
+            self.assertTrue(done)
+            inbound._after(user, item, 'next')
+            second = ChatItem.objects.filter(user=user, kind='invoice_link').exclude(pk=first.pk).get()
+            self.assertEqual(len(second.payload['items']), 1)
+            _, result, done = items.press(user, second.pk, 'ok')
+            self.assertTrue(done, result)
+            model.assert_not_called()
+        self.assertEqual(Invoice.objects.filter(sale__isnull=False).count(), 1)
+        self.assertFalse(CompanyExpense.objects.exists())
+
     def test_invoice_batch_timeout_and_resume_do_not_hide_unsent_rows(self):
         from apps.core import ai
 

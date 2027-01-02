@@ -522,7 +522,9 @@ def invoice_request(user, *, use_ai=False, completed=()):
         notices.append(f'{len(report["unmatched"])} 张尚未匹配，暂不关联。')
     if use_ai and (meta['error'] or meta['retry'] or not meta['ready']):
         notices.append('模型未就绪或有结果缺失，请到发票台账重试。')
-    more = bool(meta['pending'] and meta['completed'] and not meta['retry'])
+    more = bool(
+        (visible and len(proposals) > len(visible)) or (meta['pending'] and meta['completed'] and not meta['retry'])
+    )
     if not visible and not more:
         return '没有可直接关联的发票。\n' + '\n'.join(notices) + '\n[查看发票台账](/finance?section=invoices)'
     actions = [{**invoice_ai.confirm_item(row), 'preview': row['preview']} for row in visible]
@@ -534,6 +536,7 @@ def invoice_request(user, *, use_ai=False, completed=()):
             buttons.append(['rules', f'仅规则{len(rule_ids)}张', 1])
         buttons.append(['ok', f'关联这{len(visible)}张', 2 if len(rule_ids) < len(visible) else 1])
     if more:
+        payload['use_ai'] = use_ai
         payload['completed'] = sorted({*completed, *meta['completed'], *[row['invoice'] for row in visible]})
         buttons.append(['next', '暂缓看下一批' if visible else '分析下一批', 2])
     buttons.append(['no', '结束', 3])
@@ -575,11 +578,11 @@ def _invoice_current(user, item):
 def _after_invoices(user, item, button):
     completed = item.payload.get('completed')
     if button == 'next' and completed:
-        return invoice_request(user, use_ai=True, completed=completed)
+        return invoice_request(user, use_ai=item.payload.get('use_ai', False), completed=completed)
     if button in ('ok', 'rules') and completed and has_role(user, FINANCE):
         from .talk import _once
 
-        payload = {'completed': completed, 'items': []}
+        payload = {'completed': completed, 'items': [], 'use_ai': item.payload.get('use_ai', False)}
         offer(
             user,
             'invoice_link',

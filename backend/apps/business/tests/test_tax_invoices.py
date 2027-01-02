@@ -213,7 +213,10 @@ class TaxInvoiceImportTests(BusinessFixtures, TestCase):
                 status='signed',
             )
 
+        from apps.business.services.invoice_matching import Matcher
+
         wanted = sale('SO-T1', '7000000001')
+        self.assertIsNone(Matcher().suggest('output', self.buyer, 'PO：7000000001', 1130))
         sale('SO-T2', '70000000012')
         sale('SO-T4', '7000000004')
         sale('SO-T3', 'OTHER-9', customer=self.customer)
@@ -270,6 +273,11 @@ class TaxInvoiceImportTests(BusinessFixtures, TestCase):
         self.assertEqual(self.linked(self.preview(workbook([invoice(1, net=20000, tax=2600)]))), [''])
         self.signed('SO-B', 20000)
         self.assertEqual(self.linked(self.preview(workbook([invoice(1)]))), [''])
+
+    def test_explicit_contract_with_exhausted_balance_is_not_legacy(self):
+        self.signed('SO-A', 1130, contract='7000000001')
+        rows = [invoice(n, 备注='PO：7000000001') for n in (1, 2)]
+        self.assertEqual(self.linked(self.preview(workbook(rows))), ['SO-A', ''])
 
     def test_existing_invoices_can_be_matched_and_relinked(self):
         self.confirm(self.preview(workbook([invoice(1), invoice(2, net=50000, tax=6500)])))

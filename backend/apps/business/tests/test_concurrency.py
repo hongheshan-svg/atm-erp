@@ -29,6 +29,34 @@ from .test_commercial_chain import TODAY, BusinessFixtures, ConcurrencyHelpers, 
 
 
 class BusinessConcurrencyTests(ConcurrencyHelpers, BusinessFixtures, TransactionTestCase):
+    def test_invoice_desk_and_assistant_confirm_the_same_history_only_once(self):
+        from apps.business.models import Invoice
+        from apps.business.services import invoice_ai, invoices
+        from apps.core.models import AuditLog
+
+        for n in range(2):
+            Invoice.objects.create(
+                partner=self.customer,
+                direction='output',
+                invoice_number=f'PAST-{n}',
+                invoice_date=TODAY,
+                amount=Decimal('150.00'),
+            )
+        links = [invoices.suggested_link(row) for row in self.get('finance', 'invoices/match/')['results']]
+        proposals = self.post('finance', 'invoices/ai-match/', {'use_ai': False})['results']
+        items = [{**invoice_ai.confirm_item(row), 'preview': row['preview']} for row in reversed(proposals)]
+        self.assertEqual((len(links), len(items)), (2, 2))
+        results = self.together(
+            [
+                ('finance', 'invoices/match/', {'links': links, 'only_unlinked': True}),
+                ('finance', 'invoices/ai-apply/', {'items': items}),
+            ]
+        )
+        self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
+        self.assertEqual(Invoice.objects.filter(sale=self.project.sale).count(), 2)
+        self.assertEqual(AuditLog.objects.filter(operation='invoice.link').count(), 2)
+        self.assertFalse(Payment.objects.exists())
+
     def test_two_presales_cannot_reserve_one_quote(self):
         owner = self.users['sales_manager'].pk
         sale = self.post(

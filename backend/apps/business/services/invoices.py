@@ -928,6 +928,26 @@ def link_waiting(user, supplier, month, purchases):
     return sum(bool(_auto_link(user, inv, matcher, limits=limits)) for inv in rows)
 
 
+def lock_invoice_sources(ids, links):
+    # 工作台、台账与聊天共用锁序，交错选择多张票时也按主键排序。
+    from .monthly import lock_projects
+
+    suppliers = Invoice.objects.filter(pk__in=ids, direction=Invoice.Direction.INPUT).values_list(
+        'partner_id', flat=True
+    )
+    for supplier in sorted(set(suppliers)):
+        lock_projects(supplier)
+    sales = {identity(row['sale'], 'sale') for row in links if row.get('sale') not in (None, '')}
+    list(SalesOrder.objects.select_for_update().filter(pk__in=sales).order_by('pk'))
+    return {
+        inv.pk: inv
+        for inv in Invoice.objects.select_for_update(of=('self',))
+        .select_related('partner', 'project', 'document', 'created_by')
+        .filter(pk__in=ids)
+        .order_by('pk')
+    }
+
+
 def link_invoices(actor, key, data, *, automatic=None):
     """给已登记的发票补关联或更换销售单 / 采购单，任一张不合规则整批不保存。"""
     fields(data, {'links', 'only_unlinked'})
@@ -943,25 +963,11 @@ def link_invoices(actor, key, data, *, automatic=None):
         raise ValidationError({'links': '同一张发票不能重复提交。'})
 
     def execute(user):
-        from .monthly import lock_projects
-
-        # 与登记发票、完成对账的加锁顺序一致：先项目后发票。
-        suppliers = Invoice.objects.filter(pk__in=ids, direction=Invoice.Direction.INPUT).values_list('partner_id')
-        for (supplier,) in sorted(set(suppliers)):
-            lock_projects(supplier)
-        found = {
-            inv.pk: inv
-            for inv in Invoice.objects.select_for_update(of=('self',))
-            .select_related('partner', 'project', 'document')
-            .filter(pk__in=ids)
-            .order_by('pk')
-        }
+        found = lock_invoice_sources(ids, links)
         if any('preview' in row for row in links):
             if not data.get('only_unlinked') or not all('preview' in row for row in links):
                 raise ValidationError('请按同一次预览选择未关联发票。')
             # 锁定销售单后按原预览顺序逐张重算，不能依赖已取消勾选的前一张票来占用额度。
-            sales = sorted({identity(row['sale'], 'sale') for row in links if 'sale' in row})
-            list(SalesOrder.objects.select_for_update().filter(pk__in=sales).order_by('pk'))
             selected = [found[pk] for pk in ids if pk in found]
             fresh_rows = match_suggestions(user, waiting=selected, include_review=False)['results']
             if links != [suggested_link(row) for row in fresh_rows]:
@@ -989,7 +995,6 @@ def link_invoices(actor, key, data, *, automatic=None):
                     raise Conflict('发票归属已变化，请刷新后重新核对。')
                 if inv.direction == 'output':
                     sale = identity(row.get('sale'), 'sale')
-                    SalesOrder.objects.select_for_update().filter(pk=sale).first()
                     parts = [{'purchase': sale, 'amount': inv.amount}]
                 elif 'allocations' in row:
                     parts = row['allocations']

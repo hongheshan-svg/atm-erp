@@ -87,6 +87,7 @@ class Matcher:
                 'name': sale.name,
                 'contract': sale.contract_number or '',
                 'names': [sale.code, sale.contract_number, sale.project.code if sale.project_id else ''],
+                'unpriced': sale.contract_amount == ZERO and not sale.project_id,
                 'remaining': sale.contract_amount - invoiced.get(sale.pk, ZERO),
                 'nodes': nodes.get(sale.project_id, []),
             }
@@ -250,7 +251,7 @@ class Matcher:
                 return '多张指定采购单的未收票余额与票面不符，请核对分摊。'
         return ''
 
-    def _sale_conflict(self, partner, note, amount, project):
+    def _sale_reference(self, partner, note, amount, project, tax_preview):
         # 备注写了合同号或销售单号时，不能再把金额相等的另一份合同当成唯一结果。
         named = []
         rest = note
@@ -261,22 +262,35 @@ class Matcher:
                     if code and len(code) >= 4:
                         rest = re.sub(rf'(?<![A-Za-z0-9-]){re.escape(code)}(?![A-Za-z0-9-])', ' ', rest, flags=re.I)
         if REFERENCE.search(rest) or len(named) > 1:
-            return '发票备注中的单号无法唯一对应，请核对原合同。'
+            return '发票备注中的单号无法唯一对应，请核对原合同。', None
+        # 旧税票导入支持按明确单号预填没有项目、未录合同金额的历史销售单。
+        # 仅供导入人核对；不放宽存量巡检、自动办理或已开满合同的余额限制。
+        if tax_preview and not project and named and named[0]['unpriced']:
+            row = named[0]
+            return '', {
+                'target': row['id'],
+                'target_code': row['code'],
+                'target_name': row['name'],
+                'entry': None,
+                'entry_title': '',
+                'basis': '备注单号唯一，历史合同金额为零，请核对',
+            }
         if named and (named[0]['remaining'] < amount or (project and named[0]['project'] != project)):
-            return '票面金额超出指定合同余额或项目不一致，请核对原合同。'
-        return ''
+            return '票面金额超出指定合同余额或项目不一致，请核对原合同。', None
+        return '', None
 
-    def suggest(self, direction, partner, note, amount, project=None, kind=None):
+    def suggest(self, direction, partner, note, amount, project=None, kind=None, *, tax_preview=False):
         """这张发票该挂哪里；分到几张采购单时带 allocations。project: 登记时已选的项目，只在这个项目里找。
 
         kind: 标准采购员、非标采购员登记的，只在他那一类里找。
         """
         note = note or ''
-        self.blocked = (
-            self._conflict(partner, note, amount, project, kind)
-            if direction == 'input'
-            else self._sale_conflict(partner, note, amount, project)
-        )
+        if direction == 'input':
+            self.blocked = self._conflict(partner, note, amount, project, kind)
+        else:
+            self.blocked, legacy = self._sale_reference(partner, note, amount, project, tax_preview)
+            if legacy:
+                return legacy
         if self.blocked:
             return None
         whole = self._from_confirmed(partner, note, amount, project, kind, whole=True) if direction == 'input' else None

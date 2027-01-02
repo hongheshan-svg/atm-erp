@@ -39,10 +39,10 @@ IDEAS = (
     (BUYERS, '还没到货的采购明细，按交期排'),
     ({'warehouse'}, '怎么拍送货单收货'),
     ({'warehouse'}, '收货填错了怎么改'),
-    ({'finance'}, '怎么导入银行流水'),
-    ({'finance'}, '把确定的银行流水自动匹配了'),
     ({'finance'}, '用 AI 智能对账'),
     ({'finance'}, '用 AI 匹配发票'),
+    ({'finance'}, '怎么导入银行流水'),
+    ({'finance'}, '把确定的银行流水自动匹配了'),
     ({'finance'}, '逾期没收的款有哪些'),
     ({'sales_manager'}, '怎么报价和签约'),
     ({'manager', 'general_manager'}, '我的审批进度'),
@@ -56,7 +56,7 @@ IDEAS = (
 
 def _cards(user):
     return (
-        ChatItem.objects.filter(user=user, status=items.OPEN)
+        items.open_for(user)
         .annotate(_is_info=Case(When(kind__in=items.INFO, then=1), default=0, output_field=IntegerField()))
         .order_by('_is_info', '-updated_at', '-pk')
     )
@@ -102,7 +102,7 @@ def _state(user):
             for row in reversed(said)
         ],
         'intro': _intro(user),
-        'ideas': ['待办', *ideas[:4], '你能帮我做什么'],
+        'ideas': ['待办', *ideas[:6], '你能帮我做什么'],
     }
 
 

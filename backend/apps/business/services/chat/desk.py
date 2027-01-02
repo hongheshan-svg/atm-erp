@@ -125,7 +125,7 @@ def home(user, task='', *, hint=''):
     # 固定 4 个按钮（2×2 排版）；当前角色和待办数以结构化字段高亮呈现。
     third = button('AI 查数据', 'ask', 1) if ai.status()['ready'] else button('我的角色', 'role')
     buttons = [button('我的待办', 'refresh', 1), button('岗位常用', 'quick', 1), third, button('岗位帮助', 'help_0')]
-    waiting = ChatItem.objects.filter(user=user, status=items.OPEN).exclude(kind__in=items.INFO).count()
+    waiting = items.open_for(user).exclude(kind__in=items.INFO).count()
     fields = [
         *_role_fields(user)[:1],
         {'keyname': '待办事项', 'value': f'{waiting} 件待处理' if waiting else '暂无待办'},
@@ -376,11 +376,7 @@ def inbox(user, task='', page=0, *, refresh=False, notice=''):
     items.tidy(user)
     if refresh:
         watch.run_for(user)
-    rows = (
-        ChatItem.objects.filter(user=user, status=items.OPEN)
-        .exclude(kind__in=items.INFO)
-        .order_by('-updated_at', '-pk')
-    )
+    rows = items.open_for(user).exclude(kind__in=items.INFO).order_by('-updated_at', '-pk')
     count = rows.count()
     last = max(0, (count - 1) // PAGE)
     page = min(page, last)

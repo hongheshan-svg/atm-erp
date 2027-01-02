@@ -17,6 +17,7 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from apps.core.models import AuditLog, Company
+from apps.core.permissions import FINANCE, has_role
 
 from ...models import ChatItem
 from ..autopilot.base import child_key, reason_of
@@ -73,6 +74,14 @@ def capture():
         yield rows
     finally:
         _reply_items.reset(token)
+
+
+def open_for(user):
+    # 网页会在巡检缓存期内重复返回待办。撤销财务岗后立即隐藏对账和发票卡片。
+    rows = ChatItem.objects.filter(user=user, status=OPEN)
+    if not has_role(user, FINANCE):
+        rows = rows.exclude(kind__in=('reconcile', 'ai_reconcile', 'invoice_link'))
+    return rows
 
 
 def offer(user, kind, key, title, detail='', *, buttons=CONFIRM, payload=None, link='', again=False):

@@ -608,20 +608,8 @@ def apply(actor, key, data):
         linked_cnt = 0
         expense_cnt = 0
         with transaction.atomic():
-            from .monthly import lock_projects
-
-            for supplier in sorted(
-                set(Invoice.objects.filter(pk__in=selected, direction='input').values_list('partner_id', flat=True))
-            ):
-                lock_projects(supplier)
-            sales = sorted({r['sale'] for r in link_rows if 'sale' in r})
-            list(SalesOrder.objects.select_for_update().filter(pk__in=sales).order_by('pk'))
-            locked = list(
-                Invoice.objects.select_for_update(of=('self',))
-                .select_related('partner', 'created_by')
-                .filter(pk__in=selected)
-                .order_by('pk')
-            )
+            by_id = invoices.lock_invoice_sources(selected, link_rows)
+            locked = by_id.values()
             if len(locked) != len(selected) or invoices.waiting_invoices().filter(pk__in=selected).count() != len(
                 selected
             ):
@@ -630,7 +618,6 @@ def apply(actor, key, data):
             matcher = Matcher()
             matcher.prepare_inputs({inv.partner_id for inv in locked if inv.direction == 'input'})
             chosen = {row['invoice']: row for row in link_rows}
-            by_id = {inv.pk: inv for inv in locked}
             for pk, request in selected.items():
                 inv = by_id[pk]
                 if 'preview' in request and request['preview'] != preview_id(user, inv, request):

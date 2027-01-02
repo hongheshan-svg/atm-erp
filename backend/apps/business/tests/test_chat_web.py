@@ -280,6 +280,67 @@ class WebTests(ChatFixtures, TestCase):
     def open(self, role):
         return self.post(role, 'assistant/open/')
 
+    def test_finance_invoice_model_round_trip_and_explicit_confirmation(self):
+        from apps.business.models import Invoice, Payment
+
+        self.active_project()
+        inv = Invoice.objects.create(
+            direction='output',
+            invoice_date=self.today(),
+            invoice_number='WEB-AMB',
+            partner=self.customer,
+            amount=Decimal('600.00'),
+            note='按完成工装归属',
+        )
+        answer = {
+            'results': [
+                {
+                    'invoice_id': inv.pk,
+                    'action': 'link_sale',
+                    'target_id': self.project.sale.pk,
+                    'entry_id': None,
+                    'allocations': [],
+                    'expense_category': '',
+                    'confidence': 'medium',
+                    'reason': '核对设备简称',
+                }
+            ]
+        }
+        state = self.talk('finance', '用 AI 匹配发票', answer)
+        self.assertIn('用 AI 匹配发票', state['ideas'])
+        self.assertIn('按完成工装归属', self.sent())
+        self.assertEqual(
+            AuditLog.objects.filter(
+                actor=self.users['finance'], operation='ai.ask', resource='ai:invoice-match'
+            ).count(),
+            1,
+        )
+        [card] = [c for c in state['cards'] if '发票归属核对' in c['title']]
+        self.assertIn('核对设备简称', card['detail'])
+        inv.refresh_from_db()
+        self.assertIsNone(inv.sale_id)
+        self.assertIn('不是发给你的', self.click('warehouse', card)['reply'])
+        confirmed = self.click('finance', card)
+        self.assertIn('已关联 1 张', confirmed['reply'])
+        self.click('finance', card)
+        inv.refresh_from_db()
+        self.assertEqual(inv.sale_id, self.project.sale.pk)
+        self.assertEqual(AuditLog.objects.filter(operation='invoice.link').count(), 1)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_role_change_hides_reconciliation_cards_before_next_refresh(self):
+        from apps.business.services.chat import web
+
+        user = self.users['finance']
+        for kind in ('invoice_link', 'reconcile', 'ai_reconcile'):
+            offer(user, kind, 'test-' + kind, '财务核对明细')
+        self.assertEqual(web.waiting(user)['waiting'], 3)
+        user.role = 'member'
+        user.additional_roles = []
+        user.save()
+        self.assertEqual(web.waiting(user)['waiting'], 0)
+        self.assertNotIn('财务核对明细', str(web._state(user)['cards']))
+
     def test_risk_lookup_is_read_only_and_does_not_replay_private_details(self):
         self.order(self.active_project(), code='PO202679')
         key = str(uuid.uuid4())
